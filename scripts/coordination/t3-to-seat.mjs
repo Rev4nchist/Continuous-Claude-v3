@@ -7,17 +7,20 @@
  * T3 Code is no Claude Code session, so the sender is the fixed text id 't3-advisor'. This script never writes a
  * sessions row and never touches a lane row (owner, lease, state).
  *
- *   node t3-to-seat.mjs --kind <premortem|redteam|plan> --file <path> (--summary "<one line>" | --summary-file <path>)
+ *   node t3-to-seat.mjs --kind <premortem|redteam|plan> --file <path> [--summary "<one line>"]
  *                       [--sha <hex>] [--lane <id>] [--seat <id or name of the seat session>] [--project <key>] [--dry-run]
  *
+ * The DM line is the one `Summary:` line of the approved brief header (round 3, counsel E1): Dave's tap names the whole brief, so the
+ * line he approved is the line that is sent. --summary is for a person at a terminal and overrides it. --summary-file is gone.
+ * A `Reviewed-At-SHA:` header line fills --sha when the flag is absent.
  * --seat is a check, not a route: it must name the holder of re-program (whole id, id prefix or session name).
  *
  * Order of the checks (each stops the run; nothing is written before the last one passes):
  *   1. arguments                       exit 1
- *   2. carrier file and --summary-file inside the folder (real paths), and the brief header holds exactly
- *      "Dave-Reviewed: yes"            exit 1
+ *   2. carrier file inside the folder (real path), and the brief header holds exactly
+ *      "Dave-Reviewed: yes" and one valid "Summary:" line   exit 1
  *   3. listed-id scan (M4.13)          exit 3   the list is read from the primary checkout; any read problem refuses.
- *                                               It scans the carrier, the summary file and the DM.
+ *                                               It scans the carrier and the DM.
  *   4. DM byte budget (M4.15)          exit 1
  *   5. the seat                        exit 2   no holder of re-program, or --seat names another session than the holder
  *   6. --lane on the board             exit 1
@@ -31,7 +34,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireDep } from '../lib/resolve-deps.mjs';
 import { countListed, readIdList } from './board-mask.mjs';
-import { isApproved } from './brief-header.mjs';
+import { headerLines, isApproved } from './brief-header.mjs';
 import { repoPath } from './canon-home.mjs';
 import { DEFAULT_BOARD, resolveBoard } from './lane-board.mjs';
 import { assertScratchUrl } from './scratch-db.mjs';
@@ -52,7 +55,7 @@ const SHA_RE = /^[0-9a-f]{7,40}$/i;
 
 const MSG_LISTED = 'REFUSED: listed holdout/gold id detected; nothing sent';
 const MSG_NO_LIST = 'REFUSED: the listed id list could not be read; nothing sent';
-const USAGE = 'usage: t3-to-seat.mjs --kind <premortem|redteam|plan> --file <path> (--summary "<one line>" | --summary-file <path>) '
+const USAGE = 'usage: t3-to-seat.mjs --kind <premortem|redteam|plan> --file <path> [--summary "<one line>"] '
   + '[--sha <hex>] [--lane <id>] [--seat <id or name of the seat session>] [--project <key>] [--dry-run]';
 
 /** A stop with an exit code. The text holds no value from the summary, the sha or the carrier file. */
@@ -144,25 +147,29 @@ export function assertDaveReviewed(text) {
   if (!isApproved(text)) stop(1, 'REFUSED: the brief header must hold exactly one line "Dave-Reviewed: yes"; nothing sent');
 }
 
+export const MAX_SUMMARY_CHARS = 400;
+
 /**
- * The summary: --summary (a person at a terminal) or --summary-file (T3 Code, which may not pass quotes). The file gets the
- * same containment as --file: inside <primary>/.claudedocs/adversarial/ after links are resolved. One of the two flags, not both.
- * Returns { summary, text }; text is the raw file text for the listed-id scan ('' for --summary).
+ * The DM line of an approved brief: the one `Summary:` line of its header (counsel E1, round 3). Dave's tap names the whole brief
+ * text, so the line he approved is the line that is sent. A missing, empty, doubled or over-long line stops the run (exit 1), and so
+ * does a Summary line in the body: only the header counts (brief-header.mjs). The messages name no brief text.
  */
-/** STUB for the RED commit (round 3, counsel E1): the DM line will come from the brief header. Reads nothing yet. */
-export function summaryFromBrief() {
-  return null;
+export function summaryFromBrief(text) {
+  const found = headerLines(text).filter((line) => /^summary:/i.test(line));
+  if (found.length === 0) stop(1, 'REFUSED: the brief header holds no "Summary:" line (the DM line); nothing sent');
+  if (found.length > 1) stop(1, 'REFUSED: the brief header holds more than one "Summary:" line; nothing sent');
+  const summary = found[0].replace(/^summary:/i, '').trim();
+  if (summary === '') stop(1, 'REFUSED: the "Summary:" line of the brief header is empty; nothing sent');
+  if (summary.length > MAX_SUMMARY_CHARS) stop(1, `REFUSED: the "Summary:" line is over ${MAX_SUMMARY_CHARS} characters; nothing sent`);
+  return summary;
 }
 
-export function resolveSummary(flags, primary, cwd = process.cwd()) {
-  const file = flags['summary-file'];
-  if (file === undefined) return { summary: flags.summary, text: '' };
-  if (flags.summary !== undefined) stop(1, 'give --summary or --summary-file, not both');
-  const carrier = readContained(file, primary, '--summary-file', cwd);
-  const summary = carrier.text.trim();
-  if (summary === '') stop(1, '--summary-file must not be empty');
-  if (/[\r\n]/.test(summary)) stop(1, '--summary-file must hold one line');
-  return { summary, text: carrier.text };
+/** The `Reviewed-At-SHA:` header line, or null when the header holds none or more than one. It fills --sha for a redteam brief. */
+export function shaFromBrief(text) {
+  const found = headerLines(text).filter((line) => /^reviewed-at-sha:/i.test(line));
+  if (found.length !== 1) return null;
+  const sha = found[0].replace(/^reviewed-at-sha:/i, '').trim();
+  return SHA_RE.test(sha) ? sha : null;
 }
 
 function connString() {
@@ -256,12 +263,16 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`)) {
   const url = connString();
   assertRealPrimary(url);
   const primary = repoPath();
-  const summaryIn = resolveSummary(flags, primary);
-  const { kind, summary, sha } = checkFields({ ...flags, summary: summaryIn.summary });
+  if (flags['summary-file'] !== undefined) stop(1, '--summary-file is gone: the DM line is the "Summary:" line of the approved brief header');
   const carrier = readCarrier(flags.file, primary);
   assertDaveReviewed(carrier.text);
+  const { kind, summary, sha } = checkFields({
+    ...flags,
+    summary: typeof flags.summary === 'string' ? flags.summary : summaryFromBrief(carrier.text),
+    sha: flags.sha ?? shaFromBrief(carrier.text) ?? undefined,
+  });
   const dmBody = buildDm({ kind, summary, rel: carrier.rel, sha });
-  assertNoListedId(primary, [carrier.text, summaryIn.text, dmBody]);
+  assertNoListedId(primary, [carrier.text, dmBody]);
   const bytes = Buffer.byteLength(dmBody, 'utf8');
   if (bytes > MAX_DM_BYTES) stop(1, `the DM is ${bytes} bytes; the budget is ${MAX_DM_BYTES} (M4.15). Shorten --summary; nothing sent`);
 

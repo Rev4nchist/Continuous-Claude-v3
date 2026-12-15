@@ -183,8 +183,8 @@ describe('T5 lane.mjs: read verbs only, exact flags', () => {
   ])('denies %s', (cmd) => { expect(allowed(shell(cmd))).toBe(false); });
 });
 
-describe('T6 t3-to-seat.mjs: contained --file and --summary-file', () => {
-  const good = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.md`;
+describe('T6 t3-to-seat.mjs: contained --file (round 3: no --summary-file, every old shape with one stays denied)', () => {
+  const good = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md`;
   it.each([
     `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file C:/Users/dkhay/.claude/.credentials.json`,
     `${SEAT} --kind plan --file C:/Users/dkhay/.claude/.credentials.json --summary-file .claudedocs/adversarial/sum.md`,
@@ -209,13 +209,13 @@ describe('T6 t3-to-seat.mjs: contained --file and --summary-file', () => {
   it('denies the good shape when the cwd is missing', () => {
     expect(allowed({ tool_name: 'Bash', tool_input: { command: good } })).toBe(false);
   });
-  it('denies a flat --summary-file name that is a link to a file outside the folder (the real-path check, not the name rule)', () => {
+  it('denies a flat --file name that is a link to a file outside the folder (the real-path check, not the name rule)', () => {
     // CLI finding 3: a nested name fails the name rule before the real-path check runs. A flat link passes the name rule.
     const target = path.join(other, 'outside-summary.md');
     fs.writeFileSync(target, 'outside text\n');
     const link = path.join(adv, 'linked-sum.md');
     try { fs.symlinkSync(target, link, 'file'); } catch { return; } // no link right on this machine: skip (CI on Linux runs it)
-    const cmd = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/linked-sum.md`;
+    const cmd = `${SEAT} --kind plan --file .claudedocs/adversarial/linked-sum.md`;
     expect(allowed(shell(cmd))).toBe(false);
     fs.rmSync(link, { force: true });
   });
@@ -324,8 +324,8 @@ describe('P1-P4 premortem payloads (row A4)', () => {
     expect(allowed(shell(cmd))).toBe(false);
     expect(allowed(shell(cmd, 'PowerShell'))).toBe(false);
   });
-  it('P4 t3-to-seat.mjs with a summary file inside the carrier folder is allowed', () => {
-    const cmd = `${SEAT} --kind redteam --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.md --sha d1a732e5`;
+  it('P4 t3-to-seat.mjs with a brief inside the carrier folder is allowed (the DM line comes from the brief header)', () => {
+    const cmd = `${SEAT} --kind redteam --file .claudedocs/adversarial/pending.md --sha d1a732e5`;
     expect(allowed(shell(cmd))).toBe(true);
     expect(allowed(shell(cmd, 'PowerShell'))).toBe(true);
   });
@@ -669,10 +669,10 @@ describe('write content rules (F4 T5)', () => {
 });
 
 describe('summary file name', () => {
-  it('allows a .summary.md summary file (seat 10:22, A3)', () => {
+  it('denies the --summary-file flag with a .summary.md file: the flag is gone (round 3 E1)', () => {
     fs.writeFileSync(path.join(adv, '2026-12-05-x.summary.md'), 'one line\n');
     const cmd = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/2026-12-05-x.summary.md`;
-    expect(allowed(shell(cmd))).toBe(true);
+    expect(allowed(shell(cmd))).toBe(false);
   });
 });
 
@@ -853,7 +853,7 @@ describe('D3 Workflow stays denied (Dave 12-14: land without Workflow)', () => {
 describe('F1 a child never reaches the Program Seat (red-team 2026-12-14)', () => {
   // A child call carries agent_id; a call of the seat itself has no such key (G0 log). Any present value counts as a child.
   const IDS: Array<[string, unknown]> = [['a string', 'a1b2c3'], ['an empty string', ''], ['a number', 5], ['null', null], ['an object', {}]];
-  const SEAT_GOOD = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.md`;
+  const SEAT_GOOD = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md`;
   const asChild = (i: GuardInput, id: unknown = 'a1b2c3'): GuardInput => ({ ...i, agent_id: id }) as GuardInput;
   const file = () => path.join(adv, 'pending.md');
   const flipEdit = () => tool('Edit', { file_path: file(), old_string: 'Dave-Reviewed: pending', new_string: 'Dave-Reviewed: yes' });

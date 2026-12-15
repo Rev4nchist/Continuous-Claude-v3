@@ -38,12 +38,12 @@ describe('every command in AGENTS.md passes the built guard', () => {
   });
 
   it.each(commands)('%s', (command) => {
-    // The guard reads its checkout from the home folder, and a send needs its two files to exist there.
+    // The guard reads its checkout from the home folder, and a send needs its brief to exist there (round 3: no summary file).
     const home = realpathSync.native(mkdtempSync(join(tmpdir(), 't3c-')));
     const checkout = join(home, 'continuous-claude');
     const carriers = join(checkout, '.claudedocs', 'adversarial');
     mkdirSync(carriers, { recursive: true });
-    for (const file of ['brief.md', 'brief-summary.md']) writeFileSync(join(carriers, file), 'x\n');
+    writeFileSync(join(carriers, 'brief.md'), 'x\n');
     const res = spawnSync(process.execPath, [join(HERE, '..', '..', 'dist', 't3-advisory-guard.mjs')], {
       input: JSON.stringify({ tool_name: 'PowerShell', tool_input: { command }, cwd: checkout, session_id: 'sess-0001-aaaa' }),
       encoding: 'utf8',

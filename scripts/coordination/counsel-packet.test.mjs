@@ -136,7 +136,7 @@ test('P6: the packet holds the contract, the result names and the diff, and no f
     assert.match(first, /^# /);
     assert.doesNotMatch(first, /\|/);
     assert.match(text, /do not edit/i);
-    for (const w of ['GO with follow-up', 'HOLD', 'TIGER', 'PAPER TIGER', 'ELEPHANT', 'Dave-Reviewed: pending', '-summary.md', 'Known and accepted', 'Work in progress']) assert.ok(text.includes(w), w);
+    for (const w of ['GO with follow-up', 'HOLD', 'TIGER', 'PAPER TIGER', 'ELEPHANT', 'Dave-Reviewed: pending', 'Summary line', 'Known and accepted', 'Work in progress']) assert.ok(text.includes(w), w);
     assert.ok(text.includes('+const a = 1;'));
     assert.ok(text.lastIndexOf('+const a = 1;') > text.indexOf('Answer contract'), 'the diff comes after the contract');
     assert.match(path.basename(res.files[0]), /^2026-12-15-counsel-1242-alpha-packet\.md$/);

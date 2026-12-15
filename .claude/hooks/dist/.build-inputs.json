@@ -206,7 +206,7 @@
     "shared/write-targets.ts": "162203b4acdad3ef810fa801997abd1678896e28d4a16824b41d3301fddf8025",
     "smart-search-router.ts": "4a4895f3cacf8901e16ecff3f5b7adad74bfb31e427d15a781be79b68f5f75eb",
     "smarter-everyday.ts": "74ff5c873c7736d6726e7f0f1a626a09ba0e518e512b0313d7f96dea86f8c262",
-    "t3-advisory-guard.ts": "801cdc7fd57a1944c04333320d0152d45e4590f97ea2f54596354d81b300cebd",
+    "t3-advisory-guard.ts": "38fe0cf8f824ae4bf8533b433f9c85e698e540f23821c0e159dffce4953d2324",
     "task-router.ts": "1c9cf6849ac178df8364e74030c010a2e1b7a2d274f9007b4bf951df4cb69de4",
     "telemetry-tracker.ts": "74ab1981af57bd95b2bd901174d18cba3b2db99e562cd9854197d0f53ddb5c3d",
     "test-before-done.ts": "4e1c6b02c553d7e5d364c48012c80ca28da030190847434892bd6ba2199a3e3a",
@@ -225,7 +225,7 @@
       "sha256": "e75cb941647a46cc4860057df3662f4b07349abdb30959572b0eb73895aefbbb"
     },
     "scripts/coordination/brief-header.mjs": {
-      "sha256": "c7f2fb8b9a81ce1e6048d90ba351c2b1adda3f708a4e53fbbd2e87e68186551d"
+      "sha256": "db8e38b7eebfbc6ac8ec1358d94e239d5803f7414ee77b8b47b5cc8d52815501"
     },
     "scripts/github/lib/answer-key.mjs": {
       "sha256": "49a0451170db358544ca66ddc35260463de2c1b19663a0ee85504d0bca1e972c"

@@ -494,6 +494,7 @@ if (!Object.hasOwn(process.env, "VITEST")) bootTrace(process.env, "__CCV3_HOOK_T
 
 // src/t3-advisory-guard.ts
 import { appendFileSync as appendFileSync2, lstatSync, mkdirSync as mkdirSync2, readdirSync, readFileSync, realpathSync, statSync } from "fs";
+import { createHash } from "crypto";
 import * as nodePath from "path";
 import { homedir as homedir3 } from "os";
 import { fileURLToPath } from "url";
@@ -501,7 +502,7 @@ import { fileURLToPath } from "url";
 // ../../scripts/coordination/brief-header.mjs
 var REVIEW_LINE = /^dave-reviewed\b/i;
 function headerLines(text) {
-  const lines = String(text).replace(/^﻿/, "").split(/\r?\n/);
+  const lines = String(text).replace(/^\uFEFF/, "").split(/\r?\n/);
   const blank = (line) => line.trim() === "";
   let start = 0;
   if (/^# /.test(lines[0] ?? "") && blank(lines[1] ?? "")) {
@@ -518,8 +519,8 @@ var isOnly = (text, pattern) => {
 };
 var isPending = (text) => isOnly(text, /^Dave-Reviewed: pending[ \t]*$/);
 var isApproved = (text) => isOnly(text, /^Dave-Reviewed: yes[ \t]*$/);
-var mentionsReviewLine = (text) => String(text).split(/\r?\n|\r/).some((line) => REVIEW_LINE.test(line.replace(/^[\s﻿]+/, "")));
-var isSummaryName = (name) => /-summary[0-9]*\.md$/.test(String(name));
+var mentionsReviewLine = (text) => String(text).split(/\r?\n|\r/).some((line) => REVIEW_LINE.test(line.replace(/^[\s\uFEFF]+/, "")));
+var isSummaryName = (name) => /-summary[0-9]*\.md$/i.test(String(name));
 
 // src/t3-advisory-guard.ts
 var HOOK = "t3-advisory-guard";
@@ -590,7 +591,7 @@ var LANE_ROWS = [
 ];
 var CARRIER = "\\.claudedocs/adversarial/[A-Za-z0-9_][A-Za-z0-9_.-]*\\.md";
 var SEAT_ROW = new RegExp(
-  `^--kind (premortem|redteam|plan) --file (${CARRIER}) --summary-file (${CARRIER})( --sha [0-9a-fA-F]{7,40})?( --lane [a-z0-9][a-z0-9-]{0,80})?( --dry-run)?$`
+  `^--kind (premortem|redteam|plan) --file (${CARRIER})( --sha [0-9a-fA-F]{7,40})?( --lane [a-z0-9][a-z0-9-]{0,80})?( --dry-run)?$`
 );
 function refTokenOk(tok) {
   if (!tok || tok.startsWith("-") || tok.startsWith("/") || /^[A-Za-z]:/.test(tok)) return false;
@@ -657,9 +658,9 @@ function carrierFileOk(rel, cwd, advReal) {
 }
 function seatRow(args, input, env) {
   const m = SEAT_ROW.exec(args.join(" "));
-  if (!m) return deny("t3-to-seat.mjs: closed shape --kind --file --summary-file only");
-  const [, , file, summaryFile] = m;
-  if (file.includes("..") || summaryFile.includes("..")) return deny("t3-to-seat.mjs: no .. in a carrier path");
+  if (!m) return deny("t3-to-seat.mjs: closed shape --kind --file only (the DM line comes from the brief Summary header; no --summary-file)");
+  const [, , file] = m;
+  if (file.includes("..")) return deny("t3-to-seat.mjs: no .. in a carrier path");
   if (typeof input.cwd !== "string" || !nodePath.isAbsolute(input.cwd)) return deny("t3-to-seat.mjs: the cwd is missing");
   const realCwd = real(input.cwd);
   const realPrimary = real(env.primary);
@@ -668,9 +669,7 @@ function seatRow(args, input, env) {
   }
   const advReal = real(nodePath.join(realPrimary, ".claudedocs", "adversarial"));
   if (!advReal) return deny("t3-to-seat.mjs: the carrier folder is missing");
-  if (!carrierFileOk(file, input.cwd, advReal) || !carrierFileOk(summaryFile, input.cwd, advReal)) {
-    return deny("t3-to-seat.mjs: --file and --summary-file must be real files inside the carrier folder");
-  }
+  if (!carrierFileOk(file, input.cwd, advReal)) return deny("t3-to-seat.mjs: --file must be a real file inside the carrier folder");
   return ok("t3-to-seat-row");
 }
 function shellDecision(input, env) {
@@ -820,7 +819,7 @@ function readDecision(name, input, env) {
 }
 function dispositionFilled(text) {
   const lines = text.split(/\r?\n/);
-  const at = lines.findIndex((l) => /^#{1,6}\s+seat disposition\s*$/i.test(l));
+  const at = lines.findIndex((l) => /^[ \t]{0,3}#{1,6}[ \t]+seat disposition(?:[ \t]+#+)?[ \t]*$/i.test(l));
   return at !== -1 && lines.slice(at + 1).some((l) => l.trim() !== "");
 }
 function isEditableBrief(text) {
@@ -842,6 +841,165 @@ function editResult(source, ti) {
   if (parts.length === 1) return null;
   if (parts.length > 2 && ti.replace_all !== true) return null;
   return ti.replace_all === true ? parts.join(n) : `${parts[0]}${n}${parts.slice(1).join(o)}`;
+}
+var APPROVE_LABEL = "Yes, approve this brief";
+var DECLINE_LABEL = "No, not yet";
+var MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
+function briefHash(text) {
+  return createHash("sha256").update(text.replace(/\r\n/g, "\n")).digest("hex").slice(0, 12);
+}
+function tapQuestionText(name, hash) {
+  return `Approve the T3 brief ${name} (content id ${hash}) for the Program Seat? Your yes lets the seat change its header line to Dave-Reviewed: yes. The brief text does not change.`;
+}
+function tapQuestion(name, hash) {
+  return {
+    question: tapQuestionText(name, hash),
+    header: "T3 brief",
+    multiSelect: false,
+    options: [
+      { label: APPROVE_LABEL, description: "The seat may now change the header line to Dave-Reviewed: yes." },
+      { label: DECLINE_LABEL, description: "The brief stays pending." }
+    ]
+  };
+}
+function canon(v) {
+  if (Array.isArray(v)) return `[${v.map(canon).join(",")}]`;
+  if (isRecord(v)) return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(",")}}`;
+  return JSON.stringify(v) ?? "null";
+}
+function transcriptRoots(env) {
+  return env.transcriptRoots ?? [nodePath.join(homedir3(), ".claude-sub2", "projects"), nodePath.join(homedir3(), ".claude", "projects")];
+}
+function tapLedgerPath(env) {
+  return env?.tapLedger ?? nodePath.join(homedir3(), ".claude", "state", "t3-tap-used.jsonl");
+}
+function ownTranscript(input, env) {
+  const tp = input.transcript_path;
+  const sid = input.session_id;
+  if (typeof tp !== "string" || typeof sid !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(sid)) return null;
+  if (fold(nodePath.basename(tp)) !== fold(`${sid}.jsonl`)) return null;
+  const r = real(tp);
+  if (!r) return null;
+  const inside = transcriptRoots(env).some((root) => {
+    const rr = real(root);
+    if (!rr) return false;
+    const rel = nodePath.relative(rr, r);
+    return rel !== "" && !rel.startsWith("..") && !nodePath.isAbsolute(rel);
+  });
+  return inside ? r : null;
+}
+function usedTapIds(env) {
+  const used = /* @__PURE__ */ new Set();
+  let text = "";
+  try {
+    text = readFileSync(tapLedgerPath(env), "utf8");
+  } catch {
+    return used;
+  }
+  for (const line of text.split("\n")) {
+    try {
+      const id = JSON.parse(line).tool_use_id;
+      if (typeof id === "string") used.add(id);
+    } catch {
+    }
+  }
+  return used;
+}
+function resultText(block) {
+  const c = block.content;
+  if (typeof c === "string") return c;
+  if (Array.isArray(c)) return c.map((p) => isRecord(p) && typeof p.text === "string" ? p.text : "").join("");
+  return "";
+}
+function findTap(input, env, name, hash) {
+  const tp = ownTranscript(input, env);
+  if (!tp) return null;
+  let text;
+  try {
+    if (statSync(tp).size > MAX_TRANSCRIPT_BYTES) return null;
+    text = readFileSync(tp, "utf8");
+  } catch {
+    return null;
+  }
+  const q = tapQuestion(name, hash);
+  const qText = String(q.question);
+  const want = canon([q]);
+  const asked = /* @__PURE__ */ new Set();
+  const lines = text.split("\n");
+  for (const line of lines) {
+    if (!line.includes(hash) || !line.includes('"AskUserQuestion"')) continue;
+    let o;
+    try {
+      o = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const content = isRecord(o) && isRecord(o.message) ? o.message.content : null;
+    if (!Array.isArray(content)) continue;
+    for (const b of content) {
+      if (isRecord(b) && b.type === "tool_use" && b.name === "AskUserQuestion" && typeof b.id === "string" && isRecord(b.input) && canon(b.input.questions) === want) asked.add(b.id);
+    }
+  }
+  if (asked.size === 0) return null;
+  const used = usedTapIds(env);
+  const prefix = `Your questions have been answered: "${qText}"="${APPROVE_LABEL}"`;
+  for (const line of lines) {
+    if (!line.includes('"tool_result"')) continue;
+    let o;
+    try {
+      o = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isRecord(o) || !isRecord(o.message) || !Array.isArray(o.message.content)) continue;
+    for (const b of o.message.content) {
+      if (!isRecord(b) || b.type !== "tool_result" || typeof b.tool_use_id !== "string" || !asked.has(b.tool_use_id) || used.has(b.tool_use_id)) continue;
+      const answers = isRecord(o.toolUseResult) && isRecord(o.toolUseResult.answers) ? o.toolUseResult.answers : null;
+      const viaField = answers !== null && answers[qText] === APPROVE_LABEL;
+      if (viaField || resultText(b).startsWith(prefix)) return b.tool_use_id;
+    }
+  }
+  return null;
+}
+function onlyReviewLineChanged(before, after) {
+  const a = before.replace(/\r\n/g, "\n").split("\n");
+  const b = after.replace(/\r\n/g, "\n").split("\n");
+  if (a.length !== b.length) return false;
+  let changed = 0;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] === b[i]) continue;
+    if (!/^Dave-Reviewed: pending[ \t]*$/.test(a[i]) || !/^Dave-Reviewed: yes[ \t]*$/.test(b[i])) return false;
+    changed++;
+  }
+  return changed === 1;
+}
+function flipDecision(name1, text, after, tool, input, env) {
+  if (isChild(input)) return deny(`${tool}: a child call may not approve a brief`);
+  if (!onlyReviewLineChanged(text, after)) return deny(`${tool}: a flip to yes may change the Dave-Reviewed line only, and nothing else in the brief`);
+  const hash = briefHash(text);
+  const id = findTap(input, env, name1, hash);
+  if (id === null) {
+    return deny(`${tool}: the flip to yes needs Dave's tap on record in your transcript. Ask Dave with AskUserQuestion, one question, exactly this text: "${tapQuestionText(name1, hash)}" with exactly two options, "${APPROVE_LABEL}" and "${DECLINE_LABEL}", header "T3 brief", multiSelect false. Then repeat this ${tool.toLowerCase()} once. A tap is used once and covers this text only`);
+  }
+  return { allow: true, reason: "seat-flips-pending-to-yes-after-tap", tapId: id, tapBrief: name1 };
+}
+function askDecision(input) {
+  if (isChild(input)) return deny("AskUserQuestion: a child call may not ask Dave; only the seat does");
+  const ti = input.tool_input;
+  if (otherKey(ti, ["questions"])) return deny("AskUserQuestion: a field outside the closed list");
+  const qs = ti.questions;
+  if (!Array.isArray(qs) || qs.length < 1 || qs.length > 4 || !qs.every((q) => isRecord(q) && typeof q.question === "string")) {
+    return deny("AskUserQuestion: questions is a list of one to four questions, each with a question text");
+  }
+  const text = JSON.stringify(qs);
+  if (text.length > 8e3) return deny("AskUserQuestion: the questions are too long");
+  return namesAnswerKey(text) ? deny("AskUserQuestion: the text names an answer-key path") : ok("ask-dave");
+}
+function sendToUserDecision(input) {
+  if (isChild(input)) return deny("send_to_user: a child call may not message Dave; only the seat does");
+  const text = JSON.stringify(input.tool_input);
+  if (text.length > 8e3) return deny("send_to_user: the message is too long");
+  return namesAnswerKey(text) ? deny("send_to_user: the text names an answer-key path") : ok("send-to-user");
 }
 function writeDecision(name, input, env) {
   const ti = input.tool_input;
@@ -881,10 +1039,14 @@ function writeDecision(name, input, env) {
     return deny("write: the file cannot be read");
   }
   const summary = isHeaderlessSummary(name1, text);
+  if (isSummaryName(name1) && !summary) return deny("write: a summary file is never a brief; it may hold no Dave-Reviewed line and no Seat Disposition");
   if (!summary && !isEditableBrief(text)) {
     if (dispositionFilled(text)) return deny("write: the Seat Disposition is filled");
     if (reviewLines(text).length === 0) return deny("write: no header block holds a Dave-Reviewed line, and only a -summary.md or -summaryN.md file can change without one");
     return deny("write: the header is not Dave-Reviewed: pending");
+  }
+  if (name === "Edit" && typeof ti.new_string === "string" && ti.new_string.includes("$")) {
+    return deny('edit: new_string holds a dollar sign (the Edit tool may expand "$`", "$\'" and "$&" into other parts of the file); write the whole file with Write');
   }
   const after = name === "Write" ? typeof ti.content === "string" ? ti.content : null : editResult(text, ti);
   if (after === null) {
@@ -894,7 +1056,7 @@ function writeDecision(name, input, env) {
     return !mentionsReviewLine(after) && !dispositionFilled(after) ? ok("write-summary") : deny(`${name.toLowerCase()}: a summary file holds no Dave-Reviewed line and no Seat Disposition`);
   }
   if (isEditableBrief(after)) return ok("write-pending-brief");
-  if (!isChild(input) && isApproved(after) && !dispositionFilled(after)) return ok("seat-flips-pending-to-yes");
+  if (isApproved(after) && !dispositionFilled(after)) return flipDecision(name1, text, after, name, input, env);
   return deny(`${name.toLowerCase()}: the new text must keep one header line Dave-Reviewed: pending (the seat may change it to yes, a child may not) and an empty Seat Disposition`);
 }
 var KEY_TEXTS = [...ANSWER_KEY_PATHS, "2026-11-01-pr-review-dataset.json"].map((s) => s.toLowerCase());
@@ -946,6 +1108,10 @@ function decide(input, env) {
         return agentDecision(input.tool_input);
       case "Skill":
         return skillDecision(input.tool_input);
+      case "AskUserQuestion":
+        return askDecision(input);
+      case "mcp__t3-code__send_to_user":
+        return sendToUserDecision(input);
       default:
         return MCP_ALLOW.has(name) ? ok("mcp-read-only") : deny(`tool not on the list: ${name.slice(0, 60)}`);
     }
@@ -984,7 +1150,8 @@ function main() {
     console.log(denyOutput("unreadable payload"));
     return;
   }
-  const d = decide(input, { primary: nodePath.join(homedir3(), "continuous-claude") });
+  const gEnv = { primary: nodePath.join(homedir3(), "continuous-claude") };
+  const d = decide(input, gEnv);
   try {
     logPayloadKeys(input, d.allow ? "allow" : "deny");
   } catch {
@@ -996,6 +1163,20 @@ function main() {
     }
     console.log(denyOutput(d.reason));
     return;
+  }
+  if (d.tapId) {
+    try {
+      const ledger = tapLedgerPath(gEnv);
+      mkdirSync2(nodePath.dirname(ledger), { recursive: true });
+      appendFileSync2(ledger, JSON.stringify({ tool_use_id: d.tapId, brief: d.tapBrief ?? "", at: (/* @__PURE__ */ new Date()).toISOString() }) + "\n");
+    } catch {
+      console.log(denyOutput("the tap could not be recorded as used"));
+      return;
+    }
+  }
+  try {
+    logGuardDecision(HOOK, input, "allow", d.reason);
+  } catch {
   }
   console.log("{}");
 }
@@ -1020,10 +1201,15 @@ if (isDirectRun()) {
 export {
   AGENT_TYPES,
   ANSWER_KEY_PATHS,
+  APPROVE_LABEL,
   SKILL_NAMES,
+  briefHash,
   decide,
   dispositionFilled,
   hasBannedSegment,
   isEditableBrief,
-  payloadKeyNames
+  payloadKeyNames,
+  tapLedgerPath,
+  tapQuestion,
+  tapQuestionText
 };

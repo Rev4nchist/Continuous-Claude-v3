@@ -3,12 +3,13 @@
 //
 // The header is the block of lines above the first blank line. One exception: when that block is a single "# " title
 // line, the header is the next block. A line in the body is never part of the header.
+// The byte order mark is written as \uFEFF here, never as the raw character, so an editor cannot drop it.
 
 const REVIEW_LINE = /^dave-reviewed\b/i;
 
 /** The lines of the header block. A leading byte order mark does not count. */
 export function headerLines(text) {
-  const lines = String(text).replace(/^﻿/, '').split(/\r?\n/);
+  const lines = String(text).replace(/^\uFEFF/, '').split(/\r?\n/);
   const blank = (line) => line.trim() === '';
   let start = 0;
   if (/^# /.test(lines[0] ?? '') && blank(lines[1] ?? '')) {
@@ -34,7 +35,7 @@ export const isPending = (text) => isOnly(text, /^Dave-Reviewed: pending[ \t]*$/
 export const isApproved = (text) => isOnly(text, /^Dave-Reviewed: yes[ \t]*$/);
 
 /** True when any line of the whole text starts like a review line, indented or not. Used for a file with no header. */
-export const mentionsReviewLine = (text) => String(text).split(/\r?\n|\r/).some((line) => REVIEW_LINE.test(line.replace(/^[\s﻿]+/, '')));
+export const mentionsReviewLine = (text) => String(text).split(/\r?\n|\r/).some((line) => REVIEW_LINE.test(line.replace(/^[\s\uFEFF]+/, '')));
 
-/** A summary file: its name ends in -summary.md or -summary<number>.md. */
-export const isSummaryName = (name) => /-summary[0-9]*\.md$/.test(String(name));
+/** A summary file: its name ends in -summary.md or -summary<number>.md, in any case (NTFS folds case). */
+export const isSummaryName = (name) => /-summary[0-9]*\.md$/i.test(String(name));
