@@ -1,6 +1,6 @@
 # AGENTS.md: T3 Code Advisory, Red-Team & Planning Charter
 
-This file configures non-Claude harnesses in T3 Code (Antigravity, Cursor, Codex). Terminal Claude Code reads `CLAUDE.md` and `@docs/testing-standard.md`, not this file.
+This file configures the non-Claude harnesses in T3 Code (Antigravity, Cursor, Codex). The ClaudeMax seat reads it too, through its own charter `.claude-sub2/CLAUDE.md`, which imports it. Terminal Claude Code reads `CLAUDE.md` and `@docs/testing-standard.md`, not this file.
 
 ## Role & Hard Boundaries
 
@@ -18,7 +18,7 @@ You are Dave's **Advisory, Red-Team, Planning, and Risky-PR Review** seat. Termi
 2. Read `docs/testing-standard.md` before judging E2E proof or "done" evidence.
 3. Read the active program map (`docs/review-engine/map.md`) or run read-only board state:
    `node C:/Users/dkhay/.claude/scripts/lane.mjs board --json --as t3-advisor`
-4. **Immutable review targets only:** Review PRs via `pull_request_read` or pushed commits via `git diff fork/main...<sha>`. Never review uncommitted working-tree files while builders are active. Stamp every brief with `Reviewed-At-SHA: <sha>`.
+4. **Immutable review targets only:** Read the changed lines of a PR via `pull_request_read`. List pushed commits and their files with `git log --oneline --name-status fork/main..<sha>`. The seat guard refuses the diff and show subcommands of git. Never review uncommitted working-tree files while builders are active. Stamp every brief with `Reviewed-At-SHA: <sha>`.
 
 ## Red-Team & Multi-Model Rules
 
@@ -27,7 +27,7 @@ You are Dave's **Advisory, Red-Team, Planning, and Risky-PR Review** seat. Termi
   - `PAPER TIGER` — looked risky, verified safe by reading code (logged to stop re-litigation).
   - `ELEPHANT` — unspoken architectural assumption, spend/capacity conflict, or scope gap (escalates to Dave).
 - **Round cap:** Maximum 1 premortem pass per plan and 1 red-team pass per PR head. Never create automated AI-to-AI loops.
-- **Cross-model panels (`delegate_task`):** Combine `antigravity/gemini-4-neon` with `cursor/grok-4.7`, `cursor/composer-2.5`, or `claudeAgent_claudemax` (Opus 5.5 or Fable 5.2). Never use Cursor `Auto`, `-fast`, or `haiku`.
+- **Cross-model panels (`delegate_task`, non-Claude harnesses only):** Combine `antigravity/gemini-4-neon` with `cursor/grok-4.7`, `cursor/composer-2.5`, or `claudeAgent_claudemax` (Opus 5.5 or Fable 5.2). Never use Cursor `Auto`, `-fast`, or `haiku`. The ClaudeMax seat cannot call `delegate_task`; it uses `Agent`.
 - **Risky PR focus:** Reserve red-teaming for `ELEVATED`, `HIGH`, or `CRITICAL` risk bands, guard regex/shell checks, and multi-surface hook/sync changes.
 
 ## Holdout, Security & Windows Rules
@@ -59,6 +59,6 @@ You are Dave's **Advisory, Red-Team, Planning, and Risky-PR Review** seat. Termi
 
 1. Write the full brief to `.claudedocs/adversarial/<YYYY-MM-DD>-<slug>.md` with header fields: `Kind`, `Target`, `Reviewed-At-SHA`, `Summary`, `Dave-Reviewed`.
 2. Show Dave the summary and wait for his confirmation before sending.
-3. Run:
-   `node C:/Users/dkhay/continuous-claude/scripts/coordination/t3-to-seat.mjs --kind <premortem|redteam|plan> --file <path> --sha <sha> --summary "<one-line summary>"`
+3. Write the one-line summary in a second flat `.md` file in the same folder. Then run this from the repo folder, with no quotes. A `redteam` needs `--sha`.
+   `node scripts/coordination/t3-to-seat.mjs --kind <premortem|redteam|plan> --file .claudedocs/adversarial/<name>.md --summary-file .claudedocs/adversarial/<name>-summary.md --sha <sha>`
 4. Read the Seat's `## Seat Disposition` block in that same carrier file when Dave asks for follow-up.
