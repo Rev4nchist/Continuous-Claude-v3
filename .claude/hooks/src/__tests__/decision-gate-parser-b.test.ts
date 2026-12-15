@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { decisionKey, decisionRecord, offerWrite } from '../shared/decisions-store.js';
 import { decide, withParsed, type Deps } from '../decision-gate.js';
+import { parserState } from './helpers/parser-state.js';
 
 const REPO = 'Rev4nchist/Continuous-Claude-v3';
 const HEAD = 'a'.repeat(40);
@@ -143,7 +144,10 @@ describe('PB-7: the AST rule for a doc append (note 03 section 1 items 3 and 4);
   for (const [why, cmd] of WIDENED) {
     it(`PB-7 widened: allows ${why}`, async () => {
       // Breaks when: the guard still reads the append with the anchored regex (isDocAppend), which allows only single-quoted strings and a literal path.
-      expect(await denied(pwsh(cmd))).toBe(false);
+      const input = pwsh(cmd);
+      const seen = await withParsed(JSON.stringify(input), deps());
+      const verdict = decide(input, seen);
+      expect(verdict.action === 'deny', `${parserState(seen)} ${JSON.stringify(verdict)}`).toBe(false);
     });
   }
   // Each stays a deny: a substitution, a dynamic or script target, a PR number, a merge, a second step. Green today and after.
