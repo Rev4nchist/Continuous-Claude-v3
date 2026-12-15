@@ -148,7 +148,7 @@ import { stateRoot } from './local-review/record.mjs';
 import { BAND_SET_FILES, REVIEWER_SET_DIR, REVIEWER_SET_FILES } from '../eval/review-eval/engine-version.mjs';
 import { demotedDecision, liveRecordsRoot, savePair } from '../eval/review-eval/band-state.mjs';
 import { acquire as acquireRunLock, lockMode, logRun, releaseSync as releaseRunLockSync, setHeavy, setPhase, waitForGrant } from '../coordination/run-lock.mjs';
-import { beforeWaitRefusal, laneOfBranch, laneReporter, lastGateHead, mainMovedReason, readMainTip, whyNewHead } from './lib/prepr-wait.mjs';
+import { laneOfBranch, laneReporter, lastGateHead, mainMovedReason, prepareWait, whyNewHead } from './lib/prepr-wait.mjs';
 
 // killTree and processChildren moved to lib/proc.mjs so cursor-review.mjs need not import this file. Kept here for existing importers.
 export { killTree, processChildren };
@@ -2947,6 +2947,18 @@ export async function takeRunLock({ bodyPath, wait = false, factsOf, lock = LIVE
     if (!watch) return;
     try { watch.report({ head: (() => { try { return factsOf().head; } catch { return null; } })(), ...event }); } catch { /* a lane line never stops the run */ }
   };
+  // A moved main stops the run before any gate: the head was merged with an older main, and the checks and the stamp are for it. True when it stopped the run.
+  const stoppedByMovedMain = () => {
+    if (!watch?.tip) return false;
+    let nowTip = null;
+    try { nowTip = watch.tip.read(); } catch { /* unread: the reason says so */ }
+    const moved = mainMovedReason({ before: watch.tip.before, now: nowTip });
+    if (!moved) return false;
+    say(`pre-pr: ${moved}: stopped before any gate, nothing ran. Merge fork/main into the branch (V7.10) and run pre-pr --wait-lock again.`);
+    lane({ word: 'VOID', reason: moved });
+    exit(EXIT_LOCK_WAIT);
+    return true;
+  };
   let askedHeavy = false; // the heavy flag of the last ask: the lock was granted with it
   const optsNow = () => { const o = { kind: 'pre-pr', pid, holder, ...factsOf() }; askedHeavy = o.heavy === true; return o; };
   let r;
@@ -2955,7 +2967,16 @@ export async function takeRunLock({ bodyPath, wait = false, factsOf, lock = LIVE
       r = wait ? await lock.waitForGrant(optsNow) : await lock.acquire(optsNow());
     } catch (err) {
       const cause = String(err?.message ?? err).split('\n')[0];
-      if (lock.mode() !== 'grant') { say(`pre-pr: the run lock is not available (${cause}); the run goes on`); lane({ word: 'START', note: 'no run lock' }); return undefined; }
+      if (lock.mode() !== 'grant') {
+        say(`pre-pr: the run lock is not available (${cause}); the run goes on`);
+        if (!watch) return undefined;
+        // A --wait-lock run: fork/main is read again here too, and the START line gets its END (a held run, so reportRunEnd and endRowAtExit write it).
+        if (stoppedByMovedMain()) return undefined;
+        const head = (() => { try { return factsOf().head ?? null; } catch { return null; } })();
+        if (lock === LIVE_LOCK) runLog.started = { pid, head, at: Date.now() };
+        lane({ word: 'START', note: 'no run lock' });
+        return { file: null, onPhase: () => {} };
+      }
       if (attempt >= LOCK_ERROR_RETRIES) { say(`pre-pr: the run lock is not available (${cause}) after ${attempt + 1} tries, in grant mode: stopped before any gate`); lane({ word: 'VOID', reason: `the run lock is not available (${cause})` }); exit(EXIT_LOCK_WAIT); return undefined; }
       say(`pre-pr: the run lock is not available (${cause}); trying again in ${LOCK_ERROR_GAP_MS / 1000} s`);
       await sleep(LOCK_ERROR_GAP_MS);
@@ -2968,18 +2989,8 @@ export async function takeRunLock({ bodyPath, wait = false, factsOf, lock = LIVE
     exit(EXIT_LOCK_WAIT);
     return undefined;
   }
-  // A moved main stops the run before any gate: the head was merged with an older main, and the checks and the stamp are for it. The lock is freed at exit.
-  if (watch?.tip) {
-    let nowTip = null;
-    try { nowTip = watch.tip.read(); } catch { /* unread: the reason says so */ }
-    const moved = mainMovedReason({ before: watch.tip.before, now: nowTip });
-    if (moved) {
-      say(`pre-pr: ${moved}: stopped before any gate, nothing ran. Merge fork/main into the branch (V7.10) and run pre-pr --wait-lock again.`);
-      lane({ word: 'VOID', reason: moved });
-      exit(EXIT_LOCK_WAIT);
-      return undefined;
-    }
-  }
+  // The lock is freed at exit.
+  if (stoppedByMovedMain()) return undefined;
   const facts = factsOf();
   say(`PRE-PR START pid ${pid} head ${facts.head ?? 'none'} ${facts.heavy ? 'heavy' : 'light'} free ${r.freeGB} load ${r.loadPct} mode ${r.mode}`);
   lock.logRun({ event: 'start', pid, head: facts.head, heavy: facts.heavy, free: r.freeGB, load: r.loadPct, mode: r.mode, ...(why ? { why: why() } : {}) });
@@ -3269,6 +3280,10 @@ async function main() {
   const capOverride = capOverrideOfArgs(args, root);
   const wait = args.includes('--wait-lock') || process.env.PRE_PR_WAIT_LOCK === '1';
   const startedAt = Date.now();
+  // Card prepr-wait-queue: a --wait-lock run writes its own START, END and VOID lane lines, so the reporter exists before the first stop (the early checks and the refusal before the wait).
+  const watchGit = makeGit(root);
+  const report = wait && mode === 'ccv3' ? laneReporter({ lane: laneOfBranch(watchGit(['branch', '--show-current']).stdout.trim()), say: (l) => console.error(l) }) : null; // another repo has its own remote and base: its runs keep the plain wait
+  if (report) laneState.report = report;
   const startHeadRun = makeGit(root)(['rev-parse', 'HEAD']); // the head the early checks run on: the stamp removal can wait for a lock while HEAD moves (CodeRabbit pre-pr.mjs:2586)
   const startHead = startHeadRun.status === 0 ? startHeadRun.stdout.trim() : null;
   const summaryFail = summaryBeforeLock({ root, base });
@@ -3276,6 +3291,7 @@ async function main() {
   // Counsel T1-C: the stamp is gone on an early stop; a review pick or Land tap that a carry moved to this head, or to HEAD now, goes too.
   const earlyFail = earlyStop ? await dropCarriedOnEarlyFail({ root, earlyFail: earlyStop, startHead }) : null;
   if (earlyFail) {
+    if (report) { try { report({ word: 'VOID', head: startHead, reason: summaryFail ? 'the summary check failed' : 'CLI review run 2 has no tap' }); } catch { /* a lane line never stops the run */ } }
     if (args.includes('--json')) { // one document, the shape of every other run
       const g = makeGit(root);
       const headRun = g(['rev-parse', 'HEAD']);
@@ -3288,20 +3304,15 @@ async function main() {
   }
   // Card prepr-wait-queue: a --wait-lock run needs fork/main merged in before the wait, reads its tip, and writes its own START, END and VOID lane lines.
   let watch = null;
-  if (wait && mode === 'ccv3') { // another repo has its own remote and base: its runs keep the plain wait
-    const watchGit = makeGit(root);
-    const tipBefore = readMainTip({ git: watchGit, fork: FORK, base, fetch: (a) => fetchBase(root, a.base) });
-    const contains = tipBefore ? watchGit(['merge-base', '--is-ancestor', tipBefore, 'HEAD']).status === 0 : null;
-    const refused = beforeWaitRefusal({ tip: tipBefore, contains });
-    if (refused) {
-      console.error(`pre-pr: ${refused}`);
-      if (args.includes('--json')) console.log(JSON.stringify({ ok: false, waited: false, refusal: refused }));
-      else console.log(`RESULT FAIL: no stamp, nothing waited (${refused})`);
+  if (report) {
+    const prepared = prepareWait({ git: watchGit, fetch: (a) => fetchBase(root, a.base), head: startHead, report, fork: FORK, base }); // a refusal has reported VOID to the lane and the seat
+    if (prepared.refused) {
+      console.error(`pre-pr: ${prepared.refused}`);
+      if (args.includes('--json')) console.log(JSON.stringify({ ok: false, waited: false, refusal: prepared.refused }));
+      else console.log(`RESULT FAIL: no stamp, nothing waited (${prepared.refused})`);
       process.exit(1);
     }
-    const report = laneReporter({ lane: laneOfBranch(watchGit(['branch', '--show-current']).stdout.trim()), say: (l) => console.error(l) });
-    laneState.report = report;
-    watch = { report, tip: { before: tipBefore, read: () => readMainTip({ git: watchGit, fork: FORK, base, fetch: (a) => fetchBase(root, a.base) }) } };
+    watch = prepared.watch;
   }
   const why = () => {
     const git = makeGit(root);

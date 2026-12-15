@@ -21,7 +21,8 @@ const short = (h) => (h ? String(h).slice(0, 8) : 'none');
  */
 export function noteText({ word, head, result, failing, reason, now = new Date() }) {
   const at = clock(now);
-  if (word === 'START') return `${at} PRE-PR START ${short(head)} (--wait-lock run). WAITS ON: the run. NEXT: the END line.`;
+  // The clock stands right after START: the wrap table counts a START only with a time or a pid after the word (wrap-all-table.mjs noteSignals).
+  if (word === 'START') return `PRE-PR START ${at} head ${short(head)} (--wait-lock run). WAITS ON: the run. NEXT: the END line.`;
   if (word === 'VOID') return `${at} PRE-PR VOID ${short(head)} (${reason ?? 'no reason given'}): nothing ran. NEXT: merge fork/main if it moved, then run pre-pr --wait-lock again.`;
   const failed = failing ? ` (${failing})` : '';
   if (result === 'PASS') return `${at} PRE-PR END PASS ${short(head)}. NEXT: push the head, then Open PR.`;
@@ -40,7 +41,7 @@ export const startDetached = (cmd, args, spawnFn = spawn) => spawnFn(cmd, args, 
  */
 export function laneReporter({ lane, say, start = startDetached, now = () => new Date(), cli = path.join(os.homedir(), '.claude', 'scripts', 'lane.mjs') }) {
   const send = (args) => {
-    const failed = () => say(`pre-pr: this lane line was not written, send it by hand: ${args.join(' ')}`);
+    const failed = () => say(`pre-pr: this lane line was not written, send it by hand: node ${JSON.stringify(cli)} ${args.map((a) => JSON.stringify(a)).join(' ')}`);
     try {
       const child = start(process.execPath, [cli, ...args]);
       child.on('error', failed);
@@ -82,13 +83,34 @@ export function readMainTip({ git, fork = 'fork', base = 'main', fetch }) {
     if (fetch({ base })?.state !== 'ok') return null;
     const run = git(['rev-parse', '--verify', `refs/remotes/${fork}/${base}`]);
     const tip = run.status === 0 ? run.stdout.trim() : '';
-    return /^[0-9a-f]{40}$/.test(tip) ? tip : null;
+    return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(tip) ? tip : null; // SHA-1 or SHA-256 object names
   } catch { return null; }
+}
+
+/**
+ * The check before the wait, with its lane line. Reads the fork/main tip, asks whether the head contains it, and on a refusal reports VOID to the lane and the
+ * seat (nothing waited, nothing ran): the builder reads stderr, the seat reads the lane. A git error from the ancestor check (status other than 0 or 1) reads
+ * as "could not be read", never as "does not contain". Returns { refused, watch }: `watch` is what takeRunLock reads at the grant.
+ */
+export function prepareWait({ git, fetch, readTip = readMainTip, head, report, fork = 'fork', base = 'main' }) {
+  const read = () => readTip({ git, fork, base, fetch });
+  const tip = read();
+  let contains = null;
+  if (tip) {
+    const status = git(['merge-base', '--is-ancestor', tip, 'HEAD']).status;
+    contains = status === 0 ? true : (status === 1 ? false : null);
+  }
+  const refused = beforeWaitRefusal({ tip, contains });
+  if (refused) {
+    try { report({ word: 'VOID', head, reason: refused }); } catch { /* a lane line never stops the run */ }
+    return { refused, watch: null };
+  }
+  return { refused: null, watch: { report, tip: { before: tip, read } } };
 }
 
 /** Why `head` is new since `lastHead`, the head of the newest gate-log row of this branch. A read that fails never says "only a merge". */
 export function whyNewHead({ lastHead, head, git }) {
-  if (!lastHead) return 'first';
+  if (!lastHead || !/^[0-9a-f]{40,64}$/.test(String(lastHead))) return 'first'; // a log value that is no object name never reaches git
   if (lastHead === head) return 'same-head';
   if (git(['merge-base', '--is-ancestor', lastHead, head]).status !== 0) return 'rewritten';
   const own = git(['log', '--first-parent', '--no-merges', '--format=%H', `${lastHead}..${head}`]);
