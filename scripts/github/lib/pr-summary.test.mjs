@@ -296,6 +296,14 @@ test('PS19: summaryFieldsOf returns Problem, Change and You will see, each the f
   assert.equal(summaryFieldsOf(textOf(FIELDS('abc1234'))).change, changeOf(textOf(FIELDS('abc1234'))), 'one parser: the Change equals changeOf');
 });
 
+test('PS20: summaryFieldsOf returns the first Not included value as notIncluded, or null (card land-tap-plain-description)', () => {
+  assert.equal(summaryFieldsOf('Problem: p\nNot included: The review-pick question.\nNot included: later\n').notIncluded, 'The review-pick question.');
+  assert.equal(summaryFieldsOf('- **Not included:** x1\n').notIncluded, 'x1');
+  assert.equal(summaryFieldsOf('Problem: p\nNot included:   \n').notIncluded, null);
+  assert.equal(summaryFieldsOf('Problem: p\n').notIncluded, null);
+  for (const bad of [null, undefined, 7, '']) assert.equal(summaryFieldsOf(bad).notIncluded, null);
+});
+
 test('PS5b: files that a merge of the base brought in do not count as changed since Head', () => {
   const dir = makeRepo();
   const old = headOf(dir);

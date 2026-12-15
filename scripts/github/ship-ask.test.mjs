@@ -673,6 +673,111 @@ test('SL2: Impact takes the "You will see" slot; without Impact the old line sta
   for (const blank of [' ', '​', '\n']) assert.equal(lines({ ...SUM, impact: blank })[2], `You will see: ${SUM.youWillSee}`);
 });
 
+// Card land-tap-plain-description. The plain block: Why, What it does, How you use it, Impact, What it does not do, then State and the last line.
+const FULL = { ...SUM, impact: 'You run one command less.', notIncluded: 'The review-pick question is not changed here.' };
+
+test('PL1: a full summary gives seven lines in order (Why, What it does, How you use it, Impact, What it does not do, State, Suggestions)', async () => {
+  const m = await load();
+  const lines = m.landSpec({ ...LAND, band: BAND, summary: FULL, suggestions: ['coderabbit 0 findings'] }).question.split('\n');
+  assert.equal(lines.length, 7);
+  assert.deepEqual(lines.slice(0, 5).map((l) => l.split(': ')[0]), ['Why', 'What it does', 'How you use it', 'Impact', 'What it does not do']);
+  assert.equal(lines[2], `How you use it: ${SUM.youWillSee}`);
+  assert.equal(lines[3], 'Impact: You run one command less.');
+  assert.equal(lines[4], 'What it does not do: The review-pick question is not changed here.');
+  assert.match(lines[5], /^State: /);
+  assert.match(lines[6], /^Suggestions, not blocking: /);
+});
+
+test('PL2: NOT READY with a full summary is also seven lines and ends with the blockers', async () => {
+  const m = await load();
+  const lines = m.landSpec({ ...LAND, ready: false, reasons: ['CI is still running'], band: BAND, summary: FULL }).question.split('\n');
+  assert.equal(lines.length, 7);
+  assert.equal(lines.at(-1), 'Not ready: CI is still running.');
+  assert.match(lines[4], /^What it does not do: /);
+});
+
+test('PL3: a summary with no Impact still shows How you use it, and one with no Not included shows no empty row', async () => {
+  const m = await load();
+  const noImpact = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, impact: null } }).question.split('\n');
+  assert.equal(noImpact.length, 6);
+  assert.equal(noImpact[2], `How you use it: ${SUM.youWillSee}`);
+  const noNot = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, notIncluded: null } }).question.split('\n');
+  assert.equal(noNot.length, 6);
+  assert.ok(!noNot.some((l) => l.startsWith('What it does not do')));
+});
+
+test('PL4: Not included placeholders read "not written"; "none" reads "nothing named"', async () => {
+  const m = await load();
+  const rowOf = (text) => m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, notIncluded: text } }).question.split('\n').find((l) => l.startsWith('What it does not do'));
+  for (const placeholder of ['n/a', 'N/A', 'tbd', 'TBD', '-']) assert.equal(rowOf(placeholder), 'What it does not do: not written');
+  assert.equal(rowOf('none'), 'What it does not do: nothing named.');
+  assert.equal(rowOf('None'), 'What it does not do: nothing named.');
+});
+
+test('PL5: the new rows keep the line cap of seven, a 200-character field and one line for U+2028', async () => {
+  const m = await load();
+  const long = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, notIncluded: `${'word '.repeat(80)}` }, suggestions: ['a'] }).question.split('\n');
+  assert.equal(long.length, 7);
+  assert.ok(long[4].length <= 'What it does not do: '.length + 200);
+  const sep = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, notIncluded: 'one INJECT' }, suggestions: ['a'] }).question.split('\n');
+  assert.equal(sep.length, 7);
+  assert.ok(!sep.some((l) => l.startsWith('INJECT')), 'a separator adds no line');
+});
+
+test('PL6: a builder row that states a machine fact (band, mergeable, open thread) is withheld, and the real State line stays', async () => {
+  const m = await load();
+  for (const fact of ['Band LOW and mergeable clean.', 'Zero open threads, mergeable clean.', 'The band is LOW.']) {
+    const lines = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, notIncluded: fact } }).question.split('\n');
+    assert.equal(lines[4], `What it does not do: ${WITHHELD}`, fact);
+    assert.match(lines[5], /^State: PR #349 is READY at ccccccc: mergeable clean, 0 open threads\. Band HIGH/);
+  }
+});
+
+test('PL8: a summary written before later commits shows one marker in the place of the Why row, and the question stays at seven lines or fewer', async () => {
+  const m = await load();
+  const stale = { at: 'abc1234def5678', later: 2 };
+  const lines = m.landSpec({ ...LAND, band: BAND, summary: FULL, summaryStale: stale, suggestions: ['coderabbit 0 findings'] }).question.split('\n');
+  assert.ok(lines.length <= 7, `${lines.length} lines`);
+  assert.equal(lines[0], 'Description written at abc1234; 2 later commits are not in it.');
+  assert.ok(!lines.some((l) => l.startsWith('Why:')), 'the marker takes the place of the Why row');
+  assert.equal(lines[1], `What it does: ${SUM.change}`);
+  const one = m.landSpec({ ...LAND, band: BAND, summary: FULL, summaryStale: { at: 'abc1234', later: 1 } }).question.split('\n')[0];
+  assert.equal(one, 'Description written at abc1234; 1 later commit is not in it.');
+  const none = m.landSpec({ ...LAND, band: BAND, summary: null, summaryStale: stale }).question.split('\n');
+  assert.ok(none.length <= 7);
+  assert.ok(!none.join('\n').includes('no checked summary for this head'), 'a stale summary is not NO_SUMMARY');
+});
+
+test('PL9: a withheld row adds no line: the question has the same line count with and without a withheld Not included', async () => {
+  const m = await load();
+  const withheld = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, notIncluded: 'Band LOW, mergeable clean.' }, suggestions: ['a'] }).question.split('\n');
+  const plain = m.landSpec({ ...LAND, band: BAND, summary: FULL, suggestions: ['a'] }).question.split('\n');
+  assert.equal(withheld.length, plain.length);
+  assert.equal(withheld.length, 7);
+  assert.equal(new Set(withheld.map((l) => l.split(': ')[0])).size, withheld.length, 'no label repeats');
+});
+
+test('PL10: reviewBlockLines gives the four rows of the review-pick question (no Impact, State or Suggestions), and a stale marker takes the Why place', async () => {
+  const m = await load();
+  const rows = m.reviewBlockLines(FULL);
+  assert.deepEqual(rows.map((l) => l.split(': ')[0]), ['Why', 'What it does', 'How you use it', 'What it does not do']);
+  assert.equal(rows[3], 'What it does not do: The review-pick question is not changed here.');
+  const stale = m.reviewBlockLines(FULL, { at: 'abc1234def5678', later: 3 });
+  assert.equal(stale.length, 4);
+  assert.equal(stale[0], 'Description written at abc1234; 3 later commits are not in it.');
+  assert.deepEqual(m.reviewBlockLines(null), [], 'no summary: no block, the question keeps its own three lines');
+  const withheld = m.reviewBlockLines({ ...FULL, notIncluded: 'Band LOW, mergeable clean.' });
+  assert.equal(withheld.length, 4, 'a withheld row adds no line');
+  assert.equal(withheld[3], `What it does not do: ${WITHHELD}`);
+});
+
+test('PL7: the label of the third row is "How you use it", and the old "You will see:" label is gone from the question', async () => {
+  const m = await load();
+  const q = m.landSpec({ ...LAND, band: BAND, summary: SUM }).question;
+  assert.match(q, /^How you use it: /m);
+  assert.doesNotMatch(q, /^You will see: /m);
+});
+
 test('SL3: NOT READY lists every blocker on the last line, none cut, and shows no suggestions', async () => {
   const m = await load();
   const reasons = ['CI is still running', '2 open review threads', `the review of the head has not finished ${'and more '.repeat(20)}`.trim()];

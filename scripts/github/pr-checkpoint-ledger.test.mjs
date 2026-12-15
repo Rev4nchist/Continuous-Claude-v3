@@ -248,6 +248,27 @@ test('LD14: when the recommendation is held, row 0 is "Keep as draft ($0) (Recom
   assert.deepEqual(openSpec.options.map((o) => o.label), ['Keep as draft ($0)', 'CodeRabbit now (free slot, $0)', 'CodeRabbit + Greptile (may cost up to $1.25 + 3 credits) (Recommended)', 'No review, land on CI ($0)'], 'Keep as draft leads, then the free-slot row, then the paid rows, then none');
 });
 
+test('LD14b: askSpecOf puts a given block above the question\'s own three lines (card land-tap-plain-description): seven lines, same options, same values', async () => {
+  const L = await import(pathToFileURL(path.join(HERE, 'lib', 'checkpoint-ledger.mjs')).href);
+  const option = (pathway, available) => ({ pathway, available, reason: `${pathway} reason` });
+  const result = {
+    recommended: 'none', why: ['Gate files changed.'], size: { files: 5, lines: 50 }, auto: { band: 'HIGH', eligible: false }, capacity: { state: 'free', checkedAt: iso(NOW_MS - 60_000) },
+    options: [option('coderabbit', true), option('wait', true), option('none', true)],
+  };
+  const block = ['Why: A.', 'What it does: B.', 'How you use it: C.', 'What it does not do: D.'];
+  const plain = L.askSpecOf(PR, result, 'unknown.', NOW_MS, undefined);
+  const withBlock = L.askSpecOf(PR, result, 'unknown.', NOW_MS, undefined, block);
+  const lines = withBlock.question.split('\n');
+  assert.equal(lines.length, 7);
+  assert.deepEqual(lines.slice(0, 4), block);
+  assert.deepEqual(lines.slice(4), plain.question.split('\n'), 'the own three lines are unchanged and last');
+  assert.deepEqual(withBlock.options, plain.options, 'the block changes no option');
+  assert.deepEqual(withBlock.values, plain.values, 'the block changes no value, so the decision-ledger match holds');
+  assert.equal(withBlock.header, plain.header);
+  assert.equal(L.askSpecOf(PR, result, 'unknown.', NOW_MS, undefined, []).question, plain.question, 'an empty block changes nothing');
+  assert.equal(L.askSpecOf(PR, result, 'unknown.', NOW_MS, undefined, undefined).question, plain.question);
+});
+
 test('LD15: --ask-anyway opens the question for an auto-eligible PR whose auto-confirm failed; only with the flag, only with the ledger on, never for a stopped result', () => {
   const auto = () => setup({ paths: LOW, labels: [], config: { checkpoint: { ...LIVE.checkpoint, autoConfirm: 'low', ledger: true } } });
   const plain = auto();
