@@ -372,7 +372,7 @@ test('P20: card ids that make one slug get distinct packet names', async () => {
 // ---------- rows added after the first live run (seat finding 13:01): a merged card with a saved test log could not build ----------
 // The evidence excerpt copied test timing lines ("duration_ms 569.3764") into the prose; the strict listed-id scan counts the decimal part as a bare long integer.
 // P21: the excerpt keeps result lines and drops timing and other numbers. Breaks when the excerpt is the raw tail of the log.
-// P22: the real scan-listed accepts a packet built from a real-looking test log (this is the live failure). Breaks when timing lines stay in the prose.
+// P22: a packet built from a real-looking test log carries no timing number (this is the live failure; a stub scan, because CI has no listed-id dataset). Breaks when timing lines stay in the prose.
 // P23: a card whose own text hits a scan is dropped with a printed line and the others still build. Breaks when one hit stops the whole batch.
 // P24: when every card is dropped, nothing is written and the error names each card.
 // P25: a hit in the diff of one card drops that card too.
@@ -387,13 +387,21 @@ test('P21: the evidence excerpt keeps result lines and drops timing', async () =
   assert.doesNotMatch(out, /569|95\.46/);
 });
 
-test('P22: a packet from a real-looking test log passes the real listed-id scan', async () => {
-  const { evidenceExcerpt, realScanListed } = await import('./counsel-packet.mjs');
-  const r = rig({ scanListed: realScanListed });
+test('P22: no timing number reaches the scanned prose of a real-looking test log', async () => {
+  // The real scan-listed needs a dataset that exists only on the seat machine (CI cannot run it), so a stub reads the text the way the strict rule does:
+  // a long decimal part or a millisecond value is a hit. The real scan runs in the saved proof, .claudedocs/e2e-counsel-package/26-real-merged-batch-after-cli.txt.
+  const { evidenceExcerpt } = await import('./counsel-packet.mjs');
+  const r = rig({ scanListed: (f) => (/\d+\.\d{3,}|\d\s*ms\b/i.test(readFileSync(f, 'utf8')) ? 1 : 0) });
   try {
     r.cards.alpha.evidence = evidenceExcerpt(TIMING_LOG);
     const res = await buildPacket(choice(['alpha']), r.deps);
     assert.equal(res.ok, true, res.error);
+    const raw = rig({ scanListed: (f) => (/\d+\.\d{3,}|\d\s*ms\b/i.test(readFileSync(f, 'utf8')) ? 1 : 0) });
+    try {
+      raw.cards.alpha.evidence = TIMING_LOG;
+      const bad = await buildPacket(choice(['alpha']), raw.deps);
+      assert.equal(bad.ok, false, 'the raw log would be refused: the stub is a real check');
+    } finally { raw.cleanup(); }
   } finally { r.cleanup(); }
 });
 
