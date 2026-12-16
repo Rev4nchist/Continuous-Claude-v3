@@ -591,7 +591,8 @@ var LANE_ROWS = [
 ];
 var CARRIER = "\\.claudedocs/adversarial/[A-Za-z0-9_][A-Za-z0-9_.-]*\\.md";
 var SEAT_ROW = new RegExp(
-  `^--kind (premortem|redteam|plan) --file (${CARRIER})( --sha [0-9a-fA-F]{7,40})?( --lane [a-z0-9][a-z0-9-]{0,80})?( --dry-run)?$`
+  // No --sha and no --lane (aegis P3, critic 8): the sha comes from the approved header, and --kind must equal its Kind line.
+  `^--kind (premortem|redteam|plan) --file (${CARRIER})( --dry-run)?$`
 );
 function refTokenOk(tok) {
   if (!tok || tok.startsWith("-") || tok.startsWith("/") || /^[A-Za-z]:/.test(tok)) return false;
@@ -659,7 +660,7 @@ function carrierFileOk(rel, cwd, advReal) {
 function seatRow(args, input, env) {
   const m = SEAT_ROW.exec(args.join(" "));
   if (!m) return deny("t3-to-seat.mjs: closed shape --kind --file only (the DM line comes from the brief Summary header; no --summary-file)");
-  const [, , file] = m;
+  const [, kind, file] = m;
   if (file.includes("..")) return deny("t3-to-seat.mjs: no .. in a carrier path");
   if (typeof input.cwd !== "string" || !nodePath.isAbsolute(input.cwd)) return deny("t3-to-seat.mjs: the cwd is missing");
   const realCwd = real(input.cwd);
@@ -670,6 +671,16 @@ function seatRow(args, input, env) {
   const advReal = real(nodePath.join(realPrimary, ".claudedocs", "adversarial"));
   if (!advReal) return deny("t3-to-seat.mjs: the carrier folder is missing");
   if (!carrierFileOk(file, input.cwd, advReal)) return deny("t3-to-seat.mjs: --file must be a real file inside the carrier folder");
+  let briefText = "";
+  try {
+    briefText = readFileSync(real(nodePath.resolve(input.cwd, file)), "utf8");
+  } catch {
+    return deny("t3-to-seat.mjs: the brief cannot be read");
+  }
+  const kinds = headerLines(briefText).filter((line) => /^kind:/i.test(line));
+  if (kinds.length !== 1 || kinds[0].replace(/^kind:/i, "").trim().toLowerCase() !== kind) {
+    return deny("t3-to-seat.mjs: --kind must equal the one Kind: line of the brief header");
+  }
   return ok("t3-to-seat-row");
 }
 function shellDecision(input, env) {
@@ -845,20 +856,26 @@ function editResult(source, ti) {
 var APPROVE_LABEL = "Yes, approve this brief";
 var DECLINE_LABEL = "No, not yet";
 var MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
+var TAP_PREFIX = "Approve the T3 brief ";
+var TAP_NAME_RE = /^Approve the T3 brief ([A-Za-z0-9_][A-Za-z0-9_.-]*\.md) \(content id ([0-9a-f]{12})\) /;
 function briefHash(text) {
   return createHash("sha256").update(text.replace(/\r\n/g, "\n")).digest("hex").slice(0, 12);
 }
-function tapQuestionText(name, hash) {
-  return `Approve the T3 brief ${name} (content id ${hash}) for the Program Seat? Your yes lets the seat change its header line to Dave-Reviewed: yes. The brief text does not change.`;
+function briefSummary(text) {
+  const found = headerLines(text).filter((line) => /^summary:/i.test(line));
+  return found.length === 1 ? found[0].replace(/^summary:/i, "").trim() : "";
 }
-function tapQuestion(name, hash) {
+function tapQuestionText(name, hash, summary) {
+  return `${TAP_PREFIX}${name} (content id ${hash}) for the Program Seat? Summary line -> ${summary === "" ? "(none)" : summary} <- end. Your yes lets the seat change its header line to Dave-Reviewed: yes. The brief text does not change.`;
+}
+function tapQuestion(name, hash, summary) {
   return {
-    question: tapQuestionText(name, hash),
+    question: tapQuestionText(name, hash, summary),
     header: "T3 brief",
     multiSelect: false,
     options: [
-      { label: APPROVE_LABEL, description: "The seat may now change the header line to Dave-Reviewed: yes." },
-      { label: DECLINE_LABEL, description: "The brief stays pending." }
+      { label: DECLINE_LABEL, description: "The brief stays pending." },
+      { label: APPROVE_LABEL, description: "The seat may now change the header line to Dave-Reviewed: yes." }
     ]
   };
 }
@@ -893,8 +910,8 @@ function usedTapIds(env) {
   let text = "";
   try {
     text = readFileSync(tapLedgerPath(env), "utf8");
-  } catch {
-    return used;
+  } catch (e) {
+    return e.code === "ENOENT" ? used : null;
   }
   for (const line of text.split("\n")) {
     try {
@@ -911,7 +928,7 @@ function resultText(block) {
   if (Array.isArray(c)) return c.map((p) => isRecord(p) && typeof p.text === "string" ? p.text : "").join("");
   return "";
 }
-function findTap(input, env, name, hash) {
+function scanTap(input, env, name, hash, summary) {
   const tp = ownTranscript(input, env);
   if (!tp) return null;
   let text;
@@ -921,7 +938,7 @@ function findTap(input, env, name, hash) {
   } catch {
     return null;
   }
-  const q = tapQuestion(name, hash);
+  const q = tapQuestion(name, hash, summary);
   const qText = String(q.question);
   const want = canon([q]);
   const asked = /* @__PURE__ */ new Set();
@@ -940,9 +957,11 @@ function findTap(input, env, name, hash) {
       if (isRecord(b) && b.type === "tool_use" && b.name === "AskUserQuestion" && typeof b.id === "string" && isRecord(b.input) && canon(b.input.questions) === want) asked.add(b.id);
     }
   }
-  if (asked.size === 0) return null;
+  if (asked.size === 0) return { approved: null, open: false, ledgerBad: false };
   const used = usedTapIds(env);
   const prefix = `Your questions have been answered: "${qText}"="${APPROVE_LABEL}"`;
+  const answered = /* @__PURE__ */ new Set();
+  let approved = null;
   for (const line of lines) {
     if (!line.includes('"tool_result"')) continue;
     let o;
@@ -953,13 +972,36 @@ function findTap(input, env, name, hash) {
     }
     if (!isRecord(o) || !isRecord(o.message) || !Array.isArray(o.message.content)) continue;
     for (const b of o.message.content) {
-      if (!isRecord(b) || b.type !== "tool_result" || typeof b.tool_use_id !== "string" || !asked.has(b.tool_use_id) || used.has(b.tool_use_id)) continue;
+      if (!isRecord(b) || b.type !== "tool_result" || typeof b.tool_use_id !== "string" || !asked.has(b.tool_use_id)) continue;
+      answered.add(b.tool_use_id);
+      if (approved !== null || used === null || used.has(b.tool_use_id)) continue;
       const answers = isRecord(o.toolUseResult) && isRecord(o.toolUseResult.answers) ? o.toolUseResult.answers : null;
       const viaField = answers !== null && answers[qText] === APPROVE_LABEL;
-      if (viaField || resultText(b).startsWith(prefix)) return b.tool_use_id;
+      if (viaField || resultText(b).startsWith(prefix)) approved = b.tool_use_id;
     }
   }
-  return null;
+  return { approved, open: [...asked].some((id) => !answered.has(id)), ledgerBad: used === null };
+}
+function pendingBriefOnDisk(name, env) {
+  if (isSummaryName(name)) return { why: "a summary file, which is never a brief" };
+  const realPrimary = real(env.primary);
+  const advReal = realPrimary ? real(nodePath.join(realPrimary, ".claudedocs", "adversarial")) : null;
+  if (!advReal) return { why: "a carrier folder that is missing" };
+  const target = nodePath.join(advReal, name);
+  try {
+    if (lstatSync(target).isSymbolicLink()) return { why: "a link" };
+  } catch {
+    return { why: "a brief that does not exist" };
+  }
+  const tr = real(target);
+  if (!tr || !sameDir(nodePath.dirname(tr), advReal)) return { why: "a file outside the carrier folder" };
+  let text;
+  try {
+    text = readFileSync(tr, "utf8");
+  } catch {
+    return { why: "a brief that cannot be read" };
+  }
+  return isEditableBrief(text) ? { text } : { why: "a brief that is not pending with an empty Seat Disposition" };
 }
 function onlyReviewLineChanged(before, after) {
   const a = before.replace(/\r\n/g, "\n").split("\n");
@@ -973,17 +1015,20 @@ function onlyReviewLineChanged(before, after) {
   }
   return changed === 1;
 }
+function tapInputJson(name, text) {
+  return JSON.stringify({ questions: [tapQuestion(name, briefHash(text), briefSummary(text))] });
+}
 function flipDecision(name1, text, after, tool, input, env) {
   if (isChild(input)) return deny(`${tool}: a child call may not approve a brief`);
   if (!onlyReviewLineChanged(text, after)) return deny(`${tool}: a flip to yes may change the Dave-Reviewed line only, and nothing else in the brief`);
-  const hash = briefHash(text);
-  const id = findTap(input, env, name1, hash);
-  if (id === null) {
-    return deny(`${tool}: the flip to yes needs Dave's tap on record in your transcript. Ask Dave with AskUserQuestion, one call, with exactly this input: ${JSON.stringify({ questions: [tapQuestion(name1, hash)] })} Then repeat this ${tool.toLowerCase()} once. If Dave already tapped, repeat it once more: the transcript may lag a moment. A tap is used once and covers this text only`);
+  const scan = scanTap(input, env, name1, briefHash(text), briefSummary(text));
+  if (scan?.ledgerBad) return deny(`${tool}: the used-tap list cannot be read, so no tap can be checked; tell Dave`);
+  if (!scan?.approved) {
+    return deny(`${tool}: the flip to yes needs Dave's tap on record in your transcript. Ask Dave with AskUserQuestion, one call, with exactly this input: ${tapInputJson(name1, text)} Then repeat this ${tool.toLowerCase()} once. If Dave already tapped, repeat it once more: the transcript may lag a moment. A tap is used once and covers this text only`);
   }
-  return { allow: true, reason: "seat-flips-pending-to-yes-after-tap", tapId: id, tapBrief: name1 };
+  return { allow: true, reason: "seat-flips-pending-to-yes-after-tap", tapId: scan.approved, tapBrief: name1 };
 }
-function askDecision(input) {
+function askDecision(input, env) {
   if (isChild(input)) return deny("AskUserQuestion: a child call may not ask Dave; only the seat does");
   const ti = input.tool_input;
   if (otherKey(ti, ["questions"])) return deny("AskUserQuestion: a field outside the closed list");
@@ -993,7 +1038,20 @@ function askDecision(input) {
   }
   const text = JSON.stringify(qs);
   if (text.length > 8e3) return deny("AskUserQuestion: the questions are too long");
-  return namesAnswerKey(text) ? deny("AskUserQuestion: the text names an answer-key path") : ok("ask-dave");
+  if (namesAnswerKey(text)) return deny("AskUserQuestion: the text names an answer-key path");
+  for (const q of qs) {
+    const qText = String(q.question);
+    if (!qText.startsWith(TAP_PREFIX)) continue;
+    const m = TAP_NAME_RE.exec(qText);
+    if (!m) return deny("AskUserQuestion: an approval question must name a flat .md brief and its content id");
+    if (qs.length !== 1) return deny("AskUserQuestion: ask the approval question alone, as the only question");
+    const brief = pendingBriefOnDisk(m[1], env);
+    if ("why" in brief) return deny(`AskUserQuestion: the approval question names ${brief.why}`);
+    if (canon(q) !== canon(tapQuestion(m[1], briefHash(brief.text), briefSummary(brief.text)))) {
+      return deny(`AskUserQuestion: the approval question must match the pending brief on disk: its content id, its Summary line and the canonical options. Ask exactly this input: ${tapInputJson(m[1], brief.text)}`);
+    }
+  }
+  return ok("ask-dave");
 }
 function sendToUserDecision(input) {
   if (isChild(input)) return deny("send_to_user: a child call may not message Dave; only the seat does");
@@ -1028,7 +1086,7 @@ function writeDecision(name, input, env) {
     if (name === "Edit") return deny("edit: the file does not exist");
     const content = ti.content;
     if (typeof content !== "string") return deny("write: no content text");
-    return newBriefOk(content, name1) ? ok("write-new-brief") : deny("write: a new brief holds no header review line or exactly Dave-Reviewed: pending, a new summary file holds no review line, and neither holds a filled Seat Disposition; the flip to yes is an Edit of a pending brief");
+    return newBriefOk(content, name1) ? ok("write-new-brief") : deny("write: a new brief holds no header review line or exactly Dave-Reviewed: pending, a new summary file holds no review line, and neither holds a filled Seat Disposition; the flip to yes is a change of a pending brief, after Dave's tap");
   }
   const targetReal = real(target);
   if (!targetReal || !sameDir(nodePath.dirname(targetReal), advReal)) return deny("write: the real path is outside the carrier folder");
@@ -1055,7 +1113,12 @@ function writeDecision(name, input, env) {
   if (summary) {
     return !mentionsReviewLine(after) && !dispositionFilled(after) ? ok("write-summary") : deny(`${name.toLowerCase()}: a summary file holds no Dave-Reviewed line and no Seat Disposition`);
   }
-  if (isEditableBrief(after)) return ok("write-pending-brief");
+  if (isEditableBrief(after)) {
+    if (!isChild(input) && scanTap(input, env, name1, briefHash(text), briefSummary(text))?.open) {
+      return deny(`${name.toLowerCase()}: a tap question for this text is open; wait for Dave's answer before you change the brief`);
+    }
+    return ok("write-pending-brief");
+  }
   if (isApproved(after) && !dispositionFilled(after)) return flipDecision(name1, text, after, name, input, env);
   return deny(`${name.toLowerCase()}: the new text must keep one header line Dave-Reviewed: pending (the seat may change it to yes, a child may not) and an empty Seat Disposition`);
 }
@@ -1109,7 +1172,7 @@ function decide(input, env) {
       case "Skill":
         return skillDecision(input.tool_input);
       case "AskUserQuestion":
-        return askDecision(input);
+        return askDecision(input, env);
       case "mcp__t3-code__send_to_user":
         return sendToUserDecision(input);
       default:
@@ -1204,6 +1267,7 @@ export {
   APPROVE_LABEL,
   SKILL_NAMES,
   briefHash,
+  briefSummary,
   decide,
   dispositionFilled,
   hasBannedSegment,

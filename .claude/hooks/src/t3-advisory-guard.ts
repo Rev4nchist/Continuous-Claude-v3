@@ -19,9 +19,10 @@
  *                                   git show and git diff are not rows at all: they print patch text, and the raw-text deny reads the command,
  *                                   not its output (Dave's tap "Drop git show/diff", seat word 2026-12-05). T3 reads PR diffs through the GitHub tool.
  *   node <lane.mjs> board|whoami|peers|inbox   the verb right after the pinned path; inbox only with one standalone --peek or --id N; --as t3-advisor last.
- *   node scripts/coordination/t3-to-seat.mjs   --kind K --file P [--sha H] [--lane L] [--dry-run], P a flat .md in .claudedocs/adversarial/, real path
- *                                   contained, the cwd real path equal to the primary checkout. No --summary-file: the DM line is the Summary
- *                                   line of the approved brief header (round 3, counsel E1).
+ *   node scripts/coordination/t3-to-seat.mjs   --kind K --file P [--dry-run], P a flat .md in .claudedocs/adversarial/, real path contained, the cwd
+ *                                   real path equal to the primary checkout, K equal to the one Kind: line of the brief header. No --summary-file,
+ *                                   no --sha and no --lane: the DM line is the Summary line and the sha is the Reviewed-At-SHA line of the approved
+ *                                   header (round 3, counsel E1; aegis P3, seat ruling 2026-12-15 18:07).
  *   rg is not a row: the Grep tool covers search.
  *   The raw text of every shell command is also denied when it holds a banned word, an answer-key path or the dataset file name anywhere,
  *   a git ref:path tail included (seat ruling 2026-12-05, V7.6 round 1). The hook reads no git syntax for that.
@@ -33,14 +34,18 @@
  *   Write and Edit: flat .md files in <primary>/.claudedocs/adversarial/ only, real paths. An existing file changes only while its header says
  *   Dave-Reviewed: pending and its Seat Disposition is empty. After the change it says pending, or the seat (not a child) has changed it to
  *   yes. Approval by tap (seat ruling 2026-12-15 17:10, card t3-guard-send-flow): the flip is allowed only when the caller's own transcript holds
- *   Dave's tap on an AskUserQuestion that names this brief and its content id, with the canonical text and options, answered "Yes, approve this brief",
- *   not used before. The flip changes the review line and nothing else. The first try is denied with the exact question. A child never flips.
+ *   Dave's tap on an AskUserQuestion that names this brief, its content id and its Summary line, with the canonical text and options (approve second),
+ *   answered "Yes, approve this brief", not used before. The content id is re-computed from the text on disk at flip time. The flip changes the
+ *   review line and nothing else. While such a question is open, the brief text cannot change. The first try is denied with the exact input. A child
+ *   never flips. A used-tap list that cannot be read fails closed.
  *   A new file never says yes, and a brief that says yes is frozen. The header rule is scripts/coordination/brief-header.mjs, the same one the
  *   sender reads; a quote in the body is not a header. A file named -summary.md or -summaryN.md (any case) is never a brief: it can change only
  *   while it has no header, and no change may give it a Dave-Reviewed line; a child never writes one. An Edit whose new_string holds a dollar
  *   sign is refused with a text that names it (use Write).
  *   Read also opens .claudedocs/e2e-<id>/result.md: Read only, a plain file with one link, no junction, and no null byte or UTF-16 mark.
- *   AskUserQuestion and mcp__t3-code__send_to_user: the seat only, a closed field list, no answer-key path in the text.
+ *   AskUserQuestion: the seat only, the field questions only (one to four), no answer-key path in the text. An approval question is allowed only
+ *   for the pending brief on disk: its content id and Summary line must match, and it must be asked alone. mcp__t3-code__send_to_user: the seat
+ *   only, no answer-key path in the text (its field names are not checked).
  *   ToolSearch, and an exact list of read-only MCP tool names. No wildcard. Every other tool name is denied.
  * A child call (the payload has an agent_id key, any value) gets one rule more (red-team 2026-12-14, F1): no t3-to-seat row, no flip, no
  * AskUserQuestion and no send_to_user. So only a call of the seat itself reaches Dave or the Program Seat.
@@ -68,7 +73,7 @@ import * as nodePath from 'path';
 import { homedir } from 'os';
 import { fileURLToPath } from 'url';
 import { logGuardDecision, logGuardError } from './shared/guard-log.js';
-import { isApproved, isPending, isSummaryName, mentionsReviewLine, reviewLines } from '../../../scripts/coordination/brief-header.mjs';
+import { headerLines, isApproved, isPending, isSummaryName, mentionsReviewLine, reviewLines } from '../../../scripts/coordination/brief-header.mjs';
 
 export interface GuardInput {
   tool_name?: unknown;
@@ -185,8 +190,8 @@ const LANE_ROWS = [
 ];
 const CARRIER = '\\.claudedocs/adversarial/[A-Za-z0-9_][A-Za-z0-9_.-]*\\.md';
 const SEAT_ROW = new RegExp(
-  `^--kind (premortem|redteam|plan) --file (${CARRIER})`
-  + '( --sha [0-9a-fA-F]{7,40})?( --lane [a-z0-9][a-z0-9-]{0,80})?( --dry-run)?$',
+  // No --sha and no --lane (aegis P3, critic 8): the sha comes from the approved header, and --kind must equal its Kind line.
+  `^--kind (premortem|redteam|plan) --file (${CARRIER})( --dry-run)?$`,
 );
 
 /** A ref or path token of a git row. Never starts with a dash, never absolute, never a `..` segment, also after a `rev:` prefix. */
@@ -254,7 +259,7 @@ function carrierFileOk(rel: string, cwd: string, advReal: string): boolean {
 function seatRow(args: string[], input: GuardInput, env: GuardEnv): Decision {
   const m = SEAT_ROW.exec(args.join(' '));
   if (!m) return deny('t3-to-seat.mjs: closed shape --kind --file only (the DM line comes from the brief Summary header; no --summary-file)');
-  const [, , file] = m;
+  const [, kind, file] = m;
   if (file.includes('..')) return deny('t3-to-seat.mjs: no .. in a carrier path');
   if (typeof input.cwd !== 'string' || !nodePath.isAbsolute(input.cwd)) return deny('t3-to-seat.mjs: the cwd is missing');
   const realCwd = real(input.cwd);
@@ -265,6 +270,13 @@ function seatRow(args: string[], input: GuardInput, env: GuardEnv): Decision {
   const advReal = real(nodePath.join(realPrimary, '.claudedocs', 'adversarial'));
   if (!advReal) return deny('t3-to-seat.mjs: the carrier folder is missing');
   if (!carrierFileOk(file, input.cwd, advReal)) return deny('t3-to-seat.mjs: --file must be a real file inside the carrier folder');
+  // --kind is bound to the approved header: the seat cannot send a brief as a kind Dave did not approve.
+  let briefText = '';
+  try { briefText = readFileSync(real(nodePath.resolve(input.cwd, file)) as string, 'utf8'); } catch { return deny('t3-to-seat.mjs: the brief cannot be read'); }
+  const kinds = headerLines(briefText).filter((line) => /^kind:/i.test(line));
+  if (kinds.length !== 1 || kinds[0].replace(/^kind:/i, '').trim().toLowerCase() !== kind) {
+    return deny('t3-to-seat.mjs: --kind must equal the one Kind: line of the brief header');
+  }
   return ok('t3-to-seat-row');
 }
 
@@ -504,34 +516,46 @@ function editResult(source: string, ti: Record<string, unknown>): string | null 
   return ti.replace_all === true ? parts.join(n) : `${parts[0]}${n}${parts.slice(1).join(o)}`;
 }
 
-// ---------- approval by tap (card t3-guard-send-flow, round 3; seat ruling 2026-12-15 17:10) ----------
+// ---------- approval by tap (card t3-guard-send-flow, round 3; seat ruling 2026-12-15 17:10, fixed by ruling 18:07) ----------
 // Dave's tap on an AskUserQuestion that names the brief is the approval. The guard reads it from the caller's own transcript: the
 // harness writes the answer, and no T3 caller can write there (the shell is a closed list and Write and Edit reach the carrier folder only).
 // The tap is bound to the brief name and a content id (sha256 of the pending text, first 12 hex), and it is single use. A child never flips.
+// What Dave reads is what gets sent (aegis P1, 2026-12-15): the guard allows an approval question only when the named pending brief on disk
+// hashes to the id in the question and the question carries that brief's Summary line; a question that is open (asked, not answered) holds
+// the brief text; the flip re-hashes at flip time and must equal the tapped id; the approve option is never the first one.
 
 export const APPROVE_LABEL = 'Yes, approve this brief';
 const DECLINE_LABEL = 'No, not yet';
 const MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
+const TAP_PREFIX = 'Approve the T3 brief ';
+const TAP_NAME_RE = /^Approve the T3 brief ([A-Za-z0-9_][A-Za-z0-9_.-]*\.md) \(content id ([0-9a-f]{12})\) /;
 
 /** The content id of a brief: sha256 of the text read with LF line ends, first 12 hex digits. */
 export function briefHash(text: string): string {
   return createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex').slice(0, 12);
 }
 
-/** The exact question text. The deny text of a first flip try hands it to the seat. */
-export function tapQuestionText(name: string, hash: string): string {
-  return `Approve the T3 brief ${name} (content id ${hash}) for the Program Seat? Your yes lets the seat change its header line to Dave-Reviewed: yes. The brief text does not change.`;
+/** The one Summary: line of the brief header, or '' when the header holds none or more than one. Dave sees it in the question. */
+export function briefSummary(text: string): string {
+  const found = headerLines(text).filter((line) => /^summary:/i.test(line));
+  return found.length === 1 ? found[0].replace(/^summary:/i, '').trim() : '';
 }
 
-/** The one question object the seat must ask. Any other options or text do not count as a tap. */
-export function tapQuestion(name: string, hash: string): Record<string, unknown> {
+/** The exact question text. The deny text of a first flip try hands it to the seat. */
+export function tapQuestionText(name: string, hash: string, summary: string): string {
+  return `${TAP_PREFIX}${name} (content id ${hash}) for the Program Seat? Summary line -> ${summary === '' ? '(none)' : summary} <- end. `
+    + 'Your yes lets the seat change its header line to Dave-Reviewed: yes. The brief text does not change.';
+}
+
+/** The one question object the seat must ask. Any other options or text do not count as a tap. The approve option is second. */
+export function tapQuestion(name: string, hash: string, summary: string): Record<string, unknown> {
   return {
-    question: tapQuestionText(name, hash),
+    question: tapQuestionText(name, hash, summary),
     header: 'T3 brief',
     multiSelect: false,
     options: [
-      { label: APPROVE_LABEL, description: 'The seat may now change the header line to Dave-Reviewed: yes.' },
       { label: DECLINE_LABEL, description: 'The brief stays pending.' },
+      { label: APPROVE_LABEL, description: 'The seat may now change the header line to Dave-Reviewed: yes.' },
     ],
   };
 }
@@ -567,10 +591,11 @@ function ownTranscript(input: GuardInput, env: GuardEnv): string | null {
   return inside ? r : null;
 }
 
-function usedTapIds(env: GuardEnv): Set<string> {
+/** The ids in the used-tap list. A missing list is empty. Any other read error is null: the caller fails closed (critic 3, 2026-12-15). */
+function usedTapIds(env: GuardEnv): Set<string> | null {
   const used = new Set<string>();
   let text = '';
-  try { text = readFileSync(tapLedgerPath(env), 'utf8'); } catch { return used; }
+  try { text = readFileSync(tapLedgerPath(env), 'utf8'); } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? used : null; }
   for (const line of text.split('\n')) {
     try { const id = (JSON.parse(line) as { tool_use_id?: unknown }).tool_use_id; if (typeof id === 'string') used.add(id); } catch { /* skip */ }
   }
@@ -584,8 +609,17 @@ function resultText(block: Record<string, unknown>): string {
   return '';
 }
 
-/** The id of an unused AskUserQuestion that asked exactly this brief question and that Dave answered with the approve label, or null. */
-function findTap(input: GuardInput, env: GuardEnv, name: string, hash: string): string | null {
+interface TapScan {
+  /** The id of an unused AskUserQuestion that asked exactly this brief question and that Dave answered with the approve label, or null. */
+  approved: string | null;
+  /** True when such a question was asked and has no answer yet. */
+  open: boolean;
+  /** True when the used-tap list could not be read. */
+  ledgerBad: boolean;
+}
+
+/** Reads the caller's own transcript for the canonical question of this brief. Null when there is no readable transcript of the caller. */
+function scanTap(input: GuardInput, env: GuardEnv, name: string, hash: string, summary: string): TapScan | null {
   const tp = ownTranscript(input, env);
   if (!tp) return null;
   let text: string;
@@ -593,7 +627,7 @@ function findTap(input: GuardInput, env: GuardEnv, name: string, hash: string): 
     if (statSync(tp).size > MAX_TRANSCRIPT_BYTES) return null;
     text = readFileSync(tp, 'utf8');
   } catch { return null; }
-  const q = tapQuestion(name, hash);
+  const q = tapQuestion(name, hash, summary);
   const qText = String(q.question);
   const want = canon([q]);
   const asked = new Set<string>();
@@ -608,22 +642,41 @@ function findTap(input: GuardInput, env: GuardEnv, name: string, hash: string): 
       if (isRecord(b) && b.type === 'tool_use' && b.name === 'AskUserQuestion' && typeof b.id === 'string' && isRecord(b.input) && canon(b.input.questions) === want) asked.add(b.id);
     }
   }
-  if (asked.size === 0) return null;
+  if (asked.size === 0) return { approved: null, open: false, ledgerBad: false };
   const used = usedTapIds(env);
   const prefix = `Your questions have been answered: "${qText}"="${APPROVE_LABEL}"`;
+  const answered = new Set<string>();
+  let approved: string | null = null;
   for (const line of lines) {
     if (!line.includes('"tool_result"')) continue;
     let o: unknown;
     try { o = JSON.parse(line); } catch { continue; }
     if (!isRecord(o) || !isRecord(o.message) || !Array.isArray(o.message.content)) continue;
     for (const b of o.message.content) {
-      if (!isRecord(b) || b.type !== 'tool_result' || typeof b.tool_use_id !== 'string' || !asked.has(b.tool_use_id) || used.has(b.tool_use_id)) continue;
+      if (!isRecord(b) || b.type !== 'tool_result' || typeof b.tool_use_id !== 'string' || !asked.has(b.tool_use_id)) continue;
+      answered.add(b.tool_use_id);
+      if (approved !== null || used === null || used.has(b.tool_use_id)) continue;
       const answers = isRecord(o.toolUseResult) && isRecord(o.toolUseResult.answers) ? o.toolUseResult.answers : null;
       const viaField = answers !== null && answers[qText] === APPROVE_LABEL;
-      if (viaField || resultText(b).startsWith(prefix)) return b.tool_use_id;
+      if (viaField || resultText(b).startsWith(prefix)) approved = b.tool_use_id;
     }
   }
-  return null;
+  return { approved, open: [...asked].some((id) => !answered.has(id)), ledgerBad: used === null };
+}
+
+/** The pending brief that a tap question names, read from the carrier folder: its text, or the reason it cannot be used. */
+function pendingBriefOnDisk(name: string, env: GuardEnv): { text: string } | { why: string } {
+  if (isSummaryName(name)) return { why: 'a summary file, which is never a brief' };
+  const realPrimary = real(env.primary);
+  const advReal = realPrimary ? real(nodePath.join(realPrimary, '.claudedocs', 'adversarial')) : null;
+  if (!advReal) return { why: 'a carrier folder that is missing' };
+  const target = nodePath.join(advReal, name);
+  try { if (lstatSync(target).isSymbolicLink()) return { why: 'a link' }; } catch { return { why: 'a brief that does not exist' }; }
+  const tr = real(target);
+  if (!tr || !sameDir(nodePath.dirname(tr), advReal)) return { why: 'a file outside the carrier folder' };
+  let text: string;
+  try { text = readFileSync(tr, 'utf8'); } catch { return { why: 'a brief that cannot be read' }; }
+  return isEditableBrief(text) ? { text } : { why: 'a brief that is not pending with an empty Seat Disposition' };
 }
 
 /** True when `after` differs from `before` in nothing but the one header line that changed from pending to yes. */
@@ -640,20 +693,25 @@ function onlyReviewLineChanged(before: string, after: string): boolean {
   return changed === 1;
 }
 
+/** The exact AskUserQuestion input for a brief, as the seat must pass it. The option descriptions are part of the match. */
+function tapInputJson(name: string, text: string): string {
+  return JSON.stringify({ questions: [tapQuestion(name, briefHash(text), briefSummary(text))] });
+}
+
 function flipDecision(name1: string, text: string, after: string, tool: string, input: GuardInput, env: GuardEnv): Decision {
   if (isChild(input)) return deny(`${tool}: a child call may not approve a brief`);
   if (!onlyReviewLineChanged(text, after)) return deny(`${tool}: a flip to yes may change the Dave-Reviewed line only, and nothing else in the brief`);
-  const hash = briefHash(text);
-  const id = findTap(input, env, name1, hash);
-  if (id === null) {
-    // The whole canonical input is in the text: the option descriptions are part of the match, so the seat must not retype them.
-    return deny(`${tool}: the flip to yes needs Dave's tap on record in your transcript. Ask Dave with AskUserQuestion, one call, with exactly this input: ${JSON.stringify({ questions: [tapQuestion(name1, hash)] })} `
+  // The id is the hash of the text on disk NOW, so a tap for other text never counts (the flip re-hashes at flip time).
+  const scan = scanTap(input, env, name1, briefHash(text), briefSummary(text));
+  if (scan?.ledgerBad) return deny(`${tool}: the used-tap list cannot be read, so no tap can be checked; tell Dave`);
+  if (!scan?.approved) {
+    return deny(`${tool}: the flip to yes needs Dave's tap on record in your transcript. Ask Dave with AskUserQuestion, one call, with exactly this input: ${tapInputJson(name1, text)} `
       + `Then repeat this ${tool.toLowerCase()} once. If Dave already tapped, repeat it once more: the transcript may lag a moment. A tap is used once and covers this text only`);
   }
-  return { allow: true, reason: 'seat-flips-pending-to-yes-after-tap', tapId: id, tapBrief: name1 };
+  return { allow: true, reason: 'seat-flips-pending-to-yes-after-tap', tapId: scan.approved, tapBrief: name1 };
 }
 
-function askDecision(input: GuardInput): Decision {
+function askDecision(input: GuardInput, env: GuardEnv): Decision {
   if (isChild(input)) return deny('AskUserQuestion: a child call may not ask Dave; only the seat does');
   const ti = input.tool_input as Record<string, unknown>;
   if (otherKey(ti, ['questions'])) return deny('AskUserQuestion: a field outside the closed list');
@@ -663,7 +721,21 @@ function askDecision(input: GuardInput): Decision {
   }
   const text = JSON.stringify(qs);
   if (text.length > 8000) return deny('AskUserQuestion: the questions are too long');
-  return namesAnswerKey(text) ? deny('AskUserQuestion: the text names an answer-key path') : ok('ask-dave');
+  if (namesAnswerKey(text)) return deny('AskUserQuestion: the text names an answer-key path');
+  // An approval question is allowed only for the pending brief on disk, with its own content id and Summary line (aegis P1).
+  for (const q of qs as Array<Record<string, unknown>>) {
+    const qText = String(q.question);
+    if (!qText.startsWith(TAP_PREFIX)) continue;
+    const m = TAP_NAME_RE.exec(qText);
+    if (!m) return deny('AskUserQuestion: an approval question must name a flat .md brief and its content id');
+    if (qs.length !== 1) return deny('AskUserQuestion: ask the approval question alone, as the only question');
+    const brief = pendingBriefOnDisk(m[1], env);
+    if ('why' in brief) return deny(`AskUserQuestion: the approval question names ${brief.why}`);
+    if (canon(q) !== canon(tapQuestion(m[1], briefHash(brief.text), briefSummary(brief.text)))) {
+      return deny(`AskUserQuestion: the approval question must match the pending brief on disk: its content id, its Summary line and the canonical options. Ask exactly this input: ${tapInputJson(m[1], brief.text)}`);
+    }
+  }
+  return ok('ask-dave');
 }
 
 function sendToUserDecision(input: GuardInput): Decision {
@@ -697,7 +769,7 @@ function writeDecision(name: string, input: GuardInput, env: GuardEnv): Decision
     if (name === 'Edit') return deny('edit: the file does not exist');
     const content = ti.content;
     if (typeof content !== 'string') return deny('write: no content text');
-    return newBriefOk(content, name1) ? ok('write-new-brief') : deny('write: a new brief holds no header review line or exactly Dave-Reviewed: pending, a new summary file holds no review line, and neither holds a filled Seat Disposition; the flip to yes is an Edit of a pending brief');
+    return newBriefOk(content, name1) ? ok('write-new-brief') : deny('write: a new brief holds no header review line or exactly Dave-Reviewed: pending, a new summary file holds no review line, and neither holds a filled Seat Disposition; the flip to yes is a change of a pending brief, after Dave\'s tap');
   }
   const targetReal = real(target);
   if (!targetReal || !sameDir(nodePath.dirname(targetReal), advReal)) return deny('write: the real path is outside the carrier folder');
@@ -722,7 +794,13 @@ function writeDecision(name: string, input: GuardInput, env: GuardEnv): Decision
     return !mentionsReviewLine(after) && !dispositionFilled(after)
       ? ok('write-summary') : deny(`${name.toLowerCase()}: a summary file holds no Dave-Reviewed line and no Seat Disposition`);
   }
-  if (isEditableBrief(after)) return ok('write-pending-brief');
+  if (isEditableBrief(after)) {
+    // A tap question for this text that Dave has not answered holds the text: the seat cannot swap what he is reading under it (aegis P1).
+    if (!isChild(input) && scanTap(input, env, name1, briefHash(text), briefSummary(text))?.open) {
+      return deny(`${name.toLowerCase()}: a tap question for this text is open; wait for Dave's answer before you change the brief`);
+    }
+    return ok('write-pending-brief');
+  }
   // Approval by tap (seat ruling 2026-12-15 17:10): the seat flips pending to yes only with Dave's tap on record. A child never does.
   if (isApproved(after) && !dispositionFilled(after)) return flipDecision(name1, text, after, name, input, env);
   return deny(`${name.toLowerCase()}: the new text must keep one header line Dave-Reviewed: pending (the seat may change it to yes, a child may not) and an empty Seat Disposition`);
@@ -787,7 +865,7 @@ export function decide(input: GuardInput, env: GuardEnv): Decision {
       case 'Skill':
         return skillDecision(input.tool_input);
       case 'AskUserQuestion':
-        return askDecision(input);
+        return askDecision(input, env);
       case 'mcp__t3-code__send_to_user':
         return sendToUserDecision(input);
       default:

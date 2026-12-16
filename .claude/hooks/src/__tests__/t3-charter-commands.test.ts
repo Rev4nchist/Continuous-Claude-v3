@@ -43,7 +43,8 @@ describe('every command in AGENTS.md passes the built guard', () => {
     const checkout = join(home, 'continuous-claude');
     const carriers = join(checkout, '.claudedocs', 'adversarial');
     mkdirSync(carriers, { recursive: true });
-    writeFileSync(join(carriers, 'brief.md'), 'x\n');
+    // The send row binds --kind to the Kind line of the brief header, so the fixture brief holds one (seat ruling 2026-12-15 18:07).
+    writeFileSync(join(carriers, 'brief.md'), 'Kind: redteam\nDave-Reviewed: pending\n\nx\n');
     const res = spawnSync(process.execPath, [join(HERE, '..', '..', 'dist', 't3-advisory-guard.mjs')], {
       input: JSON.stringify({ tool_name: 'PowerShell', tool_input: { command }, cwd: checkout, session_id: 'sess-0001-aaaa' }),
       encoding: 'utf8',
