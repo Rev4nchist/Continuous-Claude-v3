@@ -153,3 +153,31 @@ test('lane flags: an export flag reads as y or n, and a missing flag reads as no
   assert.equal(rules.flagOf({}, 'has_next'), '', 'an export from before the flag existed says nothing');
   assert.equal(rules.flagOf({ has_next: 'true' }, 'has_next'), '', 'only a real boolean counts');
 });
+
+// Card pages-v2-data-run-export: the build reads the lane export that collect-facts wrote for this run (the sibling lane-dash folder of facts.json),
+// never the live ~/.claude/state/lane-dash folder. RED on main: rules.laneExportDir and rules.requireLaneExport do not exist yet.
+const RUN_FACTS = 'C:/runs/2026-12-15-pages/facts.json';
+const LIVE_DIR = 'C:/Users/x/.claude/state/lane-dash';
+
+test('export dir: a real run reads the lane-dash folder beside facts.json, not the live folder', () => {
+  const dir = rules.laneExportDir({ factsPath: RUN_FACTS });
+  assert.equal(dir.replace(/\\/g, '/'), 'C:/runs/2026-12-15-pages/lane-dash');
+  assert.notEqual(dir.replace(/\\/g, '/'), LIVE_DIR);
+});
+
+test('export dir: --export names the folder only in test mode', () => {
+  assert.equal(rules.laneExportDir({ factsPath: RUN_FACTS, exportFlag: 'C:/t/export', testMode: true }).replace(/\\/g, '/'), 'C:/t/export');
+  assert.equal(rules.laneExportDir({ factsPath: RUN_FACTS, exportFlag: 'C:/t/export', testMode: false }).replace(/\\/g, '/'), 'C:/runs/2026-12-15-pages/lane-dash', 'a real run ignores the flag');
+});
+
+test('export dir: a missing export stops with one line that names the folder and the fix', () => {
+  assert.throws(() => rules.requireLaneExport('C:/runs/2026-12-15-pages/lane-dash', () => false),
+    (e) => !/\n/.test(e.message) && /lane-dash/.test(e.message) && /collect-facts/.test(e.message) && /--export/.test(e.message));
+  assert.doesNotThrow(() => rules.requireLaneExport('C:/runs/2026-12-15-pages/lane-dash', () => true));
+});
+
+test('export dir: the stop checks the files the build needs, not only the folder', () => {
+  const seen = [];
+  rules.requireLaneExport('C:/r/lane-dash', (p) => { seen.push(p.replace(/\\/g, '/').split('/').pop()); return true; });
+  for (const f of ['meta.json', 'projects.json', 'snapshots.json', 'targets.json']) assert.ok(seen.includes(f), `${f} is checked`);
+});
