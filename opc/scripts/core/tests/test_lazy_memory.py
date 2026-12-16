@@ -25,7 +25,7 @@ from unittest import mock
 
 import pytest
 
-from scripts.core.tests.db_reachable import requires_database
+from scripts.core.tests.db_reachable import requires_database_url
 
 # Ensure scripts/core is importable as a package via PYTHONPATH=opc
 _CORE_DIR = Path(__file__).resolve().parent.parent
@@ -251,7 +251,7 @@ def test_storage_failure_is_visible_not_silent(monkeypatch, fake_session_jsonl, 
 # ---------------------------------------------------------------------------
 
 
-@requires_database
+@requires_database_url
 def test_happy_path_persists_to_postgres(monkeypatch, fake_session_jsonl, canary_session_id, cleanup_db):
     """End-to-end: fixture -> extract -> embed -> insert into archival_memory.
 

@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.core.tests.db_reachable import requires_database
+from scripts.core.tests.db_reachable import requires_database_url
 
 # Ensure scripts/core is importable as a package
 _CORE_DIR = Path(__file__).resolve().parent.parent
@@ -152,7 +152,7 @@ async def _seed_two_projects(canary_prefix: str) -> tuple[str, str]:
 # ---------------------------------------------------------------------------
 
 
-@requires_database
+@requires_database_url
 def test_recall_filters_by_project_scope(
     canary_prefix, cleanup_db, reset_postgres_pool
 ):
@@ -198,7 +198,7 @@ def test_recall_filters_by_project_scope(
     asyncio.run(_run())
 
 
-@requires_database
+@requires_database_url
 def test_recall_text_only_filters_by_project_scope(
     canary_prefix, cleanup_db, reset_postgres_pool
 ):

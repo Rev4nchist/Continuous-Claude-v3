@@ -29,7 +29,7 @@ from unittest import mock
 
 import pytest
 
-from scripts.core.tests.db_reachable import requires_database
+from scripts.core.tests.db_reachable import requires_database_url
 
 # Ensure scripts/core is importable as a package
 _CORE_DIR = Path(__file__).resolve().parent.parent
@@ -306,7 +306,7 @@ def cleanup_db(canary_prefix):
     _clean_sync()  # post-test
 
 
-@requires_database
+@requires_database_url
 def test_same_content_same_project_different_sessions_deduped(
     canary_prefix, cleanup_db, reset_postgres_pool
 ):
@@ -379,7 +379,7 @@ def test_same_content_same_project_different_sessions_deduped(
     )
 
 
-@requires_database
+@requires_database_url
 def test_same_content_different_projects_both_stored(
     canary_prefix, cleanup_db, reset_postgres_pool
 ):
