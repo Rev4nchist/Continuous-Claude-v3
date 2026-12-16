@@ -8,6 +8,7 @@ Tests cover:
 """
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import sys
@@ -489,9 +490,11 @@ class TestSearchLearningsPostgres:
         # sys.modules stub alone is bypassed in a whole-file run. Patch the
         # package attribute too (card recall-test-whole-file).
         from scripts.core.recall_learnings import search_learnings_postgres
+
         # Reproduce the whole-file state in a single run: an earlier real import
-        # has already set the attribute on the core package.
-        import core.embedding_daemon  # noqa: F401
+        # has already set the attribute on the core package. The call keeps this
+        # line out of the import block, so the import sort check does not move it.
+        importlib.import_module("core.embedding_daemon")
 
         with patch("db.postgres_pool.get_pool", mock_get_pool), \
              patch("db.postgres_pool.init_pgvector", mock_init_pgvector), \
