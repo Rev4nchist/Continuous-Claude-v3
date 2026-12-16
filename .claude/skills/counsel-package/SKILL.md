@@ -31,7 +31,7 @@ Card: `counsel-package`. Design: the `counsel-command-design` file in `.claudedo
    - Depth (header `Depth`): Full diff inline (Recommended), Risk files only, Summary and file list, Plan and evidence only.
    There is no Bench question. The bench is always the full bench: no vendor limit. The secret scan still runs.
 5. Write the choice JSON (lens and depth are the option labels, without " (Recommended)") to the scratchpad. Run `node C:/Users/dkhay/continuous-claude/scripts/coordination/counsel-packet.mjs --choice <file>`. The script, not the model, inlines the diff, runs the scans, writes the packet once and appends one `prepared` row to `~/.claude/state/counsel/sends.jsonl`.
-6. Print every `/counsel <full packet path>` line the script prints. Print one line naming the Neon thread in T3 Code. Print one line: "After you paste it, type /counsel-package sent".
+6. Print every line the script prints (Dropped lines too). Print one line naming the Neon thread in T3 Code. Print one line: "After you paste it, type /counsel-package sent".
 
 ## Rules
 
