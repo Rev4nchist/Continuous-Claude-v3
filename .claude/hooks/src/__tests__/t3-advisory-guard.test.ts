@@ -23,6 +23,7 @@ import { createHash } from 'crypto';
 import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
+import { spawnSync } from 'child_process';
 
 import { decide, payloadKeyNames, AGENT_TYPES, ANSWER_KEY_PATHS, SKILL_NAMES, type GuardInput } from '../t3-advisory-guard.js';
 import { isApproved } from '../../../../scripts/coordination/brief-header.mjs';
@@ -325,7 +326,7 @@ describe('P1-P4 premortem payloads (row A4)', () => {
     expect(allowed(shell(cmd, 'PowerShell'))).toBe(false);
   });
   it('P4 t3-to-seat.mjs with a brief inside the carrier folder is allowed (the DM line comes from the brief header)', () => {
-    const cmd = `${SEAT} --kind redteam --file .claudedocs/adversarial/pending.md --sha d1a732e5`;
+    const cmd = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md`;
     expect(allowed(shell(cmd))).toBe(true);
     expect(allowed(shell(cmd, 'PowerShell'))).toBe(true);
   });
@@ -1182,7 +1183,7 @@ describe('K1 round 3 counsel fixes', () => {
   // E1 / T6: the DM line comes from the brief header, so the send row has no --summary-file.
   it('E1 allows the send row without --summary-file and denies it with one', () => {
     expect(allowed(shell(`${SEAT} --kind plan --file .claudedocs/adversarial/pending.md`))).toBe(true);
-    expect(allowed(shell(`${SEAT} --kind redteam --file .claudedocs/adversarial/pending.md --sha d1a732e5`))).toBe(true);
+    expect(allowed(shell(`${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --dry-run`))).toBe(true);
     expect(allowed(shell(`${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.md`))).toBe(false);
   });
 
@@ -1235,17 +1236,19 @@ describe('K2 approval by tap', () => {
   const env2 = () => ({ primary, transcriptRoots: [trRoot], tapLedger: ledger });
   const decide2 = (i: GuardInput) => decide(i, env2() as never);
   const file = (name: string) => path.join(adv, name);
-  const BODY = 'Kind: plan\nTarget: x\nDave-Reviewed: pending\n\n# Body\n';
+  const SUMMARY = 'a one line summary';
+  const BODY = `Kind: plan\nTarget: x\nSummary: ${SUMMARY}\nDave-Reviewed: pending\n\n# Body\n`;
   const hash12 = (text: string) => createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex').slice(0, 12);
   const APPROVE = 'Yes, approve this brief';
-  const question = (name: string, hash: string) => `Approve the T3 brief ${name} (content id ${hash}) for the Program Seat? Your yes lets the seat change its header line to Dave-Reviewed: yes. The brief text does not change.`;
-  const canonical = (name: string, hash: string) => ({
-    question: question(name, hash),
+  // Round 3 fix (seat ruling 18:07): the question carries the brief's Summary line, and the approve option is never the first one.
+  const question = (name: string, hash: string, summary = SUMMARY) => `Approve the T3 brief ${name} (content id ${hash}) for the Program Seat? Summary line -> ${summary} <- end. Your yes lets the seat change its header line to Dave-Reviewed: yes. The brief text does not change.`;
+  const canonical = (name: string, hash: string, summary = SUMMARY) => ({
+    question: question(name, hash, summary),
     header: 'T3 brief',
     multiSelect: false,
     options: [
-      { label: APPROVE, description: 'The seat may now change the header line to Dave-Reviewed: yes.' },
       { label: 'No, not yet', description: 'The brief stays pending.' },
+      { label: APPROVE, description: 'The seat may now change the header line to Dave-Reviewed: yes.' },
     ],
   });
   type Tap = { id?: string; name?: string; hash?: string; answer?: string | null; form?: 'object' | 'string'; questionObj?: Record<string, unknown>; toolName?: string };
@@ -1275,7 +1278,7 @@ describe('K2 approval by tap', () => {
   beforeEach(() => {
     fs.writeFileSync(file('k2-pending.md'), BODY);
     fs.writeFileSync(file('k2-other.md'), BODY);
-    fs.rmSync(ledger, { force: true });
+    fs.rmSync(ledger, { force: true, recursive: true });
     fs.rmSync(tp, { force: true });
   });
 
@@ -1397,4 +1400,125 @@ describe('K2 approval by tap', () => {
     expect(decide2(send('The brief is ready.', { agent_id: 'a1b2c3' })).allow).toBe(false);
     expect(decide2(send('see scripts/eval/review-eval/gold')).allow).toBe(false);
   });
+
+  // ---- seat ruling 2026-12-15 18:07: the fix of the aegis P1 (what Dave reads is what gets sent) ----
+  const askTap = (name: string, hash: string, summary = SUMMARY, extra: Record<string, unknown> = {}): GuardInput =>
+    ({ ...tool('AskUserQuestion', { questions: [canonical(name, hash, summary)] }), session_id: SID, ...extra }) as GuardInput;
+
+  it('allows the approval question when the named pending brief hashes to its id and its Summary line matches', () => {
+    expect(decide2(askTap('k2-pending.md', hash12(BODY))).allow).toBe(true);
+  });
+  it.each([
+    ['an id that is the hash of other text (the swap)', () => askTap('k2-pending.md', hash12('Kind: plan\nDave-Reviewed: pending\n\nother\n'))],
+    ['a Summary line that differs from the brief', () => askTap('k2-pending.md', hash12(BODY), 'a different line')],
+    ['a brief that does not exist', () => askTap('k2-missing.md', hash12(BODY))],
+    ['a brief that already says yes', () => askTap('k2-yes.md', hash12(BODY))],
+    ['a name with a path in it', () => ({ ...tool('AskUserQuestion', { questions: [{ ...canonical('k2-pending.md', hash12(BODY)), question: question('../x.md', hash12(BODY)) }] }), session_id: SID }) as GuardInput],
+    ['the approve option first', () => ({ ...tool('AskUserQuestion', { questions: [{ ...canonical('k2-pending.md', hash12(BODY)), options: [...canonical('k2-pending.md', hash12(BODY)).options].reverse() }] }), session_id: SID }) as GuardInput],
+  ])('denies the approval question with %s', (_label, make) => {
+    fs.writeFileSync(file('k2-yes.md'), BODY.replace('pending', 'yes'));
+    expect(decide2(make()).allow).toBe(false);
+  });
+  it('a tap on a question with the approve option first never counts', () => {
+    const q = canonical('k2-pending.md', hash12(BODY));
+    writeTap({ questionObj: { ...q, options: [...q.options].reverse() } });
+    expect(decide2(flip()).allow).toBe(false);
+  });
+  it('the swap attack of the aegis P1 is denied: write B, flip try, write A, ask for B, tap, write B, flip', () => {
+    const B = BODY;
+    const A = BODY.replace('# Body', '# A harmless body');
+    fs.writeFileSync(file('k2-pending.md'), B);
+    const first = decide2(flip());
+    expect(first.allow).toBe(false);
+    const m = /exactly this input: (\{"questions":\[.*\]\}) Then repeat/.exec(first.reason);
+    expect(m).not.toBeNull();
+    const asked = JSON.parse(m![1]) as { questions: unknown[] };
+    // the seat writes harmless text A over the brief, then asks for the id of B
+    expect(decide2({ ...tool('Write', { file_path: file('k2-pending.md'), content: A }), session_id: SID } as GuardInput).allow).toBe(true);
+    fs.writeFileSync(file('k2-pending.md'), A);
+    expect(decide2({ ...tool('AskUserQuestion', { questions: asked.questions }), session_id: SID } as GuardInput).allow).toBe(false);
+  });
+
+  // A question that is open (asked, not answered) holds the text: the seat cannot swap what Dave is reading under it.
+  it('denies a change to a pending brief while a tap question for its text is open, and allows it after Dave answers No', () => {
+    writeTap({ answer: null });
+    const e = { ...tool('Edit', { file_path: file('k2-pending.md'), old_string: '# Body', new_string: '# Body 2' }), session_id: SID, transcript_path: tp } as GuardInput;
+    expect(decide2(e).allow).toBe(false);
+    writeTap({ answer: 'No, not yet' });
+    expect(decide2(e).allow).toBe(true);
+  });
+
+  // Critic 3 / seat (d): a used-tap list that cannot be read fails closed.
+  it('denies the flip when the used-tap list cannot be read (a folder in its place)', () => {
+    writeTap();
+    fs.mkdirSync(ledger, { recursive: true });
+    expect(decide2(flip()).allow).toBe(false);
+  });
+});
+
+// The send row binds the kind and the sha to the approved header (aegis P3, critic 8; seat ruling 18:07 item 2c).
+describe('K3 send row binds kind and sha to the brief header', () => {
+  const f = (name: string, text: string) => fs.writeFileSync(path.join(adv, name), text);
+  const send = (flags: string) => allowed(shell(`${SEAT} ${flags}`));
+  beforeAll(() => {
+    f('k3-plan.md', 'Kind: plan\nTarget: x\nSummary: s\nDave-Reviewed: yes\n\nbody\n');
+    f('k3-red.md', 'Kind: redteam\nReviewed-At-SHA: abc1234\nSummary: s\nDave-Reviewed: yes\n\nbody\n');
+    f('k3-nokind.md', 'Target: x\nSummary: s\nDave-Reviewed: yes\n\nbody\n');
+    f('k3-twokind.md', 'Kind: plan\nKind: redteam\nDave-Reviewed: yes\n\nbody\n');
+    f('k3-bodykind.md', 'Target: x\nDave-Reviewed: yes\n\nKind: plan\n');
+  });
+  it('allows a send whose --kind equals the header Kind, with and without --dry-run', () => {
+    expect(send('--kind plan --file .claudedocs/adversarial/k3-plan.md')).toBe(true);
+    expect(send('--kind redteam --file .claudedocs/adversarial/k3-red.md --dry-run')).toBe(true);
+  });
+  it.each([
+    ['a --kind that differs from the header Kind', '--kind redteam --file .claudedocs/adversarial/k3-plan.md'],
+    ['a header with no Kind line', '--kind plan --file .claudedocs/adversarial/k3-nokind.md'],
+    ['a header with two Kind lines', '--kind plan --file .claudedocs/adversarial/k3-twokind.md'],
+    ['a Kind line that sits in the body', '--kind plan --file .claudedocs/adversarial/k3-bodykind.md'],
+    ['a --sha flag (the sha comes from the header)', '--kind redteam --file .claudedocs/adversarial/k3-red.md --sha d1a732e5'],
+    ['a --lane flag', '--kind plan --file .claudedocs/adversarial/k3-plan.md --lane re-program'],
+  ])('denies %s', (_label, flags) => {
+    expect(send(flags)).toBe(false);
+  });
+});
+
+// The used-tap write is in main(), which decide() never runs: only the built hook proves it (critic 1, seat ruling 18:07).
+describe('K3 built hook: the used-tap write', () => {
+  it('allows the flip once, writes the used-tap record, and denies the same tap the second time', () => {
+    const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 't3b-')));
+    try {
+      const adv2 = path.join(home, 'continuous-claude', '.claudedocs', 'adversarial');
+      fs.mkdirSync(adv2, { recursive: true });
+      const body = 'Kind: plan\nTarget: x\nSummary: built row\nDave-Reviewed: pending\n\n# Body\n';
+      fs.writeFileSync(path.join(adv2, 'b.md'), body);
+      const sid = 'built-sess-0001';
+      const tdir = path.join(home, '.claude-sub2', 'projects', 'p');
+      fs.mkdirSync(tdir, { recursive: true });
+      const tp2 = path.join(tdir, `${sid}.jsonl`);
+      const hash = createHash('sha256').update(body).digest('hex').slice(0, 12);
+      const q = {
+        question: `Approve the T3 brief b.md (content id ${hash}) for the Program Seat? Summary line -> built row <- end. Your yes lets the seat change its header line to Dave-Reviewed: yes. The brief text does not change.`,
+        header: 'T3 brief',
+        multiSelect: false,
+        options: [
+          { label: 'No, not yet', description: 'The brief stays pending.' },
+          { label: 'Yes, approve this brief', description: 'The seat may now change the header line to Dave-Reviewed: yes.' },
+        ],
+      };
+      const lines = [
+        { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_built_1', name: 'AskUserQuestion', input: { questions: [q] } }] } },
+        { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_built_1', content: `Your questions have been answered: "${q.question}"="Yes, approve this brief".` }] }, toolUseResult: { answers: { [q.question]: 'Yes, approve this brief' } } },
+      ];
+      fs.writeFileSync(tp2, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+      const run = () => spawnSync(process.execPath, [path.join(HERE, '..', '..', 'dist', 't3-advisory-guard.mjs')], {
+        input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: path.join(adv2, 'b.md'), old_string: 'Dave-Reviewed: pending', new_string: 'Dave-Reviewed: yes' }, cwd: path.join(home, 'continuous-claude'), session_id: sid, transcript_path: tp2 }),
+        encoding: 'utf8', timeout: 20_000, env: { ...process.env, HOME: home, USERPROFILE: home },
+      }).stdout.trim();
+      expect(run()).toBe('{}');
+      const ledgerText = fs.readFileSync(path.join(home, '.claude', 'state', 't3-tap-used.jsonl'), 'utf8');
+      expect(ledgerText).toContain('toolu_built_1');
+      expect(run()).toContain('"permissionDecision":"deny"');
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  }, 30_000);
 });
