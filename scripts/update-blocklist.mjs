@@ -240,6 +240,8 @@ function pep503(name) {
 
 /** Feed text reaches the model in the guard's deny message: no control characters, and short. */
 const plain = (value, max) => String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, max);
+/** A range longer than this is not read as a version: it counts as a range the list cannot hold. */
+const RANGE_MAX = 1000;
 
 function parseAdvisory(advisory, ecosystem) {
   const ghsaId = plain(advisory.ghsa_id || advisory.id || 'unknown', 30);
@@ -270,10 +272,12 @@ function parseAdvisory(advisory, ecosystem) {
     }
 
     // Extract version range
-    const range = String(vuln.vulnerable_version_range ?? '');
+    // The whole range is read (counsel T1: a cut version would match the wrong one). Only the log text is cut, in mergeVersioned.
+    // Trim first, then cut: padding must not push a short version over the limit, or an over-long range back under it (counsel T2, 1933).
+    const range = String(vuln.vulnerable_version_range ?? '').trim().slice(0, RANGE_MAX + 1);
 
     entries.push({
-      name: ecosystem === 'pypi' ? pep503(name) : name.toLowerCase(),
+      name: ecosystem === 'pypi' ? pep503(plain(name, 214)) : plain(name, 214).toLowerCase(),
       ecosystem,
       range,
       withdrawn,
@@ -293,12 +297,29 @@ function parseAdvisory(advisory, ecosystem) {
 /** `> 0` and `>= 0` mean every version. `= V` means that version. The list can hold nothing else. */
 const WHOLE_PACKAGE = /^>=?\s*0(?:\.0)*$/;
 const EXACT_VERSION = /^=\s*(\d[0-9A-Za-z.!+_-]*)$/;
+/** The npm versions the install guard can match (package-install-guard.ts canonicalVersion). */
+const NPM_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 const hasBlock = (record) => record.blocked_all === true || (record.blocked_versions?.length ?? 0) > 0;
 
-/** Put the block of one PyPI malware row on a record. Returns true when the record changed. */
-function applyPypiBlock(record, entry, version) {
-  if (record.blocked_all === true) return false;
+/**
+ * A record the merge can read: an object (not an array) whose blocked_all is true, false or absent and whose blocked_versions,
+ * when present, is a list of texts.
+ */
+const isRecord = (record) => record !== null && typeof record === 'object' && !Array.isArray(record)
+  && (record.blocked_all === undefined || typeof record.blocked_all === 'boolean')
+  && (record.blocked_versions === undefined || (Array.isArray(record.blocked_versions) && record.blocked_versions.every((v) => typeof v === 'string')));
+
+/** The version texts of a record that cannot be read as a whole. They keep blocking when the record is rebuilt (counsel T4, 1933). */
+const textPins = (record) => (Array.isArray(record?.blocked_versions) ? record.blocked_versions.filter((v) => typeof v === 'string') : []);
+
+/**
+ * Put the block of one malware row (a version, or null for the whole package) on a record. Returns true when the record changed.
+ * An exact version is added beside blocked_all too: the guard reads blocked_all first, so nothing weakens, and the overlay keeps the
+ * version when a held whole-package block waits for review (counsel T1, 1933). blocked_all, reason, date and advisory stay as they are.
+ */
+function applyBlock(record, entry, version) {
+  if (version === null && record.blocked_all === true) return false;
   if (version !== null && record.blocked_versions?.includes(version)) return false;
   // A record that blocked nothing described something else (an old vulnerability): take the malware text with its first block.
   if (!hasBlock(record)) Object.assign(record, { reason: entry.reason, date: entry.date, advisory: entry.advisory });
@@ -308,74 +329,89 @@ function applyPypiBlock(record, entry, version) {
 }
 
 /**
- * PyPI: one bad version never blocks a package. A range the list cannot hold is named in the log and not stored.
+ * One bad version never blocks a package (npm and PyPI alike). A whole-package range blocks all versions and `= V` blocks that
+ * version. A range the list cannot hold: PyPI names it in the log and stores nothing; npm (`rangeBlocksAll`) blocks the whole
+ * package and logs one line. `fold` is how the ecosystem compares names. An existing block is never narrowed: a person decides that.
  */
-function mergePypi(section, entries) {
-  const keys = new Map(Object.keys(section).map((key) => [pep503(key), key]));
+function mergeVersioned(section, entries, fold, rangeBlocksAll) {
+  // Own keys only: a package may be named "constructor".
+  const keys = new Map(Object.keys(section).map((key) => [fold(key), key]));
   const added = new Set();
   const updated = new Set();
   for (const entry of entries) {
     if (entry.withdrawn) {
       const listed = keys.get(entry.name);
       // The updater never removes a block: a person decides.
-      if (listed !== undefined && section[listed].advisory === entry.advisory) console.log(`  [WITHDRAWN-LISTED] pypi ${listed} (${entry.advisory}) is withdrawn and still listed`);
+      if (listed !== undefined && section[listed]?.advisory === entry.advisory) console.log(`  [WITHDRAWN-LISTED] ${entry.ecosystem} ${listed} (${entry.advisory}) is withdrawn and still listed`);
       continue;
     }
-    const range = entry.range.trim();
-    const version = EXACT_VERSION.exec(range)?.[1] ?? null;
-    if (version === null && !WHOLE_PACKAGE.test(range)) {
-      console.log(`  [SKIPPED-RANGE] pypi ${entry.name} ${range} (${entry.advisory})`);
+    // The whole range is parsed. It is already trimmed and holds at most RANGE_MAX + 1 characters (parseAdvisory), so a longer
+    // text is still longer here. `shown` is the log text only: no control characters, and short.
+    const range = entry.range;
+    const shown = plain(range, 100);
+    const readable = range.length <= RANGE_MAX;
+    let version = readable ? EXACT_VERSION.exec(range)?.[1] ?? null : null;
+    if (rangeBlocksAll && version !== null) {
+      // npm: the guard strips +build metadata and matches only X.Y.Z[-pre] (package-install-guard.ts canonicalVersion). Dave, 2026-12-15 (E4).
+      version = version.replace(/\+.*$/, '');
+      // A version it can never match would block nothing, so it counts as a range.
+      if (!NPM_VERSION.test(version)) version = null;
+    }
+    const held = version !== null || (readable && WHOLE_PACKAGE.test(range));
+    if (!held && !rangeBlocksAll) {
+      console.log(`  [SKIPPED-RANGE] ${entry.ecosystem} ${entry.name} ${shown} (${entry.advisory})`);
       continue;
     }
     const key = keys.get(entry.name);
+    const record = key === undefined ? undefined : section[key];
+    let changed = true;
     if (key === undefined) {
       const block = version === null ? { blocked_all: true } : { blocked_versions: [version] };
       section[entry.name] = { ...block, reason: entry.reason, date: entry.date, advisory: entry.advisory };
       keys.set(entry.name, entry.name);
       added.add(entry.name);
-    } else if (applyPypiBlock(section[key], entry, version) && !added.has(key)) {
+    } else if (!isRecord(record)) {
+      // A broken record (an array, null, a blocked_versions that is not a list, a blocked_all that is not true or false) fails closed:
+      // it blocks all, keeps the version texts it had, and the run goes on (counsel T3, 1933 T3 and T4).
+      const kept = [...new Set([...textPins(record), ...(version === null ? [] : [version])])];
+      const pins = kept.length ? { blocked_versions: kept } : {};
+      section[key] = { blocked_all: true, ...pins, reason: entry.reason, date: entry.date, advisory: entry.advisory };
       updated.add(key);
+      console.log(`  [MALFORMED-RECORD] ${entry.ecosystem} ${plain(key, 100)} is not a usable record: it now blocks all versions (${entry.advisory})`);
+    } else {
+      // An npm record that widens from named versions to every version keeps its reason and gains the advisory id (E1).
+      // A record that this run made from the same advisory is not a widening (one advisory that names a version and a range makes
+      // one record). A listed record is, also when its own advisory gained the range row (counsel Chair note, 1933), and so is
+      // a record that another advisory made earlier in this run (counsel E1, 0751).
+      const widens = rangeBlocksAll && version === null && record.blocked_all !== true && hasBlock(record) && !(added.has(key) && record.advisory === entry.advisory);
+      changed = applyBlock(record, entry, version);
+      if (changed && !added.has(key)) updated.add(key);
+      if (changed && widens) {
+        const base = typeof record.reason === 'string' ? record.reason : '';
+        record.reason = `${base} [widened by ${plain(String(entry.advisory).replace(/\/+$/, '').split('/').pop(), 40)}]`.trim();
+        console.log(`  [WIDENED] ${entry.ecosystem} ${plain(key, 100)} now blocks every version (${entry.advisory})`);
+      }
     }
+    // npm (Dave, 2026-12-15): a range the list cannot hold as versions blocks the whole package, as before. One line, when it changes the list.
+    if (!held && changed) console.log(`  [RANGE-BLOCK-ALL] ${entry.ecosystem} ${entry.name} ${shown} (${entry.advisory})`);
   }
   return { newPackages: added.size, updatedPackages: updated.size };
 }
 
+/** npm names compare in lower case (the parser already lower-cases them); PyPI names after PEP 503. */
+const NAME_FOLD = { npm: (name) => name.toLowerCase(), pypi: pep503 };
+
 function mergeIntoBlocklist(blocklist, entries) {
   let newPackages = 0;
   let updatedPackages = 0;
-
-  for (const entry of entries.filter((e) => e.ecosystem === 'npm')) {
-    const section = entry.ecosystem;
-    if (!blocklist[section]) blocklist[section] = {};
-
-    // Own keys only: a package may be named "constructor".
-    const existing = Object.hasOwn(blocklist[section], entry.name) ? blocklist[section][entry.name] : undefined;
-
-    if (!existing) {
-      // New package. npm advisories come from the malware feed only.
-      blocklist[section][entry.name] = {
-        blocked_all: true,
-        reason: entry.reason,
-        date: entry.date,
-        advisory: entry.advisory,
-      };
-      newPackages++;
-    } else {
-      // Existing package — update if we have new info
-      if (!existing.blocked_all) {
-        existing.blocked_all = true;
-        existing.reason = entry.reason;
-        existing.date = entry.date;
-        existing.advisory = entry.advisory;
-        updatedPackages++;
-      }
-      // Don't overwrite manually curated entries with less specific data
-    }
+  for (const ecosystem of ['npm', 'pypi']) {
+    const own = entries.filter((e) => e.ecosystem === ecosystem);
+    if (own.length === 0) continue;
+    const merged = mergeVersioned((blocklist[ecosystem] ??= {}), own, NAME_FOLD[ecosystem], ecosystem === 'npm');
+    newPackages += merged.newPackages;
+    updatedPackages += merged.updatedPackages;
   }
-
-  const pypiEntries = entries.filter((e) => e.ecosystem === 'pypi');
-  const pypi = pypiEntries.length > 0 ? mergePypi((blocklist.pypi ??= {}), pypiEntries) : { newPackages: 0, updatedPackages: 0 };
-  return { newPackages: newPackages + pypi.newPackages, updatedPackages: updatedPackages + pypi.updatedPackages };
+  return { newPackages, updatedPackages };
 }
 
 // ---------------------------------------------------------------------------
@@ -405,7 +441,7 @@ async function main() {
   console.log(`Current blocklist: ${existingNpm} npm + ${existingPypi} PyPI = ${existingNpm + existingPypi} packages\n`);
 
   // Fetch advisories
-  // npm still reads by page number, so it sees the newest page only. Card blocklist-npm-feed: its merge rule must change first.
+  // npm still reads by page number, so it sees the newest page only. Card blocklist-npm-feed: PR 1 is the merge rule (now on); PR 2 moves npm to the cursor.
   const feed = (section, label, read) => (ONLY === null || ONLY === section ? read(`/advisories?type=malware&ecosystem=${label}&per_page=100`) : []);
   const npmAdvisories = feed('npm', 'npm', ghApiPaginated);
   const pypiAdvisories = feed('pypi', 'pip', ghApiByCursor);
