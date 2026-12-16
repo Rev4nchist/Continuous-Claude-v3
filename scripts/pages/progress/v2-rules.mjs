@@ -2,7 +2,6 @@
  * v2-rules -- the pure rules of build-v2-data.mjs that the five older defects lived in. No file, no clock, no git.
  * build-v2-data.mjs is a script with side effects (it reads the export and runs program.mjs), so a test cannot import it.
  */
-import { dirname, join } from 'node:path';
 const DAY_MS = 864e5;
 const dayNo = (day) => Math.round(Date.parse(`${day}T00:00:00Z`) / DAY_MS);
 const dayOf = (n) => new Date(n * DAY_MS).toISOString().slice(0, 10);
@@ -67,26 +66,6 @@ export function clockAndRef(facts, ref = 'fork/main') {
   if (Number.isNaN(ms)) throw new Error('the facts file has no usable asof.iso: run collect-facts first');
   if (typeof ref !== 'string' || !/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(ref)) throw new Error(`the ref ${JSON.stringify(ref)} is not a plain git ref`);
   return { asof: new Date(ms).toISOString(), ms, day: facts.day?.date ?? '', ref };
-}
-
-/**
- * The folder of the lane export this run reads (card pages-v2-data-run-export). A real run reads the export that collect-facts.mjs wrote for it:
- * the `lane-dash` folder beside facts.json (/pages-update step 2: `--export <run folder>/lane-dash`). It never reads the live
- * ~/.claude/state/lane-dash folder: that one is written by other tasks, so its daily rows can be older than the facts of this run.
- * `--export` names another folder in test mode only (PAGES_V2_TEST=1).
- */
-export function laneExportDir({ factsPath, exportFlag, testMode }) {
-  if (testMode && exportFlag) return exportFlag;
-  return join(dirname(factsPath), 'lane-dash');
-}
-
-/** The files of the export that the build reads. A folder with only some of them is a broken export. */
-export const LANE_EXPORT_FILES = ['meta.json', 'projects.json', 'assignments.json', 'snapshots.json', 'targets.json', 'lanes-all.json'];
-
-/** Stops the run with one line when the export of this run is missing or partial. `exists` is a file check (tests pass a stub). */
-export function requireLaneExport(dir, exists) {
-  const missing = LANE_EXPORT_FILES.filter((f) => !exists(join(dir, f)));
-  if (missing.length) throw new Error(`the lane export of this run is missing (${dir}: ${missing.join(', ')}): run collect-facts.mjs --export <run folder>/lane-dash first`);
 }
 
 /** The run name stamped in `updated.by` and in the csv record: the run and its day, not a role. */
