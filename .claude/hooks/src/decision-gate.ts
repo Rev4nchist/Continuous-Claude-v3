@@ -3318,24 +3318,27 @@ function judgeCreate(s: Shape, deps: Deps, dir: string, cmd: CmdRepo, input: Hoo
   // Round 3 C1 (seat ruling A): both paths read the head from the raw tail, not from the &-cut text.
   if (route === 'app') return judgeAppCreate(s.tail ?? s.ftext ?? s.text!, s.pwsh === true, deps, dir, cmd, s.read);
   if (route === 'foreign') return deny('repo-foreign', goThereWhy(cmd.repo!));
-  // G4: the CCv3 head is read from the base cut (any & ends it), as in base main 7a0e2f34. Round 3 C1: from one known place, once.
-  const cr = s.read ?? createRead(s.tail ?? s.text!, s.pwsh === true);
-  if (cr.bad !== null) return deny('head-unresolved', createBadWhy(dir, cr.bad));
-  if (cr.heads.length > 1) return deny('head-unresolved', createBadWhy(dir, `two head values (${cr.heads.join(', ')}); gh takes the last`));
-  const branch = readBranch(cr.heads[0] ?? null, deps, dir);
-  // Seat ruling A (card stamp-check-in-decision-gate): the old checks run first and keep their texts. Where they would allow, the shared strict reader
-  // (the one pre-pr-gate uses) judges again: an unread create or more than one create is refused, and the tap is checked for the head the reader names,
-  // with no early allow for the branch main.
-  const first = openPrFor(branch, true, s, deps, dir, input);
-  if (first.action === 'deny') return first;
   const tool = input.tool_name || input.tool || 'Bash';
   const shellText = readShellCommand(input);
   const raw = shellText.kind === 'command' ? shellText.text : '';
   const reads = readCreates(tool.startsWith('mcp__plugin_desktop-commander') ? raw : blankInertQuotes(raw, tool), tool);
   // This gate has no body rule, and its route already judged the repo of an {owner}/{repo} api path: pre-pr-gate refuses both.
-  // Such an entry is left to the old check above, which judged each create of the command on its own shape.
+  // Such an entry is left to the old check, which judged each create of the command on its own shape.
   const left = (r: (typeof reads)[number]): boolean => r.verdict === 'unread' && (r.field === 'body' || (r.field === 'repo' && r.cause.includes('{placeholder}')));
-  if (reads.length === 0 || reads.some((r) => r.verdict === 'unread' && !left(r))) return deny('head-unresolved', createRefusal(reads.filter((r) => !left(r))) ?? '');
+  // Seat ruling N14: an old deny stays a deny. Where the reader also calls the create unread, its text says what to fix.
+  const hard = reads.filter((r) => r.verdict === 'unread' && !left(r));
+  const say = (d: Decision): Decision => (d.action === 'deny' && hard.length > 0 ? { ...d, reason: deny(d.pattern, createRefusal(hard) ?? '').reason } : d);
+  // G4: the CCv3 head is read from the base cut (any & ends it), as in base main 7a0e2f34. Round 3 C1: from one known place, once.
+  const cr = s.read ?? createRead(s.tail ?? s.text!, s.pwsh === true);
+  if (cr.bad !== null) return say(deny('head-unresolved', createBadWhy(dir, cr.bad)));
+  if (cr.heads.length > 1) return say(deny('head-unresolved', createBadWhy(dir, `two head values (${cr.heads.join(', ')}); gh takes the last`)));
+  const branch = readBranch(cr.heads[0] ?? null, deps, dir);
+  // Seat ruling A (card stamp-check-in-decision-gate): the old checks run first and keep their texts. Where they would allow, the shared strict reader
+  // (the one pre-pr-gate uses) judges again: an unread create or more than one create is refused, and the tap is checked for the head the reader names,
+  // with no early allow for the branch main.
+  const first = openPrFor(branch, true, s, deps, dir, input);
+  if (first.action === 'deny') return say(first);
+  if (reads.length === 0 || hard.length > 0) return deny('head-unresolved', createRefusal(reads.filter((r) => !left(r))) ?? '');
   // Each create of the command needs the tap of its own head (the one-create rule is pre-pr-gate's: one tap spend there).
   for (const read of reads.filter((r): r is ReadCreate => r.verdict === 'read')) {
     const named = readBranch(read.head, deps, dir);

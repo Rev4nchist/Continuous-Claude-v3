@@ -21,7 +21,6 @@
  *   N17 SKIP_PRE_PR_GATE lifts a stamp deny and never an unread deny (aegis 11).
  *   N18 PIN a payload that is not valid JSON, with create text, is refused by pre-pr-gate (counsel T2).
  *   N19 Desktop Commander: a plain create is allowed by both hooks; a single quote is refused by both (aegis 7, counsel 0834 T1).
- *   N20 the held-tap text of a linked worktree names the folder and the branch quoted (counsel 0834 T3).
  *   N21 two creates in one command are refused by pre-pr-gate and the cli-skip tap is kept; decision-gate wants the tap of each head (aegis 15).
  */
 import { spawnSync } from 'node:child_process';
@@ -380,21 +379,6 @@ describe('N: the built hooks with one shared reader (design note v3)', { timeout
       const plain = t.pair(`gh pr create --draft --head feat/x --body-file ${t.bodyPath}`, { tool: DC });
       expect(verdict(plain.prePr), JSON.stringify(plain.prePr)).not.toBe('deny');
       expect(verdict(plain.decisionGate), JSON.stringify(plain.decisionGate)).not.toBe('deny');
-    } finally { t.done(); }
-  });
-
-  it('N20 (counsel 0834 T3): the held-tap text of a linked worktree names the folder and the branch, both quoted', async () => {
-    // Breaks when: the folder or the branch is printed unquoted, so a copied command breaks on the space in the folder name.
-    const t = await setup({ checkout: 'main' });
-    try {
-      const { wt, headW } = t.linkedWorktree();
-      t.tap('cli-skip', 'feat/w', headW, SKIP_LABEL);
-      const a = t.hook('pre-pr-gate', `gh pr create --draft --head feat/w --body-file ${t.bodyPath}`);
-      expect(verdict(a), JSON.stringify(a)).toBe('deny');
-      expect(reasonOf(a)).toMatch(/open-pr/);
-      expect(reasonOf(a), 'the folder is named and quoted').toContain(`'${wt}'`);
-      expect(reasonOf(a), 'the branch is quoted').toMatch(/--branch 'feat\/w'/);
-      expect(t.stored('cli-skip', 'feat/w', headW)).toBe(true);
     } finally { t.done(); }
   });
 

@@ -117,6 +117,7 @@ export const EXTRA: [string, Want, Want][] = [
   [`gh pr create --draft ${B} --title t \`\n --head feat/x \`\n`, U('head'), R('feat/x')],
   // Second look: two backtick pairs hide the draft flag from gh in Bash; a quoted piece hides a brace list; named parameters and other env writes.
   [`gh pr create --title t \`\n--draft \`\n${B}`, U('command'), R(null)],
+  [`gh pr create --draft ${B} \`\n --title t; echo --head=feat/y \`\n`, U('command'), R(null)],
   [`gh pr create --draft -t {"a",--head=feat/y} ${B}`, U('command'), U('command')],
   [`Set-Alias -Name gh -Value other.exe; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
   [`New-Item -Path Env:\\GH_REPO -Value parcadei/other; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],

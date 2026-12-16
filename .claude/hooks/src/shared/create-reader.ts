@@ -330,6 +330,9 @@ function unwrapCd(text: string, shell: ShellName): string {
   return text;
 }
 
+/** What bash may run between two backticks without printing a word for gh: a blank, or one line that starts with a flag or the api path. */
+const HIDDEN_OK = /^(?:\s*|\r?\n[ \t]*(?:-|\/?repos\/)[A-Za-z0-9 \t\-_./=:@{},+]*)$/;
+
 /**
  * The strict reader. See the file header. In the Bash tool two or more backticks before line ends also read as continuations (seat ruling A1), but
  * bash runs the text between each pair as a substitution. So the text bash leaves for gh is read too: a create in it must read the same.
@@ -341,8 +344,8 @@ export function readCreates(command: string, tool: string): CreateEntry[] {
   if (shellOf(tool) !== 'bash' || joined.length === 0 || parts.length < 3 || parts.length - 1 !== (text.match(/`\r?\n/g) ?? []).length) return joined;
   if (joined.some((e) => e.verdict === 'unread')) return joined;
   const cause = 'the Bash tool runs the text between two backticks as a substitution, so gh may not get every flag';
-  // A hidden part that is not a flag or the api path is a command that can change what the create does.
-  if (parts.some((p, i) => i % 2 === 1 && !/^\s*(?:-|\/?repos\/|$)/.test(p))) return [unread('command', cause)];
+  // A hidden part is run by bash and its output goes to gh. It may hold one line of plain flag text or the api path, nothing that can print or chain.
+  if (parts.some((p, i) => i % 2 === 1 && !HIDDEN_OK.test(p))) return [unread('command', cause)];
   const ran = readJoined(parts.filter((_, i) => i % 2 === 0).join(''), tool);
   if (ran.length === 0 || JSON.stringify(ran) === JSON.stringify(joined)) return joined;
   const headOf = (list: CreateEntry[]): string => list.map((e) => (e.verdict === 'read' ? String(e.head) : '')).join();

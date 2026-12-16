@@ -3223,6 +3223,7 @@ function unwrapCd(text, shell) {
   if (branch) return `${branch[1]} && ${branch[2]}`;
   return text;
 }
+var HIDDEN_OK = /^(?:\s*|\r?\n[ \t]*(?:-|\/?repos\/)[A-Za-z0-9 \t\-_./=:@{},+]*)$/;
 function readCreates(command, tool) {
   const text = String(command ?? "");
   const joined = readJoined(text, tool);
@@ -3230,7 +3231,7 @@ function readCreates(command, tool) {
   if (shellOf(tool) !== "bash" || joined.length === 0 || parts.length < 3 || parts.length - 1 !== (text.match(/`\r?\n/g) ?? []).length) return joined;
   if (joined.some((e) => e.verdict === "unread")) return joined;
   const cause = "the Bash tool runs the text between two backticks as a substitution, so gh may not get every flag";
-  if (parts.some((p, i) => i % 2 === 1 && !/^\s*(?:-|\/?repos\/|$)/.test(p))) return [unread("command", cause)];
+  if (parts.some((p, i) => i % 2 === 1 && !HIDDEN_OK.test(p))) return [unread("command", cause)];
   const ran = readJoined(parts.filter((_, i) => i % 2 === 0).join(""), tool);
   if (ran.length === 0 || JSON.stringify(ran) === JSON.stringify(joined)) return joined;
   const headOf = (list) => list.map((e) => e.verdict === "read" ? String(e.head) : "").join();
@@ -5407,18 +5408,20 @@ function judgeCreate(s, deps, dir, cmd, input) {
   const route = routeOf(deps, dir, cmd);
   if (route === "app") return judgeAppCreate(s.tail ?? s.ftext ?? s.text, s.pwsh === true, deps, dir, cmd, s.read);
   if (route === "foreign") return deny("repo-foreign", goThereWhy(cmd.repo));
-  const cr = s.read ?? createRead(s.tail ?? s.text, s.pwsh === true);
-  if (cr.bad !== null) return deny("head-unresolved", createBadWhy(dir, cr.bad));
-  if (cr.heads.length > 1) return deny("head-unresolved", createBadWhy(dir, `two head values (${cr.heads.join(", ")}); gh takes the last`));
-  const branch = readBranch(cr.heads[0] ?? null, deps, dir);
-  const first = openPrFor(branch, true, s, deps, dir, input);
-  if (first.action === "deny") return first;
   const tool = input.tool_name || input.tool || "Bash";
   const shellText = readShellCommand(input);
   const raw = shellText.kind === "command" ? shellText.text : "";
   const reads = readCreates(tool.startsWith("mcp__plugin_desktop-commander") ? raw : blankInertQuotes(raw, tool), tool);
   const left = (r) => r.verdict === "unread" && (r.field === "body" || r.field === "repo" && r.cause.includes("{placeholder}"));
-  if (reads.length === 0 || reads.some((r) => r.verdict === "unread" && !left(r))) return deny("head-unresolved", createRefusal(reads.filter((r) => !left(r))) ?? "");
+  const hard = reads.filter((r) => r.verdict === "unread" && !left(r));
+  const say = (d) => d.action === "deny" && hard.length > 0 ? { ...d, reason: deny(d.pattern, createRefusal(hard) ?? "").reason } : d;
+  const cr = s.read ?? createRead(s.tail ?? s.text, s.pwsh === true);
+  if (cr.bad !== null) return say(deny("head-unresolved", createBadWhy(dir, cr.bad)));
+  if (cr.heads.length > 1) return say(deny("head-unresolved", createBadWhy(dir, `two head values (${cr.heads.join(", ")}); gh takes the last`)));
+  const branch = readBranch(cr.heads[0] ?? null, deps, dir);
+  const first = openPrFor(branch, true, s, deps, dir, input);
+  if (first.action === "deny") return say(first);
+  if (reads.length === 0 || hard.length > 0) return deny("head-unresolved", createRefusal(reads.filter((r) => !left(r))) ?? "");
   for (const read of reads.filter((r) => r.verdict === "read")) {
     const named = readBranch(read.head, deps, dir);
     const ownMain = read.owner === "" && (read.repo === "" || read.repo.toLowerCase() === CCV3_REPO.toLowerCase());

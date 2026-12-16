@@ -716,8 +716,15 @@ function decideAs(input: HookInput, deps: Deps, text?: string, quoteTool: string
   // find is refused (the override never lifts that), and a read create is checked for the head, body and repo the READER names.
   const old = isGated(shapes) ? judge(command, deps, ctx, shapes) : ({ action: 'allow' } as Decision);
   const first = settle(old, command, deps, ctx, input);
-  if (first.action === 'deny' || realTool === null || !(shapes.create || reads.length > 0) || !ctx.ccv3()) return first;
+  if (realTool === null || !(shapes.create || reads.length > 0)) return first;
   const refusal = createRefusal(reads);
+  // Seat ruling N14: an old deny stays a deny. An unresolved head that the reader also calls unread gets the reader text: the old text asks for a paid
+  // CLI run that cannot fix it. Every other old deny keeps its own text, which already names its fix.
+  if (first.action === 'deny') {
+    if (first.pattern !== 'head-unresolved' || !reads.some((r) => r.verdict === 'unread') || !ctx.ccv3()) return first;
+    return { ...first, reason: `BLOCKED (pre-pr-gate): ${refusal}${first.overrideIgnored ? `\n\n${OVERRIDE_IGNORED_NOTE}` : ''}` };
+  }
+  if (!ctx.ccv3()) return first;
   const only = reads[0];
   // A warn-mode allow of a non-literal repo stays a warn: that soft rule already saw it.
   if (refusal !== null && first.action === 'allow' && first.warn === 'nonliteral-repo' && shapes.nonLiteral && reads.length === 1) return first;

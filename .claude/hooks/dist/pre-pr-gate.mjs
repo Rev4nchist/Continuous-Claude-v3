@@ -1710,6 +1710,7 @@ function unwrapCd(text, shell) {
   if (branch) return `${branch[1]} && ${branch[2]}`;
   return text;
 }
+var HIDDEN_OK = /^(?:\s*|\r?\n[ \t]*(?:-|\/?repos\/)[A-Za-z0-9 \t\-_./=:@{},+]*)$/;
 function readCreates(command, tool) {
   const text = String(command ?? "");
   const joined = readJoined(text, tool);
@@ -1717,7 +1718,7 @@ function readCreates(command, tool) {
   if (shellOf(tool) !== "bash" || joined.length === 0 || parts.length < 3 || parts.length - 1 !== (text.match(/`\r?\n/g) ?? []).length) return joined;
   if (joined.some((e) => e.verdict === "unread")) return joined;
   const cause = "the Bash tool runs the text between two backticks as a substitution, so gh may not get every flag";
-  if (parts.some((p, i) => i % 2 === 1 && !/^\s*(?:-|\/?repos\/|$)/.test(p))) return [unread("command", cause)];
+  if (parts.some((p, i) => i % 2 === 1 && !HIDDEN_OK.test(p))) return [unread("command", cause)];
   const ran = readJoined(parts.filter((_, i) => i % 2 === 0).join(""), tool);
   if (ran.length === 0 || JSON.stringify(ran) === JSON.stringify(joined)) return joined;
   const headOf = (list) => list.map((e) => e.verdict === "read" ? String(e.head) : "").join();
@@ -2308,8 +2309,15 @@ function decideAs(input, deps, text, quoteTool = input.tool_name || input.tool, 
   const ctx = makeCtx(input, command, deps, shapes, plan, bodyViewOf(command, quoteTool));
   const old = isGated(shapes) ? judge(command, deps, ctx, shapes) : { action: "allow" };
   const first = settle(old, command, deps, ctx, input);
-  if (first.action === "deny" || realTool === null || !(shapes.create || reads.length > 0) || !ctx.ccv3()) return first;
+  if (realTool === null || !(shapes.create || reads.length > 0)) return first;
   const refusal = createRefusal(reads);
+  if (first.action === "deny") {
+    if (first.pattern !== "head-unresolved" || !reads.some((r) => r.verdict === "unread") || !ctx.ccv3()) return first;
+    return { ...first, reason: `BLOCKED (pre-pr-gate): ${refusal}${first.overrideIgnored ? `
+
+${OVERRIDE_IGNORED_NOTE}` : ""}` };
+  }
+  if (!ctx.ccv3()) return first;
   const only = reads[0];
   if (refusal !== null && first.action === "allow" && first.warn === "nonliteral-repo" && shapes.nonLiteral && reads.length === 1) return first;
   if (refusal !== null) return { action: "deny", pattern: "create-unread", reason: `BLOCKED (pre-pr-gate): ${refusal}` };

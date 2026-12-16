@@ -94,7 +94,7 @@ function dgDecide(tool = 'Bash', textHead = 'feat/mock'): { action: string; reas
 }
 
 /** pre-pr-gate: the stamp belongs to feat/mock at HEAD and to the body file BODY_PATH. A hook that reads the text checks feat/zzz (another commit) and refuses. */
-function pgRun(tool = 'Bash', opts: { env?: Record<string, string>; stampAt?: number; noStamp?: boolean } = {}): { verdict: string; reason: string } {
+function pgRun(tool = 'Bash', opts: { env?: Record<string, string>; stampAt?: number; noStamp?: boolean; textHead?: string } = {}): { verdict: string; reason: string } {
   currentHook = 'pre-pr-gate';
   const stamp = opts.noStamp ? null : JSON.stringify({ head: HEAD, branch: 'feat/mock', at: new Date(opts.stampAt ?? NOW - 3_600_000).toISOString(), body_sha256: createHash('sha256').update(BODY).digest('hex'), results: [] });
   const stampPath = `${ROOT}/.claude/cache/pre-pr/stamp.json`;
@@ -111,6 +111,8 @@ function pgRun(tool = 'Bash', opts: { env?: Record<string, string>; stampAt?: nu
       if (key === 'branch --show-current') return { status: 0, stdout: 'feat/mock\n' };
       if (key === 'rev-parse feat/mock^{commit}' || key === 'rev-parse main^{commit}') return { status: 0, stdout: `${HEAD}\n` };
       // Any other branch (feat/zzz, named only in the text) is another commit: a hook that reads the text finds a head the stamp does not name.
+      // A head that is a shell variable resolves to nothing.
+      if (args[1]?.includes('$H')) return { status: 1, stdout: '' };
       if (args[0] === 'rev-parse' && args[1]?.endsWith('^{commit}')) return { status: 0, stdout: `${'b'.repeat(40)}\n` };
       return { status: 1, stdout: '' };
     },
@@ -126,7 +128,7 @@ function pgRun(tool = 'Bash', opts: { env?: Record<string, string>; stampAt?: nu
     decisionRead: () => null,
     decisionUse: () => ({ ok: true }),
   } as unknown as PgDeps;
-  const out = JSON.parse(handle(JSON.stringify({ tool_name: tool, session_id: 'cs-pg', tool_input: { command: textFor(BODY_ARG) }, cwd: ROOT }), deps) || '{}');
+  const out = JSON.parse(handle(JSON.stringify({ tool_name: tool, session_id: 'cs-pg', tool_input: { command: textFor(BODY_ARG).replace('--head feat/mock', `--head ${opts.textHead ?? 'feat/mock'}`) }, cwd: ROOT }), deps) || '{}');
   return { verdict: out.hookSpecificOutput?.permissionDecision ?? 'allow', reason: out.hookSpecificOutput?.permissionDecisionReason ?? '' };
 }
 
@@ -262,6 +264,18 @@ describe('CS: both hooks take the create from the shared reader', () => {
     const r = pgRun();
     expect(r.verdict).toBe('deny');
     expect(r.reason).toMatch(/the stamp is for commit/);
+  });
+
+  it('CS14 (seat ruling N14): where the old rule denies and the reader says unread, both hooks keep the deny and print the reader text', () => {
+    // Breaks when: a hook prints its old text, which sends the builder to a paid CLI run that cannot fix the command.
+    answer = [unreadEntry];
+    const p = pgRun('Bash', { textHead: '"$H"' });
+    const d = dgDecide('Bash', '"$H"');
+    for (const [name, verdict, reason] of [['pre-pr-gate', p.verdict, p.reason], ['decision-gate', d.action, d.reason ?? '']]) {
+      expect(verdict, name).toBe('deny');
+      expect(reason, name).toMatch(DENY_TEXT);
+      expect(reason, name).not.toMatch(/pre-pr\.mjs --body/);
+    }
   });
 
   it('CS10: head main named by the reader while the text names another head is gated (tap check), and pre-pr-gate still wants the stamp', () => {
