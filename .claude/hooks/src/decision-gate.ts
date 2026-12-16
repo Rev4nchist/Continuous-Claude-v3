@@ -253,6 +253,8 @@ import { countIdsIn, loadHoldoutIds } from './shared/holdout-ids.js';
 import { CALL_START, GLOBAL_OPT, PATH_PREFIX, VAL, gitCallRe, isGitToken, isSafeToken, safeCallRe } from './shared/git-call.js';
 import { boundedForMask, logGuardDecision, logGuardError, maskSecrets } from './shared/guard-log.js';
 import { blankInertQuotes, docAppendReadable, isDocAppend, isTextOnlyCommand } from './shared/inert-quotes.js';
+import { API_FIELD, API_VALUE, GH_PREFIX_OK, SEGMENT_RE, apiWord, clusterOf, cmdSegments, pairedWords, quoteOpenAt, rawTail, unmodelled } from './shared/gh-words.js';
+import { BAD, apiCreateOfWords, cliCreateOfWords, createRead, type CreateRead } from './shared/create-read.js';
 import { maskQuoted, quotedSpans } from './shared/mask-quotes.js';
 import { routerFlag } from './shared/router-config.js';
 import { readShellCommand, mayRunUnderCmd } from './shared/shell-tools.js';
@@ -884,7 +886,6 @@ const MERGE_CLI_RE = /\bgh\s+pr\s+merge\b([^|;&\n]*)/i;
 const MERGE_API_RE = /\bgh\s+api\b[^|;&\n]*\/pulls\/(\d+)\/merge\b[^|;&\n]*/i;
 const GET_RE = /(?:^|\s)(?:-X\s*|--method(?:\s+|=))GET\b/i;
 const SHA_RE = /(?:\bsha=|--match-head-commit(?:\s+|=))["']?([0-9a-f]{40})\b/i;
-const SEGMENT_RE = /[;&|\r\n]+/;
 
 const lastArg = (args: string, re: RegExp): string | null => re.exec(args)?.[1] ?? null;
 
@@ -910,100 +911,9 @@ function landShapesOf(seg: string, textOnly = false, rawSeg = seg, tail = rawSeg
   return out;
 }
 const TAIL_CLI_RE = /\bgh\s+pr\s+merge\b([\s\S]*)$/i;
-/** True when `pos` of `text` is inside a quote: single quotes are literal; the escape is \ in bash, a backtick in PowerShell. */
-function quoteOpenAt(text: string, pos: number, pwsh: boolean): boolean {
-  const esc = pwsh ? '`' : '\\';
-  let q = '';
-  for (let i = 0; i < pos && i < text.length; i++) {
-    const ch = text[i];
-    if (q === "'") { if (ch === "'") q = ''; continue; }
-    if (ch === esc) { i++; continue; }
-    if (q === '"') { if (ch === '"') q = ''; continue; }
-    if (ch === "'" || ch === '"') q = ch;
-  }
-  return q !== '';
-}
-/**
- * Seat delta q3: what may stand before the gh word of a merge or create in its own command: nothing, or literal NAME=value settings
- * (GH_REPO=..., GH_PROMPT_DISABLED=1). A wrapper (bash -c, pwsh -Command, cmd /c, a here-string, sudo, time) runs gh through another parser.
- */
-const GH_PREFIX_OK = /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_\-./:]*\s+)*$/;
 const TAIL_API_RE = /\bgh\s+api\b[\s\S]*$/i;
 
-/**
- * Seat ruling A: the raw text of the command that starts `text`, up to the first ; | newline or && OUTSIDE quotes (bash and PowerShell
- * both end a command there). A lone & and a CR are kept in the tail, so the allowlist (unmodelled) refuses them; an open quote runs to
- * the end, so the pairing refuses it.
- */
-function rawTail(text: string): string {
-  let q = '';
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (q) { if (ch === q) q = ''; continue; }
-    if (ch === "'" || ch === '"') { q = ch; continue; }
-    if (ch === ';' || ch === '|' || ch === '\n' || (ch === '&' && text[i + 1] === '&')) return text.slice(0, i);
-  }
-  return text;
-}
-
 // ---------- round 3 C2: the merge head, read from one known place, once ----------
-
-/**
- * The words of a command text with their quotes paired (bash rules: '...' is literal, "..." takes \ escapes; a \ outside quotes escapes the
- * next character). Null when a quote is not closed: the reader cannot pair it, so the caller fails closed. A redirect word stays a word.
- */
-function pairedWords(text: string, pwsh = false): string[] | null {
-  const words: string[] = [];
-  let cur = '';
-  let open = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (/\s/.test(ch)) { if (open) { words.push(cur); cur = ''; open = false; } continue; }
-    open = true;
-    if (ch === "'") { const end = text.indexOf("'", i + 1); if (end < 0) return null; cur += text.slice(i + 1, end); i = end; continue; }
-    if (ch === '"') {
-      let j = i + 1;
-      for (; j < text.length && text[j] !== '"'; j++) { if (!pwsh && text[j] === '\\' && j + 1 < text.length) j++; cur += text[j]; }
-      if (j >= text.length) return null;
-      i = j;
-      continue;
-    }
-    if (!pwsh && ch === '\\' && i + 1 < text.length) { cur += text[++i]; continue; }
-    cur += ch;
-  }
-  if (open) words.push(cur);
-  return words;
-}
-
-/**
- * Round 3 C2 and C1, seat ruling A (an allowlist, not a list of bad characters): true unless every character of the text is one whose
- * effect the reader models the same way in bash and PowerShell. A character not on the list makes the head unread.
- *   - outside quotes: ASCII letters, digits, space, tab, - _ . / = : and the two quote characters. An @ inside a word (body=@file) is
- *     literal in both shells; an @ that opens a word is a PowerShell splat, so it is refused.
- *   - inside '...': printable ASCII and a newline (literal in both shells; '' splits the same in both).
- *   - inside "...": the same but $, a backtick and a backslash (bash expands $ and escapes with \, PowerShell with a backtick).
- *   - anywhere: a non-ASCII character (a curly quote is a quote for PowerShell, NBSP and the Unicode spaces are word characters for bash),
- *     a CR, \v and \f. An open quote at the end is refused by pairedWords, the next step of every reader.
- * So a redirect (< >), a lone &, # (a comment), $, a backtick, a backslash, a glob, a brace, a paren and a comma outside quotes are refused.
- */
-function unmodelled(text: string, pwsh = false): boolean {
-  let q = '';
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    // Seat item 3: a backslash next to a quote is refused in every tool (a native program can read \" as an escaped quote).
-    if (ch === '\\' && (QUOTE_CH.has(text[i - 1] ?? '') || QUOTE_CH.has(text[i + 1] ?? ''))) return true;
-    if (q === "'") { if (ch === "'") q = ''; else if (!QUOTED_OK.test(ch)) return true; continue; }
-    if (q === '"') { if (ch === '"') q = ''; else if (!QUOTED_OK.test(ch) || '$`'.includes(ch) || (ch === '\\' && !pwsh)) return true; continue; }
-    if (ch === "'" || ch === '"') { q = ch; continue; }
-    if (ch === '@' && i > 0 && !/[ \t]/.test(text[i - 1])) continue;
-    if (ch === '\\' && pwsh) continue; // seat item 3: literal in PowerShell; the Bash tool refuses it (an escape)
-    if (!BARE_OK.test(ch)) return true;
-  }
-  return false;
-}
-const QUOTE_CH = new Set(["'", '"']);
-const BARE_OK = /^[A-Za-z0-9 \t\-_./=:]$/;
-const QUOTED_OK = /^[\x20-\x7E\n]$/;
 
 type MergeHead = { sha: string | null; shaBad?: true };
 const UNREAD_HEAD: MergeHead = { sha: null, shaBad: true };
@@ -1030,18 +940,6 @@ const SHORT_VALUE = 'bFtAR';
  */
 function shortCluster(w: string, next: string | undefined): number | null {
   return clusterOf(w, next, SHORT_BOOL, SHORT_VALUE)?.used ?? null;
-}
-/** The cluster read with the letter sets of one command: the value flag it ends in (letter, value), and how many next words it uses. */
-function clusterOf(w: string, next: string | undefined, bools: string, values: string): { used: number; letter: string | null; value: string | null } | null {
-  const letters = w.slice(1);
-  for (let k = 0; k < letters.length; k++) {
-    const ch = letters[k];
-    if (bools.includes(ch)) continue;
-    if (!values.includes(ch)) return null;
-    if (k < letters.length - 1) return { used: 0, letter: ch, value: letters.slice(k + 1) }; // the rest of the word is the value
-    return next === undefined ? null : { used: 1, letter: ch, value: next };
-  }
-  return { used: 0, letter: null, value: null };
 }
 
 /**
@@ -1070,27 +968,6 @@ function cliHeadOfWords(words: string[]): MergeHead {
     if (name === '--match-head-commit') heads.push(value);
   }
   return oneHead(heads);
-}
-
-const API_FIELD = /^(?:-f|-F|--raw-field|--field)$/;
-const API_FIELD_EQ = /^(?:--raw-field|--field)=(.*)$/s;
-const API_VALUE = new Set(['-X', '--method', '-H', '--header', '--hostname', '-q', '--jq', '-t', '--template', '--cache', '-p', '--preview']);
-
-/**
- * The words of a gh api call after `api`, one by one: the endpoint (the first plain word), a known option with its value, or a field
- * (-f, -F, --raw-field, --field; space, = or attached -fkey=v). `null` field: an option, read and skipped. A word this reader does not
- * know (an unknown dash word, a second plain word, --input) gives `bad` (seat ruling B: the merge reader denies it, as the create reader does).
- */
-type ApiWord = { bad: string } | { field: string | null; used: number };
-function apiWord(w: string, next: string | undefined, endpointSeen: boolean): ApiWord {
-  if (w === '--input' || w.startsWith('--input=')) return { bad: '--input (the body comes from a file)' };
-  if (API_FIELD.test(w)) return next === undefined ? { bad: 'a field flag with no value' } : { field: next, used: 1 };
-  if (API_FIELD_EQ.test(w)) return { field: API_FIELD_EQ.exec(w)![1], used: 0 };
-  if (/^-[fF][^=]/.test(w)) return { field: w.slice(2), used: 0 };
-  if (API_VALUE.has(w)) return next === undefined ? { bad: `${w} with no value` } : { field: null, used: 1 };
-  if (/^--(?:method|hostname|header|jq|template|cache|preview)=/.test(w) || /^-X./.test(w) || API_BOOL.has(w)) return { field: null, used: 0 };
-  if (!w.startsWith('-') && !endpointSeen) return { field: null, used: -1 };
-  return { bad: `a word this gate does not know on the api call (${w})` };
 }
 
 /**
@@ -2298,18 +2175,6 @@ function graphqlFileDenies(raw: string, tool: string | undefined, deps: Deps, cw
   return [];
 }
 
-/** The segments of a view, split on && ; | and line ends in the RAW text, each with its start offset. A quoted break splits too: detection reads more, never less. */
-function cmdSegments(view: string): { seg: string; from: number }[] {
-  const out: { seg: string; from: number }[] = [];
-  let from = 0;
-  for (const m of view.matchAll(new RegExp(SEGMENT_RE.source, 'g'))) {
-    out.push({ seg: view.slice(from, m.index!), from });
-    from = m.index! + m[0].length;
-  }
-  out.push({ seg: view.slice(from), from });
-  return out;
-}
-
 const whereId = (at: Where): string => `${at.unknown ? '?' : ''}${at.loose ? '~' : ''}${at.cds.join('\0')}`;
 
 interface Own { text: string; mtext: string; ftext: string; fmtext: string }
@@ -2857,115 +2722,6 @@ class AppScopeError extends Error {
   }
 }
 
-
-// ---------- round 3 C1: the head and base of a create, read from one known place, once ----------
-
-/**
- * The reading of a create: `bad` is the reason the words gh gets cannot be read whole (head-unresolved). `heads` and `bases`: every
- * distinct value named (the callers deny two or more, each with its own text).
- */
-interface CreateRead { bad: string | null; heads: string[]; bases: string[] }
-const CREATE_BOOL = new Set(['--draft', '-d', '--fill', '-f', '--fill-first', '--fill-verbose', '--web', '-w', '--no-maintainer-edit', '--dry-run', '--editor', '-e']);
-const CREATE_VALUE = new Set(['--title', '-t', '--body', '-b', '--body-file', '-F', '--label', '-l', '--assignee', '-a', '--reviewer', '-r',
-  '--milestone', '-m', '--project', '-p', '--head', '-H', '--base', '-B', '--repo', '-R', '--template', '-T', '--recover']);
-const CREATE_SHORT_BOOL = 'dwef';
-const CREATE_SHORT_VALUE = 'tbFlarmpHBRT';
-const API_CREATE_KEYS = new Set(['head', 'base', 'title', 'body', 'draft', 'maintainer_can_modify', 'issue']);
-const API_BOOL = new Set(['--paginate', '--slurp', '--silent', '--verbose', '-i', '--include']);
-const CLI_CREATE_RE = /\bgh\s+pr\s+(?:create|new)\b/i;
-const API_CMD_RE = /\bgh\s+api\b/i;
-/** A value that is not a literal: cmd.exe %VAR% (the shell forms are caught by unmodelled). */
-const NOT_LITERAL_RE = /%[^%\s]+%/;
-const BAD = (why: string): CreateRead => ({ bad: why, heads: [], bases: [] });
-
-/** `gh pr create|new <args>`: every word is a known flag or a value of one. -F is --body-file. */
-function cliCreateRead(args: string, pwsh: boolean): CreateRead {
-  const words = pairedWords(args, pwsh);
-  if (words === null) return BAD('an unpaired quote');
-  return cliCreateOfWords(words);
-}
-/** The head and base of `gh pr create|new` from its already-split words. */
-function cliCreateOfWords(words: string[]): CreateRead {
-  const heads: string[] = [];
-  const bases: string[] = [];
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i];
-    if (!w.startsWith('-') || w === '-') return BAD(`a word gh pr create does not take (${w})`);
-    if (/^-[A-Za-z]{2,}/.test(w)) {
-      const c = clusterOf(w, words[i + 1], CREATE_SHORT_BOOL, CREATE_SHORT_VALUE);
-      if (c === null) return BAD(`a flag this gate does not know (${w})`);
-      // -dH x and -dHx name a head (-B a base) as the long flag would.
-      if (c.letter === 'H') heads.push(c.value!);
-      if (c.letter === 'B') bases.push(c.value!);
-      i += c.used;
-      continue;
-    }
-    const eq = w.startsWith('--') ? w.indexOf('=') : -1;
-    const name = eq > 0 ? w.slice(0, eq) : w;
-    if (CREATE_BOOL.has(name) && eq < 0) continue;
-    if (!CREATE_VALUE.has(name)) return BAD(`a flag this gate does not know (${name})`);
-    const value = eq > 0 ? w.slice(eq + 1) : words[++i];
-    if (value === undefined) return BAD(`${name} with no value`);
-    if (name === '--head' || name === '-H') heads.push(value);
-    if (name === '--base' || name === '-B') bases.push(value);
-  }
-  return headAndBase(heads, bases);
-}
-
-/** A head or base value that is empty or not literal is bad; else every distinct value. An empty base (--base "") counts as none, as before. */
-function headAndBase(heads: string[], bases: string[]): CreateRead {
-  if (heads.some((v) => v === '' || NOT_LITERAL_RE.test(v))) return BAD('a head value that is empty or not a literal');
-  const named = bases.filter((b) => b !== '');
-  if (named.some((v) => NOT_LITERAL_RE.test(v))) return BAD('a base value that is not a literal');
-  return { bad: null, heads: [...new Set(heads)], bases: [...new Set(named)] };
-}
-
-/** `gh api .../pulls <args>`: fields only from the known keys; an unknown word, --input, a head or base from a file (=@) or head_repo is bad. */
-function apiCreateRead(rest: string, pwsh: boolean): CreateRead {
-  const words = pairedWords(rest, pwsh);
-  if (words === null) return BAD('an unpaired quote');
-  return apiCreateOfWords(words);
-}
-/** The head and base of `gh api .../pulls` from its already-split words after `api`. */
-function apiCreateOfWords(words: string[]): CreateRead {
-  const heads: string[] = [];
-  const bases: string[] = [];
-  let endpoint = false;
-  for (let i = 0; i < words.length; i++) {
-    const r = apiWord(words[i], words[i + 1], endpoint);
-    if ('bad' in r) return BAD(r.bad);
-    if (r.used === -1) { endpoint = true; continue; }
-    i += r.used;
-    if (r.field === null) continue;
-    const eq = r.field.indexOf('=');
-    const key = eq > 0 ? r.field.slice(0, eq) : r.field;
-    if (!API_CREATE_KEYS.has(key)) return BAD(`a field this gate does not know (${key})`);
-    const value = eq > 0 ? r.field.slice(eq + 1) : '';
-    if ((key === 'head' || key === 'base') && value.startsWith('@')) return BAD(`a ${key} read from a file (${key}=@...)`);
-    if (key === 'head') heads.push(value);
-    if (key === 'base') bases.push(value);
-  }
-  return headAndBase(heads, bases);
-}
-
-/**
- * The head and base a create names, from the raw tail of its command (rawTail: up to the next ; | newline or && outside quotes, so a
- * head after 2>&1 is in it). The reader is the one of the EARLIER gh call: a quoted title that names gh pr new does not make an api create
- * a CLI one. A create that only the quotes-deleted view shows, or a text the allowlist refuses (unmodelled), is bad. gh's
- * {owner}/{repo}/{branch} placeholders are allowed, as in the merge read.
- */
-function createRead(text: string, pwsh = false): CreateRead {
-  const cli = CLI_CREATE_RE.exec(text);
-  const api = API_CMD_RE.exec(text);
-  const isCli = cli !== null && (api === null || cli.index < api.index);
-  const m = isCli ? cli : api;
-  if (m === null) return BAD('the create can only be read with its quotes deleted');
-  if (!GH_PREFIX_OK.test(text.slice(0, m.index))) return BAD('the gh call is run by another program (a wrapper such as bash -c, pwsh -Command or cmd /c), which reads the words again');
-  const rest = text.slice(m.index + m[0].length);
-  if (unmodelled(rest.replace(/\{(?:owner|repo|branch)\}/g, 'x'), pwsh)) return BAD(CREATE_CHAR_WHY);
-  return isCli ? cliCreateRead(rest, pwsh) : apiCreateRead(rest, pwsh);
-}
-const CREATE_CHAR_WHY = 'a character whose effect this gate cannot read the same way in bash and PowerShell (outside quotes only letters, digits, - _ . / = : and spaces; no $, backtick or backslash in double quotes; no redirect, &, non-ASCII or CR)';
 const createBadWhy = (dir: string, why: string): string =>
   `the head or base of this create cannot be read as gh reads it in ${dir}: ${why}. Name the head and base once, in the plain form: gh pr create --head <branch> --base <base> ..., or gh api .../pulls -X POST -f head=<branch> -f base=<base> .... A body made by $(...) or a heredoc is refused: pass it as a file with --body-file <path> or -F body=@<path>, with forward slashes in the path. ${PLAIN_WAY_OUT}`;
 

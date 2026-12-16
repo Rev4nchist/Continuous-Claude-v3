@@ -86,6 +86,7 @@ import { isPrOpenCommand, isPrOpenText, joinContinuations, normalizeGh, squashQu
 import { CCV3_REPO, isGated, namedRepo, shapesOf, type LabelShape, type Shapes } from './shared/checkpoint-shapes.js';
 import { mainConfigOf, stricterConfig, viewOf } from './shared/config-stricter.js';
 import { guardLogPath, logGuardDecision, logGuardError, maskSecrets, shouldWrite } from './shared/guard-log.js';
+import { createReadsOfCommand } from './shared/create-read.js';
 import { blankInertQuotes, blankInertQuotesAround } from './shared/inert-quotes.js';
 import { maskQuoted } from './shared/mask-quotes.js';
 import { decisionKey, decisionRead, decisionUse, type Step } from './shared/decisions-store.js';
@@ -134,7 +135,7 @@ export interface Deps {
   env: NodeJS.ProcessEnv;
   logError?: (message: string, ctx?: ErrorContext) => void;
   /** The decision store (rule B: a CLI skip that Dave decided). Missing in a test that does not use it: then no skip is decided. */
-  decisionRead?: (t: { step: Step; key: string; head: string }) => { label: string } | null;
+  decisionRead?: (t: { step: Step; key: string; head: string }) => { label: string; at?: string } | null;
   decisionUse?: (t: { step: Step; key: string; head: string; label?: string }) => { ok: boolean };
 }
 
@@ -160,81 +161,29 @@ const commandOf = (input: HookInput): string => {
 };
 const isDesktopCommander = (input: HookInput): boolean => (input.tool_name || input.tool || '').startsWith(DC);
 
-// ---------- raw-text readers (narrow on purpose) ----------
-
-const SEP = '\u0000';
-
-/** The words of a shell line. Quotes group a word and are dropped; every separator (; && || | & and a line end) is one SEP word. A quoted text is one word, so a title that holds "--head" is not an option. */
-function shellWords(command: string): string[] {
-  const out: string[] = [];
-  let cur = '';
-  let open = false;
-  let quote: string | null = null;
-  const flush = (): void => { if (open) out.push(cur); cur = ''; open = false; };
-  for (let i = 0; i < command.length; i++) {
-    const c = command[i];
-    if (quote) { if (c === quote) quote = null; else cur += c; continue; }
-    if (c === '"' || c === "'") { quote = c; open = true; continue; }
-    if (c === ' ' || c === '\t' || c === '\r') { flush(); continue; }
-    if (c === '\n' || c === ';') { flush(); out.push(SEP); continue; }
-    if (c === '&' || c === '|') { flush(); while (command[i + 1] === c) i++; out.push(SEP); continue; }
-    cur += c; open = true;
-  }
-  flush();
-  return out;
-}
-
-/** Short flags of `gh pr create` that take no value. Any other letter in a cluster takes the rest of the word, or the next word, as its value. */
-const CREATE_BOOL_SHORT = new Set(['d', 'f', 'w', 'e']);
+// ---------- the create, read by decision-gate's own reader ----------
 
 /**
- * The distinct heads the create call of a command names, without an `owner:` prefix: `--head`, `-H`, a clustered `-dH`, and for gh api `-f`, `-F`, `--field`,
- * `--raw-field` with `head=`. Only the words of the create call count (the segment between separators that holds `gh pr create` or `gh api .../pulls`),
- * and a quoted title or body is one word. Counsel HOLD on PR 1126 (T2, T3, T4): the old reader scanned the raw text.
+ * What the create call(s) of a command name, read with shared/create-read.ts: the same reader decision-gate uses, so the two hooks cannot read one command two ways
+ * (counsel 1851 T1 to T3, Dave's pick 12-15 19:05). `heads` are the distinct raw values (an `owner:` prefix is kept, as decision-gate keeps it when it counts heads).
+ * `unreadable` is the reason decision-gate cannot read the create whole (a wrapper such as bash -c, a character it does not model, an empty head), else null.
  */
-export function createHeadsOf(command: string): string[] {
-  const words = shellWords(command);
-  const segments: string[][] = [[]];
-  for (const w of words) { if (w === SEP) segments.push([]); else segments[segments.length - 1].push(w); }
-  const isCreate = (s: string[]): boolean => s.some((w, i) => w === 'pr' && s[i + 1] === 'create');
-  const isApi = (s: string[]): boolean => s.includes('api') && s.some((w) => /\/pulls\/?$/.test(w));
-  const seg = segments.find(isCreate) ?? segments.find(isApi) ?? words.filter((w) => w !== SEP);
-  const create = isCreate(seg);
-  const heads: string[] = [];
-  const add = (v: string | undefined): void => { if (v) heads.push(v.replace(/^[^:\s]+:/, '')); };
-  const fieldHead = (v: string | undefined): void => { if (v !== undefined && v.startsWith('head=')) add(v.slice(5)); };
-  for (let i = 0; i < seg.length; i++) {
-    const w = seg[i];
-    if (w === '--head') add(seg[i + 1]);
-    else if (w.startsWith('--head=')) add(w.slice(7));
-    else if (w === '--field' || w === '--raw-field') fieldHead(seg[i + 1]);
-    else if (w.startsWith('--field=')) fieldHead(w.slice(8));
-    else if (w.startsWith('--raw-field=')) fieldHead(w.slice(12));
-    else if (/^-[A-Za-z]/.test(w) && !w.startsWith('--')) {
-      // A short cluster. gh pr create: -d, -f, -w, -e are flags; the first other letter takes the rest of the word or the next word. gh api: -f and -F take a field.
-      for (let k = 1; k < w.length; k++) {
-        const letter = w[k];
-        if (create && CREATE_BOOL_SHORT.has(letter)) continue;
-        if (!create && letter !== 'f' && letter !== 'F') break;
-        const rest = w.slice(k + 1);
-        const value = rest !== '' ? rest : seg[i + 1];
-        if (create && letter === 'H') add(value);
-        if (!create) fieldHead(value);
-        break;
-      }
-    }
-  }
-  return [...new Set(heads)];
+export interface CreateFacts { heads: string[]; unreadable: string | null }
+export function createFactsOf(raw: string, tool?: string): CreateFacts {
+  const { reads } = createReadsOfCommand(raw, tool);
+  const bad = reads.find((r) => r.bad !== null);
+  return { heads: [...new Set(reads.flatMap((r) => r.heads))], unreadable: bad ? bad.bad : null };
+}
+
+/** The distinct raw head values the create call of a command names. */
+export function createHeadsOf(command: string, tool?: string): string[] {
+  return createFactsOf(command, tool).heads;
 }
 
 /** The head branch a PR-create command names, without an `owner:` prefix, or null. The first head, when it names more than one. */
-export function headBranchOf(command: string): string | null {
-  return createHeadsOf(command)[0] ?? null;
-}
-
-/** How many distinct heads a create names. decision-gate refuses more than one, so a tap must not be used on such a command. */
-export function headCountOf(command: string): number {
-  return createHeadsOf(command).length;
+export function headBranchOf(command: string, tool?: string): string | null {
+  const first = createHeadsOf(command, tool)[0];
+  return first ? first.replace(/^[^:\s]+:/, '') : null;
 }
 
 /** True for a git remote URL that points at the CCv3 fork. Exact: no suffix, no other owner. */
@@ -635,16 +584,15 @@ function stampProblem(raw: string | null, head: string, now: number, body: BodyC
   if (o.cr_skipped === true && reason === 'answer-key' && !answerKeyEarned) {
     return `the stamp skipped the CodeRabbit CLI review as answer-key, but it lacks cr_answer_key: true or answer_key_paths: a whole number of 1 or more (cr_answer_key: ${String(o.cr_answer_key ?? 'none')}, answer_key_paths: ${String(o.answer_key_paths ?? 'none')}). An answer-key skip is allowed only when pre-pr.mjs found an answer-key path in the diff. Run pre-pr.mjs again`;
   }
+  // A body file that is not the stamped one is named first: the held-tap text below asks Dave for a tap, and a tap spent before this check is wasted (counsel 1851 T7).
+  const bodyProblem = body ? (body.sha === null ? `the body file ${body.path} cannot be read, so it cannot be matched to the body pre-pr.mjs checked. Use an absolute path or a path relative to the working directory. The hook does not expand ~ or $env: paths. A Git Bash /c/ path is turned into C:/ on Windows` : o.body_sha256 !== body.sha ? `the body file ${body.path} is not the body pre-pr.mjs checked (its hash differs from the stamp). Run pre-pr.mjs on this file` : null) : null;
+  if (o.cr_skipped === true && reason === 'flag' && bodyProblem !== null) return bodyProblem;
   // Rule B: a flag skip passes only with Dave's recorded cli-skip decision for this branch and head (asked lazily: only a flag stamp reads the store).
   const flagEarned = o.cr_skipped === true && reason === 'flag' && flagDecided();
   if (o.cr_skipped === true && !ALLOWED_SKIP_REASONS.has(reason) && !waitKnown && !capEarned && !docsOnlyEarned && !answerKeyEarned && !flagEarned) {
     return `the stamp skipped the CodeRabbit CLI review (reason: ${o.cr_skip_reason || 'none'}). Only a finished-run cap, a missing CLI (cli-missing), the daily CLI spend cap (cli-cap), a docs-only branch (docs-only, with cr_docs_only and docs_verified true), a diff with an answer-key path (answer-key, with cr_answer_key true and answer_key_paths 1 or more), or a rate limit with a known retry time allows a skip. A broken CLI (cli-error) costs nothing to retry. Run pre-pr.mjs again without --skip-cr`;
   }
-  if (body) {
-    if (body.sha === null) return `the body file ${body.path} cannot be read, so it cannot be matched to the body pre-pr.mjs checked. Use an absolute path or a path relative to the working directory. The hook does not expand ~ or $env: paths. A Git Bash /c/ path is turned into C:/ on Windows`;
-    if (o.body_sha256 !== body.sha) return `the body file ${body.path} is not the body pre-pr.mjs checked (its hash differs from the stamp). Run pre-pr.mjs on this file`;
-  }
-  return null;
+  return bodyProblem;
 }
 
 /** The pushed head: refs/remotes/fork/<branch>, when it exists, must be the stamped head (a PR opens at the pushed head). */
@@ -686,6 +634,9 @@ interface Ctx {
   enforcing: () => boolean;
   /** Set by the stamp rule when a flag skip passed on Dave's cli-skip tap: handle() uses the tap up when the decision is an allow. */
   cliSkipUsed?: { key: string; head: string; label: string };
+  /** The command text as the tool gave it, and the tool the quotes are read for: the shared create reader starts from these (decision-gate reads the same text). */
+  raw?: string;
+  quoteTool?: string;
 }
 
 const once = <T>(f: () => T): (() => T) => {
@@ -771,6 +722,8 @@ function decideAs(input: HookInput, deps: Deps, text?: string, quoteTool: string
   const plan = planRun(command, input.cwd || process.cwd(), shellOf(input), deps.env);
   deps = guardUnexpandedCd(deps, plan);
   const ctx = makeCtx(input, command, deps, shapes, plan, bodyViewOf(command, quoteTool));
+  ctx.raw = raw;
+  ctx.quoteTool = quoteTool;
   const d = judge(command, deps, ctx, shapes);
   const used = ctx.cliSkipUsed ? { usedCliSkip: ctx.cliSkipUsed } : {};
   if (d.action !== 'deny') return d.action === 'allow' ? { ...d, ...used } : d;
@@ -848,9 +801,15 @@ export const OPEN_PR_LABEL = /^Open draft PR(?: \(Recommended\))?$/;
 function openPrDecided(deps: Deps, key: string, head: string): boolean {
   try {
     const d = deps.decisionRead?.({ step: 'open-pr', key, head }) ?? null;
-    return d !== null && typeof d.label === 'string' && OPEN_PR_LABEL.test(d.label);
+    if (d === null || typeof d.label !== 'string' || !OPEN_PR_LABEL.test(d.label)) return false;
+    // The store drops a row older than 7 days at the next use (decisions.mjs prune), and the use of the cli-skip tap runs that prune: an old open-pr row would
+    // pass here, vanish there, and leave decision-gate refusing after the cli-skip tap is gone (counsel 1851 T4). A row with no time (a test double) counts as fresh.
+    if (d.at !== undefined && !(deps.now() - Date.parse(d.at) <= OPEN_PR_ROW_MAX_AGE_MS)) return false;
+    return true;
   } catch { return false; }
 }
+/** decisions.mjs MAX_AGE_MS: the age at which the store prunes a row. */
+const OPEN_PR_ROW_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 
 /** Said when Dave's cli-skip tap is recorded but his open-pr tap is not: the tap stays unused and the create must ask the second question first. */
 const heldTapText = (branch: string): string => `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. This create also needs his open-pr tap, because decision-gate refuses it without that tap. Ask it with node scripts/github/ship-ask.mjs open-pr --branch ${branch} --gate-denied --json, pass the question to AskUserQuestion word for word, then run the create alone. Do not run pre-pr.mjs again: the stamp is fine`;
@@ -871,9 +830,15 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
   const whole = singleBodyFile(ctx.bodyView);
   const bodyPath = whole !== null && whole === singleBodyFile(openSegmentOf(ctx.bodyView, shell)) ? whole : null;
   if (bodyPath === null) return rule('body', BODY_UNVERIFIABLE);
-  const branch = headBranchOf(command);
+  // The create is read by decision-gate's own reader (shared/create-read.ts), so both hooks see one head, or both refuse (counsel 1851 T1 to T3).
+  const facts = createFactsOf(ctx.raw ?? command, ctx.quoteTool);
+  // These denials say nothing about the stamp, so they carry no "run pre-pr.mjs again" footer: a paid CLI run does not fix a create that decision-gate refuses (counsel 1851 T6).
+  const plain = (pattern: string, why: string): Decision => ({ action: 'deny', pattern, reason: `BLOCKED (pre-pr-gate): ${why}${ctx.dirs.length > 1 ? '. The command can run in more than one folder. This check is for ' + dir : ''}` });
+  // decision-gate refuses a create it cannot read whole. The other stamp rules keep their own denials for such a create (the old tests pin them); only the cli-skip tap path
+  // refuses it here (see `decided` below): the tap must not be used up on a create that decision-gate then denies.
   // decision-gate refuses a create that names two heads. Allowing it here would use up Dave's cli-skip tap on a command that cannot run.
-  if (headCountOf(command) > 1) return rule('two-heads', 'this create names more than one head. Name one head: decision-gate refuses it too');
+  if (facts.heads.length > 1) return plain('two-heads', 'this create names more than one head. Name one head: decision-gate refuses it too');
+  const branch = facts.heads[0]?.replace(/^[^:\s]+:/, '') ?? null;
   const headRun = deps.git(top, ['rev-parse', branch ? `${branch}^{commit}` : 'HEAD']);
   if (headRun.status !== 0) return rule('head-unresolved', `cannot resolve the head ${branch ?? 'HEAD'} in ${top}`);
   const head = headRun.stdout.trim();
@@ -885,6 +850,8 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
       const key = cliSkipKey(deps, top, branch);
       const label = key === null ? null : cliSkipLabelOf(deps, key, head);
       if (key === null || label === null) return false;
+      // A create that decision-gate cannot read whole is refused there, so the tap is kept unused here (counsel 1851 T1: bash -c, a redirect, a character it does not model).
+      if (facts.unreadable !== null) { held = `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. decision-gate cannot read the head of this create (${facts.unreadable}), so it would refuse it. Name the head once in the plain form: gh pr create --head <branch> --body-file <file>, or gh api .../pulls -X POST -f head=<branch> -F body=@<file>, then run the create alone`; return false; }
       // The tap counts only when the open-pr tap is there too: decision-gate denies the same create without it, and a tap used on a refused create is lost.
       if (!openPrDecided(deps, key, head)) { held = heldTapText(key.slice(key.indexOf('@') + 1)); return false; }
       relied = { key, head, label };

@@ -1582,6 +1582,266 @@ function blankSpans(command, bash, pwsh) {
   return out3;
 }
 
+// src/shared/gh-words.ts
+init_trace_boot();
+var SEGMENT_RE = /[;&|\r\n]+/;
+function cmdSegments(view) {
+  const out3 = [];
+  let from = 0;
+  for (const m of view.matchAll(new RegExp(SEGMENT_RE.source, "g"))) {
+    out3.push({ seg: view.slice(from, m.index), from });
+    from = m.index + m[0].length;
+  }
+  out3.push({ seg: view.slice(from), from });
+  return out3;
+}
+function quoteOpenAt(text, pos, pwsh) {
+  const esc = pwsh ? "`" : "\\";
+  let q = "";
+  for (let i = 0; i < pos && i < text.length; i++) {
+    const ch = text[i];
+    if (q === "'") {
+      if (ch === "'") q = "";
+      continue;
+    }
+    if (ch === esc) {
+      i++;
+      continue;
+    }
+    if (q === '"') {
+      if (ch === '"') q = "";
+      continue;
+    }
+    if (ch === "'" || ch === '"') q = ch;
+  }
+  return q !== "";
+}
+var GH_PREFIX_OK = /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_\-./:]*\s+)*$/;
+function rawTail(text) {
+  let q = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      if (ch === q) q = "";
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      q = ch;
+      continue;
+    }
+    if (ch === ";" || ch === "|" || ch === "\n" || ch === "&" && text[i + 1] === "&") return text.slice(0, i);
+  }
+  return text;
+}
+function pairedWords(text, pwsh = false) {
+  const words = [];
+  let cur = "";
+  let open = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (/\s/.test(ch)) {
+      if (open) {
+        words.push(cur);
+        cur = "";
+        open = false;
+      }
+      continue;
+    }
+    open = true;
+    if (ch === "'") {
+      const end = text.indexOf("'", i + 1);
+      if (end < 0) return null;
+      cur += text.slice(i + 1, end);
+      i = end;
+      continue;
+    }
+    if (ch === '"') {
+      let j = i + 1;
+      for (; j < text.length && text[j] !== '"'; j++) {
+        if (!pwsh && text[j] === "\\" && j + 1 < text.length) j++;
+        cur += text[j];
+      }
+      if (j >= text.length) return null;
+      i = j;
+      continue;
+    }
+    if (!pwsh && ch === "\\" && i + 1 < text.length) {
+      cur += text[++i];
+      continue;
+    }
+    cur += ch;
+  }
+  if (open) words.push(cur);
+  return words;
+}
+function unmodelled(text, pwsh = false) {
+  let q = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "\\" && (QUOTE_CH.has(text[i - 1] ?? "") || QUOTE_CH.has(text[i + 1] ?? ""))) return true;
+    if (q === "'") {
+      if (ch === "'") q = "";
+      else if (!QUOTED_OK.test(ch)) return true;
+      continue;
+    }
+    if (q === '"') {
+      if (ch === '"') q = "";
+      else if (!QUOTED_OK.test(ch) || "$`".includes(ch) || ch === "\\" && !pwsh) return true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      q = ch;
+      continue;
+    }
+    if (ch === "@" && i > 0 && !/[ \t]/.test(text[i - 1])) continue;
+    if (ch === "\\" && pwsh) continue;
+    if (!BARE_OK.test(ch)) return true;
+  }
+  return false;
+}
+var QUOTE_CH = /* @__PURE__ */ new Set(["'", '"']);
+var BARE_OK = /^[A-Za-z0-9 \t\-_./=:]$/;
+var QUOTED_OK = /^[\x20-\x7E\n]$/;
+function clusterOf(w, next, bools, values) {
+  const letters = w.slice(1);
+  for (let k = 0; k < letters.length; k++) {
+    const ch = letters[k];
+    if (bools.includes(ch)) continue;
+    if (!values.includes(ch)) return null;
+    if (k < letters.length - 1) return { used: 0, letter: ch, value: letters.slice(k + 1) };
+    return next === void 0 ? null : { used: 1, letter: ch, value: next };
+  }
+  return { used: 0, letter: null, value: null };
+}
+var API_FIELD = /^(?:-f|-F|--raw-field|--field)$/;
+var API_FIELD_EQ = /^(?:--raw-field|--field)=(.*)$/s;
+var API_VALUE = /* @__PURE__ */ new Set(["-X", "--method", "-H", "--header", "--hostname", "-q", "--jq", "-t", "--template", "--cache", "-p", "--preview"]);
+var API_BOOL = /* @__PURE__ */ new Set(["--paginate", "--slurp", "--silent", "--verbose", "-i", "--include"]);
+function apiWord(w, next, endpointSeen) {
+  if (w === "--input" || w.startsWith("--input=")) return { bad: "--input (the body comes from a file)" };
+  if (API_FIELD.test(w)) return next === void 0 ? { bad: "a field flag with no value" } : { field: next, used: 1 };
+  if (API_FIELD_EQ.test(w)) return { field: API_FIELD_EQ.exec(w)[1], used: 0 };
+  if (/^-[fF][^=]/.test(w)) return { field: w.slice(2), used: 0 };
+  if (API_VALUE.has(w)) return next === void 0 ? { bad: `${w} with no value` } : { field: null, used: 1 };
+  if (/^--(?:method|hostname|header|jq|template|cache|preview)=/.test(w) || /^-X./.test(w) || API_BOOL.has(w)) return { field: null, used: 0 };
+  if (!w.startsWith("-") && !endpointSeen) return { field: null, used: -1 };
+  return { bad: `a word this gate does not know on the api call (${w})` };
+}
+
+// src/shared/create-read.ts
+init_trace_boot();
+var CREATE_BOOL = /* @__PURE__ */ new Set(["--draft", "-d", "--fill", "-f", "--fill-first", "--fill-verbose", "--web", "-w", "--no-maintainer-edit", "--dry-run", "--editor", "-e"]);
+var CREATE_VALUE = /* @__PURE__ */ new Set([
+  "--title",
+  "-t",
+  "--body",
+  "-b",
+  "--body-file",
+  "-F",
+  "--label",
+  "-l",
+  "--assignee",
+  "-a",
+  "--reviewer",
+  "-r",
+  "--milestone",
+  "-m",
+  "--project",
+  "-p",
+  "--head",
+  "-H",
+  "--base",
+  "-B",
+  "--repo",
+  "-R",
+  "--template",
+  "-T",
+  "--recover"
+]);
+var CREATE_SHORT_BOOL = "dwef";
+var CREATE_SHORT_VALUE = "tbFlarmpHBRT";
+var API_CREATE_KEYS = /* @__PURE__ */ new Set(["head", "base", "title", "body", "draft", "maintainer_can_modify", "issue"]);
+var CLI_CREATE_RE = /\bgh\s+pr\s+(?:create|new)\b/i;
+var API_CMD_RE = /\bgh\s+api\b/i;
+var NOT_LITERAL_RE = /%[^%\s]+%/;
+var BAD = (why) => ({ bad: why, heads: [], bases: [] });
+function cliCreateRead(args, pwsh) {
+  const words = pairedWords(args, pwsh);
+  if (words === null) return BAD("an unpaired quote");
+  return cliCreateOfWords(words);
+}
+function cliCreateOfWords(words) {
+  const heads = [];
+  const bases = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (!w.startsWith("-") || w === "-") return BAD(`a word gh pr create does not take (${w})`);
+    if (/^-[A-Za-z]{2,}/.test(w)) {
+      const c = clusterOf(w, words[i + 1], CREATE_SHORT_BOOL, CREATE_SHORT_VALUE);
+      if (c === null) return BAD(`a flag this gate does not know (${w})`);
+      if (c.letter === "H") heads.push(c.value);
+      if (c.letter === "B") bases.push(c.value);
+      i += c.used;
+      continue;
+    }
+    const eq = w.startsWith("--") ? w.indexOf("=") : -1;
+    const name = eq > 0 ? w.slice(0, eq) : w;
+    if (CREATE_BOOL.has(name) && eq < 0) continue;
+    if (!CREATE_VALUE.has(name)) return BAD(`a flag this gate does not know (${name})`);
+    const value = eq > 0 ? w.slice(eq + 1) : words[++i];
+    if (value === void 0) return BAD(`${name} with no value`);
+    if (name === "--head" || name === "-H") heads.push(value);
+    if (name === "--base" || name === "-B") bases.push(value);
+  }
+  return headAndBase(heads, bases);
+}
+function headAndBase(heads, bases) {
+  if (heads.some((v) => v === "" || NOT_LITERAL_RE.test(v))) return BAD("a head value that is empty or not a literal");
+  const named = bases.filter((b) => b !== "");
+  if (named.some((v) => NOT_LITERAL_RE.test(v))) return BAD("a base value that is not a literal");
+  return { bad: null, heads: [...new Set(heads)], bases: [...new Set(named)] };
+}
+function apiCreateRead(rest, pwsh) {
+  const words = pairedWords(rest, pwsh);
+  if (words === null) return BAD("an unpaired quote");
+  return apiCreateOfWords(words);
+}
+function apiCreateOfWords(words) {
+  const heads = [];
+  const bases = [];
+  let endpoint = false;
+  for (let i = 0; i < words.length; i++) {
+    const r = apiWord(words[i], words[i + 1], endpoint);
+    if ("bad" in r) return BAD(r.bad);
+    if (r.used === -1) {
+      endpoint = true;
+      continue;
+    }
+    i += r.used;
+    if (r.field === null) continue;
+    const eq = r.field.indexOf("=");
+    const key = eq > 0 ? r.field.slice(0, eq) : r.field;
+    if (!API_CREATE_KEYS.has(key)) return BAD(`a field this gate does not know (${key})`);
+    const value = eq > 0 ? r.field.slice(eq + 1) : "";
+    if ((key === "head" || key === "base") && value.startsWith("@")) return BAD(`a ${key} read from a file (${key}=@...)`);
+    if (key === "head") heads.push(value);
+    if (key === "base") bases.push(value);
+  }
+  return headAndBase(heads, bases);
+}
+function createRead(text, pwsh = false) {
+  const cli = CLI_CREATE_RE.exec(text);
+  const api = API_CMD_RE.exec(text);
+  const isCli = cli !== null && (api === null || cli.index < api.index);
+  const m = isCli ? cli : api;
+  if (m === null) return BAD("the create can only be read with its quotes deleted");
+  if (!GH_PREFIX_OK.test(text.slice(0, m.index))) return BAD("the gh call is run by another program (a wrapper such as bash -c, pwsh -Command or cmd /c), which reads the words again");
+  const rest = text.slice(m.index + m[0].length);
+  if (unmodelled(rest.replace(/\{(?:owner|repo|branch)\}/g, "x"), pwsh)) return BAD(CREATE_CHAR_WHY);
+  return isCli ? cliCreateRead(rest, pwsh) : apiCreateRead(rest, pwsh);
+}
+var CREATE_CHAR_WHY = "a character whose effect this gate cannot read the same way in bash and PowerShell (outside quotes only letters, digits, - _ . / = : and spaces; no $, backtick or backslash in double quotes; no redirect, &, non-ASCII or CR)";
+
 // src/shared/shell-tools.ts
 init_trace_boot();
 var BOTH = ["Bash", "PowerShell"];
@@ -3058,7 +3318,6 @@ var MERGE_CLI_RE = /\bgh\s+pr\s+merge\b([^|;&\n]*)/i;
 var MERGE_API_RE = /\bgh\s+api\b[^|;&\n]*\/pulls\/(\d+)\/merge\b[^|;&\n]*/i;
 var GET_RE = /(?:^|\s)(?:-X\s*|--method(?:\s+|=))GET\b/i;
 var SHA_RE = /(?:\bsha=|--match-head-commit(?:\s+|=))["']?([0-9a-f]{40})\b/i;
-var SEGMENT_RE = /[;&|\r\n]+/;
 var lastArg = (args, re) => re.exec(args)?.[1] ?? null;
 function landShapesOf(seg, textOnly = false, rawSeg = seg, tail = rawSeg, pwsh = false) {
   const out3 = [];
@@ -3075,114 +3334,7 @@ function landShapesOf(seg, textOnly = false, rawSeg = seg, tail = rawSeg, pwsh =
   return out3;
 }
 var TAIL_CLI_RE = /\bgh\s+pr\s+merge\b([\s\S]*)$/i;
-function quoteOpenAt(text, pos, pwsh) {
-  const esc = pwsh ? "`" : "\\";
-  let q = "";
-  for (let i = 0; i < pos && i < text.length; i++) {
-    const ch = text[i];
-    if (q === "'") {
-      if (ch === "'") q = "";
-      continue;
-    }
-    if (ch === esc) {
-      i++;
-      continue;
-    }
-    if (q === '"') {
-      if (ch === '"') q = "";
-      continue;
-    }
-    if (ch === "'" || ch === '"') q = ch;
-  }
-  return q !== "";
-}
-var GH_PREFIX_OK = /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_\-./:]*\s+)*$/;
 var TAIL_API_RE = /\bgh\s+api\b[\s\S]*$/i;
-function rawTail(text) {
-  let q = "";
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (q) {
-      if (ch === q) q = "";
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      q = ch;
-      continue;
-    }
-    if (ch === ";" || ch === "|" || ch === "\n" || ch === "&" && text[i + 1] === "&") return text.slice(0, i);
-  }
-  return text;
-}
-function pairedWords(text, pwsh = false) {
-  const words = [];
-  let cur = "";
-  let open = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (/\s/.test(ch)) {
-      if (open) {
-        words.push(cur);
-        cur = "";
-        open = false;
-      }
-      continue;
-    }
-    open = true;
-    if (ch === "'") {
-      const end = text.indexOf("'", i + 1);
-      if (end < 0) return null;
-      cur += text.slice(i + 1, end);
-      i = end;
-      continue;
-    }
-    if (ch === '"') {
-      let j = i + 1;
-      for (; j < text.length && text[j] !== '"'; j++) {
-        if (!pwsh && text[j] === "\\" && j + 1 < text.length) j++;
-        cur += text[j];
-      }
-      if (j >= text.length) return null;
-      i = j;
-      continue;
-    }
-    if (!pwsh && ch === "\\" && i + 1 < text.length) {
-      cur += text[++i];
-      continue;
-    }
-    cur += ch;
-  }
-  if (open) words.push(cur);
-  return words;
-}
-function unmodelled(text, pwsh = false) {
-  let q = "";
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === "\\" && (QUOTE_CH.has(text[i - 1] ?? "") || QUOTE_CH.has(text[i + 1] ?? ""))) return true;
-    if (q === "'") {
-      if (ch === "'") q = "";
-      else if (!QUOTED_OK.test(ch)) return true;
-      continue;
-    }
-    if (q === '"') {
-      if (ch === '"') q = "";
-      else if (!QUOTED_OK.test(ch) || "$`".includes(ch) || ch === "\\" && !pwsh) return true;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      q = ch;
-      continue;
-    }
-    if (ch === "@" && i > 0 && !/[ \t]/.test(text[i - 1])) continue;
-    if (ch === "\\" && pwsh) continue;
-    if (!BARE_OK.test(ch)) return true;
-  }
-  return false;
-}
-var QUOTE_CH = /* @__PURE__ */ new Set(["'", '"']);
-var BARE_OK = /^[A-Za-z0-9 \t\-_./=:]$/;
-var QUOTED_OK = /^[\x20-\x7E\n]$/;
 var UNREAD_HEAD = { sha: null, shaBad: true };
 var HEAD_UNREAD_WHY = (pr) => `the merge head cannot be read as gh reads it: two head values, a value that is not a literal 40-hex sha, a flag this gate does not know, an unpaired quote, or a character this gate cannot read the same way in bash and PowerShell. Name the head once: gh pr merge ${pr && /^\d+$/.test(pr) ? pr : "<n>"} --match-head-commit <sha>, or gh api .../merge -f sha=<sha>. ${PLAIN_WAY_OUT}`;
 var PLAIN_WAY_OUT = "For a redirect: run the call with no redirect. For a $ variable or $(...): put the value in the command as plain text or use a body file.";
@@ -3199,17 +3351,6 @@ var SHORT_BOOL = "msrd";
 var SHORT_VALUE = "bFtAR";
 function shortCluster(w, next) {
   return clusterOf(w, next, SHORT_BOOL, SHORT_VALUE)?.used ?? null;
-}
-function clusterOf(w, next, bools, values) {
-  const letters = w.slice(1);
-  for (let k = 0; k < letters.length; k++) {
-    const ch = letters[k];
-    if (bools.includes(ch)) continue;
-    if (!values.includes(ch)) return null;
-    if (k < letters.length - 1) return { used: 0, letter: ch, value: letters.slice(k + 1) };
-    return next === void 0 ? null : { used: 1, letter: ch, value: next };
-  }
-  return { used: 0, letter: null, value: null };
 }
 function cliMergeHead(args, pwsh = false) {
   if (unmodelled(args, pwsh)) return UNREAD_HEAD;
@@ -3237,19 +3378,6 @@ function cliHeadOfWords(words) {
     if (name === "--match-head-commit") heads.push(value);
   }
   return oneHead(heads);
-}
-var API_FIELD = /^(?:-f|-F|--raw-field|--field)$/;
-var API_FIELD_EQ = /^(?:--raw-field|--field)=(.*)$/s;
-var API_VALUE = /* @__PURE__ */ new Set(["-X", "--method", "-H", "--header", "--hostname", "-q", "--jq", "-t", "--template", "--cache", "-p", "--preview"]);
-function apiWord(w, next, endpointSeen) {
-  if (w === "--input" || w.startsWith("--input=")) return { bad: "--input (the body comes from a file)" };
-  if (API_FIELD.test(w)) return next === void 0 ? { bad: "a field flag with no value" } : { field: next, used: 1 };
-  if (API_FIELD_EQ.test(w)) return { field: API_FIELD_EQ.exec(w)[1], used: 0 };
-  if (/^-[fF][^=]/.test(w)) return { field: w.slice(2), used: 0 };
-  if (API_VALUE.has(w)) return next === void 0 ? { bad: `${w} with no value` } : { field: null, used: 1 };
-  if (/^--(?:method|hostname|header|jq|template|cache|preview)=/.test(w) || /^-X./.test(w) || API_BOOL.has(w)) return { field: null, used: 0 };
-  if (!w.startsWith("-") && !endpointSeen) return { field: null, used: -1 };
-  return { bad: `a word this gate does not know on the api call (${w})` };
 }
 function apiMergeHead(text, pwsh = false) {
   const rest = text.replace(/^[\s\S]*?\bapi\b/, "");
@@ -4153,16 +4281,6 @@ function graphqlFileDenies(raw, tool, deps, cwd, shell) {
   }
   return [];
 }
-function cmdSegments(view) {
-  const out3 = [];
-  let from = 0;
-  for (const m of view.matchAll(new RegExp(SEGMENT_RE.source, "g"))) {
-    out3.push({ seg: view.slice(from, m.index), from });
-    from = m.index + m[0].length;
-  }
-  out3.push({ seg: view.slice(from), from });
-  return out3;
-}
 var whereId = (at2) => `${at2.unknown ? "?" : ""}${at2.loose ? "~" : ""}${at2.cds.join("\0")}`;
 function ownCommand(view, masked, from) {
   const end = (cut) => cut < 0 ? view.length : from + cut;
@@ -4496,118 +4614,6 @@ var AppScopeError = class extends Error {
   inner;
   push;
 };
-var CREATE_BOOL = /* @__PURE__ */ new Set(["--draft", "-d", "--fill", "-f", "--fill-first", "--fill-verbose", "--web", "-w", "--no-maintainer-edit", "--dry-run", "--editor", "-e"]);
-var CREATE_VALUE = /* @__PURE__ */ new Set([
-  "--title",
-  "-t",
-  "--body",
-  "-b",
-  "--body-file",
-  "-F",
-  "--label",
-  "-l",
-  "--assignee",
-  "-a",
-  "--reviewer",
-  "-r",
-  "--milestone",
-  "-m",
-  "--project",
-  "-p",
-  "--head",
-  "-H",
-  "--base",
-  "-B",
-  "--repo",
-  "-R",
-  "--template",
-  "-T",
-  "--recover"
-]);
-var CREATE_SHORT_BOOL = "dwef";
-var CREATE_SHORT_VALUE = "tbFlarmpHBRT";
-var API_CREATE_KEYS = /* @__PURE__ */ new Set(["head", "base", "title", "body", "draft", "maintainer_can_modify", "issue"]);
-var API_BOOL = /* @__PURE__ */ new Set(["--paginate", "--slurp", "--silent", "--verbose", "-i", "--include"]);
-var CLI_CREATE_RE = /\bgh\s+pr\s+(?:create|new)\b/i;
-var API_CMD_RE = /\bgh\s+api\b/i;
-var NOT_LITERAL_RE = /%[^%\s]+%/;
-var BAD = (why) => ({ bad: why, heads: [], bases: [] });
-function cliCreateRead(args, pwsh) {
-  const words = pairedWords(args, pwsh);
-  if (words === null) return BAD("an unpaired quote");
-  return cliCreateOfWords(words);
-}
-function cliCreateOfWords(words) {
-  const heads = [];
-  const bases = [];
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i];
-    if (!w.startsWith("-") || w === "-") return BAD(`a word gh pr create does not take (${w})`);
-    if (/^-[A-Za-z]{2,}/.test(w)) {
-      const c = clusterOf(w, words[i + 1], CREATE_SHORT_BOOL, CREATE_SHORT_VALUE);
-      if (c === null) return BAD(`a flag this gate does not know (${w})`);
-      if (c.letter === "H") heads.push(c.value);
-      if (c.letter === "B") bases.push(c.value);
-      i += c.used;
-      continue;
-    }
-    const eq = w.startsWith("--") ? w.indexOf("=") : -1;
-    const name = eq > 0 ? w.slice(0, eq) : w;
-    if (CREATE_BOOL.has(name) && eq < 0) continue;
-    if (!CREATE_VALUE.has(name)) return BAD(`a flag this gate does not know (${name})`);
-    const value = eq > 0 ? w.slice(eq + 1) : words[++i];
-    if (value === void 0) return BAD(`${name} with no value`);
-    if (name === "--head" || name === "-H") heads.push(value);
-    if (name === "--base" || name === "-B") bases.push(value);
-  }
-  return headAndBase(heads, bases);
-}
-function headAndBase(heads, bases) {
-  if (heads.some((v) => v === "" || NOT_LITERAL_RE.test(v))) return BAD("a head value that is empty or not a literal");
-  const named = bases.filter((b) => b !== "");
-  if (named.some((v) => NOT_LITERAL_RE.test(v))) return BAD("a base value that is not a literal");
-  return { bad: null, heads: [...new Set(heads)], bases: [...new Set(named)] };
-}
-function apiCreateRead(rest, pwsh) {
-  const words = pairedWords(rest, pwsh);
-  if (words === null) return BAD("an unpaired quote");
-  return apiCreateOfWords(words);
-}
-function apiCreateOfWords(words) {
-  const heads = [];
-  const bases = [];
-  let endpoint = false;
-  for (let i = 0; i < words.length; i++) {
-    const r = apiWord(words[i], words[i + 1], endpoint);
-    if ("bad" in r) return BAD(r.bad);
-    if (r.used === -1) {
-      endpoint = true;
-      continue;
-    }
-    i += r.used;
-    if (r.field === null) continue;
-    const eq = r.field.indexOf("=");
-    const key = eq > 0 ? r.field.slice(0, eq) : r.field;
-    if (!API_CREATE_KEYS.has(key)) return BAD(`a field this gate does not know (${key})`);
-    const value = eq > 0 ? r.field.slice(eq + 1) : "";
-    if ((key === "head" || key === "base") && value.startsWith("@")) return BAD(`a ${key} read from a file (${key}=@...)`);
-    if (key === "head") heads.push(value);
-    if (key === "base") bases.push(value);
-  }
-  return headAndBase(heads, bases);
-}
-function createRead(text, pwsh = false) {
-  const cli = CLI_CREATE_RE.exec(text);
-  const api = API_CMD_RE.exec(text);
-  const isCli = cli !== null && (api === null || cli.index < api.index);
-  const m = isCli ? cli : api;
-  if (m === null) return BAD("the create can only be read with its quotes deleted");
-  if (!GH_PREFIX_OK.test(text.slice(0, m.index))) return BAD("the gh call is run by another program (a wrapper such as bash -c, pwsh -Command or cmd /c), which reads the words again");
-  const rest = text.slice(m.index + m[0].length);
-  if (unmodelled(rest.replace(/\{(?:owner|repo|branch)\}/g, "x"), pwsh)) return BAD(CREATE_CHAR_WHY);
-  return isCli ? cliCreateRead(rest, pwsh) : apiCreateRead(rest, pwsh);
-}
-var CREATE_CHAR_WHY = "a character whose effect this gate cannot read the same way in bash and PowerShell (outside quotes only letters, digits, - _ . / = : and spaces; no $, backtick or backslash in double quotes; no redirect, &, non-ASCII or CR)";
 var createBadWhy = (dir, why) => `the head or base of this create cannot be read as gh reads it in ${dir}: ${why}. Name the head and base once, in the plain form: gh pr create --head <branch> --base <base> ..., or gh api .../pulls -X POST -f head=<branch> -f base=<base> .... A body made by $(...) or a heredoc is refused: pass it as a file with --body-file <path> or -F body=@<path>, with forward slashes in the path. ${PLAIN_WAY_OUT}`;
 function readBranch(named, deps, dir) {
   if (named) return named.replace(/^[^:\s]+:/, "");

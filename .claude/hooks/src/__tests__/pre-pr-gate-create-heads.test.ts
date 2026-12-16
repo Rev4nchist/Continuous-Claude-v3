@@ -12,7 +12,10 @@
  *   - a create with no head counts a head                                   -> H8
  */
 import { describe, expect, it } from 'vitest';
-import { createHeadsOf, headBranchOf, headCountOf } from '../pre-pr-gate.js';
+import { createHeadsOf, headBranchOf } from '../pre-pr-gate.js';
+
+// decision-gate's own reader (shared/create-read.ts) now reads the create (Dave's pick 12-15 19:05): the old hand lexer and headCountOf are gone.
+const headCountOf = (c: string): number => createHeadsOf(c).length;
 
 const REPO = 'Rev4nchist/Continuous-Claude-v3';
 const TAIL = '--body-file /work/body.md';
@@ -59,11 +62,12 @@ describe('H: the heads of a create call', () => {
     }
   });
 
-  it('H5: an owner prefix and quotes are stripped from the head', () => {
-    // Breaks when: someone:feat/x is a different head from feat/x.
-    expect(createHeadsOf(`gh pr create --head someone:feat/x ${TAIL}`)).toEqual(['feat/x']);
+  it('H5: quotes are stripped from the head; the owner prefix stays in the values (decision-gate counts raw values) and is dropped for the branch', () => {
+    // Breaks when: someone:feat/x and feat/x are counted as one head here while decision-gate counts two (counsel 1851 T3).
+    expect(createHeadsOf(`gh pr create --head someone:feat/x ${TAIL}`)).toEqual(['someone:feat/x']);
+    expect(headBranchOf(`gh pr create --head someone:feat/x ${TAIL}`)).toBe('feat/x');
     expect(createHeadsOf(`gh pr create --head "feat/x" ${TAIL}`)).toEqual(['feat/x']);
-    expect(createHeadsOf(`gh pr create --head 'owner:feat/x' ${TAIL}`)).toEqual(['feat/x']);
+    expect(headBranchOf(`gh pr create --head 'owner:feat/x' ${TAIL}`)).toBe('feat/x');
   });
 
   it('H6: headBranchOf reads --field=head=, --raw-field=head= and a clustered -dH', () => {

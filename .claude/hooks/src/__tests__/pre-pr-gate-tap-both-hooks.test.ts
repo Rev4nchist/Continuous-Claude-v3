@@ -9,7 +9,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,7 +78,14 @@ async function setup() {
   };
   const pair = (command: string) => ({ prePr: hook('pre-pr-gate', command), decisionGate: hook('decision-gate', command) });
   const stored = (step: 'cli-skip' | 'open-pr', branch: string, head: string) => real.decisionRead({ step, key: keyOf(branch), head }) !== null;
-  return { dir, headX, headY, bodyPath, tap, pair, stored, done };
+  /** Backdates the recorded time of one stored row in the TEMP store file (the store prunes a row older than 7 days at the next use). */
+  const backdate = (step: 'cli-skip' | 'open-pr', branch: string, head: string, days: number): void => {
+    const store = JSON.parse(readFileSync(file, 'utf8')) as { decisions: Record<string, { at: string; tapAt?: string }> };
+    const row = store.decisions[`${step}\n${keyOf(branch)}\n${head}`];
+    row.at = new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
+    writeFileSync(file, JSON.stringify(store));
+  };
+  return { dir, headX, headY, bodyPath, tap, pair, stored, backdate, done };
 }
 
 /** Save the pair of answers and the store state of one row when TAP_E2E_OUT names a folder. */
@@ -89,7 +96,8 @@ function save(row: string, command: string, answers: unknown, state: unknown): v
   writeFileSync(join(out, `built-both-hooks-${row}.json`), JSON.stringify({ row, command, answers, state }, null, 2));
 }
 
-describe('BH: both built hooks, a real repo, a temp store (counsel verification rows 1 to 4)', () => {
+// Each row starts several node processes and builds a temp repo: a loaded machine needs more than the 5 s default.
+describe('BH: both built hooks, a real repo, a temp store (counsel verification rows 1 to 6)', { timeout: 90_000 }, () => {
   it('BH1 (row 1): no open-pr tap: pre-pr-gate denies with the open-pr text and no rerun footer, and the cli-skip tap is kept', async () => {
     const t = await setup();
     try {
@@ -156,6 +164,72 @@ describe('BH: both built hooks, a real repo, a temp store (counsel verification 
       expect(a.prePr.permissionDecision).toBe('deny');
       expect(state.cliSkipKept).toBe(true);
       expect(a.decisionGate.permissionDecision, 'decision-gate also refuses two heads').toBe('deny');
+    } finally { t.done(); }
+  });
+
+  it('BH5 (counsel 1851 row 4): the bypass suite: an echo prefix, gh pr new, a redirect before the head and a wrapper never let the taps of feat/x pay for feat/y; a title that holds --head= is one head', async () => {
+    const t = await setup();
+    try {
+      t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
+      t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
+      t.tap('open-pr', 'feat/y', t.headY, OPEN_LABEL);
+      const B = `--body-file ${t.bodyPath}`;
+      const denied = [
+        `echo Starting pr create && gh pr create --draft --head feat/y ${B}`,
+        `gh pr new --draft -H feat/y ${B}`,
+        `gh pr create --draft ${B} 2>&1 --head feat/y`,
+        `bash -c "gh pr create --draft -H feat/y ${B}"`,
+      ];
+      const rows = denied.map((command) => { const a = t.pair(command); return { command, a, kept: t.stored('cli-skip', 'feat/x', t.headX) }; });
+      save('row4-bypass-suite', denied.join(' | '), rows, {});
+      for (const r of rows) {
+        expect(r.a.prePr.permissionDecision, r.command).toBe('deny');
+        expect(r.kept, `${r.command}: the cli-skip tap of feat/x is kept`).toBe(true);
+        // A create of feat/y has no stamp, so the stamp denial with its pre-pr advice is right here; the denials that are not about the stamp carry no footer (BH6, BH7).
+      }
+      const command = `gh pr create --draft --head feat/x --title "--head=feat/y" ${B}`;
+      const a = t.pair(command);
+      save('row4-title-head', command, a, { cliSkipKept: t.stored('cli-skip', 'feat/x', t.headX) });
+      expect(a.prePr.permissionDecision, JSON.stringify(a.prePr)).not.toBe('deny');
+      expect(a.decisionGate.permissionDecision, JSON.stringify(a.decisionGate)).not.toBe('deny');
+      expect(t.stored('cli-skip', 'feat/x', t.headX)).toBe(false);
+    } finally { t.done(); }
+  });
+
+  it('BH6 (counsel 1851 row 5): an owner-prefixed duplicate head and an empty head deny without a rerun footer and keep the cli-skip tap', async () => {
+    const t = await setup();
+    try {
+      t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
+      t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
+      const commands = [
+        `gh pr create --draft --head feat/x --head Rev4nchist:feat/x --body-file ${t.bodyPath}`,
+        `gh pr create --draft --head feat/x --head= --body-file ${t.bodyPath}`,
+      ];
+      const rows = commands.map((command) => ({ command, a: t.pair(command), kept: t.stored('cli-skip', 'feat/x', t.headX) }));
+      save('row5-owner-prefix-empty-head', commands.join(' | '), rows, {});
+      for (const r of rows) {
+        expect(r.a.prePr.permissionDecision, r.command).toBe('deny');
+        expect(r.a.prePr.permissionDecisionReason ?? '', r.command).not.toMatch(/pre-pr\.mjs --body/);
+        expect(r.a.decisionGate.permissionDecision, `${r.command}: decision-gate refuses it too`).toBe('deny');
+        expect(r.kept, r.command).toBe(true);
+      }
+    } finally { t.done(); }
+  });
+
+  it('BH7 (counsel 1851 row 6): an open-pr row older than 7 days does not count: the gate holds the tap and keeps the cli-skip tap', async () => {
+    const t = await setup();
+    try {
+      t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
+      t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
+      t.backdate('open-pr', 'feat/x', t.headX, 8);
+      const command = `gh pr create --draft --head feat/x --body-file ${t.bodyPath}`;
+      const a = t.pair(command);
+      const state = { cliSkipKept: t.stored('cli-skip', 'feat/x', t.headX) };
+      save('row6-expired-open-pr', command, a, state);
+      expect(a.prePr.permissionDecision).toBe('deny');
+      expect(a.prePr.permissionDecisionReason ?? '').toMatch(/open-pr/);
+      expect(a.prePr.permissionDecisionReason ?? '').not.toMatch(/pre-pr\.mjs --body/);
+      expect(state.cliSkipKept).toBe(true);
     } finally { t.done(); }
   });
 });

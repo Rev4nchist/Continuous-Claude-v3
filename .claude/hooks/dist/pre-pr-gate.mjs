@@ -1003,6 +1003,280 @@ function blankInertQuotesAround(command, tool, openHead) {
   return blankSpans(command, inertSpans(command, "Bash", openHead), inertSpans(command, "PowerShell", openHead));
 }
 
+// src/shared/gh-words.ts
+var SEGMENT_RE = /[;&|\r\n]+/;
+function cmdSegments(view) {
+  const out = [];
+  let from = 0;
+  for (const m of view.matchAll(new RegExp(SEGMENT_RE.source, "g"))) {
+    out.push({ seg: view.slice(from, m.index), from });
+    from = m.index + m[0].length;
+  }
+  out.push({ seg: view.slice(from), from });
+  return out;
+}
+function quoteOpenAt(text, pos, pwsh) {
+  const esc = pwsh ? "`" : "\\";
+  let q = "";
+  for (let i = 0; i < pos && i < text.length; i++) {
+    const ch = text[i];
+    if (q === "'") {
+      if (ch === "'") q = "";
+      continue;
+    }
+    if (ch === esc) {
+      i++;
+      continue;
+    }
+    if (q === '"') {
+      if (ch === '"') q = "";
+      continue;
+    }
+    if (ch === "'" || ch === '"') q = ch;
+  }
+  return q !== "";
+}
+var GH_PREFIX_OK = /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_\-./:]*\s+)*$/;
+function rawTail(text) {
+  let q = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      if (ch === q) q = "";
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      q = ch;
+      continue;
+    }
+    if (ch === ";" || ch === "|" || ch === "\n" || ch === "&" && text[i + 1] === "&") return text.slice(0, i);
+  }
+  return text;
+}
+function pairedWords(text, pwsh = false) {
+  const words = [];
+  let cur = "";
+  let open = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (/\s/.test(ch)) {
+      if (open) {
+        words.push(cur);
+        cur = "";
+        open = false;
+      }
+      continue;
+    }
+    open = true;
+    if (ch === "'") {
+      const end = text.indexOf("'", i + 1);
+      if (end < 0) return null;
+      cur += text.slice(i + 1, end);
+      i = end;
+      continue;
+    }
+    if (ch === '"') {
+      let j = i + 1;
+      for (; j < text.length && text[j] !== '"'; j++) {
+        if (!pwsh && text[j] === "\\" && j + 1 < text.length) j++;
+        cur += text[j];
+      }
+      if (j >= text.length) return null;
+      i = j;
+      continue;
+    }
+    if (!pwsh && ch === "\\" && i + 1 < text.length) {
+      cur += text[++i];
+      continue;
+    }
+    cur += ch;
+  }
+  if (open) words.push(cur);
+  return words;
+}
+function unmodelled(text, pwsh = false) {
+  let q = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "\\" && (QUOTE_CH.has(text[i - 1] ?? "") || QUOTE_CH.has(text[i + 1] ?? ""))) return true;
+    if (q === "'") {
+      if (ch === "'") q = "";
+      else if (!QUOTED_OK.test(ch)) return true;
+      continue;
+    }
+    if (q === '"') {
+      if (ch === '"') q = "";
+      else if (!QUOTED_OK.test(ch) || "$`".includes(ch) || ch === "\\" && !pwsh) return true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      q = ch;
+      continue;
+    }
+    if (ch === "@" && i > 0 && !/[ \t]/.test(text[i - 1])) continue;
+    if (ch === "\\" && pwsh) continue;
+    if (!BARE_OK.test(ch)) return true;
+  }
+  return false;
+}
+var QUOTE_CH = /* @__PURE__ */ new Set(["'", '"']);
+var BARE_OK = /^[A-Za-z0-9 \t\-_./=:]$/;
+var QUOTED_OK = /^[\x20-\x7E\n]$/;
+function clusterOf(w, next, bools, values) {
+  const letters = w.slice(1);
+  for (let k = 0; k < letters.length; k++) {
+    const ch = letters[k];
+    if (bools.includes(ch)) continue;
+    if (!values.includes(ch)) return null;
+    if (k < letters.length - 1) return { used: 0, letter: ch, value: letters.slice(k + 1) };
+    return next === void 0 ? null : { used: 1, letter: ch, value: next };
+  }
+  return { used: 0, letter: null, value: null };
+}
+var API_FIELD = /^(?:-f|-F|--raw-field|--field)$/;
+var API_FIELD_EQ = /^(?:--raw-field|--field)=(.*)$/s;
+var API_VALUE = /* @__PURE__ */ new Set(["-X", "--method", "-H", "--header", "--hostname", "-q", "--jq", "-t", "--template", "--cache", "-p", "--preview"]);
+var API_BOOL = /* @__PURE__ */ new Set(["--paginate", "--slurp", "--silent", "--verbose", "-i", "--include"]);
+function apiWord(w, next, endpointSeen) {
+  if (w === "--input" || w.startsWith("--input=")) return { bad: "--input (the body comes from a file)" };
+  if (API_FIELD.test(w)) return next === void 0 ? { bad: "a field flag with no value" } : { field: next, used: 1 };
+  if (API_FIELD_EQ.test(w)) return { field: API_FIELD_EQ.exec(w)[1], used: 0 };
+  if (/^-[fF][^=]/.test(w)) return { field: w.slice(2), used: 0 };
+  if (API_VALUE.has(w)) return next === void 0 ? { bad: `${w} with no value` } : { field: null, used: 1 };
+  if (/^--(?:method|hostname|header|jq|template|cache|preview)=/.test(w) || /^-X./.test(w) || API_BOOL.has(w)) return { field: null, used: 0 };
+  if (!w.startsWith("-") && !endpointSeen) return { field: null, used: -1 };
+  return { bad: `a word this gate does not know on the api call (${w})` };
+}
+
+// src/shared/create-read.ts
+var CREATE_BOOL = /* @__PURE__ */ new Set(["--draft", "-d", "--fill", "-f", "--fill-first", "--fill-verbose", "--web", "-w", "--no-maintainer-edit", "--dry-run", "--editor", "-e"]);
+var CREATE_VALUE = /* @__PURE__ */ new Set([
+  "--title",
+  "-t",
+  "--body",
+  "-b",
+  "--body-file",
+  "-F",
+  "--label",
+  "-l",
+  "--assignee",
+  "-a",
+  "--reviewer",
+  "-r",
+  "--milestone",
+  "-m",
+  "--project",
+  "-p",
+  "--head",
+  "-H",
+  "--base",
+  "-B",
+  "--repo",
+  "-R",
+  "--template",
+  "-T",
+  "--recover"
+]);
+var CREATE_SHORT_BOOL = "dwef";
+var CREATE_SHORT_VALUE = "tbFlarmpHBRT";
+var API_CREATE_KEYS = /* @__PURE__ */ new Set(["head", "base", "title", "body", "draft", "maintainer_can_modify", "issue"]);
+var CLI_CREATE_RE = /\bgh\s+pr\s+(?:create|new)\b/i;
+var API_CMD_RE = /\bgh\s+api\b/i;
+var NOT_LITERAL_RE = /%[^%\s]+%/;
+var BAD = (why) => ({ bad: why, heads: [], bases: [] });
+function cliCreateRead(args, pwsh) {
+  const words = pairedWords(args, pwsh);
+  if (words === null) return BAD("an unpaired quote");
+  return cliCreateOfWords(words);
+}
+function cliCreateOfWords(words) {
+  const heads = [];
+  const bases = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (!w.startsWith("-") || w === "-") return BAD(`a word gh pr create does not take (${w})`);
+    if (/^-[A-Za-z]{2,}/.test(w)) {
+      const c = clusterOf(w, words[i + 1], CREATE_SHORT_BOOL, CREATE_SHORT_VALUE);
+      if (c === null) return BAD(`a flag this gate does not know (${w})`);
+      if (c.letter === "H") heads.push(c.value);
+      if (c.letter === "B") bases.push(c.value);
+      i += c.used;
+      continue;
+    }
+    const eq = w.startsWith("--") ? w.indexOf("=") : -1;
+    const name = eq > 0 ? w.slice(0, eq) : w;
+    if (CREATE_BOOL.has(name) && eq < 0) continue;
+    if (!CREATE_VALUE.has(name)) return BAD(`a flag this gate does not know (${name})`);
+    const value = eq > 0 ? w.slice(eq + 1) : words[++i];
+    if (value === void 0) return BAD(`${name} with no value`);
+    if (name === "--head" || name === "-H") heads.push(value);
+    if (name === "--base" || name === "-B") bases.push(value);
+  }
+  return headAndBase(heads, bases);
+}
+function headAndBase(heads, bases) {
+  if (heads.some((v) => v === "" || NOT_LITERAL_RE.test(v))) return BAD("a head value that is empty or not a literal");
+  const named = bases.filter((b) => b !== "");
+  if (named.some((v) => NOT_LITERAL_RE.test(v))) return BAD("a base value that is not a literal");
+  return { bad: null, heads: [...new Set(heads)], bases: [...new Set(named)] };
+}
+function apiCreateRead(rest, pwsh) {
+  const words = pairedWords(rest, pwsh);
+  if (words === null) return BAD("an unpaired quote");
+  return apiCreateOfWords(words);
+}
+function apiCreateOfWords(words) {
+  const heads = [];
+  const bases = [];
+  let endpoint = false;
+  for (let i = 0; i < words.length; i++) {
+    const r = apiWord(words[i], words[i + 1], endpoint);
+    if ("bad" in r) return BAD(r.bad);
+    if (r.used === -1) {
+      endpoint = true;
+      continue;
+    }
+    i += r.used;
+    if (r.field === null) continue;
+    const eq = r.field.indexOf("=");
+    const key = eq > 0 ? r.field.slice(0, eq) : r.field;
+    if (!API_CREATE_KEYS.has(key)) return BAD(`a field this gate does not know (${key})`);
+    const value = eq > 0 ? r.field.slice(eq + 1) : "";
+    if ((key === "head" || key === "base") && value.startsWith("@")) return BAD(`a ${key} read from a file (${key}=@...)`);
+    if (key === "head") heads.push(value);
+    if (key === "base") bases.push(value);
+  }
+  return headAndBase(heads, bases);
+}
+function createRead(text, pwsh = false) {
+  const cli = CLI_CREATE_RE.exec(text);
+  const api = API_CMD_RE.exec(text);
+  const isCli = cli !== null && (api === null || cli.index < api.index);
+  const m = isCli ? cli : api;
+  if (m === null) return BAD("the create can only be read with its quotes deleted");
+  if (!GH_PREFIX_OK.test(text.slice(0, m.index))) return BAD("the gh call is run by another program (a wrapper such as bash -c, pwsh -Command or cmd /c), which reads the words again");
+  const rest = text.slice(m.index + m[0].length);
+  if (unmodelled(rest.replace(/\{(?:owner|repo|branch)\}/g, "x"), pwsh)) return BAD(CREATE_CHAR_WHY);
+  return isCli ? cliCreateRead(rest, pwsh) : apiCreateRead(rest, pwsh);
+}
+var CREATE_CHAR_WHY = "a character whose effect this gate cannot read the same way in bash and PowerShell (outside quotes only letters, digits, - _ . / = : and spaces; no $, backtick or backslash in double quotes; no redirect, &, non-ASCII or CR)";
+function createReadsOfCommand(raw, tool) {
+  const text = normalizeGh(blankInertQuotes(raw, tool));
+  const views = [.../* @__PURE__ */ new Set([joinContinuations(text, "bash"), joinContinuations(text, "pwsh")])];
+  const pwsh = tool === "PowerShell";
+  const reads = [];
+  let created = false;
+  for (const view of views) {
+    for (const { seg, from } of cmdSegments(view)) {
+      if (!isPrOpenText(seg)) continue;
+      created = true;
+      reads.push(createRead(quoteOpenAt(view, from, pwsh) ? "" : rawTail(view.slice(from)), pwsh));
+    }
+  }
+  if (!created && isPrOpenCommand(text)) reads.push(createRead(views[0], pwsh));
+  return { created, reads };
+}
+
 // ../../scripts/github/lib/decisions.mjs
 import { appendFileSync as appendFileSync2, closeSync as closeSync2, existsSync as existsSync2, mkdirSync as mkdirSync3, openSync as openSync2, readFileSync as readFileSync3, readSync, readdirSync, renameSync, statSync as statSync2, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
@@ -1404,96 +1678,17 @@ var commandOf = (input) => {
   return c.kind === "command" ? c.text : "";
 };
 var isDesktopCommander = (input) => (input.tool_name || input.tool || "").startsWith(DC);
-var SEP = "\0";
-function shellWords(command) {
-  const out = [];
-  let cur = "";
-  let open = false;
-  let quote = null;
-  const flush = () => {
-    if (open) out.push(cur);
-    cur = "";
-    open = false;
-  };
-  for (let i = 0; i < command.length; i++) {
-    const c = command[i];
-    if (quote) {
-      if (c === quote) quote = null;
-      else cur += c;
-      continue;
-    }
-    if (c === '"' || c === "'") {
-      quote = c;
-      open = true;
-      continue;
-    }
-    if (c === " " || c === "	" || c === "\r") {
-      flush();
-      continue;
-    }
-    if (c === "\n" || c === ";") {
-      flush();
-      out.push(SEP);
-      continue;
-    }
-    if (c === "&" || c === "|") {
-      flush();
-      while (command[i + 1] === c) i++;
-      out.push(SEP);
-      continue;
-    }
-    cur += c;
-    open = true;
-  }
-  flush();
-  return out;
+function createFactsOf(raw, tool) {
+  const { reads } = createReadsOfCommand(raw, tool);
+  const bad = reads.find((r) => r.bad !== null);
+  return { heads: [...new Set(reads.flatMap((r) => r.heads))], unreadable: bad ? bad.bad : null };
 }
-var CREATE_BOOL_SHORT = /* @__PURE__ */ new Set(["d", "f", "w", "e"]);
-function createHeadsOf(command) {
-  const words = shellWords(command);
-  const segments = [[]];
-  for (const w of words) {
-    if (w === SEP) segments.push([]);
-    else segments[segments.length - 1].push(w);
-  }
-  const isCreate = (s) => s.some((w, i) => w === "pr" && s[i + 1] === "create");
-  const isApi = (s) => s.includes("api") && s.some((w) => /\/pulls\/?$/.test(w));
-  const seg = segments.find(isCreate) ?? segments.find(isApi) ?? words.filter((w) => w !== SEP);
-  const create = isCreate(seg);
-  const heads = [];
-  const add = (v) => {
-    if (v) heads.push(v.replace(/^[^:\s]+:/, ""));
-  };
-  const fieldHead = (v) => {
-    if (v !== void 0 && v.startsWith("head=")) add(v.slice(5));
-  };
-  for (let i = 0; i < seg.length; i++) {
-    const w = seg[i];
-    if (w === "--head") add(seg[i + 1]);
-    else if (w.startsWith("--head=")) add(w.slice(7));
-    else if (w === "--field" || w === "--raw-field") fieldHead(seg[i + 1]);
-    else if (w.startsWith("--field=")) fieldHead(w.slice(8));
-    else if (w.startsWith("--raw-field=")) fieldHead(w.slice(12));
-    else if (/^-[A-Za-z]/.test(w) && !w.startsWith("--")) {
-      for (let k = 1; k < w.length; k++) {
-        const letter = w[k];
-        if (create && CREATE_BOOL_SHORT.has(letter)) continue;
-        if (!create && letter !== "f" && letter !== "F") break;
-        const rest = w.slice(k + 1);
-        const value = rest !== "" ? rest : seg[i + 1];
-        if (create && letter === "H") add(value);
-        if (!create) fieldHead(value);
-        break;
-      }
-    }
-  }
-  return [...new Set(heads)];
+function createHeadsOf(command, tool) {
+  return createFactsOf(command, tool).heads;
 }
-function headBranchOf(command) {
-  return createHeadsOf(command)[0] ?? null;
-}
-function headCountOf(command) {
-  return createHeadsOf(command).length;
+function headBranchOf(command, tool) {
+  const first = createHeadsOf(command, tool)[0];
+  return first ? first.replace(/^[^:\s]+:/, "") : null;
 }
 function isCcv3Remote(url) {
   const m = /github\.com[:/]+([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(url.trim());
@@ -1733,15 +1928,13 @@ function stampProblem(raw, head, now, body, flagDecided = () => false, voidRaw =
   if (o.cr_skipped === true && reason === "answer-key" && !answerKeyEarned) {
     return `the stamp skipped the CodeRabbit CLI review as answer-key, but it lacks cr_answer_key: true or answer_key_paths: a whole number of 1 or more (cr_answer_key: ${String(o.cr_answer_key ?? "none")}, answer_key_paths: ${String(o.answer_key_paths ?? "none")}). An answer-key skip is allowed only when pre-pr.mjs found an answer-key path in the diff. Run pre-pr.mjs again`;
   }
+  const bodyProblem = body ? body.sha === null ? `the body file ${body.path} cannot be read, so it cannot be matched to the body pre-pr.mjs checked. Use an absolute path or a path relative to the working directory. The hook does not expand ~ or $env: paths. A Git Bash /c/ path is turned into C:/ on Windows` : o.body_sha256 !== body.sha ? `the body file ${body.path} is not the body pre-pr.mjs checked (its hash differs from the stamp). Run pre-pr.mjs on this file` : null : null;
+  if (o.cr_skipped === true && reason === "flag" && bodyProblem !== null) return bodyProblem;
   const flagEarned = o.cr_skipped === true && reason === "flag" && flagDecided();
   if (o.cr_skipped === true && !ALLOWED_SKIP_REASONS.has(reason) && !waitKnown && !capEarned && !docsOnlyEarned && !answerKeyEarned && !flagEarned) {
     return `the stamp skipped the CodeRabbit CLI review (reason: ${o.cr_skip_reason || "none"}). Only a finished-run cap, a missing CLI (cli-missing), the daily CLI spend cap (cli-cap), a docs-only branch (docs-only, with cr_docs_only and docs_verified true), a diff with an answer-key path (answer-key, with cr_answer_key true and answer_key_paths 1 or more), or a rate limit with a known retry time allows a skip. A broken CLI (cli-error) costs nothing to retry. Run pre-pr.mjs again without --skip-cr`;
   }
-  if (body) {
-    if (body.sha === null) return `the body file ${body.path} cannot be read, so it cannot be matched to the body pre-pr.mjs checked. Use an absolute path or a path relative to the working directory. The hook does not expand ~ or $env: paths. A Git Bash /c/ path is turned into C:/ on Windows`;
-    if (o.body_sha256 !== body.sha) return `the body file ${body.path} is not the body pre-pr.mjs checked (its hash differs from the stamp). Run pre-pr.mjs on this file`;
-  }
-  return null;
+  return bodyProblem;
 }
 function pushedProblem(deps, root, branch, head) {
   const name = branch ?? deps.git(root, ["branch", "--show-current"]).stdout.trim();
@@ -1835,6 +2028,8 @@ function decideAs(input, deps, text, quoteTool = input.tool_name || input.tool) 
   const plan = planRun(command, input.cwd || process.cwd(), shellOf(input), deps.env);
   deps = guardUnexpandedCd(deps, plan);
   const ctx = makeCtx(input, command, deps, shapes, plan, bodyViewOf(command, quoteTool));
+  ctx.raw = raw;
+  ctx.quoteTool = quoteTool;
   const d = judge(command, deps, ctx, shapes);
   const used = ctx.cliSkipUsed ? { usedCliSkip: ctx.cliSkipUsed } : {};
   if (d.action !== "deny") return d.action === "allow" ? { ...d, ...used } : d;
@@ -1889,11 +2084,14 @@ var OPEN_PR_LABEL = /^Open draft PR(?: \(Recommended\))?$/;
 function openPrDecided(deps, key, head) {
   try {
     const d = deps.decisionRead?.({ step: "open-pr", key, head }) ?? null;
-    return d !== null && typeof d.label === "string" && OPEN_PR_LABEL.test(d.label);
+    if (d === null || typeof d.label !== "string" || !OPEN_PR_LABEL.test(d.label)) return false;
+    if (d.at !== void 0 && !(deps.now() - Date.parse(d.at) <= OPEN_PR_ROW_MAX_AGE_MS)) return false;
+    return true;
   } catch {
     return false;
   }
 }
+var OPEN_PR_ROW_MAX_AGE_MS = 7 * 24 * 3600 * 1e3;
 var heldTapText = (branch) => `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. This create also needs his open-pr tap, because decision-gate refuses it without that tap. Ask it with node scripts/github/ship-ask.mjs open-pr --branch ${branch} --gate-denied --json, pass the question to AskUserQuestion word for word, then run the create alone. Do not run pre-pr.mjs again: the stamp is fine`;
 function stampDenyIn(command, deps, ctx, dir) {
   const { named, shell } = ctx;
@@ -1905,8 +2103,10 @@ function stampDenyIn(command, deps, ctx, dir) {
   const whole = singleBodyFile(ctx.bodyView);
   const bodyPath = whole !== null && whole === singleBodyFile(openSegmentOf(ctx.bodyView, shell)) ? whole : null;
   if (bodyPath === null) return rule("body", BODY_UNVERIFIABLE);
-  const branch = headBranchOf(command);
-  if (headCountOf(command) > 1) return rule("two-heads", "this create names more than one head. Name one head: decision-gate refuses it too");
+  const facts = createFactsOf(ctx.raw ?? command, ctx.quoteTool);
+  const plain = (pattern, why) => ({ action: "deny", pattern, reason: `BLOCKED (pre-pr-gate): ${why}${ctx.dirs.length > 1 ? ". The command can run in more than one folder. This check is for " + dir : ""}` });
+  if (facts.heads.length > 1) return plain("two-heads", "this create names more than one head. Name one head: decision-gate refuses it too");
+  const branch = facts.heads[0]?.replace(/^[^:\s]+:/, "") ?? null;
   const headRun = deps.git(top, ["rev-parse", branch ? `${branch}^{commit}` : "HEAD"]);
   if (headRun.status !== 0) return rule("head-unresolved", `cannot resolve the head ${branch ?? "HEAD"} in ${top}`);
   const head = headRun.stdout.trim();
@@ -1918,6 +2118,10 @@ function stampDenyIn(command, deps, ctx, dir) {
       const key = cliSkipKey(deps, top, branch);
       const label = key === null ? null : cliSkipLabelOf(deps, key, head);
       if (key === null || label === null) return false;
+      if (facts.unreadable !== null) {
+        held = `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. decision-gate cannot read the head of this create (${facts.unreadable}), so it would refuse it. Name the head once in the plain form: gh pr create --head <branch> --body-file <file>, or gh api .../pulls -X POST -f head=<branch> -F body=@<file>, then run the create alone`;
+        return false;
+      }
       if (!openPrDecided(deps, key, head)) {
         held = heldTapText(key.slice(key.indexOf("@") + 1));
         return false;
@@ -2205,6 +2409,7 @@ export {
   PATHWAY_REL,
   STAMP_REL,
   bodyFileOf,
+  createFactsOf,
   createHeadsOf,
   decide,
   fromGitBashPath,
@@ -2212,7 +2417,6 @@ export {
   hasOverride,
   hasUnexpandedPart,
   headBranchOf,
-  headCountOf,
   isCcv3Remote,
   makeErrorLogger,
   makeGit2 as makeGit,
