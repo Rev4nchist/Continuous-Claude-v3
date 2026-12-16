@@ -1238,7 +1238,7 @@ describe('K2 approval by tap', () => {
   const file = (name: string) => path.join(adv, name);
   const SUMMARY = 'a one line summary';
   const BODY = `Kind: plan\nTarget: x\nSummary: ${SUMMARY}\nDave-Reviewed: pending\n\n# Body\n`;
-  const hash12 = (text: string) => createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex').slice(0, 12);
+  const contentId = (text: string) => createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex');
   const APPROVE = 'Yes, approve this brief';
   // Round 3 fix (seat ruling 18:07): the question carries the brief's Summary line, and the approve option is never the first one.
   const question = (name: string, hash: string, summary = SUMMARY) => `Approve the T3 brief ${name} (content id ${hash}) for the Program Seat? Summary line -> ${summary} <- end. Your yes lets the seat change its header line to Dave-Reviewed: yes. The brief text does not change.`;
@@ -1255,7 +1255,7 @@ describe('K2 approval by tap', () => {
   const writeTap = (t: Tap = {}) => {
     const id = t.id ?? 'toolu_tap_ok';
     const name = t.name ?? 'k2-pending.md';
-    const hash = t.hash ?? hash12(BODY);
+    const hash = t.hash ?? contentId(BODY);
     const q = t.questionObj ?? canonical(name, hash);
     const lines: unknown[] = [{ type: 'user', message: { content: 'hello' } },
       { type: 'assistant', message: { content: [{ type: 'tool_use', id, name: t.toolName ?? 'AskUserQuestion', input: { questions: [q] } }] } }];
@@ -1287,7 +1287,7 @@ describe('K2 approval by tap', () => {
     const { transcript_path: _t, ...noPath } = flip() as Record<string, unknown>;
     const d = decide2(noPath as GuardInput);
     expect(d.allow).toBe(false);
-    expect(d.reason).toContain(question('k2-pending.md', hash12(BODY)));
+    expect(d.reason).toContain(question('k2-pending.md', contentId(BODY)));
     expect(d.reason).toContain('AskUserQuestion');
   });
   // Found by the built-hook proof: the seat can only make a tap the guard accepts if the deny text gives the whole canonical input
@@ -1295,14 +1295,14 @@ describe('K2 approval by tap', () => {
   it('the deny text carries the exact AskUserQuestion input and tells the seat to repeat once if Dave already tapped', () => {
     const { transcript_path: _t, ...noPath } = flip() as Record<string, unknown>;
     const d = decide2(noPath as GuardInput);
-    expect(d.reason).toContain(JSON.stringify({ questions: [canonical('k2-pending.md', hash12(BODY))] }));
+    expect(d.reason).toContain(JSON.stringify({ questions: [canonical('k2-pending.md', contentId(BODY))] }));
     expect(d.reason).toMatch(/already tapped.*repeat/i);
   });
   it('denies the flip when the transcript holds no tap yet, and names the question again', () => {
     writeTap({ answer: null });
     const d = decide2(flip());
     expect(d.allow).toBe(false);
-    expect(d.reason).toContain(question('k2-pending.md', hash12(BODY)));
+    expect(d.reason).toContain(question('k2-pending.md', contentId(BODY)));
   });
 
   it('allows the flip after Dave taps yes, and reports the tap id so the hook can record it', () => {
@@ -1350,7 +1350,7 @@ describe('K2 approval by tap', () => {
     expect(decide2(flip({ agent_id: 'a1b2c3' })).allow).toBe(false);
   });
   it('denies a tap whose question options were changed from the canonical ones', () => {
-    const q = canonical('k2-pending.md', hash12(BODY));
+    const q = canonical('k2-pending.md', contentId(BODY));
     writeTap({ questionObj: { ...q, options: [{ label: APPROVE, description: 'Anything.' }, { label: 'No, not yet', description: 'x' }] } });
     expect(decide2(flip()).allow).toBe(false);
   });
@@ -1406,21 +1406,21 @@ describe('K2 approval by tap', () => {
     ({ ...tool('AskUserQuestion', { questions: [canonical(name, hash, summary)] }), session_id: SID, ...extra }) as GuardInput;
 
   it('allows the approval question when the named pending brief hashes to its id and its Summary line matches', () => {
-    expect(decide2(askTap('k2-pending.md', hash12(BODY))).allow).toBe(true);
+    expect(decide2(askTap('k2-pending.md', contentId(BODY))).allow).toBe(true);
   });
   it.each([
-    ['an id that is the hash of other text (the swap)', () => askTap('k2-pending.md', hash12('Kind: plan\nDave-Reviewed: pending\n\nother\n'))],
-    ['a Summary line that differs from the brief', () => askTap('k2-pending.md', hash12(BODY), 'a different line')],
-    ['a brief that does not exist', () => askTap('k2-missing.md', hash12(BODY))],
-    ['a brief that already says yes', () => askTap('k2-yes.md', hash12(BODY))],
-    ['a name with a path in it', () => ({ ...tool('AskUserQuestion', { questions: [{ ...canonical('k2-pending.md', hash12(BODY)), question: question('../x.md', hash12(BODY)) }] }), session_id: SID }) as GuardInput],
-    ['the approve option first', () => ({ ...tool('AskUserQuestion', { questions: [{ ...canonical('k2-pending.md', hash12(BODY)), options: [...canonical('k2-pending.md', hash12(BODY)).options].reverse() }] }), session_id: SID }) as GuardInput],
+    ['an id that is the hash of other text (the swap)', () => askTap('k2-pending.md', contentId('Kind: plan\nDave-Reviewed: pending\n\nother\n'))],
+    ['a Summary line that differs from the brief', () => askTap('k2-pending.md', contentId(BODY), 'a different line')],
+    ['a brief that does not exist', () => askTap('k2-missing.md', contentId(BODY))],
+    ['a brief that already says yes (with the right id of that text)', () => askTap('k2-yes.md', contentId(BODY.replace('pending', 'yes')))],
+    ['a name with a path in it', () => ({ ...tool('AskUserQuestion', { questions: [{ ...canonical('k2-pending.md', contentId(BODY)), question: question('../x.md', contentId(BODY)) }] }), session_id: SID }) as GuardInput],
+    ['the approve option first', () => ({ ...tool('AskUserQuestion', { questions: [{ ...canonical('k2-pending.md', contentId(BODY)), options: [...canonical('k2-pending.md', contentId(BODY)).options].reverse() }] }), session_id: SID }) as GuardInput],
   ])('denies the approval question with %s', (_label, make) => {
     fs.writeFileSync(file('k2-yes.md'), BODY.replace('pending', 'yes'));
     expect(decide2(make()).allow).toBe(false);
   });
   it('a tap on a question with the approve option first never counts', () => {
-    const q = canonical('k2-pending.md', hash12(BODY));
+    const q = canonical('k2-pending.md', contentId(BODY));
     writeTap({ questionObj: { ...q, options: [...q.options].reverse() } });
     expect(decide2(flip()).allow).toBe(false);
   });
@@ -1453,6 +1453,40 @@ describe('K2 approval by tap', () => {
     writeTap();
     fs.mkdirSync(ledger, { recursive: true });
     expect(decide2(flip()).allow).toBe(false);
+  });
+
+  // Seat ruling 2026-12-15 18:23 (aegis closing P1): the content id is the full sha256, so no offline collision of a short prefix can bind a tap to other text.
+  it('the approval question carries the full 64-hex sha256 as its content id', () => {
+    expect(contentId(BODY)).toHaveLength(64);
+    expect(decide2(askTap('k2-pending.md', contentId(BODY))).allow).toBe(true);
+  });
+  it('denies an approval question that carries only the first 12 hex digits of the id', () => {
+    expect(decide2(askTap('k2-pending.md', contentId(BODY).slice(0, 12))).allow).toBe(false);
+  });
+  it('denies an approval question whose id differs from the real one only past the first 48 bits (the last hex digit)', () => {
+    const id = contentId(BODY);
+    const last = id.endsWith('0') ? '1' : '0';
+    expect(decide2(askTap('k2-pending.md', id.slice(0, 63) + last)).allow).toBe(false);
+  });
+  it('denies the flip with a tap whose id differs from the text on disk only past the first 48 bits', () => {
+    const id = contentId(BODY);
+    const last = id.endsWith('0') ? '1' : '0';
+    writeTap({ hash: id.slice(0, 63) + last });
+    expect(decide2(flip()).allow).toBe(false);
+  });
+  it('names the reason for a brief that already says yes: it is not pending', () => {
+    fs.writeFileSync(file('k2-yes.md'), BODY.replace('pending', 'yes'));
+    const d = decide2(askTap('k2-yes.md', contentId(BODY.replace('pending', 'yes'))));
+    expect(d.allow).toBe(false);
+    expect(d.reason).toMatch(/not pending/);
+  });
+
+  // Aegis closing P3: NTFS ignores case, so the open-question lock must find the question under the on-disk name of the file.
+  it('denies a change to a pending brief through another spelling of its name while its question is open', (ctx) => {
+    if (fs.existsSync(file('K2-PENDING.MD'))) { /* a case-insensitive file system: the other spelling reaches the same file */ } else { ctx.skip(); }
+    writeTap({ answer: null });
+    const e = { ...tool('Write', { file_path: file('K2-PENDING.MD'), content: BODY.replace('# Body', '# Body 2') }), session_id: SID, transcript_path: tp } as GuardInput;
+    expect(decide2(e).allow).toBe(false);
   });
 });
 
@@ -1496,7 +1530,7 @@ describe('K3 built hook: the used-tap write', () => {
       const tdir = path.join(home, '.claude-sub2', 'projects', 'p');
       fs.mkdirSync(tdir, { recursive: true });
       const tp2 = path.join(tdir, `${sid}.jsonl`);
-      const hash = createHash('sha256').update(body).digest('hex').slice(0, 12);
+      const hash = createHash('sha256').update(body).digest('hex');
       const q = {
         question: `Approve the T3 brief b.md (content id ${hash}) for the Program Seat? Summary line -> built row <- end. Your yes lets the seat change its header line to Dave-Reviewed: yes. The brief text does not change.`,
         header: 'T3 brief',
@@ -1518,6 +1552,7 @@ describe('K3 built hook: the used-tap write', () => {
       expect(run()).toBe('{}');
       const ledgerText = fs.readFileSync(path.join(home, '.claude', 'state', 't3-tap-used.jsonl'), 'utf8');
       expect(ledgerText).toContain('toolu_built_1');
+      expect(ledgerText).toContain(hash); // the record holds the full sha256 of the text that was tapped (seat ruling 18:23)
       expect(run()).toContain('"permissionDecision":"deny"');
     } finally { fs.rmSync(home, { recursive: true, force: true }); }
   }, 30_000);
