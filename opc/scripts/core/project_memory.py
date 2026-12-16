@@ -98,17 +98,32 @@ def get_index_path(project_dir: str) -> Path:
     return get_memory_dir(project_dir) / "index.json"
 
 
+def _read_index_file(index_path: Path) -> dict | None:
+    """The index at index_path, or None when the file is missing, empty, half written or corrupt."""
+    try:
+        with open(index_path) as f:
+            return json.load(f)
+    except (OSError, ValueError):  # JSONDecodeError is a ValueError
+        return None
+
+
 def init_project_index(project_dir: str) -> dict:
-    """Create or load project memory index."""
+    """Create or load project memory index.
+
+    Safe for concurrent calls (card opc-pytest-core-collect, 12-16). The old code checked exists() and then read the file, while
+    another call had just opened it with "w" (truncated): json.load raised JSONDecodeError. Now an empty or half written file reads as
+    "no index yet", and the file is created with "x", so two calls never truncate each other's file. The call that loses the create
+    keeps its own copy: same project id, same content. A corrupt index.json is not repaired here; save_index replaces it atomically.
+    """
     memory_dir = get_memory_dir(project_dir)
     index_path = get_index_path(project_dir)
 
     memory_dir.mkdir(parents=True, exist_ok=True)
     (memory_dir / "handoffs").mkdir(exist_ok=True)
 
-    if index_path.exists():
-        with open(index_path) as f:
-            return json.load(f)
+    existing = _read_index_file(index_path)
+    if existing is not None:
+        return existing
 
     index = {
         "version": "1.0",
@@ -118,8 +133,11 @@ def init_project_index(project_dir: str) -> dict:
         "topic_index": {}
     }
 
-    with open(index_path, "w") as f:
-        json.dump(index, f, indent=2)
+    try:
+        with open(index_path, "x") as f:
+            json.dump(index, f, indent=2)
+    except FileExistsError:
+        pass  # another call created it first (or the file is corrupt): return our own copy
 
     return index
 
