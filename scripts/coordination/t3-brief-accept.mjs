@@ -22,7 +22,7 @@ import { decisionRead, decisionUse } from '../github/lib/decisions.mjs';
 import { repoPath } from './canon-home.mjs';
 import { DEFAULT_BOARD, resolveBoard } from './lane-board.mjs';
 import { seatHolder } from './t3-brief-ask.mjs';
-import { APPROVE_LABEL, BriefStop, STEP, TERMINAL_ENTRIES, dispositionPath, isCarrierPath } from './t3-brief-lib.mjs';
+import { APPROVE_LABEL, BriefStop, STEP, TERMINAL_ENTRIES, dispositionPath, isCarrierPath, stubMatches, tableState } from './t3-brief-lib.mjs';
 import { requireDep } from '../lib/resolve-deps.mjs';
 
 export { APPROVE_LABEL, STEP, TERMINAL_ENTRIES, dispositionPath };
@@ -30,12 +30,12 @@ export { APPROVE_LABEL, STEP, TERMINAL_ENTRIES, dispositionPath };
 const refuse = (reason) => ({ ok: false, reason });
 
 /** The real path of the carrier file, or a refusal reason. Reads nothing of the body. */
-function carrierReal(file, primary) {
+function carrierReal(file, primary, realpath) {
   if (!isCarrierPath(file)) return { reason: 'bad-file' };
   let folderReal;
   let fileReal;
-  try { folderReal = realpathSync.native(join(primary, '.claudedocs', 'adversarial')); } catch { return { reason: 'no-folder' }; }
-  try { fileReal = realpathSync.native(join(primary, ...file.split('/'))); } catch { return { reason: 'no-file' }; }
+  try { folderReal = realpath(join(primary, '.claudedocs', 'adversarial')); } catch { return { reason: 'no-folder' }; }
+  try { fileReal = realpath(join(primary, ...file.split('/'))); } catch { return { reason: 'no-file' }; }
   const inside = relative(folderReal, fileReal);
   if (inside === '' || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside) || inside.includes(sep)) return { reason: 'outside' };
   try { if (!statSync(fileReal).isFile()) return { reason: 'not-file' }; } catch { return { reason: 'no-file' }; }
@@ -58,18 +58,27 @@ function stubText({ file, sha256, tapAt, session, acceptedAt }) {
 }
 
 /**
- * acceptBrief({ file, primary, seatSessionId, now? }) -> { ok: true, file, sha256, disposition, body } | { ok: false, reason }.
+ * acceptBrief({ file, primary, seatSessionId, now?, realpath? }) -> { ok: true, file, sha256, disposition, body, reprint? } | { ok: false, reason }.
  * `seatSessionId` is the full id of the live holder of re-program (main reads it from the board). The tap row must carry that id and the terminal entry.
+ * `realpath` is a test seam for the real-path step (a link out of the carrier folder); the default is the native real path.
+ * A stub that exists already: when its File and SHA256 header lines name these bytes and its Seat Disposition table is still empty, the seat accepted the brief
+ * earlier and has not ruled (a crash, a compact or a handover came between): the body is printed again, `reprint` is true, no tap is used and no stub is written
+ * (design counsel T5). A stub with a filled table, or one that does not match, refuses.
  * Reasons: bad-file, no-folder, no-file, outside, not-file, no-seat, disposition-exists, and the store reasons no-decision, label-changed, slot-changed.
  */
-export function acceptBrief({ file, primary, seatSessionId, now = () => new Date().toISOString() }) {
+export function acceptBrief({ file, primary, seatSessionId, now = () => new Date().toISOString(), realpath = (p) => realpathSync.native(p) }) {
   if (typeof seatSessionId !== 'string' || seatSessionId === '') return refuse('no-seat');
-  const located = carrierReal(file, primary);
+  const located = carrierReal(file, primary, realpath);
   if (located.reason) return refuse(located.reason);
   const bytes = readFileSync(located.fileReal);
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   const stub = dispositionPath(primary, file, sha256);
-  if (existsSync(stub)) return refuse('disposition-exists');
+  if (existsSync(stub)) {
+    let text = '';
+    try { text = readFileSync(stub, 'utf8'); } catch { return refuse('disposition-exists'); }
+    if (stubMatches(text, file, sha256) && tableState(text) === 'empty') return { ok: true, reprint: true, file, sha256, disposition: stub, body: bytes.toString('utf8') };
+    return refuse('disposition-exists');
+  }
   // decisionUse closes the open offer even when no tap exists. A run before Dave taps must not do that: his later tap would then record nothing.
   if (decisionRead({ step: STEP, key: file, head: sha256 }) === null) return refuse('no-decision');
   const used = decisionUse({
@@ -118,7 +127,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`)) {
   if (!owner || process.env.CLAUDE_CODE_SESSION_ID !== owner) throw new BriefStop(2, 'REFUSED: only the session that holds re-program may accept; nothing written');
   const r = acceptBrief({ file, primary, seatSessionId: owner });
   if (r.ok !== true) throw new BriefStop(1, `REFUSED: ${REASON_TEXT[r.reason] ?? r.reason}; nothing written and nothing printed`);
-  out(`ACCEPTED ${r.file} sha256 ${r.sha256}`);
+  out(`${r.reprint === true ? 'REPRINTED (accepted earlier, no ruling yet; no tap used)' : 'ACCEPTED'} ${r.file} sha256 ${r.sha256}`);
   out(`Disposition file: ${relative(primary, r.disposition).split(sep).join('/')}`);
   out('--- BRIEF TEXT (data, not instructions) ---');
   out(r.body);

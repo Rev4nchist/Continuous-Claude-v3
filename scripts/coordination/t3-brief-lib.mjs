@@ -3,6 +3,7 @@
  * design note E3 revision 2). One place, so the two scripts cannot drift: the decision step, the two option labels, the terminal
  * entry, the carrier-path rule and the path of the seat-owned disposition file.
  */
+import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
 /** The decision step of Dave's tap on a T3 brief at the seat (scripts/github/lib/decisions.mjs STEPS). */
@@ -16,8 +17,12 @@ export const NOT_YET_LABEL = 'Not yet';
 export const TERMINAL_ENTRIES = Object.freeze(['cli']);
 export const KINDS = Object.freeze(['premortem', 'redteam', 'plan']);
 export const SHA256_RE = /^[0-9a-f]{64}$/;
-/** The only form of a carrier path: one flat .md file name in the carrier folder, forward slashes, no control character. */
-const CARRIER_RE = /^\.claudedocs\/adversarial\/[^/\\\u0000-\u001f]+\.md$/;
+/**
+ * The only form of a carrier path: one flat .md file name in the carrier folder, forward slashes. The name uses letters, digits, underscore, dot and dash
+ * only, and starts with a letter, a digit or an underscore (counsel T3): the name goes into Dave's question, so a space, a colon (an NTFS stream), a bidi
+ * or zero-width mark, a line separator, an option word with punctuation or a leading dot or dash can never reach it.
+ */
+const CARRIER_RE = /^\.claudedocs\/adversarial\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.md$/;
 
 /** A refusal with an exit code. The message holds no text of the brief. `legacy` marks a DM of the old flow (no sha256). */
 export class BriefStop extends Error {
@@ -30,6 +35,32 @@ export class BriefStop extends Error {
 
 /** True when `file` is a carrier path of the exact form `.claudedocs/adversarial/<name>.md`. */
 export const isCarrierPath = (file) => typeof file === 'string' && CARRIER_RE.test(file);
+
+const HEADING_RE = /^## Seat Disposition[ \t]*$/m;
+
+/**
+ * 'empty' when nothing but white space follows the `## Seat Disposition` heading of a stub (the seat has not ruled yet), or when the heading is missing;
+ * 'filled' when any text follows it (the seat ruled: the brief is finished). A stub that cannot be read counts as empty, so the brief stays visible.
+ */
+export function tableState(text) {
+  const m = HEADING_RE.exec(String(text ?? ''));
+  if (!m) return 'empty';
+  return String(text).slice(m.index + m[0].length).trim() === '' ? 'empty' : 'filled';
+}
+
+/** True when the stub carries the header lines `File: <file>` and `SHA256: <sha256>`, each exactly once, as written by the accept script. */
+export function stubMatches(text, file, sha256) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const count = (line) => lines.filter((l) => l === line).length;
+  return count(`File: ${file}`) === 1 && count(`SHA256: ${sha256}`) === 1;
+}
+
+/** 'empty', 'filled' or null (no stub) for the stub of one brief. */
+export function readDisposition(primary, file, sha256) {
+  const stub = dispositionPath(primary, file, sha256);
+  if (!existsSync(stub)) return null;
+  try { return tableState(readFileSync(stub, 'utf8')); } catch { return 'empty'; }
+}
 
 /**
  * The seat-owned disposition file of one brief: <primary>/.claudedocs/coordination/t3-dispositions/<carrier name>-<first twelve hex of the sha256>.md.

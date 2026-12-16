@@ -19,9 +19,11 @@ import { requireDep } from '../lib/resolve-deps.mjs';
 import { decisionRead, offerRead, offerWrite } from '../github/lib/decisions.mjs';
 import { repoPath } from './canon-home.mjs';
 import { DEFAULT_BOARD, resolveBoard } from './lane-board.mjs';
-import { APPROVE_LABEL, BriefStop, KINDS, NOT_YET_LABEL, SHA256_RE, STEP, dispositionPath, isCarrierPath } from './t3-brief-lib.mjs';
+import { APPROVE_LABEL, BriefStop, KINDS, NOT_YET_LABEL, SHA256_RE, STEP, isCarrierPath, readDisposition } from './t3-brief-lib.mjs';
 
 export { APPROVE_LABEL, NOT_YET_LABEL };
+/** Rows per page of the --list query. A test sets T3_BRIEF_EVENT_PAGE to a small number to prove that no page boundary hides a brief. */
+const EVENT_PAGE = Math.max(1, Number.parseInt(process.env.T3_BRIEF_EVENT_PAGE ?? '', 10) || 500);
 export const SENDER = 't3-advisor';
 export const MASTER_CARD_ID = 're-program';
 /** The same limit as the Summary field of ship-ask.mjs (SUMMARY_MAX). */
@@ -86,27 +88,46 @@ export function writeBriefOffer(brief) {
   return offerWrite({ step: STEP, key: brief.file, head: brief.sha256, spec: askSpec(brief), tree: null, cwd: process.cwd() });
 }
 
+/** The three questions of listPending, answered from the real stores: the open offer, the label of the recorded tap and the stub of the seat-owned disposition file. */
+export function storeReaders(primary) {
+  return {
+    offerOpen: (f, s) => offerRead({ step: STEP, key: f, head: s })?.open === true,
+    decisionLabel: (f, s) => decisionRead({ step: STEP, key: f, head: s })?.label ?? null,
+    dispositionOf: (f, s) => readDisposition(primary, f, s),
+  };
+}
+
 /**
- * The briefs that are not finished, from lane_event rows and three questions about the stores: [{ id, file, sha256, kind, state }] in row order.
- * state: `ask` (no offer yet), `asked` (an offer is open), `accept` (Dave tapped, the accept run is not done), `legacy` (a DM with no sha256).
- * A brief whose disposition file exists is finished and is not listed. The unread marker of the inbox is never read (design counsel E2).
+ * The briefs that are not finished, from lane_event rows (of every receiver: a handover keeps them) and three readers: [{ id, file, sha256, kind, state }] by event id.
+ * The disposition file is the source of truth (design counsel T1, T5). One row per file: the newest event wins, an older hash of the same file is dropped (T7).
+ * state: `rule` (the brief is accepted, the table of its disposition file is empty: the seat still has to rule), `accept` (Dave tapped Approve, the accept run is not done),
+ * `declined` (Dave tapped Not yet or another label), `asked` (an offer is open), `ask` (no offer yet), `legacy` (a DM with no sha256).
+ * A brief with a filled table is finished and is not listed. The unread marker of the inbox is never read.
  */
-export function listPending({ events, offerOpen, decisionPresent, dispositionExists }) {
-  const out = [];
+export function listPending({ events, offerOpen, decisionLabel, dispositionOf }) {
+  const newest = new Map();
+  const legacy = [];
   for (const row of events) {
     try {
       const b = briefOfEvent(row);
-      if (dispositionExists(b.file, b.sha256)) continue;
-      const state = decisionPresent(b.file, b.sha256) ? 'accept' : offerOpen(b.file, b.sha256) ? 'asked' : 'ask';
-      out.push({ id: row.id, file: b.file, sha256: b.sha256, kind: b.kind, state });
+      const seen = newest.get(b.file);
+      if (!seen || Number(row.id) > Number(seen.id)) newest.set(b.file, { id: row.id, b });
     } catch (e) {
       if (e instanceof BriefStop && e.legacy) {
         const detail = typeof row.detail === 'string' ? safeJson(row.detail) : row.detail;
-        out.push({ id: row.id, file: detail?.file ?? null, sha256: null, kind: detail?.kind ?? null, state: 'legacy' });
+        legacy.push({ id: row.id, file: detail?.file ?? null, sha256: null, kind: detail?.kind ?? null, state: 'legacy' });
       }
     }
   }
-  return out;
+  const out = [...legacy];
+  for (const { id, b } of newest.values()) {
+    const disp = dispositionOf(b.file, b.sha256);
+    if (disp === 'filled') continue;
+    const label = decisionLabel(b.file, b.sha256);
+    const state = disp === 'empty' ? 'rule' : label === APPROVE_LABEL ? 'accept' : label !== null ? 'declined' : offerOpen(b.file, b.sha256) ? 'asked' : 'ask';
+    out.push({ id, file: b.file, sha256: b.sha256, kind: b.kind, state });
+  }
+  return out.sort((x, y) => Number(x.id) - Number(y.id));
 }
 
 function connString() {
@@ -149,22 +170,30 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`)) {
     const owner = await seatHolder(c, board);
     if (!owner || process.env.CLAUDE_CODE_SESSION_ID !== owner) throw new BriefStop(2, `REFUSED: only the session that holds ${MASTER_CARD_ID} on board ${board} may ask; nothing written`);
     if (flags.list === true) {
-      const { rows } = await c.query(
-        `SELECT id, session_id, to_session_id, body, detail FROM agentic_os.lane_event WHERE session_id = $1 AND to_session_id = $2 AND project_key = $3 ORDER BY id DESC LIMIT 200`,
-        [SENDER, owner, board],
-      );
-      const found = listPending({
-        events: rows.reverse(),
-        offerOpen: (f, s) => offerRead({ step: STEP, key: f, head: s })?.open === true,
-        decisionPresent: (f, s) => decisionRead({ step: STEP, key: f, head: s }) !== null,
-        dispositionExists: (f, s) => existsSync(dispositionPath(primary, f, s)),
-      });
+      // Every t3-advisor event of the board, whoever it was addressed to: a handover moves only the unread DMs, so a read brief stays with the old session id (counsel T1).
+      // The table is read in pages of EVENT_PAGE rows, newest first, until it is empty: no row is cut off (counsel T7).
+      const events = [];
+      let before = null;
+      for (;;) {
+        const { rows } = await c.query(
+          `SELECT id, session_id, to_session_id, body, detail FROM agentic_os.lane_event
+            WHERE session_id = $1 AND project_key = $2 AND ($3::bigint IS NULL OR id < $3::bigint) ORDER BY id DESC LIMIT ${EVENT_PAGE}`,
+          [SENDER, board, before],
+        );
+        events.push(...rows);
+        if (rows.length < EVENT_PAGE) break;
+        before = rows[rows.length - 1].id;
+      }
+      const found = listPending({ events: events.reverse(), ...storeReaders(primary) });
       out(found.length === 0 ? 'No T3 brief waits.' : found.map((r) => `${r.state}\tevent ${r.id}\t${r.kind ?? '-'}\t${r.file ?? '-'}`).join('\n'));
       return;
     }
     const { rows } = await c.query('SELECT id, session_id, to_session_id, body, detail FROM agentic_os.lane_event WHERE id = $1 AND project_key = $2', [flags.event, board]);
-    if (rows.length === 0 || rows[0].to_session_id !== owner) throw new BriefStop(1, 'REFUSED: no such DM for the seat on this board; nothing written');
+    if (rows.length === 0) throw new BriefStop(1, 'REFUSED: no such DM on this board; nothing written');
     const brief = briefOfEvent(rows[0]);
+    if (readDisposition(primary, brief.file, brief.sha256) !== null) {
+      throw new BriefStop(1, 'REFUSED: this brief has a disposition file already (see --list: state rule means run the accept script, which reprints it); no offer written');
+    }
     const w = writeBriefOffer(brief);
     if (!w.ok) throw new BriefStop(1, `REFUSED: the offer was not written (${w.reason}). Do not ask.`);
     out(JSON.stringify(askSpec(brief)));
