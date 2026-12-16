@@ -380,9 +380,10 @@ function mergeVersioned(section, entries, fold, rangeBlocksAll) {
       console.log(`  [MALFORMED-RECORD] ${entry.ecosystem} ${plain(key, 100)} is not a usable record: it now blocks all versions (${entry.advisory})`);
     } else {
       // An npm record that widens from named versions to every version keeps its reason and gains the advisory id (E1).
-      // A record made in this run is not a widening (one advisory that names a version and a range makes one record). A listed
-      // record is, also when its own advisory gained the range row (counsel Chair note, 1933).
-      const widens = rangeBlocksAll && version === null && record.blocked_all !== true && hasBlock(record) && !added.has(key);
+      // A record that this run made from the same advisory is not a widening (one advisory that names a version and a range makes
+      // one record). A listed record is, also when its own advisory gained the range row (counsel Chair note, 1933), and so is
+      // a record that another advisory made earlier in this run (counsel E1, 0751).
+      const widens = rangeBlocksAll && version === null && record.blocked_all !== true && hasBlock(record) && !(added.has(key) && record.advisory === entry.advisory);
       changed = applyBlock(record, entry, version);
       if (changed && !added.has(key)) updated.add(key);
       if (changed && widens) {

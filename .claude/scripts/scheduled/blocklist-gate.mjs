@@ -38,6 +38,20 @@ function only(record, all, pins) {
   return { ...(all ? { blocked_all: true } : {}), ...(pins.length ? { blocked_versions: pins } : {}), ...text };
 }
 
+/** The last "[widened by <id>]" of a reason, with its space, or an empty text. The updater appends it when a record becomes blocked_all. */
+function widenedSuffix(record) {
+  const found = typeof record?.reason === 'string' ? record.reason.match(/ \[widened by [^\]]+\]/g) : null;
+  return found ? found[found.length - 1] : '';
+}
+
+/** Set blocked_all on `now` and keep the id of the advisory that widened the record, so the review still names it. */
+function raiseAll(now, record) {
+  now.blocked_all = true;
+  const suffix = widenedSuffix(record);
+  const text = typeof now.reason === 'string' ? now.reason : '';
+  if (suffix && !text.includes(suffix.trim())) now.reason = `${text}${suffix}`.trim();
+}
+
 /** main plus what the branch added since the split, so an entry or a version removed on main stays removed. */
 function merge(worktree, baseSha, branchSha, mainSha) {
   const [base, branch, main] = [baseSha, branchSha, mainSha].map((sha) => listAt(worktree, sha));
@@ -49,13 +63,13 @@ function merge(worktree, baseSha, branchSha, mainSha) {
       if (was !== undefined && !more.length && !all) continue;
       const now = own(main[eco], name);
       // defineProperty: a plain assignment drops a key named __proto__.
-      if (now === undefined) {
-        // main removed a record that the split had: only what the branch added comes back.
+      if (now === undefined || !isObject(now)) {
+        // main removed a record that the split had (or holds a null there): only what the branch added comes back.
         const value = was === undefined ? record : only(record, all, more);
         Object.defineProperty(main[eco], name, { value, enumerable: true, writable: true, configurable: true });
         continue;
       }
-      if (all) now.blocked_all = true;
+      if (all) raiseAll(now, record);
       if (more.length) now.blocked_versions = [...new Set([...versions(now), ...more])];
     }
   }
@@ -68,7 +82,8 @@ function mustKeep(before, after, from) {
     for (const [name, record] of Object.entries(before[eco])) {
       const now = own(after[eco], name);
       if (now === undefined) fail(`${eco} ${name} was removed (compared with ${from})`);
-      if (record.blocked_all === true && now.blocked_all !== true) fail(`${eco} ${name} lost blocked_all (compared with ${from})`);
+      // A null or odd record in `before` blocks nothing, so it has nothing to lose (a repaired record, row N27).
+      if (record?.blocked_all === true && now?.blocked_all !== true) fail(`${eco} ${name} lost blocked_all (compared with ${from})`);
       const lost = versions(record).filter((v) => !versions(now).includes(v));
       if (lost.length) fail(`${eco} ${name} lost version ${lost.join(', ')} (compared with ${from})`);
     }
@@ -118,10 +133,15 @@ function carryOne(section, keys, eco, name, record) {
     return name;
   }
   const now = section[key];
+  // A null or odd record in the list blocks nothing: the carried block replaces it (row N28).
+  if (!isObject(now)) {
+    Object.defineProperty(section, key, { value: record, enumerable: true, writable: true, configurable: true });
+    return key;
+  }
   const all = raised(now, record);
   const more = added(now, record);
   if (!all && !more.length) return null;
-  if (all) now.blocked_all = true;
+  if (all) raiseAll(now, record);
   if (more.length) now.blocked_versions = [...versions(now), ...more];
   return key;
 }
@@ -142,7 +162,7 @@ function unseen(lists, eco, name, record) {
     const key = Object.keys(list[eco]).find((k) => norm(k, eco) === norm(name, eco));
     if (key === undefined) continue;
     const had = list[eco][key];
-    if (had.blocked_all === true) all = false;
+    if (had?.blocked_all === true) all = false;
     pins = pins.filter((v) => !versions(had).includes(v));
   }
   return all || pins.length ? only(record, all, pins) : null;
