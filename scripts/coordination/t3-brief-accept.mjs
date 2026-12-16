@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decisionUse } from '../github/lib/decisions.mjs';
+import { decisionRead, decisionUse } from '../github/lib/decisions.mjs';
 import { repoPath } from './canon-home.mjs';
 import { DEFAULT_BOARD, resolveBoard } from './lane-board.mjs';
 import { seatHolder } from './t3-brief-ask.mjs';
@@ -70,6 +70,8 @@ export function acceptBrief({ file, primary, seatSessionId, now = () => new Date
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   const stub = dispositionPath(primary, file, sha256);
   if (existsSync(stub)) return refuse('disposition-exists');
+  // decisionUse closes the open offer even when no tap exists. A run before Dave taps must not do that: his later tap would then record nothing.
+  if (decisionRead({ step: STEP, key: file, head: sha256 }) === null) return refuse('no-decision');
   const used = decisionUse({
     step: STEP, key: file, head: sha256, label: APPROVE_LABEL, returnRow: true,
     check: (row) => row?.sessionId === seatSessionId && TERMINAL_ENTRIES.includes(row?.entry),

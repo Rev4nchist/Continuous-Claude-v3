@@ -112,6 +112,17 @@ describe('acceptBrief', () => {
     noLeak(third);
   });
 
+  it('C7 an accept run before the tap does not close the open offer: the later tap still records and then accepts', async () => {
+    const d = await decisions();
+    const brief = await offerAndTap({});
+    const early = await run();
+    assert.equal(early.ok, false);
+    assert.equal(early.reason, 'no-decision');
+    assert.equal(d.offerList().filter((o) => o.open === true).length, 1, 'the offer is still open (decisionUse alone would close it)');
+    assert.equal(d.decisionRecord({ step: 't3-brief', key: REL, head: brief.sha256, label: 'Approve this brief (Recommended)', entry: 'cli', session: SEAT }).ok, true, 'the later tap records');
+    assert.equal((await run()).ok, true);
+  });
+
   it('C3 a brief that changed by one byte after the offer is refused, and the tap stays for the old bytes', async () => {
     await offerAndTap({ label: 'Approve this brief (Recommended)', session: SEAT, entry: 'cli' });
     writeFileSync(join(primary, REL), `${BODY} `);
