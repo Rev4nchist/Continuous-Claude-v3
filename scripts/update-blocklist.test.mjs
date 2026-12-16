@@ -33,6 +33,11 @@
 //   N21 a reason that is not text stops the run, or a trailing slash in the advisory url gives an empty id (counsel T4, 1933)
 //   N22 a blocked_all that is not true or false passes as a good record (counsel T3, 1933)
 //   N23 a record that widens through its own advisory logs no [WIDENED] line (counsel Chair note, 1933)
+//   N24 a second advisory that widens a new package in one run logs no [WIDENED] and loses its id (counsel E1, 0751)
+//   N25 the gate merge drops the [widened by] id when main moved on since the split (counsel T1, 0751)
+//   N26 the gate carry drops the [widened by] id of a pending record (counsel T1, 0751)
+//   N27 the gate check stops on a null record that the updater repaired (counsel T2, 0751)
+//   N28 the gate carry stops on a null record in the list or in main history (counsel T2, 0751)
 //   N4  two exact rows lose a version, or the same version is stored twice
 //   N5  a whole row and an exact row of one package give versions only, or the name keeps its case
 //   N6  a second npm run changes the file again
@@ -567,4 +572,97 @@ test('P22 a row with a bad name does not stop the other rows', () => {
   const r = run({}, { pip: [bad, pip('GHSA-p22b', [['bad-all', '> 0']])] });
   assert.equal(r.status, 0, r.log);
   assert.equal(r.list.pypi['bad-all']?.blocked_all, true, r.log);
+});
+
+// N24 to N28: counsel 0751 on head 60c93f24 (2026-12-16). N24 is the updater; N25 to N28 run the real blocklist-gate.mjs
+// in a temp git repo, as the scheduled job runs it after the updater.
+test('N24 two advisories on one new package in one run: the second one widens it, logs [WIDENED] and keeps its id (counsel E1, 0751)', () => {
+  const r = run({}, { npm: [npm('GHSA-e1b', [['dual-adv', '= 2.0.0']]), npm('GHSA-e1a', [['dual-adv', '> 0']])] });
+  assert.equal(r.status, 0, r.log);
+  const rec = r.list.npm['dual-adv'];
+  assert.equal(rec.blocked_all, true, r.log);
+  assert.match(rec.reason, /\[widened by GHSA-e1a\]/, rec.reason);
+  assert.equal(r.log.split('\n').filter((l) => l.includes('[WIDENED] npm dual-adv')).length, 1, r.log);
+});
+
+const GATE = resolve(HERE, '..', '.claude', 'scripts', 'scheduled', 'blocklist-gate.mjs');
+const GATE_LIST = '.claude/hooks/src/shared/malicious-packages.json';
+const SUFFIX = '[widened by GHSA-wide]';
+
+/** A temp git repo whose commits each hold one version of the list. Returns the repo and the sha of each commit, in order. */
+function gateRepo(lists) {
+  const repo = mkdtempSync(join(tmpdir(), 'ccv3-blocklist-gate-'));
+  const git = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8', windowsHide: true });
+  git('init', '-q');
+  mkdirSync(join(repo, dirname(GATE_LIST)), { recursive: true });
+  const shas = lists.map((list, i) => {
+    writeFileSync(join(repo, GATE_LIST), `${JSON.stringify({ npm: {}, pypi: {}, ...list }, null, 2)}\n`);
+    git('add', '-A');
+    git('commit', '-q', '-m', `list ${i}`);
+    return git('rev-parse', 'HEAD').stdout.trim();
+  });
+  return { repo, shas, git };
+}
+const gate = (args) => {
+  const r = spawnSync('node', [GATE, ...args], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+  return { status: r.status, log: (r.stdout ?? '') + (r.stderr ?? '') };
+};
+const readList = (repo) => JSON.parse(readFileSync(join(repo, GATE_LIST), 'utf8'));
+
+test('N25 merge: a widened record keeps its [widened by] id when main moved on since the split (counsel T1, 0751)', () => {
+  const stream = { blocked_versions: ['3.3.6'], reason: 'curated' };
+  const { repo, shas } = gateRepo([
+    { npm: { 'event-stream': stream } },
+    { npm: { 'event-stream': { blocked_all: true, ...stream, reason: `curated ${SUFFIX}` } } },
+    { npm: { 'event-stream': stream, 'other-pkg': { blocked_versions: ['2.0.0'] } } },
+  ]);
+  const [base, branch, main] = [shas[0], shas[1], shas[2]];
+  // The branch commit sits after the base in this repo; merge reads the three lists by sha only.
+  const r = gate(['merge', repo, base, branch, main]);
+  assert.equal(r.status, 0, r.log);
+  const rec = readList(repo).npm['event-stream'];
+  assert.equal(rec.blocked_all, true, r.log);
+  assert.ok(rec.reason.startsWith('curated'), rec.reason);
+  assert.ok(rec.reason.includes(SUFFIX), `the widening id is lost: ${rec.reason}`);
+  assert.ok(readList(repo).npm['other-pkg'], 'what main added stays');
+});
+
+test('N26 carry: a widened record keeps its [widened by] id when the last run left it pending (counsel T1, 0751)', () => {
+  const stream = { blocked_versions: ['3.3.6'], reason: 'curated' };
+  const { repo, shas } = gateRepo([{ npm: { 'event-stream': stream } }]);
+  const overlay = join(repo, 'overlay.json');
+  const pending = { blocked_all: true, blocked_versions: ['3.3.6'], reason: `curated ${SUFFIX}` };
+  writeFileSync(overlay, JSON.stringify({ npm: {}, pypi: {}, pending: { npm: { 'event-stream': pending }, pypi: {} } }));
+  const r = gate(['carry', repo, overlay, shas[0]]);
+  assert.equal(r.status, 0, r.log);
+  const rec = readList(repo).npm['event-stream'];
+  assert.equal(rec.blocked_all, true, r.log);
+  assert.ok(rec.reason.includes(SUFFIX), `the widening id is lost: ${rec.reason}`);
+});
+
+test('N27 check: a null record that the updater repaired does not stop the gate; other blocks reach the overlay (counsel T2, 0751)', () => {
+  const before = { npm: { broken: null } };
+  const { repo, shas } = gateRepo([before]);
+  const after = { npm: { broken: { blocked_all: true, reason: 'repaired' }, 'other-pkg': { blocked_versions: ['2.0.0'] } } };
+  writeFileSync(join(repo, GATE_LIST), `${JSON.stringify({ pypi: {}, ...after }, null, 2)}\n`);
+  writeFileSync(join(repo, 'start.json'), JSON.stringify({ npm: { broken: null }, pypi: {} }));
+  writeFileSync(join(repo, 'names.json'), JSON.stringify(['react']));
+  writeFileSync(join(repo, 'guard.json'), JSON.stringify({ npm: {}, pypi: {} }));
+  const overlay = join(repo, 'out', 'overlay.json');
+  const r = gate(['check', repo, shas[0], join(repo, 'start.json'), overlay, join(repo, 'names.json'), join(repo, 'stats.json'), join(repo, 'guard.json')]);
+  assert.equal(r.status, 0, r.log);
+  assert.doesNotMatch(r.log, /TypeError/);
+  assert.deepEqual(JSON.parse(readFileSync(overlay, 'utf8')).npm['other-pkg']?.blocked_versions, ['2.0.0'], r.log);
+});
+
+test('N28 carry: a null record in the list and in main history does not stop the carry (counsel T2, 0751)', () => {
+  const { repo, shas } = gateRepo([
+    { npm: { broken: null } },
+    { npm: { broken: null, 'touch-pkg': { blocked_versions: ['1.0.0'] } } },
+  ]);
+  const overlay = join(repo, 'overlay.json');
+  writeFileSync(overlay, JSON.stringify({ npm: {}, pypi: {}, main: shas[0], pending: { npm: { broken: { blocked_all: true, reason: 'repaired' } }, pypi: {} } }));
+  const r = gate(['carry', repo, overlay, shas[1]]);
+  assert.equal(r.status, 0, r.log);
+  assert.doesNotMatch(r.log, /TypeError/);
 });
