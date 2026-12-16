@@ -264,6 +264,7 @@ import {
   coverageOf, ghKey, ghRemote, keyRepo, needsGithubField, oneLine, openPrKey, pushDefaults, pushKey, readRegistry, underLiveRoot, type GitRun, type Registry,
 } from './shared/tap-scope.js';
 import { bodyDiffers, draftCreateOf, hasGoRow, readGoRows, stampProves, type GoRowFile } from './shared/standing-open.js';
+import { createRefusal, readCreates, type ReadCreate } from './shared/create-reader.js';
 // @ts-ignore TS7016: repo-identity.mjs has no declaration file (tap-scope.ts imports it the same way; esbuild bundles it).
 import { stripCredentials } from '../../../scripts/github/lib/repo-identity.mjs';
 
@@ -3322,9 +3323,36 @@ function judgeCreate(s: Shape, deps: Deps, dir: string, cmd: CmdRepo, input: Hoo
   if (cr.bad !== null) return deny('head-unresolved', createBadWhy(dir, cr.bad));
   if (cr.heads.length > 1) return deny('head-unresolved', createBadWhy(dir, `two head values (${cr.heads.join(', ')}); gh takes the last`));
   const branch = readBranch(cr.heads[0] ?? null, deps, dir);
+  // Seat ruling A (card stamp-check-in-decision-gate): the old checks run first and keep their texts. Where they would allow, the shared strict reader
+  // (the one pre-pr-gate uses) judges again: an unread create or more than one create is refused, and the tap is checked for the head the reader names,
+  // with no early allow for the branch main.
+  const first = openPrFor(branch, true, s, deps, dir, input);
+  if (first.action === 'deny') return first;
+  const tool = input.tool_name || input.tool || 'Bash';
+  const shellText = readShellCommand(input);
+  const raw = shellText.kind === 'command' ? shellText.text : '';
+  const reads = readCreates(tool.startsWith('mcp__plugin_desktop-commander') ? raw : blankInertQuotes(raw, tool), tool);
+  // This gate has no body rule, and its route already judged the repo of an {owner}/{repo} api path: pre-pr-gate refuses both.
+  // Such an entry is left to the old check above, which judged each create of the command on its own shape.
+  const left = (r: (typeof reads)[number]): boolean => r.verdict === 'unread' && (r.field === 'body' || (r.field === 'repo' && r.cause.includes('{placeholder}')));
+  if (reads.length === 0 || reads.some((r) => r.verdict === 'unread' && !left(r))) return deny('head-unresolved', createRefusal(reads.filter((r) => !left(r))) ?? '');
+  // Each create of the command needs the tap of its own head (the one-create rule is pre-pr-gate's: one tap spend there).
+  for (const read of reads.filter((r): r is ReadCreate => r.verdict === 'read')) {
+    const named = readBranch(read.head, deps, dir);
+    // Seat ruling B1: the branch main stays not gated only when both readings say main and the create names no owner and no other repo.
+    const ownMain = read.owner === '' && (read.repo === '' || read.repo.toLowerCase() === CCV3_REPO.toLowerCase());
+    if (named === branch && (branch !== 'main' || ownMain)) continue;
+    const d = openPrFor(named, false, s, deps, dir, input);
+    if (d.action === 'deny') return d;
+  }
+  return first;
+}
+
+/** The open-pr tap (or the standing yes) of one head branch of a CCv3 create. `allowMain`: the branch main is not gated by the old reading of the text. */
+function openPrFor(branch: string, allowMain: boolean, s: Shape, deps: Deps, dir: string, input: HookInput): Decision {
   // An empty head (detached HEAD, or no head the text names) cannot be tied to a tap: deny, never allow.
   if (branch === '') return deny('head-unresolved', `the head branch of this create cannot be named in ${dir} (detached HEAD?), so its open-pr decision cannot be found. Name the head (gh pr create --head <branch>) or run the command from the repo on a branch.`);
-  if (branch === 'main') return ALLOW;
+  if (branch === 'main' && allowMain) return ALLOW;
   const r = deps.git(dir, ['rev-parse', `${branch}^{commit}`]);
   if (r.status !== 0) return deny('head-unresolved', `cannot read the head of ${branch} in ${dir}, so its open-pr decision cannot be found. Run the command again from the repo.`);
   const head = r.stdout.trim();

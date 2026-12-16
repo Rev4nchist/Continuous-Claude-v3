@@ -23,7 +23,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const calls: { command: string; tool: string; hook: string }[] = [];
 let answer: unknown[] = [];
 let currentHook = '';
-vi.mock('../shared/create-reader.js', () => ({
+// Only the reader is replaced: the shared refusal text stays real, so a hook cannot pass by printing its own.
+vi.mock('../shared/create-reader.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../shared/create-reader.js')>()),
   readCreates: (command: string, tool: string) => { calls.push({ command, tool, hook: currentHook }); return answer; },
 }));
 
@@ -43,10 +45,10 @@ const BODY_ARG = BODY_PATH.replace(/\\/g, '/');
 const CONFIG = JSON.stringify({ decisions: { enforce: true } });
 const PLAIN = /gh pr create --draft --head <branch> --body-file <file>/;
 const readEntry = (head: string | null, bodyPath = BODY_ARG) => ({ verdict: 'read', head, owner: '', repo: '', base: '', draft: true, bodyPath, bodySource: 'file', shell: 'bash' });
-const unreadEntry = { verdict: 'unread', field: 'body', cause: 'the body comes from stdin, which the hook cannot hash' };
-const DENY_TEXT = /could not read the create's body: the body comes from stdin, which the hook cannot hash/;
-// The text names feat/zzz. Only the stub knows the real answer.
-const textFor = (bodyPath: string) => `gh pr create --draft --head feat/zzz --body-file ${bodyPath}`;
+const unreadEntry = { verdict: 'unread', field: 'head', cause: 'the head comes from a variable the hook cannot expand' };
+const DENY_TEXT = /could not read the create's head: the head comes from a variable the hook cannot expand/;
+// Seat ruling A: the old rules run first, so the text is one they allow (head feat/mock). Only the stub reader can then name another head.
+const textFor = (bodyPath: string) => `gh pr create --draft --head feat/mock --body-file ${bodyPath}`;
 const DC = 'mcp__plugin_desktop-commander_desktop-commander__start_process';
 
 let dir = '';
@@ -70,8 +72,8 @@ function tap(branch: string): void {
   expect(store.decisionRecord({ step: 'open-pr', key, head: HEAD, label: OPEN_LABEL })).toEqual({ ok: true });
 }
 
-/** decision-gate: only feat/mock and main resolve to a commit. A hook that reads the text asks for feat/zzz and fails. */
-function dgDecide(tool = 'Bash'): { action: string; reason?: string } {
+/** decision-gate: only feat/mock and main resolve to a commit. A head the reader names that is neither (feat/other) cannot be tied to a tap. */
+function dgDecide(tool = 'Bash', textHead = 'feat/mock'): { action: string; reason?: string } {
   currentHook = 'decision-gate';
   const files: Record<string, string> = { '/repo/review-router.config.json': CONFIG, '/repo/b.md': BODY };
   const deps = {
@@ -88,7 +90,7 @@ function dgDecide(tool = 'Bash'): { action: string; reason?: string } {
       return { status: 1, stdout: '' };
     },
   } as unknown as DgDeps;
-  return decide({ session_id: 'cs', tool_name: tool, tool_input: { command: textFor('/repo/b.md') }, cwd: ROOT }, deps) as { action: string; reason?: string };
+  return decide({ session_id: 'cs', tool_name: tool, tool_input: { command: textFor('/repo/b.md').replace('--head feat/mock', `--head ${textHead}`) }, cwd: ROOT }, deps) as { action: string; reason?: string };
 }
 
 /** pre-pr-gate: the stamp belongs to feat/mock at HEAD and to the body file BODY_PATH. A hook that reads the text checks feat/zzz (another commit) and refuses. */
@@ -131,17 +133,25 @@ function pgRun(tool = 'Bash', opts: { env?: Record<string, string>; stampAt?: nu
 describe('CS: both hooks take the create from the shared reader', () => {
   it('CS1: decision-gate uses the head the reader returns (feat/mock), not the text (feat/zzz)', () => {
     // Breaks when: decision-gate reads --head from the command text itself (it would ask git for feat/zzz and refuse: head-unresolved).
-    answer = [readEntry('feat/mock')];
     tap('feat/mock');
-    expect(dgDecide().action).toBe('allow');
+    answer = [readEntry('feat/mock')];
+    expect(dgDecide().action, 'control: the reader agrees with the text').toBe('allow');
+    answer = [readEntry('feat/other')];
+    expect(dgDecide().action, 'the reader names another head').toBe('deny');
     expect(calls.filter((c) => c.hook === 'decision-gate').length, 'decision-gate must call readCreates').toBeGreaterThan(0);
   });
 
   it('CS2: pre-pr-gate uses the head and the body path the reader returns, not the text', () => {
     // Breaks when: pre-pr-gate reads the head from the text and checks the stamp of feat/zzz, or takes the body path from its own parser.
     answer = [readEntry('feat/mock')];
-    const r = pgRun();
-    expect(r.verdict, r.reason).toBe('allow');
+    const ok = pgRun();
+    expect(ok.verdict, ok.reason).toBe('allow');
+    answer = [readEntry('feat/zzz')];
+    const bad = pgRun();
+    expect(bad.verdict, 'the reader names another head than the text').toBe('deny');
+    expect(bad.reason).toMatch(/the stamp is for commit/);
+    answer = [readEntry('feat/mock', '/work/other-body.md')];
+    expect(pgRun().verdict, 'the reader names another body file than the text').toBe('deny');
     expect(calls.filter((c) => c.hook === 'pre-pr-gate').length, 'pre-pr-gate must call readCreates').toBeGreaterThan(0);
   });
 
@@ -193,19 +203,17 @@ describe('CS: both hooks take the create from the shared reader', () => {
     expect(calls.filter((c) => c.hook === 'pre-pr-gate').length).toBeGreaterThan(0);
   });
 
-  it('CS7: two read entries are refused by both hooks (one create per command)', () => {
-    // Breaks when: a hook checks each entry and allows a chain, so one cli-skip spend pays for two creates.
+  it('CS7: two read entries: pre-pr-gate refuses them (one create per command), decision-gate wants the tap of each head', () => {
+    // Breaks when: pre-pr-gate allows a chain (one cli-skip spend pays for two creates), or decision-gate checks only the first head.
     answer = [readEntry('feat/mock'), readEntry('feat/mock')];
     tap('feat/mock');
-    const d = dgDecide();
+    expect(dgDecide().action, 'each head holds its tap').toBe('allow');
     const p = pgRun();
-    expect(d.action).toBe('deny');
     expect(p.verdict).toBe('deny');
-    // The reason is the one-create rule, not an unresolved head.
-    expect(d.reason ?? '').toMatch(/more than one create/);
     expect(p.reason).toMatch(/more than one create/);
-    expect(d.reason ?? '').toMatch(PLAIN);
     expect(p.reason).toMatch(PLAIN);
+    answer = [readEntry('feat/mock'), readEntry('feat/other')];
+    expect(dgDecide().action, 'the second head holds no tap').toBe('deny');
   });
 
   it('CS8: SKIP_PRE_PR_GATE lifts a stamp deny of pre-pr-gate and never an unread deny', () => {
@@ -229,9 +237,38 @@ describe('CS: both hooks take the create from the shared reader', () => {
     expect(p.reason).toMatch(/could not read the create's command/);
   });
 
-  it('CS10: head main is not an early ALLOW: no tap and no stamp still refuse', () => {
+  it('CS11 (seat ruling B1): head main is not gated only when both readings say main with no owner and no other repo', () => {
+    // Breaks when: an owner:main or another repo's main is treated as the own main of the checkout.
+    answer = [readEntry('main')];
+    expect(dgDecide('Bash', 'main').action, 'the plain own main stays not gated').toBe('allow');
+    answer = [{ ...readEntry('main'), owner: 'Rev4nchist' }];
+    expect(dgDecide('Bash', 'main').action, 'an owner-qualified main is gated').toBe('deny');
+    answer = [{ ...readEntry('main'), repo: 'parcadei/other' }];
+    expect(dgDecide('Bash', 'main').action, 'main of another repo is gated').toBe('deny');
+  });
+
+  it('CS12 (second look): a git error plus the override never lifts an open the reader does not read as one create', () => {
+    // Breaks when: the catch path lets the override pass because the reader found no entry.
+    answer = [];
+    currentHook = 'pre-pr-gate';
+    const deps = { git: () => { throw new Error('boom'); }, readFile: () => null, now: () => NOW, env: { SKIP_PRE_PR_GATE: '1' }, decisionRead: () => null, decisionUse: () => ({ ok: true }) } as unknown as PgDeps;
+    const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'cs-pg', tool_input: { command: textFor(BODY_ARG) }, cwd: ROOT }), deps) || '{}');
+    expect(out.hookSpecificOutput?.permissionDecision).toBe('deny');
+  });
+
+  it('CS13 (second look): a create with no draft flag is judged by the stamp of the reader head before the soft draft rule', () => {
+    // Breaks when: the soft non-draft rule returns first, so warn mode allows a head with no stamp.
+    answer = [{ ...readEntry('feat/zzz'), draft: false }];
+    const r = pgRun();
+    expect(r.verdict).toBe('deny');
+    expect(r.reason).toMatch(/the stamp is for commit/);
+  });
+
+  it('CS10: head main named by the reader while the text names another head is gated (tap check), and pre-pr-gate still wants the stamp', () => {
     // Breaks when: a hook returns ALLOW for the branch main before the tap and stamp checks (counsel T3, aegis 2).
     answer = [readEntry('main')];
+    // The old rules allow the text (tap of feat/mock); the reader names main, which has no tap.
+    tap('feat/mock');
     const d = dgDecide();
     const p = pgRun('Bash', { noStamp: true });
     expect(d.action, 'decision-gate: no open-pr tap for main').toBe('deny');

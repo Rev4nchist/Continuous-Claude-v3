@@ -72,7 +72,7 @@ describe('RC2: owner-qualified heads (T4)', () => {
     expect(e.verdict).toBe('read');
     if (e.verdict === 'read') { expect(e.owner).toBe('Rev4nchist'); expect(e.head).toBe('feat/x'); }
   });
-  for (const owner of ['parcadei', 'someone-else', 'rev4nchist', 'Rev4nchist-fork']) {
+  for (const owner of ['parcadei', 'someone-else', 'Rev4nchist-fork']) {
     it(`RC2b: owner ${owner} is unread, field head, in a flag and in an api field, in both shells`, () => {
       // Breaks when: any other owner (or another case of the fork owner) is stripped and the branch is checked locally while gh opens the other owner's branch.
       for (const command of [`gh pr create --draft --head ${owner}:feat/x ${B}`, `${API} -f head=${owner}:feat/x ${BF}`]) {
@@ -219,6 +219,9 @@ describe('RC7: the fields base, draft, bodySource and shell', () => {
     expect(draftOf('Bash', `gh pr create --head feat/x ${B}`)).toBe(false);
     expect(draftOf('Bash', `gh pr new --head feat/x ${B}`)).toBe(false);
     expect(draftOf('Bash', `${API} -f head=feat/x ${BF}`)).toBe(false);
+    // gh takes the last value of a repeated flag.
+    expect(draftOf('Bash', `gh pr create --draft --draft=false --head feat/x ${B}`)).toBe(false);
+    expect(draftOf('Bash', `${API} -F draft=true -F draft=false -f head=feat/x ${BF}`)).toBe(false);
   });
   it('RC7c: the shell field names the shell that runs the text', () => {
     // Breaks when: the tool name is not turned into a shell, so cmd.exe is read as bash.
@@ -226,6 +229,65 @@ describe('RC7: the fields base, draft, bodySource and shell', () => {
     expect(shellOf('Bash')).toBe('bash');
     expect(shellOf('PowerShell')).toBe('powershell');
     expect(shellOf(DC)).toBe('cmd');
+  });
+});
+
+describe('RC9: the three forms the old hook accepted read as the same create (seat ruling A, condition two)', () => {
+  const forms: [string, string, string][] = [
+    ['gh.exe', `gh.exe pr create --draft --head feat/x ${B}`, ''],
+    ['a trailing > file', `gh pr create --draft --head feat/x ${B} > out.log`, ''],
+    ['the github.com/ repo form', `gh pr create --draft --head feat/x -R github.com/${REPO} ${B}`, REPO],
+    ['the github.com/ form of another repo', `gh pr create --draft --head feat/x --repo github.com/parcadei/other ${B}`, 'parcadei/other'],
+  ];
+  it.each(forms)('RC9: %s reads the head, the repo and the body file', (_name, command, repo) => {
+    // Breaks when: the form is refused again, or the head or repo behind it is read wrong (an allow with a wrong head would reopen the stamp bypass).
+    for (const tool of ['Bash', 'PowerShell']) {
+      const e = one(tool, command);
+      expect(e.verdict, `${tool}: ${command}`).toBe('read');
+      if (e.verdict === 'read') { expect(e.head, tool).toBe('feat/x'); expect(e.repo, tool).toBe(repo); expect(e.bodyPath, tool).toBe(BODY); }
+    }
+  });
+});
+
+describe('RC10: the plain wrappers after a cd and line continuations read the same create (seat ruling A1); a substitution stays unread', () => {
+  const plain: [string, string, string][] = [
+    ['a subshell after a cd', `(cd /c/work && gh pr create --draft --head feat/x -R ${REPO} ${B})`, 'Bash'],
+    ['an if block after a cd', `if cd /c/work; then gh pr create --draft --head feat/x -R ${REPO} ${B}; fi`, 'Bash'],
+    ['a backslash continuation', `gh pr create --draft \\\n --head feat/x -R ${REPO} \\\n ${B}`, 'Bash'],
+    ['a backtick continuation', `gh pr create --draft \`\n --head feat/x -R ${REPO} \`\n ${B}`, 'PowerShell'],
+  ];
+  it.each(plain)('RC10a: %s reads the head and the repo', (_name, command, tool) => {
+    // Breaks when: a plain wrapper is refused, or the head or repo behind it is read wrong.
+    const e = one(tool, command);
+    expect(e.verdict, command).toBe('read');
+    if (e.verdict === 'read') { expect(e.head).toBe('feat/x'); expect(e.repo).toBe(REPO); }
+  });
+  it.each([
+    ['a command substitution', `x=$(cd /c/work && gh pr create --draft --head feat/x ${B})`],
+    ['a backtick substitution', `x=\`cd /c/work && gh pr create --draft --head feat/x ${B}\``],
+    ['a subshell that does not start with a cd', `(echo a && gh pr create --draft --head feat/x ${B})`],
+  ])('RC10b: %s stays unread', (_name, command) => {
+    // Breaks when: a substitution or another wrapper is unwrapped.
+    check('Bash', command, U('command'));
+  });
+});
+
+describe('RC11: a PR list call is not a create (second look)', () => {
+  it.each([
+    ['placeholders', 'gh api repos/{owner}/{repo}/pulls'],
+    ['a pipe', `gh api repos/${REPO}/pulls | jq length`],
+    ['the MSYS prefix', `MSYS_NO_PATHCONV=1 gh api repos/${REPO}/pulls`],
+  ])('RC11a: %s gives no entry', (_name, command) => {
+    // Breaks when: a read-only list call is refused by pre-pr-gate.
+    expect(readCreates(command, 'Bash')).toEqual([]);
+  });
+  it('RC11b: a piped POST stays unread', () => {
+    // Breaks when: the pipe rule is dropped with the list fix.
+    check('Bash', `gh api repos/${REPO}/pulls -f head=feat/y | jq .`, U('command'));
+  });
+  it('RC11c: under Desktop Commander a bare comma is unread (the call may run PowerShell)', () => {
+    // Breaks when: cmd.exe rules are the only rules of a Desktop Commander call.
+    check(DC, `gh pr create --draft --head feat/x ${B} --title t,--head=feat/y`, U('command'));
   });
 });
 

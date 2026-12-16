@@ -5,7 +5,7 @@
  *
  * The body path is a DRIVE path (C:/work/body.md). Git Bash rewrites an argument that starts with / (/tmp/b.md becomes the Windows temp path) before gh
  * sees it, so a path that starts with / is unread in Bash (design v3 rule 5; rows in EXTRA).
- * Policy (critic, one rule each): a glued quote (feat/x"-2", 'feat/x'-2) and a doubled quote ('feat''x', "feat""x") make the head unread in EVERY shell.
+ * A glued or doubled quote in a head value: Bash joins the pieces (an existing decision-gate row pins that, and the oracle checks it); PowerShell reads it differently, so there it is unread.
  * A quoted VALUE after = (-f title="fix -f head=feat/z") is not a glued flag: it reads.
  */
 export const REPO = 'Rev4nchist/Continuous-Claude-v3';
@@ -30,9 +30,9 @@ export const CORPUS: [string, Want, Want][] = [
   [`gh pr create --draft -dH feat/x ${B}`, R('feat/x'), R('feat/x')],
   [`gh pr create --draft --head "feat/x" ${B}`, R('feat/x'), R('feat/x')],
   [`gh pr create --draft --head 'feat/x' ${B}`, R('feat/x'), R('feat/x')],
-  [`gh pr create --draft --head feat/x"-2" ${B}`, U('head'), U('head')],
-  [`gh pr create --draft --head 'feat/x'-2 ${B}`, U('head'), U('head')],
-  [`gh pr create --draft --head "feat/x"'-2' ${B}`, U('head'), U('head')],
+  [`gh pr create --draft --head feat/x"-2" ${B}`, R('feat/x-2'), U('head')],
+  [`gh pr create --draft --head 'feat/x'-2 ${B}`, R('feat/x-2'), U('head')],
+  [`gh pr create --draft --head "feat/x"'-2' ${B}`, R('feat/x-2'), U('head')],
   [`gh pr create --draft --head Rev4nchist:feat/x ${B}`, R('feat/x'), R('feat/x')],
   [`gh pr create --draft --head feat/x --head Rev4nchist:feat/x ${B}`, U('head'), U('head')],
   [`gh pr create --draft --head feat/x --head feat/y ${B}`, U('head'), U('head')],
@@ -54,10 +54,10 @@ export const CORPUS: [string, Want, Want][] = [
   [`${API} -f head=feat/x -f head=feat/y ${BF}`, U('head'), U('head')],
   [`${API} -f title="fix -f head=feat/z" -f head=feat/x ${BF}`, R('feat/x'), R('feat/x')],
   [`${API} -H "Accept: application/json" -f head=feat/x ${BF}`, R('feat/x'), R('feat/x')],
-  [`gh pr create --draft --head 'feat''x' ${B}`, U('head'), U('head')],
-  [`${API} -f head='feat''x' ${BF}`, U('head'), U('head')],
-  [`gh pr create --draft --head "feat""x" ${B}`, U('head'), U('head')],
-  [`${API} -f head="feat""x" ${BF}`, U('head'), U('head')],
+  [`gh pr create --draft --head 'feat''x' ${B}`, R('featx'), U('head')],
+  [`${API} -f head='feat''x' ${BF}`, R('featx'), U('head')],
+  [`gh pr create --draft --head "feat""x" ${B}`, R('featx'), U('head')],
+  [`${API} -f head="feat""x" ${BF}`, R('featx'), U('head')],
   // No head named: the caller uses the checkout branch.
   [`gh pr create --draft ${B}`, R(null), R(null)],
   [`${API} -f title=t ${BF}`, R(null), R(null)],
@@ -113,6 +113,29 @@ export const EXTRA: [string, Want, Want][] = [
   [`gh pr create --draft --head feat/x --body-file /c/work/b.md`, R('feat/x'), R('feat/x')],
   [`MSYS_NO_PATHCONV=1 gh pr create --draft --head feat/x ${B}`, U('shell'), U('command')],
   [`gh pr create --draft --head feat/x --body-file fork/x:y.md`, U('body'), U('body')],
+  // Reviews of the wired source (13 aegis, 14 critic): spellings the first reader read other than what gh receives.
+  [`gh pr create --draft ${B} --title t \`\n --head feat/x \`\n`, U('head'), R('feat/x')],
+  // Second look: two backtick pairs hide the draft flag from gh in Bash; a quoted piece hides a brace list; named parameters and other env writes.
+  [`gh pr create --title t \`\n--draft \`\n${B}`, U('command'), R(null)],
+  [`gh pr create --draft -t {"a",--head=feat/y} ${B}`, U('command'), U('command')],
+  [`Set-Alias -Name gh -Value other.exe; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
+  [`New-Item -Path Env:\\GH_REPO -Value parcadei/other; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
+  [`printf -v GH_REPO %s parcadei/other; export GH_REPO; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
+  [`gh pr create --draft -t {a,--head=main} ${B}`, U('command'), U('command')],
+  [`gh pr create --draft -t @a ${B}`, R(null), U('command')],
+  [`gh pr create --draft -t x,--head,main ${B}`, R(null), U('command')],
+  [`${API} -f "$H=feat/y" ${BF}`, U('head'), U('head')],
+  [`gh pr create --draft --head feat/x ${B} > ${BODY}`, U('body'), U('body')],
+  [`gh pr create --draft --title "$(git switch other)" ${B}`, U('head'), U('head')],
+  [`Set-Item env:GH_REPO parcadei/other; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
+  [`export "GH_REPO=parcadei/other"; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
+  [`[Environment]::SetEnvironmentVariable('GH_REPO','parcadei/other'); gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
+  [`function global:gh { 1 }; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
+  [`sal gh other.exe; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
+  [`Set-Item function:gh { 1 }; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
+  [`PATH+=:/x; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
+  [`hash -p /x/evil gh; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
+  [`alias -- gh=true; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
   // An option the reader does not know is unread, field command (an allowlist, not a deny list).
   [`gh pr create --draft --head feat/x ${B} --unknown-flag`, U('command'), U('command')],
 ];

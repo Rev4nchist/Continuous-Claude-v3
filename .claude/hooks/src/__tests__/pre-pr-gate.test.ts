@@ -621,18 +621,22 @@ describe('X: the PR body must be verifiable, and the body path and checkout must
     }
   });
 
-  it('X4: the override still lets an unverifiable body through, and logs it as an override (sh form on Bash, $env form on PowerShell)', () => {
+  it('X4: the override lifts the stamp rules only: an unverifiable body stays refused; a stamp deny is still lifted and logged (sh form on Bash, $env form on PowerShell)', () => {
+    // Card stamp-check-in-decision-gate (seat ruling A1): the override never lifts an unread or unverifiable body.
+    for (const [tool, c] of [['Bash', 'SKIP_PRE_PR_GATE=1 gh pr create --head feat/x --fill'], ['PowerShell', "$env:SKIP_PRE_PR_GATE='1'; gh pr create --head feat/x --body inline"]] as Array<[string, string]>) {
+      expect(decide(input(c, { tool_name: tool }), withBody()).action, `${tool}: ${c}`).toBe('deny');
+    }
     const cases: Array<[string, string]> = [
-      ['Bash', 'SKIP_PRE_PR_GATE=1 gh pr create --head feat/x --fill'],
-      ['PowerShell', "$env:SKIP_PRE_PR_GATE='1'; gh pr create --head feat/x --body inline"],
+      ['Bash', `SKIP_PRE_PR_GATE=1 ${CREATE[0]}`],
+      ['PowerShell', `$env:SKIP_PRE_PR_GATE='1'; ${CREATE[0]}`],
     ];
-    for (const [tool, c] of cases) expect(decide(input(c, { tool_name: tool }), withBody()).action, `${tool}: ${c}`).toBe('override');
+    for (const [tool, c] of cases) expect(decide(input(c, { tool_name: tool }), deps({ stamp: null })).action, `${tool}: ${c}`).toBe('override');
     const dir = mkdtempSync(join(tmpdir(), 'prepr-gate-x4-'));
     const file = join(dir, 'guard-decisions.jsonl');
     const saved = process.env.CCV3_GUARD_DECISIONS_LOG;
     process.env.CCV3_GUARD_DECISIONS_LOG = file;
     try {
-      for (const [tool, c] of cases) expect(handle(JSON.stringify(input(c, { tool_name: tool })), withBody()), `${tool}: ${c}`).toBe('{}');
+      for (const [tool, c] of cases) expect(handle(JSON.stringify(input(c, { tool_name: tool })), deps({ stamp: null })), `${tool}: ${c}`).toBe('{}');
     } finally {
       if (saved === undefined) delete process.env.CCV3_GUARD_DECISIONS_LOG;
       else process.env.CCV3_GUARD_DECISIONS_LOG = saved;
@@ -964,8 +968,10 @@ describe('O: the override', () => {
     expect(hasOverride('gh pr create --fill # SKIP_PRE_PR_GATE=1', {})).toBe(false);
     expect(hasOverride('SKIP_PRE_PR_GATE=0 gh pr create', {})).toBe(false);
     expect(hasOverride('gh pr create', { SKIP_PRE_PR_GATE: '1' })).toBe(true);
-    const d = decide(input('SKIP_PRE_PR_GATE=1 gh pr create --fill'), deps({ stamp: null }));
+    const d = decide(input(`SKIP_PRE_PR_GATE=1 ${CREATE[0]}`), deps({ stamp: null }));
     expect(d.action).toBe('override');
+    // Card stamp-check-in-decision-gate (seat ruling A1): an unverifiable body (--fill) is refused even with the override.
+    expect(decide(input('SKIP_PRE_PR_GATE=1 gh pr create --fill'), deps({ stamp: null })).action).toBe('deny');
     expect(decide(input('echo SKIP_PRE_PR_GATE=1 && gh pr create --fill'), deps({ stamp: null })).action).toBe('deny');
   });
 });
@@ -1113,7 +1119,9 @@ describe('F: fail open', () => {
     process.env.CCV3_GUARD_DECISIONS_LOG = file;
     try {
       const broken: Deps = { ...deps({ stamp: null }), git: () => { throw new Error('git is broken'); } };
-      expect(handle(JSON.stringify(input('SKIP_PRE_PR_GATE=1 gh pr create --fill')), broken)).toBe('{}');
+      expect(handle(JSON.stringify(input(`SKIP_PRE_PR_GATE=1 ${CREATE[0]}`)), broken)).toBe('{}');
+      // Card stamp-check-in-decision-gate: the override never lifts an unverifiable body, also when the check itself failed.
+      expect(handle(JSON.stringify(input('SKIP_PRE_PR_GATE=1 gh pr create --fill')), broken)).not.toBe('{}');
       const denied = JSON.parse(handle(JSON.stringify(input('echo SKIP_PRE_PR_GATE=1 && gh pr create --fill')), broken));
       expect(denied.hookSpecificOutput.permissionDecision).toBe('deny');
     } finally {
@@ -1121,7 +1129,7 @@ describe('F: fail open', () => {
       else process.env.CCV3_GUARD_DECISIONS_LOG = saved;
     }
     const rows = readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-    expect(rows.map((r) => r.decision)).toEqual(['override', 'deny']);
+    expect(rows.map((r) => r.decision)).toEqual(['override', 'deny', 'deny']);
   });
 
   it('F1: bad input, other tools and a git crash on a command that is not a PR create give {} and never block', () => {
@@ -1150,7 +1158,7 @@ describe('F: fail open', () => {
     expect(out.hookSpecificOutput.permissionDecision).toBe('deny');
     expect(out.hookSpecificOutput.permissionDecisionReason).toContain('pre-pr.mjs');
     expect(handle(JSON.stringify(input(CREATE[0])), deps({ stamp: stampJson() }))).toBe('{}');
-    expect(handle(JSON.stringify(input('SKIP_PRE_PR_GATE=1 gh pr create')), deps({ stamp: null }))).toBe('{}');
+    expect(handle(JSON.stringify(input(`SKIP_PRE_PR_GATE=1 ${CREATE[0]}`)), deps({ stamp: null }))).toBe('{}');
     for (const tool of ['Bash', 'PowerShell']) {
       expect(JSON.parse(handle(JSON.stringify(input(CREATE[0], { tool_name: tool })), deps({ stamp: null }))).hookSpecificOutput.permissionDecision).toBe('deny');
     }
@@ -1275,7 +1283,8 @@ describe('DC: Desktop Commander shell tools are gated like Bash', () => {
     const wrapped = count(startInput(WRAPPED));
     expect(bashCalls, 'a Bash create must make git calls, or the count proves nothing').toBeGreaterThan(0);
     expect(plain, 'plain DC create: Bash reading + PowerShell reading').toBe(bashCalls * 2);
-    expect(wrapped, 'wrapped DC create: the two unblanked readings judge it, the two blanked readings see no create').toBe(plain);
+    // Card stamp-check-in-decision-gate: the shared reader reads the text as cmd.exe runs it, so the blanked readings now see the create too and cost one rev-parse each.
+    expect(wrapped, 'wrapped DC create: every reading judges it').toBe(plain + 2);
   });
 });
 
@@ -1287,7 +1296,7 @@ describe('L: the decision log', () => {
     process.env.CCV3_GUARD_DECISIONS_LOG = file;
     try {
       handle(JSON.stringify(input(CREATE[0], { session_id: 's1' })), deps({ stamp: null }));
-      handle(JSON.stringify(input('SKIP_PRE_PR_GATE=1 gh pr create --fill', { session_id: 's1' })), deps({ stamp: null }));
+      handle(JSON.stringify(input(`SKIP_PRE_PR_GATE=1 ${CREATE[0]}`, { session_id: 's1' })), deps({ stamp: null }));
       handle(JSON.stringify(input('ls', { session_id: 's1' })), deps({ stamp: null }));
     } finally {
       if (saved === undefined) delete process.env.CCV3_GUARD_DECISIONS_LOG;
@@ -2555,6 +2564,11 @@ describe('W: the folders a PR open may run in (cds before the open only)', () =>
       [`${name} [X=A]`, (o) => fill(tpl, A, o), { B: 'stamp', C: ['stamp', 'repo-identity'] }, tool],
       [`${name} [X=B]`, (o) => fill(tpl, B, o), { A: 'stamp', B: 'allow', C: ['allow', 'repo-identity'] }, tool],
     ];
+    // Card stamp-check-in-decision-gate (seat ruling A1): an open inside $( ) or backticks is unread and refused, so the rows that allowed it now refuse it.
+    const substituted = (name: string, tpl: string, tool?: Tool): Row[] => [
+      [`${name} [X=A]`, (o) => fill(tpl, A, o), { B: 'stamp', C: ['stamp', 'repo-identity'] }, tool],
+      [`${name} [X=B]`, (o) => fill(tpl, B, o), { A: 'stamp', B: 'create-unread', C: ['create-unread', 'repo-identity'] }, tool],
+    ];
     const NL = '\n';
     return [
       // bash command positions: if / while / elif / time / a variable prefix / a backslash / a wrapper chain / eval
@@ -2583,9 +2597,9 @@ describe('W: the folders a PR open may run in (cds before the open only)', () =>
       ...loose('(cd X) && open', '(cd %X) && %O'),
       ...loose('(cd X && open )', '(cd %X && %O )'),
       ...loose('x=$(cd X) && open', 'x=$(cd %X) && %O'),
-      ...loose('x=$(cd X && open )', 'x=$(cd %X && %O )'),
+      ...substituted('x=$(cd X && open )', 'x=$(cd %X && %O )'),
       ...loose('x=`cd X` && open', 'x=`cd %X` && %O'),
-      ...loose('x=`cd X && open `', 'x=`cd %X && %O `'),
+      ...substituted('x=`cd X && open `', 'x=`cd %X && %O `'),
       // |& with comment lines between the pipe and the cd
       ...loose('echo x |&<nl># note<nl>cd X && open', `echo x |&${NL}# note${NL}cd %X && %O`),
       ...loose('echo x |&<nl># one<nl># two<nl>cd X && open', `echo x |&${NL}# one${NL}# two${NL}cd %X && %O`),

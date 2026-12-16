@@ -89,6 +89,7 @@ import { guardLogPath, logGuardDecision, logGuardError, maskSecrets, shouldWrite
 import { blankInertQuotes, blankInertQuotesAround } from './shared/inert-quotes.js';
 import { maskQuoted } from './shared/mask-quotes.js';
 import { decisionKey, decisionRead, decisionUse, type Step } from './shared/decisions-store.js';
+import { createRefusal, readCreates, type ReadCreate } from './shared/create-reader.js';
 import { readShellCommand } from './shared/shell-tools.js';
 import { overrideLocked, OVERRIDE_IGNORED_NOTE } from './shared/unattended.js';
 import { answerLate, checkInTime, decideInTime, leftMs } from './shared/guard-deadline.js';
@@ -620,6 +621,8 @@ interface Ctx {
   enforcing: () => boolean;
   /** Set by the stamp rule when a flag skip passed on Dave's cli-skip tap: handle() uses the tap up when the decision is an allow. */
   cliSkipUsed?: { key: string; head: string; label: string };
+  /** The one create of the command as the shared strict reader read it (card stamp-check-in-decision-gate). Absent when the command holds none it reads. */
+  read?: ReadCreate;
 }
 
 const once = <T>(f: () => T): (() => T) => {
@@ -687,25 +690,53 @@ export function decide(input: HookInput, deps: Deps): Decision {
   const text = commandOf(input);
   const realName = input.tool_name || input.tool;
   const runs: Decision[] = [];
-  for (const shell of ['Bash', 'PowerShell'] as const) runs.push(decideAs({ ...input, tool_name: shell }, deps, text));
+  for (const shell of ['Bash', 'PowerShell'] as const) runs.push(decideAs({ ...input, tool_name: shell }, deps, text, shell, realName));
   for (const shell of ['Bash', 'PowerShell'] as const) {
     // Also when the body view blanks a string: under cmd.exe the same text may run a create that the view hides (echo 'a & gh pr create --body x' ; open).
     const base = normalizeGh(joinContinuations(text, shell === 'PowerShell' ? 'pwsh' : 'bash'));
-    if (blankInertQuotes(text, shell) !== text || bodyViewOf(base, shell) !== base) runs.push(decideAs({ ...input, tool_name: shell }, deps, text, realName));
+    // These extra readings judge a hidden view. The shared reader reads the raw text under the tool's own shell, so the first two readings already judged it.
+    if (blankInertQuotes(text, shell) !== text || bodyViewOf(base, shell) !== base) runs.push(decideAs({ ...input, tool_name: shell }, deps, text, realName, null));
   }
   return runs.find((d) => d.action === 'deny') ?? runs.find((d) => d.action === 'override') ?? runs.find((d) => d.action === 'allow' && d.warn) ?? runs[0];
 }
 
-function decideAs(input: HookInput, deps: Deps, text?: string, quoteTool: string | undefined = input.tool_name || input.tool): Decision {
+function decideAs(input: HookInput, deps: Deps, text?: string, quoteTool: string | undefined = input.tool_name || input.tool, realTool: string | null | undefined = input.tool_name || input.tool): Decision {
   const raw = text ?? commandOf(input);
   // The words of a create inside the quoted text of a harmless command (lane add --title "gh pr create", echo, commit -m) are text, not a create.
   const command = normalizeGh(joinContinuations(blankInertQuotes(raw, quoteTool), shellOf(input)));
   const shapes = shapesOf(command);
-  if (!isGated(shapes)) return { action: 'allow' };
+  // The shared strict reader reads the text as the tool that runs it gets it (card stamp-check-in-decision-gate). It can see a create the shapes miss.
+  const reads = realTool === null ? [] : readCreates(isDesktopCommander({ ...input, tool_name: realTool }) ? raw : blankInertQuotes(raw, quoteTool), realTool ?? 'Bash');
+  if (!isGated(shapes) && reads.length === 0) return { action: 'allow' };
   const plan = planRun(command, input.cwd || process.cwd(), shellOf(input), deps.env);
   deps = guardUnexpandedCd(deps, plan);
   const ctx = makeCtx(input, command, deps, shapes, plan, bodyViewOf(command, quoteTool));
-  const d = judge(command, deps, ctx, shapes);
+  // Seat ruling A: the old rules run first and keep their deny texts, so nothing they refuse becomes allowed. Where they would let the command through (an allow,
+  // a warn-mode allow or the override), an open is judged again from the shared reader: an unread create, more than one create, or a create the reader does not
+  // find is refused (the override never lifts that), and a read create is checked for the head, body and repo the READER names.
+  const old = isGated(shapes) ? judge(command, deps, ctx, shapes) : ({ action: 'allow' } as Decision);
+  const first = settle(old, command, deps, ctx, input);
+  if (first.action === 'deny' || realTool === null || !(shapes.create || reads.length > 0) || !ctx.ccv3()) return first;
+  const refusal = createRefusal(reads);
+  const only = reads[0];
+  // A warn-mode allow of a non-literal repo stays a warn: that soft rule already saw it.
+  if (refusal !== null && first.action === 'allow' && first.warn === 'nonliteral-repo' && shapes.nonLiteral && reads.length === 1) return first;
+  if (refusal !== null) return { action: 'deny', pattern: 'create-unread', reason: `BLOCKED (pre-pr-gate): ${refusal}` };
+  const read = only as ReadCreate;
+  // Judged again only when the reader names something else than the old parse did: the same head, body file and repo were already checked.
+  let done: Decision = first;
+  let used = ctx;
+  if (!(shapes.create && read.head === headBranchOf(command) && read.bodyPath === oldBodyPath(ctx) && (read.repo === '' || read.repo.toLowerCase() === CCV3_REPO.toLowerCase()))) {
+    // The second judgement reuses the cached git reads of the first (critic 7).
+    used = { ...ctx, read, cliSkipUsed: undefined };
+    done = settle(judge(command, deps, used, { ...shapes, create: true }), command, deps, used, input);
+  }
+  // gh pr new with no --draft falls under the non-draft rule like gh pr create (seat ruling), after the stamp of its head.
+  return !read.draft && done.action !== 'deny' ? settle(soft('non-draft', DRAFT_WHY), command, deps, used, input) : done;
+}
+
+/** The end of a judged call: the cli-skip use of an allow, the override, the warn mode of a soft rule, and the note of an ignored override. */
+function settle(d: Decision, command: string, deps: Deps, ctx: Ctx, input: HookInput): Decision {
   const used = ctx.cliSkipUsed ? { usedCliSkip: ctx.cliSkipUsed } : {};
   if (d.action !== 'deny') return d.action === 'allow' ? { ...d, ...used } : d;
   if (hasOverride(command, deps.env, input)) return { action: 'override' };
@@ -775,6 +806,12 @@ function cliSkipLabelOf(deps: Deps, key: string, head: string): string | null {
   } catch { return null; }
 }
 
+/** The one body file the old reading finds: the whole text (every other segment counts) and the open's own segment (the file belongs to the create) must agree. */
+function oldBodyPath(ctx: Ctx): string | null {
+  const whole = singleBodyFile(ctx.bodyView);
+  return whole !== null && whole === singleBodyFile(openSegmentOf(ctx.bodyView, ctx.shell)) ? whole : null;
+}
+
 /** The stamp rules for one folder. A folder that is not a CCv3 checkout (and no CCv3 signal names the repo) is no concern of the stamp. */
 function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decision | null {
   const { named, shell } = ctx;
@@ -787,11 +824,12 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
   if (top === null) return rule('no-checkout', `this command opens a PR in ${CCV3_REPO}, but ${dir} is not a git checkout, so no pre-PR stamp can be found`);
   // An explicit target skipped the checkout test above: the stamp of a foreign checkout must not open a CCv3 PR.
   if (named !== null && !ctx.isCcv3At(dir)) return rule('repo-identity', `this command names ${CCV3_REPO}, but ${dir} is not a CCv3 checkout, so its stamp does not count`);
-  // Both readings must agree on one body file: the whole text (every other segment counts, as before) and the open's own segment (the file belongs to the create).
-  const whole = singleBodyFile(ctx.bodyView);
-  const bodyPath = whole !== null && whole === singleBodyFile(openSegmentOf(ctx.bodyView, shell)) ? whole : null;
+  // The repo the create names (-R, the api URL, GH_REPO) must be the repo of this stamp.
+  if (ctx.read && ctx.read.repo !== '' && ctx.read.repo.toLowerCase() !== CCV3_REPO.toLowerCase()) return rule('repo-identity', `this command opens a PR in ${ctx.read.repo}, so the stamp of this ${CCV3_REPO} checkout does not count`);
+  // The body file and the head come from the shared reader when it named other ones than the old parse.
+  const bodyPath = ctx.read?.bodyPath ?? oldBodyPath(ctx);
   if (bodyPath === null) return rule('body', BODY_UNVERIFIABLE);
-  const branch = headBranchOf(command);
+  const branch = ctx.read ? ctx.read.head : headBranchOf(command);
   const headRun = deps.git(top, ['rev-parse', branch ? `${branch}^{commit}` : 'HEAD']);
   if (headRun.status !== 0) return rule('head-unresolved', `cannot resolve the head ${branch ?? 'HEAD'} in ${top}`);
   const head = headRun.stdout.trim();
@@ -939,7 +977,9 @@ export function handle(raw: string, deps: Deps): string {
     if (!gated) return '{}';
     // A gated command that could not be checked (git timeout, git error, unreadable stamp): the leading override allows it, else deny.
     // This holds in both modes: warn mode excuses a rule hit, not a gate that could not decide.
-    if (hasOverride(joinContinuations(command, shellOf(input)), deps.env, input)) {
+    const found = readCreates(command, input.tool_name || input.tool || 'Bash');
+    const opens = found.length > 0 || isPrOpenCommand(command);
+    if (hasOverride(joinContinuations(command, shellOf(input)), deps.env, input) && (!opens || createRefusal(found) === null)) {
       logGuardDecision(HOOK, input, 'override', 'SKIP_PRE_PR_GATE', { command });
       return '{}';
     }

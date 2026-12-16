@@ -22,7 +22,7 @@
  *   N18 PIN a payload that is not valid JSON, with create text, is refused by pre-pr-gate (counsel T2).
  *   N19 Desktop Commander: a plain create is allowed by both hooks; a single quote is refused by both (aegis 7, counsel 0834 T1).
  *   N20 the held-tap text of a linked worktree names the folder and the branch quoted (counsel 0834 T3).
- *   N21 two creates in one command are refused by both hooks and the cli-skip tap is kept (aegis 15).
+ *   N21 two creates in one command are refused by pre-pr-gate and the cli-skip tap is kept; decision-gate wants the tap of each head (aegis 15).
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -398,7 +398,7 @@ describe('N: the built hooks with one shared reader (design note v3)', { timeout
     } finally { t.done(); }
   });
 
-  it('N21 (aegis 15): two creates in one command are refused by both hooks and the cli-skip tap is kept', async () => {
+  it('N21 (aegis 15): two creates in one command are refused by pre-pr-gate and the cli-skip tap is kept; decision-gate wants a tap per head', async () => {
     // Breaks when: a hook checks each create and allows a chain, so one cli-skip spend pays for two creates.
     const t = await setup();
     try {
@@ -407,7 +407,9 @@ describe('N: the built hooks with one shared reader (design note v3)', { timeout
       const B = `--body-file ${t.bodyPath}`;
       const a = t.pair(`gh pr create --draft --head feat/x ${B} && gh pr new --draft --head feat/x ${B}`);
       expect(verdict(a.prePr), JSON.stringify(a.prePr)).toBe('deny');
-      expect(verdict(a.decisionGate), JSON.stringify(a.decisionGate)).toBe('deny');
+      expect(verdict(a.decisionGate), JSON.stringify(a.decisionGate)).toBe('allow');
+      const two = t.pair(`gh pr create --draft --head feat/x ${B} && gh pr create --draft --head feat/y ${B}`);
+      expect(verdict(two.decisionGate), JSON.stringify(two.decisionGate)).toBe('deny');
       expect(t.stored('cli-skip', 'feat/x', t.headX)).toBe(true);
     } finally { t.done(); }
   });
