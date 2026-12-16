@@ -200,6 +200,66 @@ test('D14: the step ready is a store step: an offer and a tap bound to it work, 
   assert.equal(d.decisionRead(triple({ step: 'land', key })), null, 'a ready tap is not a land tap');
 });
 
+// Lane t3-guard-send-flow, step 1 (design note E3, revision 2; design counsel T1 and T2). `t3-brief` is the step of Dave's tap on a T3 brief at the seat.
+// Change that breaks D15: drop t3-brief from STEPS. D16: stop storing the session of the tap. D17: let a tap from another session or entry pass the check.
+test('D15: the step t3-brief is a store step: an offer and a tap bound to it work, and a land tap of the same key does not read it', async () => {
+  fresh();
+  const d = await load();
+  assert.ok(d.STEPS.includes('t3-brief'), 'STEPS lists t3-brief');
+  const key = '.claudedocs/adversarial/2026-12-16-brief.md';
+  const head = 'c'.repeat(64);
+  const o = { step: 't3-brief', key, head };
+  assert.equal(d.offerWrite({ ...o, spec: { header: 'T3 brief', question: 'Approve?', options: [{ label: 'Approve this brief (Recommended)' }, { label: 'Not yet' }] } }).ok, true);
+  assert.deepEqual(d.decisionRecord({ ...o, label: 'Approve this brief (Recommended)' }), { ok: true });
+  assert.equal(d.decisionRead(o).label, 'Approve this brief (Recommended)');
+  assert.equal(d.decisionRead({ step: 'land', key, head }), null, 'a brief tap is not a land tap');
+});
+
+test('D16: decisionRecord stores the full session id of the tap on the row, and a row recorded without one has no sessionId key', async () => {
+  const file = fresh();
+  const d = await load();
+  const SESSION = '45a61c13-7739-4f3e-b80f-55c082105b49';
+  assert.equal(offer(d).ok, true);
+  assert.deepEqual(d.decisionRecord({ ...triple(), label: 'Keep open', session: SESSION }), { ok: true });
+  const row = Object.values(JSON.parse(readFileSync(file, 'utf8')).decisions)[0];
+  assert.equal(row.sessionId, SESSION, 'the row carries the whole session id');
+  assert.equal(offer(d, { key: `${KEY}1` }).ok, true);
+  assert.deepEqual(d.decisionRecord({ ...triple({ key: `${KEY}1` }), label: 'Keep open' }), { ok: true });
+  const rows = Object.entries(JSON.parse(readFileSync(file, 'utf8')).decisions);
+  const plain = rows.find(([id]) => id.includes(`${KEY}1`))[1];
+  assert.equal('sessionId' in plain, false, 'an old call shape leaves the row as it was');
+  for (const bad of [7, {}, ['x'], '']) {
+    assert.equal(offer(d, { key: `${KEY}2` }).ok, true);
+    assert.deepEqual(d.decisionRecord({ ...triple({ key: `${KEY}2` }), label: 'Keep open', session: bad }), { ok: true });
+    const r = Object.entries(JSON.parse(readFileSync(file, 'utf8')).decisions).find(([id]) => id.includes(`${KEY}2`))[1];
+    assert.equal('sessionId' in r, false, `a session value that is no text is never stored: ${JSON.stringify(bad)}`);
+  }
+});
+
+test('D17: decisionUse with a seat check refuses a tap of another session or entry and keeps the row; the right tap is used once', async () => {
+  fresh();
+  const d = await load();
+  const SEAT = '45a61c13-7739-4f3e-b80f-55c082105b49';
+  const OTHER = '9f8e7d6c-0000-4000-8000-000000000000';
+  const o = { step: 't3-brief', key: '.claudedocs/adversarial/b.md', head: 'd'.repeat(64) };
+  const label = 'Approve this brief (Recommended)';
+  const seatCheck = (row) => row.sessionId === SEAT && row.entry === 'cli';
+  const tapped = (session, entry) => {
+    assert.equal(d.offerWrite({ ...o, spec: { header: 'T3 brief', question: 'Approve?', options: [{ label }, { label: 'Not yet' }] } }).ok, true);
+    assert.equal(d.decisionRecord({ ...o, label, entry, session }).ok, true);
+  };
+  tapped(OTHER, 'cli');
+  assert.deepEqual(d.decisionUse({ ...o, label, check: seatCheck }), { ok: false, reason: 'slot-changed' });
+  assert.equal(d.decisionRead(o).label, label, 'a refused check keeps the row');
+  tapped(SEAT, 'sdk-ts');
+  assert.deepEqual(d.decisionUse({ ...o, label, check: seatCheck }), { ok: false, reason: 'slot-changed' }, 'a non-terminal entry is refused');
+  tapped(SEAT, null);
+  assert.deepEqual(d.decisionUse({ ...o, label, check: seatCheck }), { ok: false, reason: 'slot-changed' }, 'no entry stamp is refused');
+  tapped(SEAT, 'cli');
+  assert.deepEqual(d.decisionUse({ ...o, label, check: seatCheck }), { ok: true });
+  assert.deepEqual(d.decisionUse({ ...o, label, check: seatCheck }), { ok: false, reason: 'no-decision' }, 'a second use finds no row');
+});
+
 test('D11: an offer older than a week is dropped on the next write', async () => {
   const file = fresh();
   const d = await load();
