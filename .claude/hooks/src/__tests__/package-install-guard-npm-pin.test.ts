@@ -1,0 +1,266 @@
+/**
+ * npm-pin-for-version-blocks (card, seat ruling 2026-12-16 10:5x, option A). A package with `blocked_versions` and no
+ * `blocked_all` must not install from a bare name, a tag or a range: those may resolve to a listed version, and the OSV and age
+ * checks fail open. An exact version that is not listed still installs. These rows feed the BUILT hook a payload beside a fixed
+ * list, as package-install-guard-deadline.test.ts does. A denied command makes no network call.
+ *
+ * Failure list, one row each:
+ *   P1 a bare npm name of a version-blocked package installs with a warning
+ *   P2 a tag (@latest, @next) installs
+ *   P3 a range (^, ~, >=, x, *) installs
+ *   P4 an exact version that is not listed is denied, or an exact listed version stops being denied
+ *   P5 a runner (npx, pnpm dlx, bunx) or another manager (pnpm add, yarn add, yarn dlx, bun add) installs it
+ *   P6 one unpinned name in a command of two lets the command through, or the deny names the pinned one
+ *   P7 a version-only record that comes from the overlay installs
+ *   P8 the deny waits for the network, or an offline run ends in an ask where it must deny
+ *   P9 the rule reaches records that it must not: no record, blocked_all only, a malformed record, and PyPI
+ */
+import { spawn } from 'node:child_process';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const BUILT = process.env.PACKAGE_GUARD_BUNDLE || join(HERE, '..', '..', 'dist', 'package-install-guard.mjs');
+const PIN_TEXT = 'Pin an exact version that is not listed';
+
+const LIST = {
+  npm: {
+    zzpin: { blocked_versions: ['1.2.3', '1.2.4'], reason: 'fixture pin' },
+    zzother: { blocked_versions: ['2.0.0'], reason: 'fixture other' },
+    zzwhole: { blocked_all: true, reason: 'fixture whole' },
+    zzbroken: { blocked_all: 'yes' },
+  },
+  pypi: { 'zzfixture-range': { blocked_versions: ['1.82.7', '1.82.8'], reason: 'fixture' } },
+};
+
+const PRELOAD = `
+const http = require('node:http');
+const https = require('node:https');
+const port = Number(process.env.FAKE_REGISTRY_PORT);
+https.request = (options, callback) => http.request({ host: '127.0.0.1', port, method: options.method,
+  path: '/' + options.hostname + options.path, headers: options.headers, timeout: options.timeout }, callback);
+https.get = (url, options, callback) => {
+  const target = new URL(url);
+  const request = http.request({ host: '127.0.0.1', port, path: '/' + target.hostname + target.pathname, timeout: options.timeout }, callback);
+  request.end();
+  return request;
+};
+`;
+
+const OLD = '2020-01-01T00:00:00.000Z';
+let server: Server;
+let home: string;
+let preload: string;
+let hook: string;
+let overlay: string;
+let hits: string[] = [];
+/** A negative number never answers: the registry and OSV are offline. */
+let delayMs = 0;
+
+beforeAll(async () => {
+  home = mkdtempSync(join(tmpdir(), 'guard-npm-pin-'));
+  preload = join(home, 'redirect.cjs');
+  writeFileSync(preload, PRELOAD);
+  hook = join(home, 'package-install-guard.mjs');
+  copyFileSync(BUILT, hook);
+  writeFileSync(join(home, 'malicious-packages.json'), JSON.stringify(LIST));
+  overlay = join(home, 'overlay.json');
+  writeFileSync(overlay, JSON.stringify({ npm: { zzoverlay: { blocked_versions: ['3.0.0'], reason: 'overlay' } }, pypi: {} }));
+  server = createServer((req, res) => {
+    const path = req.url ?? '';
+    hits.push(path);
+    req.resume();
+    if (delayMs < 0) return;
+    const body = path.startsWith('/api.osv.dev/')
+      ? { vulns: [] }
+      : path.startsWith('/pypi.org/')
+        ? { info: { version: '9.0.0' }, releases: { '9.0.0': [{ upload_time_iso_8601: OLD }] } }
+        : { 'dist-tags': { latest: '1.0.0' }, time: { '1.0.0': OLD } };
+    setTimeout(() => res.end(JSON.stringify(body)), delayMs);
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+});
+
+afterAll(() => {
+  server.closeAllConnections();
+  server.close();
+  rmSync(home, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  hits = [];
+  delayMs = 0;
+});
+
+interface Run { decision: string; text: string; ms: number }
+
+function guard(command: string, extraEnv: Record<string, string> = {}): Promise<Run> {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: home,
+    CCV3_GUARD_RC_HOME: home,
+    CCV3_BLOCKLIST_OVERLAY: join(home, 'no-overlay.json'),
+    FAKE_REGISTRY_PORT: String((server.address() as AddressInfo).port),
+  };
+  for (const name of ['CLAUDE_AGENT_ID', 'CI', 'CLAUDE_CODE_SESSION_ATTENDED', 'VITEST', 'CCV3_GUARD_DECISIONS_LOG']) delete env[name];
+  Object.assign(env, extraEnv);
+  const started = Date.now();
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--require', preload, hook], { env, cwd: home });
+    let out = '';
+    child.stdout.on('data', (chunk) => { out += chunk; });
+    child.on('error', reject);
+    child.on('close', () => {
+      const ms = Date.now() - started;
+      try {
+        const parsed = JSON.parse(out.trim() || '{}');
+        const result = parsed.hookSpecificOutput ?? {};
+        resolve({ decision: result.permissionDecision ?? 'allow', text: result.permissionDecisionReason ?? result.additionalContext ?? '', ms });
+      } catch (err) {
+        reject(new Error(`hook printed something other than one JSON object: ${out.slice(0, 500)} (${String(err)})`));
+      }
+    });
+    child.stdin.end(JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: home, hook_event_name: 'PreToolUse' }));
+  });
+}
+
+/** A deny that names the package, the listed versions and the way out, and that cost no request. */
+function expectPinDeny(run: Run, name: string, listed: string[]): void {
+  expect(run.decision).toBe('deny');
+  expect(run.text).toContain(PIN_TEXT);
+  expect(run.text).toContain(name);
+  for (const version of listed) expect(run.text).toContain(version);
+  expect(hits).toEqual([]);
+}
+
+describe('an unpinned npm install of a package with blocked versions', () => {
+  it('P1 a bare name is denied with the listed versions and the way out', async () => {
+    expectPinDeny(await guard('npm install zzpin'), 'zzpin', ['1.2.3', '1.2.4']);
+  }, 30_000);
+
+  it.each(['npm i zzpin', 'npm install -g zzpin', 'npm install --save-dev zzpin', 'npm add zzpin'])('P1 %s is denied', async (command) => {
+    expectPinDeny(await guard(command), 'zzpin', ['1.2.3']);
+  }, 30_000);
+
+  it.each(['zzpin@latest', 'zzpin@next', 'zzpin@beta'])('P2 the tag in %s is denied', async (spec) => {
+    expectPinDeny(await guard(`npm install ${spec}`), 'zzpin', ['1.2.3']);
+  }, 30_000);
+
+  it.each(['^1.2.0', '~1.2.0', '>=1.0.0', '1.x', '*', '1', '1.2'])('P3 the range zzpin@%s is denied', async (range) => {
+    const quoted = /[<>*]/.test(range) ? `"zzpin@${range}"` : `zzpin@${range}`;
+    expectPinDeny(await guard(`npm install ${quoted}`), 'zzpin', ['1.2.3']);
+  }, 30_000);
+});
+
+describe('an exact pin', () => {
+  it('P4 a listed version is still denied, and the deny is the old one (control)', async () => {
+    const run = await guard('npm install zzpin@1.2.3');
+    expect(run.decision).toBe('deny');
+    expect(run.text).not.toContain(PIN_TEXT);
+    expect(hits).toEqual([]);
+  }, 30_000);
+
+  it('P4 an exact version that is not listed is not denied by this rule, and the network checks run', async () => {
+    const run = await guard('npm install zzpin@1.2.5');
+    expect(run.decision).not.toBe('deny');
+    expect(run.text).not.toContain(PIN_TEXT);
+    expect(hits.some((h) => h.startsWith('/api.osv.dev/'))).toBe(true);
+  }, 30_000);
+});
+
+describe('runners and other managers', () => {
+  it.each([
+    'npx zzpin',
+    'pnpm dlx zzpin',
+    'pnpx zzpin',
+    'bunx zzpin',
+    'yarn dlx zzpin',
+    'pnpm add zzpin',
+    'yarn add zzpin',
+    'bun add zzpin',
+  ])('P5 %s is denied', async (command) => {
+    expectPinDeny(await guard(command), 'zzpin', ['1.2.3']);
+  }, 30_000);
+
+  it.each(['npx zzpin@1.2.5', 'pnpm dlx zzpin@1.2.5', 'yarn add zzpin@1.2.5'])('P5 %s (an exact version that is not listed) is not denied', async (command) => {
+    const run = await guard(command);
+    expect(run.decision).not.toBe('deny');
+    expect(run.text).not.toContain(PIN_TEXT);
+  }, 30_000);
+});
+
+describe('two packages in one command', () => {
+  it('P6 the unpinned one is denied by name and the pinned one is not named', async () => {
+    const run = await guard('npm install zzother@2.0.1 zzpin');
+    expect(run.decision).toBe('deny');
+    expect(run.text).toContain(PIN_TEXT);
+    expect(run.text).toContain('zzpin');
+    expect(run.text).not.toContain('zzother');
+    expect(hits).toEqual([]);
+  }, 30_000);
+
+  it('P6 both pinned to versions that are not listed: not denied', async () => {
+    const run = await guard('npm install zzother@2.0.1 zzpin@1.2.5');
+    expect(run.decision).not.toBe('deny');
+  }, 30_000);
+});
+
+describe('the overlay', () => {
+  it('P7 a version-only record from the overlay is denied for a bare name', async () => {
+    const run = await guard('npm install zzoverlay', { CCV3_BLOCKLIST_OVERLAY: overlay });
+    expectPinDeny(run, 'zzoverlay', ['3.0.0']);
+  }, 30_000);
+
+  it('P7 the same package at an exact version that is not listed is not denied', async () => {
+    const run = await guard('npm install zzoverlay@3.0.1', { CCV3_BLOCKLIST_OVERLAY: overlay });
+    expect(run.decision).not.toBe('deny');
+  }, 30_000);
+});
+
+describe('offline', () => {
+  it('P8 a registry and OSV that never answer: the bare name is still denied, at once', async () => {
+    delayMs = -1;
+    const run = await guard('npm install zzpin');
+    expectPinDeny(run, 'zzpin', ['1.2.3']);
+    expect(run.ms).toBeLessThan(5_000);
+  }, 30_000);
+
+  it('P8 offline, a range is denied the same way', async () => {
+    delayMs = -1;
+    expectPinDeny(await guard('npm install "zzpin@^1.2.0"'), 'zzpin', ['1.2.3']);
+  }, 30_000);
+});
+
+describe('what the rule must not touch', () => {
+  it('P9 a package with no record is not denied (control)', async () => {
+    const run = await guard('npm install zznone');
+    expect(run.decision).not.toBe('deny');
+    expect(run.text).not.toContain(PIN_TEXT);
+  }, 30_000);
+
+  it('P9 a record that blocks all keeps its own deny, not the pin text (control)', async () => {
+    const run = await guard('npm install zzwhole');
+    expect(run.decision).toBe('deny');
+    expect(run.text).not.toContain(PIN_TEXT);
+  }, 30_000);
+
+  it('P9 a malformed record keeps its ask, not a new deny (control)', async () => {
+    const run = await guard('npm install zzbroken');
+    expect(run.decision).toBe('ask');
+    expect(run.text).not.toContain(PIN_TEXT);
+  }, 30_000);
+
+  it('P9 PyPI keeps its warning for a range, which pip rules already cover (control)', async () => {
+    const run = await guard('uv add "zzfixture-range>=1.0"');
+    expect(run.text).toContain('known malicious versions');
+    expect(run.text).not.toContain(PIN_TEXT);
+  }, 30_000);
+});
