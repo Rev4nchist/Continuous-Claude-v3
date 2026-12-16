@@ -94,3 +94,13 @@ test('P14 the repeated hour in the fall follows the label', () => {
   assert.deepEqual(instants('- 2026-11-01 01:30 CDT: first pass', '- 2026-11-01 01:30 CST: second pass'),
     [at('2026-11-01T01:30-05:00'), at('2026-11-01T01:30-06:00')]);
 });
+
+test('P15 a time-only line after a long pause is on the next day, never the day before', () => {
+  assert.deepEqual(instants('- 2026-11-20 18:00 CST: last word', '- 10:12 CST next morning', '- 10:13 CST then').slice(1),
+    [at('2026-11-21T10:12-06:00'), at('2026-11-21T10:13-06:00')]);
+});
+
+test('P16 an example inside a code fence is not a line of the log', () => {
+  const rows = times('- 2026-11-20 10:00 CST: base', '```', 'GATE 2027-03-01T10:00-06:00 kind=GO to=Seat head=- ask=-', '- 2027-03-01 10:00 CST: example', '```', '- 10:05 CST after');
+  assert.deepEqual(rows.map((r) => r.ms), [at('2026-11-20T10:00-06:00'), at('2026-11-20T10:05-06:00')]);
+});
