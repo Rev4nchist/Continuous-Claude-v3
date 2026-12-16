@@ -290,3 +290,14 @@ test('R20: with --prev, a base baseline that has no skippedWhole key at all take
   assert.equal(again.status, 1, again.out);
   assert.match(again.out, /SKIPPED-WHOLE LIST GREW/);
 });
+
+// CLI run 2 on d28b43ee (major, ratchet.mjs:159): R20's first-list exemption could be used twice. One pull request deletes the skippedWhole key (a shrink),
+// the next "adds the first list" with no growth check. The baseline itself must always declare the key, an empty list included.
+test('R21: the baseline itself must declare skippedWhole (an empty list is fine), so the key cannot be deleted and the first-list exemption used again', () => {
+  const noKey = JSON.stringify({ count: 0, minExecuted: 2, failing: [] });
+  const r = gate(junit([{ ...A }, { ...B }]), noKey);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /skippedWhole/);
+  const empty = gate(junit([{ ...A }, { ...B }]), skipBaseline([], 2));
+  assert.equal(empty.status, 0, empty.out);
+});
