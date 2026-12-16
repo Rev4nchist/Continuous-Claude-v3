@@ -34,7 +34,7 @@ const stamp = JSON.stringify({ head: HEAD, branch: 'feat/x', at: new Date(NOW - 
 const normalStamp = JSON.stringify({ head: HEAD, branch: 'feat/x', at: new Date(NOW - 3_600_000).toISOString(), body_sha256: sha256(BODY_TEXT), results: [] });
 const DC_TOOL = 'mcp__plugin_desktop-commander_desktop-commander__start_process';
 
-function run(command: string, tool = 'Bash', stampText = stamp): { verdict: string; used: string[]; reason: string } {
+function run(command: string, tool = 'Bash', stampText = stamp, currentBranch = 'feat/x'): { verdict: string; used: string[]; reason: string } {
   const rows: Record<string, { label: string; at: string }> = {
     [`cli-skip\n${KEY}\n${HEAD}`]: { label: SKIP_LABEL, at: new Date(NOW).toISOString() },
     [`open-pr\n${KEY}\n${HEAD}`]: { label: OPEN_LABEL, at: new Date(NOW).toISOString() },
@@ -49,7 +49,7 @@ function run(command: string, tool = 'Bash', stampText = stamp): { verdict: stri
       if (key === 'remote -v') return { status: 0, stdout: REMOTES };
       if (key === 'worktree list --porcelain') return { status: 0, stdout: '' };
       if (key === 'rev-parse HEAD') return { status: 0, stdout: `${HEAD}\n` };
-      if (key === 'branch --show-current') return { status: 0, stdout: 'feat/x\n' };
+      if (key === 'branch --show-current') return { status: 0, stdout: currentBranch === '' ? '\n' : `${currentBranch}\n` };
       if (args[0] === 'rev-parse' && args[1]?.endsWith('^{commit}')) return { status: 0, stdout: `${HEAD}\n` };
       return { status: 1, stdout: '' };
     },
@@ -127,13 +127,43 @@ describe('P: pre-pr-gate and decision-gate read the same create', () => {
     for (const command of [`gh pr create --draft --head feat/y ${B} 2>&1`, `gh pr create --draft --head feat/y --title "$(echo t)" ${B}`, `gh pr create --draft -H feat/y ${B} 2>&1`, `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/y -F body=@${BODY_ARG} 2>&1`]) {
       const r = run(command, 'Bash', normalStamp);
       expect(r.verdict, command).toBe('deny');
-      expect(r.reason, command).toMatch(/head/i);
+      expect(r.reason, command).toMatch(/cannot read the head/);
     }
     expect(run(`gh pr create --draft ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('allow');
-    // The loose scan only says "the same branch as the checkout" (the stamp checked is then the right one): an unreadable create that names the checkout branch is allowed, as the old tests pin.
-    expect(run(`gh pr create --draft --head feat/x ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('allow');
-    expect(run(`gh pr create --draft --head Rev4nchist:feat/x ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('allow');
+    // Seat ruling 19:56: no value is read from unreadable text, so an unreadable create that names even the checkout branch is refused (the deny text says to write the create plainly).
+    expect(run(`gh pr create --draft --head feat/x ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('deny');
+    expect(run(`gh pr create --draft --head Rev4nchist:feat/x ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('deny');
+    // The same create written plainly is read by the shared reader and allowed.
     expect(run(`gh pr create --draft --head feat/x ${B}`, 'Bash', normalStamp).verdict).toBe('allow');
+    expect(run(`gh pr create --draft --head feat/x ${B}`, 'Bash', normalStamp).verdict).toBe('allow');
+  });
+
+  it('P13 (critic, last round): the loose scan cannot be fooled by a glued quote, a quote-split flag or key, a tab, a decoy in the title, a mixed pair or a detached HEAD', () => {
+    // Breaks when: namesHead or looseHeadsOf read the raw text with its quotes (a head value cut at a glued quote reads as the checkout branch; "-H", --he"ad" and -f "head"= are not seen;
+    // a tab is not a separator; `some` becomes `every`). Each command is unreadable (2>&1) and, on a normal stamp, must be refused: decision-gate's parser reads the real head.
+    const T = '\t';
+    for (const command of [
+      `gh pr create --draft --head feat/x"-2" ${B} 2>&1`,
+      `gh pr create --draft --head 'feat/x'-2 ${B} 2>&1`,
+      `gh pr create --draft "-H" feat/y ${B} 2>&1`,
+      `gh pr create --draft --he"ad" feat/y ${B} 2>&1`,
+      `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f "head"=feat/y -F body=@${BODY_ARG} 2>&1`,
+      `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -fhead=feat/y -F body=@${BODY_ARG} 2>&1`,
+      `gh pr create --draft --title "--head feat/x" --head${T}feat/y ${B} 2>&1`,
+      `gh pr create --draft --head feat/x --head feat/y ${B} 2>&1`,
+    ]) {
+      const r = run(command, 'Bash', normalStamp);
+      expect(r.verdict, command).toBe('deny');
+      expect(r.reason, command).toMatch(/cannot read the head/);
+    }
+    // A detached HEAD: an unreadable create that names a head is refused (nothing to compare is needed any more).
+    expect(run(`gh pr create --draft --head feat/x ${B} 2>&1`, 'Bash', normalStamp, '').verdict).toBe('deny');
+    // The checkout branch in a tab-separated or quoted spelling is refused too when the create is unreadable; written plainly it is allowed.
+    expect(run(`gh pr create --draft --head${T}feat/x ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('deny');
+    expect(run(`gh pr create --draft --head "feat/x" ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('deny');
+    expect(run(`gh pr create --draft --head "feat/x" ${B}`, 'Bash', normalStamp).verdict).toBe('allow');
+    // A create with no head mention at all keeps today's allow (B1), also when it is unreadable.
+    expect(run(`gh pr create --draft ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('allow');
   });
 
   it('P10 (aegis F2): a PowerShell doubled single quote is unreadable: deny on both stamp paths and keep the tap', () => {

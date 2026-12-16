@@ -2852,7 +2852,11 @@ describe('W: the folders a PR open may run in (cds before the open only)', () =>
   for (const [form, open] of [['CLI', CLI], ['API', API]] as const) {
     for (const [name, build, expected, tool] of ROWS) {
       for (const [cwdName, want] of Object.entries(expected)) {
-        const exp = Array.isArray(want) ? want[form === 'CLI' ? 0 : 1] : want;
+        const base = Array.isArray(want) ? want[form === 'CLI' ? 0 : 1] : want;
+        // Seat ruling 19:56 (PR 1126, counsel 1851 F1): a create the shared reader cannot read (the `)` or backtick of these four wrappers glues to the body path) whose text mentions a head
+        // is refused after the stamp rules, also when it names the checkout branch: no value is read from unreadable text. These rows pinned allow or stamp before; the deny text tells the builder to write the create plainly.
+        const unreadableWrapper = /^(?:if cd X; then open; fi|\(cd X && open \)|x=\$\(cd X && open \)|x=`cd X && open `) \[X=([AB])\]$/.exec(name);
+        const exp = unreadableWrapper !== null && (cwdName === 'B' || (form === 'CLI' && cwdName === 'C' && unreadableWrapper[1] === 'B')) ? 'head-unresolved' : base;
         // a trailing backslash is a path separator only on Windows: on POSIX path.resolve keeps it in the folder name, so the [X=B] folder is not found
         const posixBackslash = process.platform !== 'win32' && tool === 'PowerShell' && /X\\ && open \[X=B\]/.test(name);
         it.skipIf(posixBackslash)(`W-${form}: from ${cwdName}, \`${name}\` is ${exp}${tool ? ` (${tool})` : ''}`, () => {

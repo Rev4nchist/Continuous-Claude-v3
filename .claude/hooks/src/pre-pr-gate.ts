@@ -177,18 +177,16 @@ export function createFactsOf(raw: string, tool?: string): CreateFacts {
   return { heads: [...new Set(reads.flatMap((r) => r.heads))], unreadable: bad ? bad.bad : doubled, noRead: reads.length === 0 };
 }
 
-/** True when the text names a head of a create (--head, a short flag cluster ending in H, head= of the api form). Used only to fail closed on an unreadable create. */
-const namesHead = (text: string): boolean => /--head\b|(?:^|[\s;&|])-[A-Za-z]*H|\bhead=/.test(text);
-
 /**
- * The head values a create names, found by a LOOSE scan of the raw text (no quote pairing, no option table). It is only used on a create that the shared reader cannot read:
- * to tell a create that names the checked-out branch (the stamp checked here is then the right one) from one that names another head. Any value it cannot place is treated as another head.
+ * True when the RAW command text, unchanged, mentions a head: the word "head" anywhere (--head, head=, a quote-split --he"ad", a glued value) or a short-flag group with H (-H, -dH).
+ * No value is read from it. This is the fail-closed test for a create the shared reader cannot read (seat ruling 19:56, PR 1126): a guard that reads shell text fails closed on the raw text.
+ * It over-blocks odd spellings and a word such as "ahead" in a path; the deny text tells the builder to write the create plainly.
  */
-function looseHeadsOf(text: string): string[] {
-  const out: string[] = [];
-  for (const m of text.matchAll(/(?:--head[= ]|(?:^|[\s;&|])-[A-Za-z]*H[= ]?|\bhead=)\s*(['"]?)([^\s'"`;&|)]*)\1/g)) out.push((m[2] ?? '').replace(/^[^:\s]+:/, ''));
-  return out;
-}
+const namesHead = (text: string): boolean => {
+  // Tested on the text as it stands AND with its quotes, backslashes and backticks dropped (a flag split by a quote, --he"ad", reads as one word in the shell). Nothing is read from either view.
+  const flat = text.replace(/['"\\`]/g, '');
+  return [text, flat].some((t) => /head/i.test(t) || /(?:^|[\s'"])-[A-Za-z]*H/.test(t));
+};
 
 /** The distinct raw head values the create call of a command names. */
 export function createHeadsOf(command: string, tool?: string): string[] {
@@ -850,8 +848,9 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
   const facts = createFactsOf(ctx.raw ?? command, ctx.quoteTool);
   // These denials say nothing about the stamp, so they carry no "run pre-pr.mjs again" footer: a paid CLI run does not fix a create that decision-gate refuses (counsel 1851 T6).
   const plain = (pattern: string, why: string): Decision => ({ action: 'deny', pattern, reason: `BLOCKED (pre-pr-gate): ${why}${ctx.dirs.length > 1 ? '. The command can run in more than one folder. This check is for ' + dir : ''}` });
-  // decision-gate refuses a create it cannot read whole. The other stamp rules keep their own denials for such a create (the old tests pin them); only the cli-skip tap path
-  // refuses it here (see `decided` below): the tap must not be used up on a create that decision-gate then denies.
+  // A create this gate cannot read the way decision-gate reads it (a read with `bad` set, or no read at all): the other stamp rules keep their own denials for it (the old tests pin them);
+  // the cli-skip tap path keeps the tap unused (`decided` below), and the head test after the stamp rules refuses it on every path when its raw text mentions a head (seat ruling 19:56).
+  const unread = facts.unreadable ?? (facts.noRead ? 'no create call could be found in the command text' : null);
   // decision-gate counts the raw values of --head, and refuses a create that names two. Allowing it here would use up Dave's cli-skip tap on a command that cannot run.
   if (facts.heads.length > 1) return plain('two-heads', 'this create names more than one head (a head with an owner prefix and the same head without it count as two). Name one head once');
   const branch = facts.heads[0]?.replace(/^[^:\s]+:/, '') ?? null;
@@ -868,7 +867,6 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
       if (key === null || label === null) return false;
       // A create this gate cannot read as decision-gate reads it keeps the tap unused (counsel 1851 T1: bash -c, a redirect, a character the reader does not model; closing review: a create the shared reader finds nothing in).
       // decision-gate may read some of these through its parser and allow them: the tap is then merely held, never lost. The plain form below is read the same way by both.
-      const unread = facts.unreadable ?? (facts.noRead ? 'no create call could be found in the command text' : null);
       if (unread !== null) { held = `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. This gate cannot read the head of this create the way decision-gate does (${unread}), so the tap stays unused. Name the head once in the plain form: gh pr create --head <branch> --body-file <file>, or gh api .../pulls -X POST -f head=<branch> -F body=@<file>, then run the create alone`; return false; }
       // The tap counts only when the open-pr tap is there too: decision-gate denies the same create without it, and a tap used on a refused create is lost.
       if (!openPrDecided(deps, key, head)) { held = heldTapText(key.slice(key.indexOf('@') + 1)); return false; }
@@ -886,14 +884,11 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
     if (heldCheck?.problem) return { action: 'deny', pattern: 'held-tap', reason: `BLOCKED (pre-pr-gate): ${heldCheck.problem}` };
     return rule('stamp', checks[0]?.problem ?? 'no stamp');
   }
-  // A create that names a head but that this gate cannot read as decision-gate does (its parser may read it and allow it on another head's open-pr tap) would be checked here against the
-  // checkout head: after the stamp rules, refuse it on every path unless a loose scan finds only the checked-out branch (aegis F1). A create with no head word keeps today's allow.
-  // A second, loose reading path stays in this hook on purpose: decision-gate's parser runs in a worker with its own budget, and this hook is a short synchronous check. The loose scan can only
-  // say "the same branch as the checkout" (then the stamp checked here is the right one) or refuse; it never picks the head to check.
-  if (facts.unreadable !== null && namesHead(ctx.raw ?? command)) {
-    const current = deps.git(top, ['branch', '--show-current']).stdout.trim();
-    const loose = looseHeadsOf(ctx.raw ?? command);
-    if (current === '' || loose.length === 0 || loose.some((h) => h !== current)) return plain('head-unresolved', `this gate cannot read the head of this create the way decision-gate does (${facts.unreadable}), so it cannot check the stamp of that head. Name the head once in the plain form: gh pr create --head <branch> --body-file <file>, or gh api .../pulls -X POST -f head=<branch> -F body=@<file>`);
+  // A create that mentions a head but that this gate cannot read the way decision-gate does (decision-gate's parser may read it and allow it on another head's open-pr tap) would be checked
+  // here against the checkout head. After the stamp rules, on every path, refuse it when its RAW text mentions a head (aegis F1, seat ruling 19:56): no value is read from unreadable text.
+  // A create with no head mention keeps today's allow (B1). No second reading path is left in this hook: where the shared reader reads the create its head is used, else this fail-closed test.
+  if (unread !== null && namesHead(ctx.raw ?? command)) {
+    return plain('head-unresolved', `this gate cannot read the head of this create the way decision-gate does (${unread}), so it cannot check the stamp of that head. Write the create plainly, with the head once: gh pr create --head <branch> --body-file <file>, or gh api .../pulls -X POST -f head=<branch> -F body=@<file>, with no redirect, no quote inside a flag name and no $ or backtick`);
   }
   // A skip that rests on Dave's tap is used up at the allow (handle), once the whole decision is an allow.
   if (passed.relied) ctx.cliSkipUsed = passed.relied;
