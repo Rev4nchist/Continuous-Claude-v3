@@ -130,6 +130,9 @@ describe('P: pre-pr-gate and decision-gate read the same create', () => {
       expect(r.reason, command).toMatch(/head/i);
     }
     expect(run(`gh pr create --draft ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('allow');
+    // The loose scan only says "the same branch as the checkout" (the stamp checked is then the right one): an unreadable create that names the checkout branch is allowed, as the old tests pin.
+    expect(run(`gh pr create --draft --head feat/x ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('allow');
+    expect(run(`gh pr create --draft --head Rev4nchist:feat/x ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('allow');
     expect(run(`gh pr create --draft --head feat/x ${B}`, 'Bash', normalStamp).verdict).toBe('allow');
   });
 

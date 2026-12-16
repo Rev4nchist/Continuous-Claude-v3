@@ -1681,7 +1681,14 @@ var isDesktopCommander = (input) => (input.tool_name || input.tool || "").starts
 function createFactsOf(raw, tool) {
   const { reads } = createReadsOfCommand(raw, tool);
   const bad = reads.find((r) => r.bad !== null);
-  return { heads: [...new Set(reads.flatMap((r) => r.heads))], unreadable: bad ? bad.bad : null };
+  const doubled = tool === "PowerShell" && /''/.test(raw) ? "a doubled single quote (PowerShell reads it as one quote)" : null;
+  return { heads: [...new Set(reads.flatMap((r) => r.heads))], unreadable: bad ? bad.bad : doubled, noRead: reads.length === 0 };
+}
+var namesHead = (text) => /--head\b|(?:^|[\s;&|])-[A-Za-z]*H|\bhead=/.test(text);
+function looseHeadsOf(text) {
+  const out = [];
+  for (const m of text.matchAll(/(?:--head[= ]|(?:^|[\s;&|])-[A-Za-z]*H[= ]?|\bhead=)\s*(['"]?)([^\s'"`;&|)]*)\1/g)) out.push((m[2] ?? "").replace(/^[^:\s]+:/, ""));
+  return out;
 }
 function createHeadsOf(command, tool) {
   return createFactsOf(command, tool).heads;
@@ -2085,7 +2092,7 @@ function openPrDecided(deps, key, head) {
   try {
     const d = deps.decisionRead?.({ step: "open-pr", key, head }) ?? null;
     if (d === null || typeof d.label !== "string" || !OPEN_PR_LABEL.test(d.label)) return false;
-    if (d.at !== void 0 && !(deps.now() - Date.parse(d.at) <= OPEN_PR_ROW_MAX_AGE_MS)) return false;
+    if (typeof d.at !== "string" || !(deps.now() - Date.parse(d.at) <= OPEN_PR_ROW_MAX_AGE_MS)) return false;
     return true;
   } catch {
     return false;
@@ -2105,7 +2112,7 @@ function stampDenyIn(command, deps, ctx, dir) {
   if (bodyPath === null) return rule("body", BODY_UNVERIFIABLE);
   const facts = createFactsOf(ctx.raw ?? command, ctx.quoteTool);
   const plain = (pattern, why) => ({ action: "deny", pattern, reason: `BLOCKED (pre-pr-gate): ${why}${ctx.dirs.length > 1 ? ". The command can run in more than one folder. This check is for " + dir : ""}` });
-  if (facts.heads.length > 1) return plain("two-heads", "this create names more than one head. Name one head: decision-gate refuses it too");
+  if (facts.heads.length > 1) return plain("two-heads", "this create names more than one head (a head with an owner prefix and the same head without it count as two). Name one head once");
   const branch = facts.heads[0]?.replace(/^[^:\s]+:/, "") ?? null;
   const headRun = deps.git(top, ["rev-parse", branch ? `${branch}^{commit}` : "HEAD"]);
   if (headRun.status !== 0) return rule("head-unresolved", `cannot resolve the head ${branch ?? "HEAD"} in ${top}`);
@@ -2118,8 +2125,9 @@ function stampDenyIn(command, deps, ctx, dir) {
       const key = cliSkipKey(deps, top, branch);
       const label = key === null ? null : cliSkipLabelOf(deps, key, head);
       if (key === null || label === null) return false;
-      if (facts.unreadable !== null) {
-        held = `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. decision-gate cannot read the head of this create (${facts.unreadable}), so it would refuse it. Name the head once in the plain form: gh pr create --head <branch> --body-file <file>, or gh api .../pulls -X POST -f head=<branch> -F body=@<file>, then run the create alone`;
+      const unread = facts.unreadable ?? (facts.noRead ? "no create call could be found in the command text" : null);
+      if (unread !== null) {
+        held = `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. This gate cannot read the head of this create the way decision-gate does (${unread}), so the tap stays unused. Name the head once in the plain form: gh pr create --head <branch> --body-file <file>, or gh api .../pulls -X POST -f head=<branch> -F body=@<file>, then run the create alone`;
         return false;
       }
       if (!openPrDecided(deps, key, head)) {
@@ -2137,6 +2145,11 @@ function stampDenyIn(command, deps, ctx, dir) {
     const heldCheck = checks.find((c) => c.held);
     if (heldCheck?.problem) return { action: "deny", pattern: "held-tap", reason: `BLOCKED (pre-pr-gate): ${heldCheck.problem}` };
     return rule("stamp", checks[0]?.problem ?? "no stamp");
+  }
+  if (facts.unreadable !== null && namesHead(ctx.raw ?? command)) {
+    const current = deps.git(top, ["branch", "--show-current"]).stdout.trim();
+    const loose = looseHeadsOf(ctx.raw ?? command);
+    if (current === "" || loose.length === 0 || loose.some((h) => h !== current)) return plain("head-unresolved", `this gate cannot read the head of this create the way decision-gate does (${facts.unreadable}), so it cannot check the stamp of that head. Name the head once in the plain form: gh pr create --head <branch> --body-file <file>, or gh api .../pulls -X POST -f head=<branch> -F body=@<file>`);
   }
   if (passed.relied) ctx.cliSkipUsed = passed.relied;
   const pushed = pushedProblem(deps, top, branch, head);

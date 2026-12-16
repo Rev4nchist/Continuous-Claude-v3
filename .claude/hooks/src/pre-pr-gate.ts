@@ -168,11 +168,26 @@ const isDesktopCommander = (input: HookInput): boolean => (input.tool_name || in
  * (counsel 1851 T1 to T3, Dave's pick 12-15 19:05). `heads` are the distinct raw values (an `owner:` prefix is kept, as decision-gate keeps it when it counts heads).
  * `unreadable` is the reason decision-gate cannot read the create whole (a wrapper such as bash -c, a character it does not model, an empty head), else null.
  */
-export interface CreateFacts { heads: string[]; unreadable: string | null }
+export interface CreateFacts { heads: string[]; unreadable: string | null; noRead: boolean }
 export function createFactsOf(raw: string, tool?: string): CreateFacts {
   const { reads } = createReadsOfCommand(raw, tool);
   const bad = reads.find((r) => r.bad !== null);
-  return { heads: [...new Set(reads.flatMap((r) => r.heads))], unreadable: bad ? bad.bad : null };
+  // PowerShell reads '' inside single quotes as one quote; the hand reader joins the pieces. decision-gate takes the parser's read, so the two would name different heads (aegis F2).
+  const doubled = tool === 'PowerShell' && /''/.test(raw) ? 'a doubled single quote (PowerShell reads it as one quote)' : null;
+  return { heads: [...new Set(reads.flatMap((r) => r.heads))], unreadable: bad ? bad.bad : doubled, noRead: reads.length === 0 };
+}
+
+/** True when the text names a head of a create (--head, a short flag cluster ending in H, head= of the api form). Used only to fail closed on an unreadable create. */
+const namesHead = (text: string): boolean => /--head\b|(?:^|[\s;&|])-[A-Za-z]*H|\bhead=/.test(text);
+
+/**
+ * The head values a create names, found by a LOOSE scan of the raw text (no quote pairing, no option table). It is only used on a create that the shared reader cannot read:
+ * to tell a create that names the checked-out branch (the stamp checked here is then the right one) from one that names another head. Any value it cannot place is treated as another head.
+ */
+function looseHeadsOf(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/(?:--head[= ]|(?:^|[\s;&|])-[A-Za-z]*H[= ]?|\bhead=)\s*(['"]?)([^\s'"`;&|)]*)\1/g)) out.push((m[2] ?? '').replace(/^[^:\s]+:/, ''));
+  return out;
 }
 
 /** The distinct raw head values the create call of a command names. */
@@ -803,8 +818,9 @@ function openPrDecided(deps: Deps, key: string, head: string): boolean {
     const d = deps.decisionRead?.({ step: 'open-pr', key, head }) ?? null;
     if (d === null || typeof d.label !== 'string' || !OPEN_PR_LABEL.test(d.label)) return false;
     // The store drops a row older than 7 days at the next use (decisions.mjs prune), and the use of the cli-skip tap runs that prune: an old open-pr row would
-    // pass here, vanish there, and leave decision-gate refusing after the cli-skip tap is gone (counsel 1851 T4). A row with no time (a test double) counts as fresh.
-    if (d.at !== undefined && !(deps.now() - Date.parse(d.at) <= OPEN_PR_ROW_MAX_AGE_MS)) return false;
+    // pass here, vanish there, and leave decision-gate refusing after the cli-skip tap is gone (counsel 1851 T4).
+    // A row with no time is stale too: the store prunes it at the next use (decisions.mjs prune reads Date.parse(row.at)), the same loss (critic, closing review).
+    if (typeof d.at !== 'string' || !(deps.now() - Date.parse(d.at) <= OPEN_PR_ROW_MAX_AGE_MS)) return false;
     return true;
   } catch { return false; }
 }
@@ -836,8 +852,8 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
   const plain = (pattern: string, why: string): Decision => ({ action: 'deny', pattern, reason: `BLOCKED (pre-pr-gate): ${why}${ctx.dirs.length > 1 ? '. The command can run in more than one folder. This check is for ' + dir : ''}` });
   // decision-gate refuses a create it cannot read whole. The other stamp rules keep their own denials for such a create (the old tests pin them); only the cli-skip tap path
   // refuses it here (see `decided` below): the tap must not be used up on a create that decision-gate then denies.
-  // decision-gate refuses a create that names two heads. Allowing it here would use up Dave's cli-skip tap on a command that cannot run.
-  if (facts.heads.length > 1) return plain('two-heads', 'this create names more than one head. Name one head: decision-gate refuses it too');
+  // decision-gate counts the raw values of --head, and refuses a create that names two. Allowing it here would use up Dave's cli-skip tap on a command that cannot run.
+  if (facts.heads.length > 1) return plain('two-heads', 'this create names more than one head (a head with an owner prefix and the same head without it count as two). Name one head once');
   const branch = facts.heads[0]?.replace(/^[^:\s]+:/, '') ?? null;
   const headRun = deps.git(top, ['rev-parse', branch ? `${branch}^{commit}` : 'HEAD']);
   if (headRun.status !== 0) return rule('head-unresolved', `cannot resolve the head ${branch ?? 'HEAD'} in ${top}`);
@@ -850,8 +866,10 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
       const key = cliSkipKey(deps, top, branch);
       const label = key === null ? null : cliSkipLabelOf(deps, key, head);
       if (key === null || label === null) return false;
-      // A create that decision-gate cannot read whole is refused there, so the tap is kept unused here (counsel 1851 T1: bash -c, a redirect, a character it does not model).
-      if (facts.unreadable !== null) { held = `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. decision-gate cannot read the head of this create (${facts.unreadable}), so it would refuse it. Name the head once in the plain form: gh pr create --head <branch> --body-file <file>, or gh api .../pulls -X POST -f head=<branch> -F body=@<file>, then run the create alone`; return false; }
+      // A create this gate cannot read as decision-gate reads it keeps the tap unused (counsel 1851 T1: bash -c, a redirect, a character the reader does not model; closing review: a create the shared reader finds nothing in).
+      // decision-gate may read some of these through its parser and allow them: the tap is then merely held, never lost. The plain form below is read the same way by both.
+      const unread = facts.unreadable ?? (facts.noRead ? 'no create call could be found in the command text' : null);
+      if (unread !== null) { held = `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. This gate cannot read the head of this create the way decision-gate does (${unread}), so the tap stays unused. Name the head once in the plain form: gh pr create --head <branch> --body-file <file>, or gh api .../pulls -X POST -f head=<branch> -F body=@<file>, then run the create alone`; return false; }
       // The tap counts only when the open-pr tap is there too: decision-gate denies the same create without it, and a tap used on a refused create is lost.
       if (!openPrDecided(deps, key, head)) { held = heldTapText(key.slice(key.indexOf('@') + 1)); return false; }
       relied = { key, head, label };
@@ -867,6 +885,15 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
     const heldCheck = checks.find((c) => c.held);
     if (heldCheck?.problem) return { action: 'deny', pattern: 'held-tap', reason: `BLOCKED (pre-pr-gate): ${heldCheck.problem}` };
     return rule('stamp', checks[0]?.problem ?? 'no stamp');
+  }
+  // A create that names a head but that this gate cannot read as decision-gate does (its parser may read it and allow it on another head's open-pr tap) would be checked here against the
+  // checkout head: after the stamp rules, refuse it on every path unless a loose scan finds only the checked-out branch (aegis F1). A create with no head word keeps today's allow.
+  // A second, loose reading path stays in this hook on purpose: decision-gate's parser runs in a worker with its own budget, and this hook is a short synchronous check. The loose scan can only
+  // say "the same branch as the checkout" (then the stamp checked here is the right one) or refuse; it never picks the head to check.
+  if (facts.unreadable !== null && namesHead(ctx.raw ?? command)) {
+    const current = deps.git(top, ['branch', '--show-current']).stdout.trim();
+    const loose = looseHeadsOf(ctx.raw ?? command);
+    if (current === '' || loose.length === 0 || loose.some((h) => h !== current)) return plain('head-unresolved', `this gate cannot read the head of this create the way decision-gate does (${facts.unreadable}), so it cannot check the stamp of that head. Name the head once in the plain form: gh pr create --head <branch> --body-file <file>, or gh api .../pulls -X POST -f head=<branch> -F body=@<file>`);
   }
   // A skip that rests on Dave's tap is used up at the allow (handle), once the whole decision is an allow.
   if (passed.relied) ctx.cliSkipUsed = passed.relied;
