@@ -483,11 +483,18 @@ class TestSearchLearningsPostgres:
         mock_daemon_module = MagicMock()
         mock_daemon_module.daemon_is_alive.return_value = (False, None)
 
+        # ``from core import embedding_daemon`` reads the attribute on the
+        # already-imported ``core`` package before it looks in sys.modules.
+        # An earlier real import in the same run sets that attribute, so a
+        # sys.modules stub alone is bypassed in a whole-file run. Patch the
+        # package attribute too (card recall-test-whole-file).
+        from scripts.core.recall_learnings import search_learnings_postgres
+
         with patch("db.postgres_pool.get_pool", mock_get_pool), \
              patch("db.postgres_pool.init_pgvector", mock_init_pgvector), \
              patch("db.embedding_service.EmbeddingService", return_value=mock_embedder), \
-             patch.dict("sys.modules", {"core.embedding_daemon": mock_daemon_module}):
-            from scripts.core.recall_learnings import search_learnings_postgres
+             patch.dict("sys.modules", {"core.embedding_daemon": mock_daemon_module}), \
+             patch("core.embedding_daemon", mock_daemon_module, create=True):
             results = await search_learnings_postgres("typescript", k=5)
 
         assert len(results) == 1
