@@ -32,7 +32,7 @@ const sha256 = (t: string) => createHash('sha256').update(t).digest('hex');
 const stampJson = (over: Record<string, unknown> = {}): string => JSON.stringify({ head: HEAD, branch: 'feat/x', at: new Date(NOW - 3_600_000).toISOString(), body_sha256: sha256(BODY_TEXT), results: [], ...over });
 const flagStamp = (over: Record<string, unknown> = {}) => stampJson({ cr_skipped: true, cr_skip_reason: 'flag', cr_finished_runs: 0, ...over });
 
-type Row = { label: string };
+type Row = { label: string; at?: string };
 /** A store of decisions keyed "step\nkey\nhead", the shape of decisions.mjs. `unreadable` makes every read throw. */
 function store(rows: Record<string, Row> = {}, unreadable: boolean | 'open-pr' = false, autoOpenPr = true) {
   const used: string[] = [];
@@ -253,6 +253,39 @@ describe('KT: a tap is used up only when the create can run (card tap-used-on-re
     const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'ks-kt10', tool_input: { command }, cwd: ROOT }), deps(flagStamp(), s)) || '{}');
     expect(out.hookSpecificOutput?.permissionDecision).toBe('deny');
     expect(s.used).toEqual([]);
+  });
+
+  it('KT11 (counsel 1851 T4): an open-pr row older than the store keeps rows does not count, and the cli-skip tap stays unused', () => {
+    // Breaks when: openPrDecided reads a row the store prunes at the next use (7 days, decisions.mjs MAX_AGE_MS): the gate allows, the use call deletes the expired open-pr row
+    // and the cli-skip tap with it, and decision-gate then finds no open-pr tap and refuses.
+    const DAY = 24 * 3600 * 1000;
+    for (const [ageDays, expected] of [[8, 'deny'], [6, 'allow']] as const) {
+      const at = new Date(NOW - ageDays * DAY).toISOString();
+      const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL, at } }, false, false);
+      expect(verdictOf(s), `${ageDays} days`).toBe(expected);
+      expect(s.used, `${ageDays} days`).toEqual(expected === 'allow' ? [tap()] : []);
+    }
+  });
+
+  it('KT12 (counsel 1851 T6): the denial for two heads has no pre-pr rerun footer and no CLI review advice', () => {
+    // Breaks when: the two-heads denial goes through deny(), which appends "node scripts/github/pre-pr.mjs --body <file>" and "runs one CodeRabbit CLI review" (a paid run the case does not need).
+    const command = `gh pr create --head feat/x --head feat/y --body-file ${BODY_ARG}`;
+    const d = decide({ tool_name: 'Bash', session_id: 'ks-kt12', tool_input: { command }, cwd: ROOT }, deps(flagStamp(), store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, false, false)));
+    expect(d.action).toBe('deny');
+    const text = reasonOf(d);
+    expect(text).toMatch(/more than one head/);
+    expect(text).not.toMatch(/pre-pr\.mjs --body/);
+    expect(text).not.toMatch(/Run this from the repo root/);
+    expect(text).not.toMatch(/runs one CodeRabbit CLI review/);
+  });
+
+  it('KT13 (counsel 1851 T7): a changed body file is named before the held-tap text, and "the stamp is fine" is never printed for it', () => {
+    // Breaks when: stampProblem asks the open-pr question first and says "the stamp is fine" while the body hash does not match: the builder wastes a tap and meets the body denial on the next try.
+    const d = run(flagStamp({ body_sha256: sha256('another body\n') }), store({ [tap()]: { label: SKIP_LABEL } }, false, false));
+    expect(d.action).toBe('deny');
+    const text = reasonOf(d);
+    expect(text).toMatch(/body/i);
+    expect(text).not.toMatch(/the stamp is fine/);
   });
 });
 

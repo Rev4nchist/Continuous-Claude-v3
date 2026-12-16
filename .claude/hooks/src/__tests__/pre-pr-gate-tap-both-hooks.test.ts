@@ -99,6 +99,8 @@ describe('BH: both built hooks, a real repo, a temp store (counsel verification 
       const state = { cliSkipKept: t.stored('cli-skip', 'feat/x', t.headX) };
       save('row1-missing-open-pr', command, a, state);
       expect(a.prePr.permissionDecision).toBe('deny');
+      // Counsel 1851 T5: the proof is the PAIR. decision-gate also refuses this create (no open-pr tap), which is why the cli-skip tap must stay.
+      expect(a.decisionGate.permissionDecision, 'decision-gate refuses a create with no open-pr tap').toBe('deny');
       const text = a.prePr.permissionDecisionReason ?? '';
       expect(text).toMatch(/open-pr/);
       expect(text).toMatch(/--branch feat\/x/);
@@ -117,6 +119,8 @@ describe('BH: both built hooks, a real repo, a temp store (counsel verification 
       const state = { cliSkipKept: t.stored('cli-skip', 'feat/x', t.headX), openPrKept: t.stored('open-pr', 'feat/x', t.headX) };
       save('row2-valid-head-in-title', command, a, state);
       expect(a.prePr.permissionDecision, JSON.stringify(a.prePr)).not.toBe('deny');
+      // Counsel 1851 T5: "both hooks allow" means decision-gate too. A decision-gate that denied every create would otherwise pass this row.
+      expect(a.decisionGate.permissionDecision, JSON.stringify(a.decisionGate)).not.toBe('deny');
       expect(state.cliSkipKept).toBe(false);
       expect(state.openPrKept).toBe(true);
     } finally { t.done(); }
@@ -125,13 +129,17 @@ describe('BH: both built hooks, a real repo, a temp store (counsel verification 
   it('BH3 (row 3): --field=head=feat/y from the feat/x checkout: the taps of feat/x do not pay for feat/y and the cli-skip tap is kept', async () => {
     const t = await setup();
     try {
+      // Counsel 1851 T5: feat/x holds BOTH taps and the create is a draft, so the only reason left to deny is the head: the stamp is for feat/x, the create is for feat/y.
       t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
+      t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
       t.tap('open-pr', 'feat/y', t.headY, OPEN_LABEL);
-      const command = `gh api repos/${R}/pulls -X POST --field=head=feat/y -F body=@${t.bodyPath}`;
+      const command = `gh api repos/${R}/pulls -X POST --field=head=feat/y -F draft=true -F body=@${t.bodyPath}`;
       const a = t.pair(command);
       const state = { cliSkipOfXKept: t.stored('cli-skip', 'feat/x', t.headX) };
       save('row3-field-head-mismatch', command, a, state);
       expect(a.prePr.permissionDecision).toBe('deny');
+      expect(a.prePr.permissionDecisionReason ?? '', 'the denial names the stamp or head mismatch, not a held tap or a non-draft').toMatch(/stamp|head/i);
+      expect(a.prePr.permissionDecisionReason ?? '').not.toMatch(/open-pr question|held|not a draft|non-draft/i);
       expect(state.cliSkipOfXKept).toBe(true);
     } finally { t.done(); }
   });
