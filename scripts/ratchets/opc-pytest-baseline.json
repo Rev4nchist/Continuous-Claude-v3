@@ -61,6 +61,14 @@
       "reason": "needs a database: CI has none (dead url)"
     },
     {
+      "module": "tests.pageindex.e2e.test_llm_search_real",
+      "reason": "needs the Claude CLI or an Anthropic API key: CI has neither (the pageindex conftest fixtures skip)"
+    },
+    {
+      "module": "tests.pageindex.e2e.test_search_accuracy",
+      "reason": "needs the Claude CLI or an Anthropic API key: CI has neither (the pageindex conftest fixtures skip)"
+    },
+    {
       "module": "tests.pageindex.integration.test_postgres_integration",
       "reason": "needs a database: CI has none (dead url)"
     }
