@@ -913,8 +913,8 @@ async function stampIn(root, head, { text = SUMMARY_TEXT, sha, status = 'PASS', 
   writeFileSync(path.join(dir, 'stamp.json'), raw ?? JSON.stringify({ head, at: new Date().toISOString(), summary_sha256: sha ?? hashOf(text), ...(ok === undefined ? {} : { summary_ok: ok }), ...(branch === undefined ? {} : { branch }), results: [{ step: 'summary', status, detail: 'x' }, ...rows] }));
 }
 /** The Land question of the real path, asked from cwd for a PR at `head`. The exit code must be 0. */
-function landQuestion(cwd, head) {
-  const status = { pr: 349, head, ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [] };
+function landQuestion(cwd, head, branch) {
+  const status = { pr: 349, head, ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [], ...(branch === undefined ? {} : { branch }) };
   const r = run(['land', '--pr', '349', '--json'], { cwd, env: { SHIP_ASK_STATUS_SCRIPT: fakeStatus(cwd, status) } });
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout).question;
@@ -1077,12 +1077,67 @@ test('SA16f: the summary lookup runs a bounded number of git calls however many 
   const fix = commit(repo, 'd.txt');
   const traceFile = path.join(temp('shipask-trace-'), 'trace.txt');
   writeFileSync(traceFile, '');
-  const status = { pr: 349, head: fix, ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [] };
+  const status = { pr: 349, head: fix, ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [], branch: 'feat/land' };
   const r = run(['land', '--pr', '349', '--json'], { cwd: repo, env: { SHIP_ASK_STATUS_SCRIPT: fakeStatus(repo, status), GIT_TRACE: traceFile } });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(JSON.parse(r.stdout).question, STALE1, 'the stamp of this branch still gives the stale marker');
-  const mergeBases = (readFileSync(traceFile, 'utf8').match(/built-in: git merge-base/g) ?? []).length;
+  assert.match(JSON.parse(r.stdout).question, FALLBACK, 'a stamp older than the PR head gives the one NO_SUMMARY line (counsel T1, T5: no stale path)');
+  // Both bounds (counsel T4): a trace that is empty or in another format reads 0 and would pass an upper bound alone.
+  const trace = readFileSync(traceFile, 'utf8');
+  assert.ok((trace.match(/built-in: git /g) ?? []).length >= 1, 'the trace holds real git lines');
+  const mergeBases = (trace.match(/built-in: git merge-base/g) ?? []).length;
+  assert.ok(mergeBases >= 1, `merge-base ran ${mergeBases} times: the candidate of this branch must be checked at least once`);
   assert.ok(mergeBases <= 8, `merge-base ran ${mergeBases} times for 9 stamped checkouts; the unrelated stamps must cost none`);
+});
+
+const OTHER_TEXT = 'Branch: card/other\nProblem: Another PR changed something else.\nChange: A different description.\nYou will see: Other words.\nRisk: Low\n';
+
+test('SA17: a summary shows only when its stamp is for this exact head or a merge-only descendant, and for this branch; any other case is the one NO_SUMMARY line (counsel T1, T5, E1)', async () => {
+  const { repo, g, commit, b } = landRepo();
+  // A stamp for this branch and this head shows.
+  await stampIn(repo, b, { branch: 'feat/land' });
+  assert.match(landQuestion(repo, b, 'feat/land'), SHOWN, 'the stamp of this branch and head');
+  // The stamp of another branch at the same head never binds (T1: the guard failed open).
+  await stampIn(repo, b, { branch: 'card/other', text: OTHER_TEXT });
+  assert.match(landQuestion(repo, b, 'feat/land'), FALLBACK, 'a stamp of another branch');
+  // Two fork refs at the PR head used to turn the branch check off.
+  g(repo, 'update-ref', 'refs/remotes/fork/feat/land', b);
+  g(repo, 'update-ref', 'refs/remotes/fork/feat/land-copy', b);
+  assert.match(landQuestion(repo, b, 'feat/land'), FALLBACK, 'two fork refs at the head do not switch the check off');
+  // A stamp with no branch field cannot show it was written for this branch.
+  await stampIn(repo, b);
+  assert.match(landQuestion(repo, b, 'feat/land'), FALLBACK, 'a stamp with no branch field');
+  // An unknown PR branch is no match: the screen fails closed.
+  await stampIn(repo, b, { branch: 'feat/land' });
+  assert.match(landQuestion(repo, b), FALLBACK, 'a PR with no branch name');
+  // A commit after the stamp head: the old stale marker is gone (E1, Dave: "Cut the stale path").
+  const fix = commit(repo, 'd.txt');
+  assert.match(landQuestion(repo, fix, 'feat/land'), FALLBACK);
+  assert.doesNotMatch(landQuestion(repo, fix, 'feat/land'), /Description written at/);
+});
+
+test('SA17c: an exact-head stamp of this branch wins over a merge-only ancestor stamp of another branch in an earlier worktree (counsel T2)', async () => {
+  const { repo, g, commit, b } = landRepo();
+  // The PR head M is a merge of main over b. A stamp of another branch at b would bind to M as a merge-only ancestor.
+  g(repo, 'checkout', '-q', 'main');
+  commit(repo, 'c.txt');
+  g(repo, 'checkout', '-q', 'feat/land');
+  g(repo, 'merge', '-q', '--no-ff', '-m', 'merge main', 'main');
+  const merged = g(repo, 'rev-parse', 'HEAD');
+  await stampIn(repo, b, { branch: 'card/other', text: OTHER_TEXT });
+  const wt = path.join(temp('shipask-hijack-'), 'wt');
+  g(repo, 'worktree', 'add', '-q', '--detach', wt, merged);
+  await stampIn(wt, merged, { branch: 'feat/land' });
+  const q = landQuestion(repo, merged, 'feat/land');
+  assert.match(q, SHOWN, 'the exact-head stamp of this branch is shown');
+  assert.doesNotMatch(q, /Another PR changed something else/, 'the other branch is not shown');
+});
+
+test('SA17d: the review-pick block says NO_SUMMARY when no checked summary binds, so a CRITICAL "land when READY" pick is never silent (counsel T3)', async () => {
+  const m = await load();
+  assert.deepEqual(m.reviewBlockLines(null), ['What it does: no checked summary for this head. Read the PR body before you answer.']);
+  // A head this repo does not hold, and a branch no stamp names: the lookup finds nothing.
+  assert.deepEqual(m.reviewBlockFor('e'.repeat(40), 'card/no-such-branch'), m.reviewBlockLines(null));
+  assert.deepEqual(m.reviewBlockFor('not-a-sha', 'card/no-such-branch'), m.reviewBlockLines(null), 'a read problem is the NO_SUMMARY line, not an empty block');
 });
 
 test('SA16d: a fix commit that reached the local main, but not fork/main, does not bind (breaks if the local main is excluded together with fork/main)', async () => {

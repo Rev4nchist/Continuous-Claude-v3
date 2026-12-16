@@ -269,6 +269,25 @@ test('LD14b: askSpecOf puts a given block above the question\'s own three lines 
   assert.equal(L.askSpecOf(PR, result, 'unknown.', NOW_MS, undefined, undefined).question, plain.question);
 });
 
+test('LD14c: blockOf reads stamps only for a CCv3 PR, and a fixture run outside a git folder reads none (counsel T6)', async () => {
+  const { blockOf } = await import(pathToFileURL(path.join(HERE, 'pr-checkpoint.mjs')).href);
+  assert.equal(typeof blockOf, 'function', 'blockOf is exported so the scope can be tested');
+  const high = { auto: { band: 'CRITICAL' }, head: 'e'.repeat(40) };
+  const NO = ['What it does: no checked summary for this head. Read the PR body before you answer.'];
+  // Not a CCv3 PR: no block, whatever the live checkout holds.
+  assert.deepEqual(await blockOf(high, { repo: 'acme/app', branch: 'x' }), [], 'another repo');
+  assert.deepEqual(await blockOf({ ...high, auto: { band: 'LOW' } }, { repo: DEFAULT_REPO, branch: 'x' }), [], 'a LOW PR has no block');
+  // A CCv3 HIGH or CRITICAL PR with nothing that binds: the one NO_SUMMARY line, never silence.
+  assert.deepEqual(await blockOf(high, { repo: DEFAULT_REPO, branch: 'card/no-such-branch' }), NO);
+  // A fixture run (a --facts file) from a folder that is not a git checkout: no fallback to the live checkout's stamps.
+  const dir = makeTempDir('ledger-nogit-');
+  const before = process.cwd();
+  try {
+    process.chdir(dir);
+    assert.deepEqual(await blockOf(high, { repo: DEFAULT_REPO, branch: 'card/land-tap-plain-description', fixture: true }), [], 'no live ROOT fallback');
+  } finally { process.chdir(before); }
+});
+
 test('LD15: --ask-anyway opens the question for an auto-eligible PR whose auto-confirm failed; only with the flag, only with the ledger on, never for a stopped result', () => {
   const auto = () => setup({ paths: LOW, labels: [], config: { checkpoint: { ...LIVE.checkpoint, autoConfirm: 'low', ledger: true } } });
   const plain = auto();
