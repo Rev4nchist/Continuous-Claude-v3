@@ -857,9 +857,9 @@ var APPROVE_LABEL = "Yes, approve this brief";
 var DECLINE_LABEL = "No, not yet";
 var MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
 var TAP_PREFIX = "Approve the T3 brief ";
-var TAP_NAME_RE = /^Approve the T3 brief ([A-Za-z0-9_][A-Za-z0-9_.-]*\.md) \(content id ([0-9a-f]{12})\) /;
+var TAP_NAME_RE = /^Approve the T3 brief ([A-Za-z0-9_][A-Za-z0-9_.-]*\.md) \(content id ([0-9a-f]{64})\) /;
 function briefHash(text) {
-  return createHash("sha256").update(text.replace(/\r\n/g, "\n")).digest("hex").slice(0, 12);
+  return createHash("sha256").update(text.replace(/\r\n/g, "\n")).digest("hex");
 }
 function briefSummary(text) {
   const found = headerLines(text).filter((line) => /^summary:/i.test(line));
@@ -995,6 +995,7 @@ function pendingBriefOnDisk(name, env) {
   }
   const tr = real(target);
   if (!tr || !sameDir(nodePath.dirname(tr), advReal)) return { why: "a file outside the carrier folder" };
+  if (nodePath.basename(tr) !== name) return { why: "a name in another spelling than the file on disk" };
   let text;
   try {
     text = readFileSync(tr, "utf8");
@@ -1021,12 +1022,13 @@ function tapInputJson(name, text) {
 function flipDecision(name1, text, after, tool, input, env) {
   if (isChild(input)) return deny(`${tool}: a child call may not approve a brief`);
   if (!onlyReviewLineChanged(text, after)) return deny(`${tool}: a flip to yes may change the Dave-Reviewed line only, and nothing else in the brief`);
-  const scan = scanTap(input, env, name1, briefHash(text), briefSummary(text));
+  const hash = briefHash(text);
+  const scan = scanTap(input, env, name1, hash, briefSummary(text));
   if (scan?.ledgerBad) return deny(`${tool}: the used-tap list cannot be read, so no tap can be checked; tell Dave`);
   if (!scan?.approved) {
     return deny(`${tool}: the flip to yes needs Dave's tap on record in your transcript. Ask Dave with AskUserQuestion, one call, with exactly this input: ${tapInputJson(name1, text)} Then repeat this ${tool.toLowerCase()} once. If Dave already tapped, repeat it once more: the transcript may lag a moment. A tap is used once and covers this text only`);
   }
-  return { allow: true, reason: "seat-flips-pending-to-yes-after-tap", tapId: scan.approved, tapBrief: name1 };
+  return { allow: true, reason: "seat-flips-pending-to-yes-after-tap", tapId: scan.approved, tapBrief: name1, tapHash: hash };
 }
 function askDecision(input, env) {
   if (isChild(input)) return deny("AskUserQuestion: a child call may not ask Dave; only the seat does");
@@ -1090,6 +1092,7 @@ function writeDecision(name, input, env) {
   }
   const targetReal = real(target);
   if (!targetReal || !sameDir(nodePath.dirname(targetReal), advReal)) return deny("write: the real path is outside the carrier folder");
+  const diskName = nodePath.basename(targetReal);
   let text;
   try {
     text = readFileSync(targetReal, "utf8");
@@ -1114,12 +1117,12 @@ function writeDecision(name, input, env) {
     return !mentionsReviewLine(after) && !dispositionFilled(after) ? ok("write-summary") : deny(`${name.toLowerCase()}: a summary file holds no Dave-Reviewed line and no Seat Disposition`);
   }
   if (isEditableBrief(after)) {
-    if (!isChild(input) && scanTap(input, env, name1, briefHash(text), briefSummary(text))?.open) {
+    if (!isChild(input) && scanTap(input, env, diskName, briefHash(text), briefSummary(text))?.open) {
       return deny(`${name.toLowerCase()}: a tap question for this text is open; wait for Dave's answer before you change the brief`);
     }
     return ok("write-pending-brief");
   }
-  if (isApproved(after) && !dispositionFilled(after)) return flipDecision(name1, text, after, name, input, env);
+  if (isApproved(after) && !dispositionFilled(after)) return flipDecision(diskName, text, after, name, input, env);
   return deny(`${name.toLowerCase()}: the new text must keep one header line Dave-Reviewed: pending (the seat may change it to yes, a child may not) and an empty Seat Disposition`);
 }
 var KEY_TEXTS = [...ANSWER_KEY_PATHS, "2026-11-01-pr-review-dataset.json"].map((s) => s.toLowerCase());
@@ -1231,7 +1234,7 @@ function main() {
     try {
       const ledger = tapLedgerPath(gEnv);
       mkdirSync2(nodePath.dirname(ledger), { recursive: true });
-      appendFileSync2(ledger, JSON.stringify({ tool_use_id: d.tapId, brief: d.tapBrief ?? "", at: (/* @__PURE__ */ new Date()).toISOString() }) + "\n");
+      appendFileSync2(ledger, JSON.stringify({ tool_use_id: d.tapId, brief: d.tapBrief ?? "", hash: d.tapHash ?? "", at: (/* @__PURE__ */ new Date()).toISOString() }) + "\n");
     } catch {
       console.log(denyOutput("the tap could not be recorded as used"));
       return;

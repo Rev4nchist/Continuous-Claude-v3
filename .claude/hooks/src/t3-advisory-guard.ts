@@ -90,7 +90,7 @@ export interface GuardEnv {
   /** The used-tap list (default ~/.claude/state/t3-tap-used.jsonl). Tests set it. */
   tapLedger?: string;
 }
-export interface Decision { allow: boolean; reason: string; tapId?: string; tapBrief?: string }
+export interface Decision { allow: boolean; reason: string; tapId?: string; tapBrief?: string; tapHash?: string }
 
 const HOOK = 't3-advisory-guard';
 const LANE_SCRIPT = 'C:/Users/dkhay/.claude/scripts/lane.mjs';
@@ -519,7 +519,7 @@ function editResult(source: string, ti: Record<string, unknown>): string | null 
 // ---------- approval by tap (card t3-guard-send-flow, round 3; seat ruling 2026-12-15 17:10, fixed by ruling 18:07) ----------
 // Dave's tap on an AskUserQuestion that names the brief is the approval. The guard reads it from the caller's own transcript: the
 // harness writes the answer, and no T3 caller can write there (the shell is a closed list and Write and Edit reach the carrier folder only).
-// The tap is bound to the brief name and a content id (sha256 of the pending text, first 12 hex), and it is single use. A child never flips.
+// The tap is bound to the brief name and a content id (the full sha256 of the pending text), and it is single use. A child never flips.
 // What Dave reads is what gets sent (aegis P1, 2026-12-15): the guard allows an approval question only when the named pending brief on disk
 // hashes to the id in the question and the question carries that brief's Summary line; a question that is open (asked, not answered) holds
 // the brief text; the flip re-hashes at flip time and must equal the tapped id; the approve option is never the first one.
@@ -528,11 +528,14 @@ export const APPROVE_LABEL = 'Yes, approve this brief';
 const DECLINE_LABEL = 'No, not yet';
 const MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
 const TAP_PREFIX = 'Approve the T3 brief ';
-const TAP_NAME_RE = /^Approve the T3 brief ([A-Za-z0-9_][A-Za-z0-9_.-]*\.md) \(content id ([0-9a-f]{12})\) /;
+const TAP_NAME_RE = /^Approve the T3 brief ([A-Za-z0-9_][A-Za-z0-9_.-]*\.md) \(content id ([0-9a-f]{64})\) /;
 
-/** The content id of a brief: sha256 of the text read with LF line ends, first 12 hex digits. */
+/**
+ * The content id of a brief: the full sha256 (64 hex digits) of the text read with LF line ends. A short prefix would let an injector build
+ * two briefs with the same id offline and flip the one Dave did not read (aegis closing P1, seat ruling 2026-12-15 18:23).
+ */
 export function briefHash(text: string): string {
-  return createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex').slice(0, 12);
+  return createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex');
 }
 
 /** The one Summary: line of the brief header, or '' when the header holds none or more than one. Dave sees it in the question. */
@@ -674,6 +677,8 @@ function pendingBriefOnDisk(name: string, env: GuardEnv): { text: string } | { w
   try { if (lstatSync(target).isSymbolicLink()) return { why: 'a link' }; } catch { return { why: 'a brief that does not exist' }; }
   const tr = real(target);
   if (!tr || !sameDir(nodePath.dirname(tr), advReal)) return { why: 'a file outside the carrier folder' };
+  // NTFS folds case: the question must name the file as it is spelled on disk, or the open-question lock would not find it.
+  if (nodePath.basename(tr) !== name) return { why: 'a name in another spelling than the file on disk' };
   let text: string;
   try { text = readFileSync(tr, 'utf8'); } catch { return { why: 'a brief that cannot be read' }; }
   return isEditableBrief(text) ? { text } : { why: 'a brief that is not pending with an empty Seat Disposition' };
@@ -702,13 +707,14 @@ function flipDecision(name1: string, text: string, after: string, tool: string, 
   if (isChild(input)) return deny(`${tool}: a child call may not approve a brief`);
   if (!onlyReviewLineChanged(text, after)) return deny(`${tool}: a flip to yes may change the Dave-Reviewed line only, and nothing else in the brief`);
   // The id is the hash of the text on disk NOW, so a tap for other text never counts (the flip re-hashes at flip time).
-  const scan = scanTap(input, env, name1, briefHash(text), briefSummary(text));
+  const hash = briefHash(text);
+  const scan = scanTap(input, env, name1, hash, briefSummary(text));
   if (scan?.ledgerBad) return deny(`${tool}: the used-tap list cannot be read, so no tap can be checked; tell Dave`);
   if (!scan?.approved) {
     return deny(`${tool}: the flip to yes needs Dave's tap on record in your transcript. Ask Dave with AskUserQuestion, one call, with exactly this input: ${tapInputJson(name1, text)} `
       + `Then repeat this ${tool.toLowerCase()} once. If Dave already tapped, repeat it once more: the transcript may lag a moment. A tap is used once and covers this text only`);
   }
-  return { allow: true, reason: 'seat-flips-pending-to-yes-after-tap', tapId: scan.approved, tapBrief: name1 };
+  return { allow: true, reason: 'seat-flips-pending-to-yes-after-tap', tapId: scan.approved, tapBrief: name1, tapHash: hash };
 }
 
 function askDecision(input: GuardInput, env: GuardEnv): Decision {
@@ -773,6 +779,8 @@ function writeDecision(name: string, input: GuardInput, env: GuardEnv): Decision
   }
   const targetReal = real(target);
   if (!targetReal || !sameDir(nodePath.dirname(targetReal), advReal)) return deny('write: the real path is outside the carrier folder');
+  // The name as spelled on disk (NTFS folds case): the tap question and the open-question lock use it, not the spelling in the call.
+  const diskName = nodePath.basename(targetReal);
   let text: string;
   try { text = readFileSync(targetReal, 'utf8'); } catch { return deny('write: the file cannot be read'); }
   const summary = isHeaderlessSummary(name1, text);
@@ -796,13 +804,13 @@ function writeDecision(name: string, input: GuardInput, env: GuardEnv): Decision
   }
   if (isEditableBrief(after)) {
     // A tap question for this text that Dave has not answered holds the text: the seat cannot swap what he is reading under it (aegis P1).
-    if (!isChild(input) && scanTap(input, env, name1, briefHash(text), briefSummary(text))?.open) {
+    if (!isChild(input) && scanTap(input, env, diskName, briefHash(text), briefSummary(text))?.open) {
       return deny(`${name.toLowerCase()}: a tap question for this text is open; wait for Dave's answer before you change the brief`);
     }
     return ok('write-pending-brief');
   }
   // Approval by tap (seat ruling 2026-12-15 17:10): the seat flips pending to yes only with Dave's tap on record. A child never does.
-  if (isApproved(after) && !dispositionFilled(after)) return flipDecision(name1, text, after, name, input, env);
+  if (isApproved(after) && !dispositionFilled(after)) return flipDecision(diskName, text, after, name, input, env);
   return deny(`${name.toLowerCase()}: the new text must keep one header line Dave-Reviewed: pending (the seat may change it to yes, a child may not) and an empty Seat Disposition`);
 }
 
@@ -927,7 +935,7 @@ function main(): void {
     try {
       const ledger = tapLedgerPath(gEnv);
       mkdirSync(nodePath.dirname(ledger), { recursive: true });
-      appendFileSync(ledger, JSON.stringify({ tool_use_id: d.tapId, brief: d.tapBrief ?? '', at: new Date().toISOString() }) + '\n');
+      appendFileSync(ledger, JSON.stringify({ tool_use_id: d.tapId, brief: d.tapBrief ?? '', hash: d.tapHash ?? '', at: new Date().toISOString() }) + '\n');
     } catch {
       console.log(denyOutput('the tap could not be recorded as used'));
       return;
