@@ -273,7 +273,8 @@ function parseAdvisory(advisory, ecosystem) {
 
     // Extract version range
     // The whole range is read (counsel T1: a cut version would match the wrong one). Only the log text is cut, in mergeVersioned.
-    const range = String(vuln.vulnerable_version_range ?? '').slice(0, RANGE_MAX + 1);
+    // Trim first, then cut: padding must not push a short version over the limit, or an over-long range back under it (counsel T2, 1933).
+    const range = String(vuln.vulnerable_version_range ?? '').trim().slice(0, RANGE_MAX + 1);
 
     entries.push({
       name: ecosystem === 'pypi' ? pep503(plain(name, 214)) : plain(name, 214).toLowerCase(),
@@ -301,17 +302,23 @@ const NPM_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 const hasBlock = (record) => record.blocked_all === true || (record.blocked_versions?.length ?? 0) > 0;
 
-/** A record the merge can read: an object (not an array) whose blocked_versions, when present, is a list of texts. */
+/**
+ * A record the merge can read: an object (not an array) whose blocked_all is true, false or absent and whose blocked_versions,
+ * when present, is a list of texts.
+ */
 const isRecord = (record) => record !== null && typeof record === 'object' && !Array.isArray(record)
+  && (record.blocked_all === undefined || typeof record.blocked_all === 'boolean')
   && (record.blocked_versions === undefined || (Array.isArray(record.blocked_versions) && record.blocked_versions.every((v) => typeof v === 'string')));
+
+/** The version texts of a record that cannot be read as a whole. They keep blocking when the record is rebuilt (counsel T4, 1933). */
+const textPins = (record) => (Array.isArray(record?.blocked_versions) ? record.blocked_versions.filter((v) => typeof v === 'string') : []);
 
 /**
  * Put the block of one malware row (a version, or null for the whole package) on a record. Returns true when the record changed.
- * `wasWhole`: the record blocked all before this run, so nothing is added to it. A record that became whole in this run still
- * takes an exact version (counsel T2): the order of the feed must not decide which versions the overlay protects.
+ * An exact version is added beside blocked_all too: the guard reads blocked_all first, so nothing weakens, and the overlay keeps the
+ * version when a held whole-package block waits for review (counsel T1, 1933). blocked_all, reason, date and advisory stay as they are.
  */
-function applyBlock(record, entry, version, wasWhole) {
-  if (wasWhole) return false;
+function applyBlock(record, entry, version) {
   if (version === null && record.blocked_all === true) return false;
   if (version !== null && record.blocked_versions?.includes(version)) return false;
   // A record that blocked nothing described something else (an old vulnerability): take the malware text with its first block.
@@ -331,8 +338,6 @@ function mergeVersioned(section, entries, fold, rangeBlocksAll) {
   const keys = new Map(Object.keys(section).map((key) => [fold(key), key]));
   const added = new Set();
   const updated = new Set();
-  // What already blocked every version before this run. Nothing is added to it (N2, P21). Rows of this run do not count.
-  const wholeAtStart = new Set(Object.keys(section).filter((key) => isRecord(section[key]) && section[key].blocked_all === true));
   for (const entry of entries) {
     if (entry.withdrawn) {
       const listed = keys.get(entry.name);
@@ -340,8 +345,9 @@ function mergeVersioned(section, entries, fold, rangeBlocksAll) {
       if (listed !== undefined && section[listed]?.advisory === entry.advisory) console.log(`  [WITHDRAWN-LISTED] ${entry.ecosystem} ${listed} (${entry.advisory}) is withdrawn and still listed`);
       continue;
     }
-    // The whole range is parsed. `shown` is the log text only: no control characters, and short.
-    const range = entry.range.trim();
+    // The whole range is parsed. It is already trimmed and holds at most RANGE_MAX + 1 characters (parseAdvisory), so a longer
+    // text is still longer here. `shown` is the log text only: no control characters, and short.
+    const range = entry.range;
     const shown = plain(range, 100);
     const readable = range.length <= RANGE_MAX;
     let version = readable ? EXACT_VERSION.exec(range)?.[1] ?? null : null;
@@ -365,18 +371,23 @@ function mergeVersioned(section, entries, fold, rangeBlocksAll) {
       keys.set(entry.name, entry.name);
       added.add(entry.name);
     } else if (!isRecord(record)) {
-      // A broken record (an array, null, or a blocked_versions that is not a list) fails closed: it blocks all, and the run goes on (counsel T3).
-      const pins = version === null ? {} : { blocked_versions: [version] };
+      // A broken record (an array, null, a blocked_versions that is not a list, a blocked_all that is not true or false) fails closed:
+      // it blocks all, keeps the version texts it had, and the run goes on (counsel T3, 1933 T3 and T4).
+      const kept = [...new Set([...textPins(record), ...(version === null ? [] : [version])])];
+      const pins = kept.length ? { blocked_versions: kept } : {};
       section[key] = { blocked_all: true, ...pins, reason: entry.reason, date: entry.date, advisory: entry.advisory };
       updated.add(key);
       console.log(`  [MALFORMED-RECORD] ${entry.ecosystem} ${plain(key, 100)} is not a usable record: it now blocks all versions (${entry.advisory})`);
     } else {
       // An npm record that widens from named versions to every version keeps its reason and gains the advisory id (E1).
-      const widens = rangeBlocksAll && version === null && record.blocked_all !== true && hasBlock(record) && record.advisory !== entry.advisory && !wholeAtStart.has(key);
-      changed = applyBlock(record, entry, version, wholeAtStart.has(key));
+      // A record made in this run is not a widening (one advisory that names a version and a range makes one record). A listed
+      // record is, also when its own advisory gained the range row (counsel Chair note, 1933).
+      const widens = rangeBlocksAll && version === null && record.blocked_all !== true && hasBlock(record) && !added.has(key);
+      changed = applyBlock(record, entry, version);
       if (changed && !added.has(key)) updated.add(key);
       if (changed && widens) {
-        record.reason = `${record.reason ?? ''} [widened by ${plain(String(entry.advisory).split('/').pop(), 40)}]`.trim();
+        const base = typeof record.reason === 'string' ? record.reason : '';
+        record.reason = `${base} [widened by ${plain(String(entry.advisory).replace(/\/+$/, '').split('/').pop(), 40)}]`.trim();
         console.log(`  [WIDENED] ${entry.ecosystem} ${plain(key, 100)} now blocks every version (${entry.advisory})`);
       }
     }

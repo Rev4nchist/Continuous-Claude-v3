@@ -20,7 +20,8 @@ const ECOSYSTEMS = ['npm', 'pypi'];
 const fail = (why) => { console.log(`[GATE] ${why}`); process.exit(1); };
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 const own = (obj, key) => (Object.hasOwn(obj, key) ? obj[key] : undefined);
-const versions = (record) => (Array.isArray(record?.blocked_versions) ? record.blocked_versions : []);
+// Texts only: a null or a number in the list is not a version, and a repaired record may drop it (counsel T4, 1933).
+const versions = (record) => (Array.isArray(record?.blocked_versions) ? record.blocked_versions.filter((v) => typeof v === 'string') : []);
 const norm = (name, eco) => (eco === 'pypi' ? name.toLowerCase().replace(/[-_.]+/g, '-') : name.toLowerCase());
 const added = (before, after) => versions(after).filter((v) => !versions(before).includes(v));
 const raised = (before, after) => after?.blocked_all === true && before?.blocked_all !== true;
