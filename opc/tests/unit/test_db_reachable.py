@@ -70,8 +70,10 @@ def test_r6_the_four_database_test_files_skip_and_never_fail_under_the_ci_dead_u
     env = {k: v for k, v in os.environ.items() if k not in URL_KEYS}
     env.update({k: DEAD for k in URL_KEYS})
     env.update({"PGHOST": "127.0.0.1", "PGPORT": "1", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
+    # No --timeout flag: pytest-timeout is in the dev extra only, and the pre-pr gate runs `uv run pytest` without it (exit 4, 12-16 run).
+    # The subprocess timeout below is the hard stop.
     r = subprocess.run(
-        [sys.executable, "-m", "pytest", *DB_FILES, "-q", "-rs", "-p", "no:cacheprovider", "-o", "addopts=", "--timeout=60"],
+        [sys.executable, "-m", "pytest", *DB_FILES, "-q", "-rs", "-p", "no:cacheprovider", "-o", "addopts="],
         capture_output=True, text=True, env=env, cwd=str(OPC_ROOT), timeout=300,
     )
     out = r.stdout + r.stderr
