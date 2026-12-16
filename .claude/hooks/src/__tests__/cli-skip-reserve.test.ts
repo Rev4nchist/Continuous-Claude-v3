@@ -42,7 +42,8 @@ describe('R: the reservation file', () => {
     // Breaks when: reserve spends the tap, or two creates can hold one tap.
     expect(decisionReserve({ ...tap, toolUseId: 'a', now: T0, env })).toEqual({ ok: true });
     expect(decisionRead(tap)).not.toBeNull();
-    expect(decisionReserve({ ...tap, toolUseId: 'b', now: T0 + 1000, env }).ok).toBe(false);
+    // The reason is part of the contract: pre-pr-gate shows its own text for "reserved" (critic M5).
+    expect(decisionReserve({ ...tap, toolUseId: 'b', now: T0 + 1000, env })).toEqual({ ok: false, reason: 'reserved' });
   });
 
   it('R2: spend uses the decision up; a later reserve and a second spend find nothing', () => {

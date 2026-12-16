@@ -8,7 +8,8 @@
  *   S8 a reservation older than 10 minutes expires                                -> a new create reserves again
  *   S9 a Post for another tool_use_id settles nothing
  *
- * RED today: handlePost and the Deps fields decisionReserve / decisionSettle do not exist, and handle() spends at the allow.
+ * RED at 44458576 (before the code): handlePost and the Deps fields decisionReserve / decisionSettle did not exist, and handle() spent at the allow.
+ * The rows run with decisions.spendAfterCreate true in the config of the folder of the command (S13: false and absent).
  */
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -184,11 +185,29 @@ describe('TS: the cli-skip tap is spent after the create (card tap-spend-after-c
   it('S14: with the flag on and no tool_use_id the create is refused and nothing is spent or reserved', () => {
     // Breaks when: the fallback spends beside a live reservation (critic M4: one tap, two PRs).
     const st = store();
+    // A counting decisionUse: the old fallback (decisionUse when there is no id) would spend here. The default double throws, which a catch turns into the same deny and hides the regression (closing critic, S14).
+    let usedAtAllow = 0;
+    st.decisionUse = () => { usedAtAllow += 1; return { ok: true }; };
     expect(verdict(pre('t1'), st)).toBe('allow');
     const noId = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 'ts', tool_input: { command: CREATE }, cwd: ROOT });
-    expect(verdict(noId, st)).toBe('deny');
+    const out = JSON.parse(handle(noId, deps(st)) || '{}').hookSpecificOutput;
+    expect(out.permissionDecision).toBe('deny');
+    expect(usedAtAllow).toBe(0);
     expect(st.s.spent).toBe(0);
     expect(st.s.reserved?.toolUseId).toBe('t1');
+  });
+
+  it('S19: a settle that fails is logged; a Post for a call with no reservation is not (critic M3)', () => {
+    // Breaks when: handlePost drops the settle result (a lost spend would leave no trace).
+    const errors: string[] = [];
+    const base = deps(store());
+    const asDeps = (reason: string): Deps => ({ ...base, decisionSettle: () => ({ ok: false, reason }), logError: (m: string) => { errors.push(m); } }) as unknown as Deps;
+    const raw = post('t1', { stdout: 'https://github.com/Rev4nchist/Continuous-Claude-v3/pull/9' });
+    (gate as unknown as { handlePost: (r: string, d: Deps) => string }).handlePost(raw, asDeps('store'));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/store/);
+    (gate as unknown as { handlePost: (r: string, d: Deps) => string }).handlePost(raw, asDeps('no-reservation'));
+    expect(errors).toHaveLength(1);
   });
 
   it('S15: a create refused because another create holds the tap says so, and does not send the builder to Dave', () => {
