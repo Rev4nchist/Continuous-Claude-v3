@@ -113,4 +113,6 @@ export const EXTRA: [string, Want, Want][] = [
   [`gh pr create --draft --head feat/x --body-file /c/work/b.md`, R('feat/x'), R('feat/x')],
   [`MSYS_NO_PATHCONV=1 gh pr create --draft --head feat/x ${B}`, U('shell'), U('command')],
   [`gh pr create --draft --head feat/x --body-file fork/x:y.md`, U('body'), U('body')],
+  // An option the reader does not know is unread, field command (an allowlist, not a deny list).
+  [`gh pr create --draft --head feat/x ${B} --unknown-flag`, U('command'), U('command')],
 ];
