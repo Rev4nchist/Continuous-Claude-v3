@@ -37,6 +37,8 @@ export class BriefStop extends Error {
 export const isCarrierPath = (file) => typeof file === 'string' && CARRIER_RE.test(file);
 
 const HEADING_RE = /^## Seat Disposition[ \t]*$/m;
+/** A Markdown table separator line: cells of dashes with optional colons, with or without the edge pipes. */
+const SEPARATOR_RE = /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/;
 
 /**
  * 'empty' when nothing but white space follows the `## Seat Disposition` heading of a stub (the seat has not ruled yet), or when the heading is missing;
@@ -45,7 +47,10 @@ const HEADING_RE = /^## Seat Disposition[ \t]*$/m;
 export function tableState(text) {
   const m = HEADING_RE.exec(String(text ?? ''));
   if (!m) return 'empty';
-  return String(text).slice(m.index + m[0].length).trim() === '' ? 'empty' : 'filled';
+  const lines = String(text).slice(m.index + m[0].length).split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '');
+  // Table scaffolding is no ruling (CLI minor): a separator line, and the header line right above one. Any other line is the seat's text.
+  const ruled = lines.some((line, i) => !SEPARATOR_RE.test(line) && !(line.includes('|') && SEPARATOR_RE.test(lines[i + 1] ?? '')));
+  return ruled ? 'filled' : 'empty';
 }
 
 /** True when the stub carries the header lines `File: <file>` and `SHA256: <sha256>`, each exactly once, as written by the accept script. */

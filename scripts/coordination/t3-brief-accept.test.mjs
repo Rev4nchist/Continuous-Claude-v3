@@ -117,6 +117,18 @@ describe('acceptBrief', () => {
     noLeak(finished);
   });
 
+  it('C9 a stub whose table has only a header and a separator is still pending: the reprint works (CLI minor)', async () => {
+    const a = await accept();
+    const brief = await offerAndTap({ label: 'Approve this brief (Recommended)', session: SEAT, entry: 'cli' });
+    assert.equal((await run()).ok, true);
+    const stub = a.dispositionPath(primary, REL, brief.sha256);
+    writeFileSync(stub, `${readFileSync(stub, 'utf8')}| ID | Verdict | Action |\n| --- | --- | --- |\n`);
+    const again = await run();
+    assert.equal(again.ok, true);
+    assert.equal(again.reprint, true);
+    assert.ok(again.body.includes(MARK));
+  });
+
   it('C8 a reprint needs the SHA256 header of the stub to equal the bytes of the file; any other stub text refuses', async () => {
     const a = await accept();
     const brief = await offerAndTap({ label: 'Approve this brief (Recommended)', session: SEAT, entry: 'cli' });

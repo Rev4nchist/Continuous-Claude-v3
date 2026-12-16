@@ -191,4 +191,17 @@ describe('the Seat Disposition table', () => {
     assert.equal(lib.tableState('File: x\n'), 'empty');
     assert.equal(lib.tableState('## Seat Disposition\nOne line of ruling.'), 'filled');
   });
+
+  it('A11 table scaffolding is not a ruling (CLI minor): a header and a separator, with or without edge pipes, stay empty until a data row follows', async () => {
+    const lib = await import(pathToFileURL(join(HERE, 't3-brief-lib.mjs')).href);
+    const head = 'File: x\n\n## Seat Disposition\n\n';
+    const header = '| ID | Verdict: ACCEPT/DEFER/REJECT/ESCALATE | Action / Reason |';
+    for (const sep of ['| --- | --- | --- |', '|---|---|---|', '| :--- | :---: | ---: |', '--- | --- | ---']) {
+      assert.equal(lib.tableState(`${head}${header}\n${sep}\n`), 'empty', `header and separator only: ${sep}`);
+      assert.equal(lib.tableState(`${head}${header}\n${sep}\n\n`), 'empty', `blank lines after: ${sep}`);
+      assert.equal(lib.tableState(`${head}${header}\n${sep}\n| 1 | ACCEPT | Done. |\n`), 'filled', `a data row follows: ${sep}`);
+    }
+    assert.equal(lib.tableState(`${head}${header}\n`), 'filled', 'a header line with no separator is a line of text: the seat wrote something');
+    assert.equal(lib.tableState(`${head}Ruled: accept.\n`), 'filled');
+  });
 });
