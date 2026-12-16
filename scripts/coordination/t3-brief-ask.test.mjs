@@ -80,6 +80,13 @@ describe('briefOfEvent and askSpec', () => {
     for (const file of ['.claudedocs/adversarial/../secret.md', '/etc/passwd', 'C:\\x\\y.md', '.claudedocs/other/a.md', '.claudedocs/adversarial/sub/a.md', '.claudedocs/adversarial/a.txt', '']) {
       assert.ok(stopOf(row({}, { file })), `file refused: ${file}`);
     }
+    // Counsel T3: a name with a space, a colon (an NTFS stream), a bidi or zero-width mark, a line separator, a leading dot or dash never reaches the question.
+    for (const name of ['a b.md', 'a:stream.md', `a${String.fromCharCode(0x202e)}b.md`, `a${String.fromCharCode(0x200b)}b.md`, `a${String.fromCharCode(0x2028)}b.md`, '.hidden.md', '-flag.md', 'a\tb.md', 'a;b.md', 'a$b.md', 'a(b).md']) {
+      assert.ok(stopOf(row({}, { file: `.claudedocs/adversarial/${name}` })), `name refused: ${JSON.stringify(name)}`);
+    }
+    for (const name of ['2026-12-16-counsel-0904-t3-guard-send-flow-step1-result.md', 'a_b.md', 'A.b-c.md', '9x.md', '_x.md']) {
+      assert.equal(stopOf(row({}, { file: `.claudedocs/adversarial/${name}` })), null, `name kept: ${name}`);
+    }
     for (const sha256 of ['abc', 'g'.repeat(64), SHA.toUpperCase() + 'a', 7]) assert.ok(stopOf(row({}, { sha256 })), `sha256 refused: ${sha256}`);
     const legacy = stopOf(row({}, { sha256: undefined }));
     assert.ok(legacy);
@@ -109,27 +116,79 @@ describe('writeBriefOffer', () => {
 });
 
 describe('listPending', () => {
+  const sha = (n) => String(n).repeat(64).slice(0, 64);
+  const adv = (name) => `.claudedocs/adversarial/${name}.md`;
+  const readers = (over = {}) => ({
+    offerOpen: () => false,
+    decisionLabel: () => null,
+    dispositionOf: () => null,
+    ...over,
+  });
+  const key = (f, s) => `${f}|${s}`;
+
   it('A6 shows each brief by state, hides a finished one, marks a legacy DM, and does not read any unread marker', async () => {
     const a = await ask();
-    const sha = (n) => String(n).repeat(64).slice(0, 64);
     const events = [
-      row({ id: 1 }, { file: '.claudedocs/adversarial/a.md', sha256: sha('1') }),
-      row({ id: 2 }, { file: '.claudedocs/adversarial/b.md', sha256: sha('2') }),
-      row({ id: 3 }, { file: '.claudedocs/adversarial/c.md', sha256: sha('3') }),
-      row({ id: 4 }, { file: '.claudedocs/adversarial/d.md', sha256: sha('4') }),
-      row({ id: 5 }, { file: '.claudedocs/adversarial/e.md', sha256: undefined }),
+      row({ id: 1 }, { file: adv('a'), sha256: sha('1') }),
+      row({ id: 2 }, { file: adv('b'), sha256: sha('2') }),
+      row({ id: 3 }, { file: adv('c'), sha256: sha('3') }),
+      row({ id: 4 }, { file: adv('d'), sha256: sha('4') }),
+      row({ id: 5 }, { file: adv('e'), sha256: undefined }),
+      row({ id: 6 }, { file: adv('f'), sha256: sha('6') }),
+      row({ id: 7 }, { file: adv('g'), sha256: sha('7') }),
     ];
-    const key = (f, s) => `${f}|${s}`;
-    const offerOpen = new Set([key('.claudedocs/adversarial/b.md', sha('2'))]);
-    const decisionPresent = new Set([key('.claudedocs/adversarial/c.md', sha('3'))]);
-    const dispositionExists = new Set([key('.claudedocs/adversarial/d.md', sha('4'))]);
+    const open = new Set([key(adv('b'), sha('2'))]);
+    const label = new Map([[key(adv('c'), sha('3')), a.APPROVE_LABEL], [key(adv('g'), sha('7')), a.NOT_YET_LABEL]]);
+    const disp = new Map([[key(adv('d'), sha('4')), 'filled'], [key(adv('f'), sha('6')), 'empty']]);
     const out = a.listPending({
       events,
-      offerOpen: (f, s) => offerOpen.has(key(f, s)),
-      decisionPresent: (f, s) => decisionPresent.has(key(f, s)),
-      dispositionExists: (f, s) => dispositionExists.has(key(f, s)),
+      ...readers({
+        offerOpen: (f, s) => open.has(key(f, s)),
+        decisionLabel: (f, s) => label.get(key(f, s)) ?? null,
+        dispositionOf: (f, s) => disp.get(key(f, s)) ?? null,
+      }),
     });
-    assert.deepEqual(out.map((r) => [r.id, r.state]), [[1, 'ask'], [2, 'asked'], [3, 'accept'], [5, 'legacy']]);
-    assert.ok(!out.some((r) => r.id === 4), 'a brief with a disposition file is finished');
+    assert.deepEqual(out.map((r) => [r.id, r.state]), [[1, 'ask'], [2, 'asked'], [3, 'accept'], [5, 'legacy'], [6, 'rule'], [7, 'declined']]);
+    assert.ok(!out.some((r) => r.id === 4), 'a brief with a filled Seat Disposition table is finished');
+  });
+
+  it('A7 a Not yet tap in the real store lists as declined, never as accept (counsel T2)', async () => {
+    const a = await ask();
+    const d = await decisions();
+    const brief = a.briefOfEvent(row({ id: 9 }, { file: adv('nope'), sha256: sha('9') }));
+    assert.equal(a.writeBriefOffer(brief).ok, true);
+    assert.equal(d.decisionRecord({ step: 't3-brief', key: brief.file, head: brief.sha256, label: a.NOT_YET_LABEL, entry: 'cli', session: 's' }).ok, true);
+    const r = a.storeReaders(join(dir, 'primary'));
+    const out = a.listPending({ events: [row({ id: 9 }, { file: adv('nope'), sha256: sha('9') })], ...r });
+    assert.deepEqual(out.map((x) => x.state), ['declined']);
+    assert.equal(r.decisionLabel(brief.file, brief.sha256), a.NOT_YET_LABEL);
+  });
+
+  it('A8 one row per file: the newest event wins and older hashes of the same file are dropped (counsel T7)', async () => {
+    const a = await ask();
+    const events = [
+      row({ id: 10 }, { file: adv('rev'), sha256: sha('a') }),
+      row({ id: 11 }, { file: adv('other'), sha256: sha('b') }),
+      row({ id: 12 }, { file: adv('rev'), sha256: sha('c') }),
+    ];
+    const out = a.listPending({ events, ...readers() });
+    assert.deepEqual(out.map((r) => [r.id, r.file, r.sha256.slice(0, 1)]), [[11, adv('other'), 'b'], [12, adv('rev'), 'c']]);
+  });
+
+  it('A9 the event rows of every receiver are listed: nothing filters on to_session_id (counsel T1, handover)', async () => {
+    const a = await ask();
+    const events = [row({ id: 20, to_session_id: 'an-older-seat-session' }, { file: adv('handover'), sha256: sha('d') })];
+    assert.deepEqual(a.listPending({ events, ...readers() }).map((r) => r.state), ['ask']);
+  });
+});
+
+describe('the Seat Disposition table', () => {
+  it('A10 a stub is empty until something follows the heading, and a stub with no heading counts as empty', async () => {
+    const lib = await import(pathToFileURL(join(HERE, 't3-brief-lib.mjs')).href);
+    assert.equal(lib.tableState('File: x\n\n## Seat Disposition\n\n\n'), 'empty');
+    assert.equal(lib.tableState('File: x\n\n## Seat Disposition\n   \n'), 'empty');
+    assert.equal(lib.tableState('File: x\n\n## Seat Disposition\n\n| ID | Verdict |\n| 1 | ACCEPT |\n'), 'filled');
+    assert.equal(lib.tableState('File: x\n'), 'empty');
+    assert.equal(lib.tableState('## Seat Disposition\nOne line of ruling.'), 'filled');
   });
 });

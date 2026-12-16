@@ -95,21 +95,46 @@ describe('acceptBrief', () => {
     });
   }
 
-  it('C2 a replay is refused twice over: the stub blocks it, and with the stub gone the tap itself is used up', async () => {
+  it('C2 a replay of an accepted brief with an empty table reprints the body (counsel T5) and uses no tap, writes no stub; a filled table is finished', async () => {
+    const a = await accept();
+    const d = await decisions();
+    const brief = await offerAndTap({ label: 'Approve this brief (Recommended)', session: SEAT, entry: 'cli' });
+    const first = await run();
+    assert.equal(first.ok, true);
+    const stub = a.dispositionPath(primary, REL, brief.sha256);
+    const stubBefore = readFileSync(stub, 'utf8');
+    const again = await run();
+    assert.equal(again.ok, true, 'the live seat can read the brief again after a crash or a handover');
+    assert.equal(again.reprint, true);
+    assert.ok(again.body.includes(MARK));
+    assert.equal(readFileSync(stub, 'utf8'), stubBefore, 'a reprint never changes the stub');
+    assert.equal(strayFiles().length, 1, 'no second stub');
+    assert.equal(d.decisionRead({ step: 't3-brief', key: REL, head: brief.sha256 }), null, 'no tap exists and none is made');
+    writeFileSync(stub, `${stubBefore}| 1 | ACCEPT | Done. |\n`);
+    const finished = await run();
+    assert.equal(finished.ok, false);
+    assert.equal(finished.reason, 'disposition-exists', 'a filled table is a finished brief');
+    noLeak(finished);
+  });
+
+  it('C8 a reprint needs the SHA256 header of the stub to equal the bytes of the file; any other stub text refuses', async () => {
     const a = await accept();
     const brief = await offerAndTap({ label: 'Approve this brief (Recommended)', session: SEAT, entry: 'cli' });
     assert.equal((await run()).ok, true);
-    const again = await run();
-    assert.equal(again.ok, false);
-    assert.equal(again.reason, 'disposition-exists');
-    assert.equal(strayFiles().length, 1);
-    noLeak(again);
-    rmSync(a.dispositionPath(primary, REL, brief.sha256));
-    const third = await run();
-    assert.equal(third.ok, false);
-    assert.equal(third.reason, 'no-decision', 'the tap was consumed by the first accept');
-    assert.deepEqual(strayFiles(), []);
-    noLeak(third);
+    const stub = a.dispositionPath(primary, REL, brief.sha256);
+    const good = readFileSync(stub, 'utf8');
+    for (const [name, text] of [
+      ['another sha in the header', good.replace(brief.sha256, 'f'.repeat(64))],
+      ['no SHA256 header', good.replace(/^SHA256: .*\n/m, '')],
+      ['another file in the header', good.replace(`File: ${REL}`, 'File: .claudedocs/adversarial/other.md')],
+      ['no file header', good.replace(/^File: .*\n/m, '')],
+    ]) {
+      writeFileSync(stub, text);
+      const r = await run();
+      assert.equal(r.ok, false, name);
+      assert.equal(r.reason, 'disposition-exists', name);
+      noLeak(r);
+    }
   });
 
   it('C7 an accept run before the tap does not close the open offer: the later tap still records and then accepts', async () => {
@@ -134,19 +159,40 @@ describe('acceptBrief', () => {
     assert.equal((await run()).ok, true, 'the same bytes again pass: the refusal did not consume the tap');
   });
 
-  it('C4 a file outside the carrier folder is refused before any read: dot-dot, absolute, sub folder, other suffix, a link out, a missing file', async () => {
+  it('C4 each bad file is refused for its own reason, with a valid offer and a seat tap on record (counsel T4): not by the missing tap', async () => {
+    const d = await decisions();
+    const brief = await offerAndTap({ label: 'Approve this brief (Recommended)', session: SEAT, entry: 'cli' });
     writeFileSync(join(dirname(primary), 'outside.md'), BODY);
     mkdirSync(join(adv, 'sub'), { recursive: true });
     writeFileSync(join(adv, 'sub', 'a.md'), BODY);
     writeFileSync(join(adv, 'a.txt'), BODY);
-    let linked = true;
-    try { symlinkSync(join(dirname(primary), 'outside.md'), join(adv, 'link.md')); } catch { linked = false; }
-    const files = ['.claudedocs/adversarial/../../../outside.md', join(dirname(primary), 'outside.md'), '.claudedocs/adversarial/sub/a.md', '.claudedocs/adversarial/a.txt', '.claudedocs/adversarial/missing.md', ...(linked ? ['.claudedocs/adversarial/link.md'] : [])];
-    for (const file of files) {
-      const r = await run({ file });
+    writeFileSync(join(adv, 'link.md'), BODY);
+    const outsideReal = join(dirname(primary), 'outside.md');
+    const { realpathSync } = await import('node:fs');
+    // A link out is injected: the real path of link.md is a file outside the carrier folder. The case runs on a machine without symlink rights too.
+    const realpath = (p) => (p.endsWith('link.md') ? outsideReal : realpathSync.native(p));
+    const cases = [
+      ['.claudedocs/adversarial/../../../outside.md', 'bad-file'],
+      [outsideReal, 'bad-file'],
+      ['.claudedocs/adversarial/sub/a.md', 'bad-file'],
+      ['.claudedocs/adversarial/a.txt', 'bad-file'],
+      ['.claudedocs/adversarial/a b.md', 'bad-file'],
+      ['.claudedocs/adversarial/missing.md', 'no-file'],
+      ['.claudedocs/adversarial/link.md', 'outside'],
+    ];
+    for (const [file, reason] of cases) {
+      const r = await run({ file, realpath });
       assert.equal(r.ok, false, file);
+      assert.equal(r.reason, reason, file);
       assert.deepEqual(strayFiles(), [], file);
       noLeak(r);
+    }
+    assert.equal(d.decisionRead({ step: 't3-brief', key: REL, head: brief.sha256 }).label, 'Approve this brief (Recommended)', 'no refusal used the tap');
+    let linked = true;
+    try { rmSync(join(adv, 'real-link.md'), { force: true }); symlinkSync(outsideReal, join(adv, 'real-link.md')); } catch { linked = false; }
+    if (linked) {
+      const r = await run({ file: '.claudedocs/adversarial/real-link.md' });
+      assert.equal(r.reason, 'outside', 'a real link out is refused');
     }
   });
 
