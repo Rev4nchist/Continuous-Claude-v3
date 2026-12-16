@@ -146,8 +146,10 @@ describe('BH: both built hooks, a real repo, a temp store (counsel verification 
       const state = { cliSkipOfXKept: t.stored('cli-skip', 'feat/x', t.headX) };
       save('row3-field-head-mismatch', command, a, state);
       expect(a.prePr.permissionDecision).toBe('deny');
-      expect(a.prePr.permissionDecisionReason ?? '', 'the denial names the stamp or head mismatch, not a held tap or a non-draft').toMatch(/stamp|head/i);
-      expect(a.prePr.permissionDecisionReason ?? '').not.toMatch(/open-pr question|held|not a draft|non-draft/i);
+      // Critic, closing review: decision-gate ALLOWS this create (feat/y holds its open-pr tap and the create is a draft), so the pre-pr-gate denial below is the only thing that stands.
+      expect(a.decisionGate.permissionDecision, JSON.stringify(a.decisionGate)).not.toBe('deny');
+      expect(a.prePr.permissionDecisionReason ?? '', 'the denial names the stamp commit mismatch').toMatch(/the stamp is for commit/);
+      expect(a.prePr.permissionDecisionReason ?? '').not.toMatch(/open-pr question|kept unused|not a draft|non-draft/i);
       expect(state.cliSkipOfXKept).toBe(true);
     } finally { t.done(); }
   });

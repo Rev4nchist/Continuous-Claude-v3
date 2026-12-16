@@ -30,7 +30,11 @@ const KEY = 'Rev4nchist/Continuous-Claude-v3@feat/x';
 const sha256 = (t: string) => createHash('sha256').update(t).digest('hex');
 const stamp = JSON.stringify({ head: HEAD, branch: 'feat/x', at: new Date(NOW - 3_600_000).toISOString(), body_sha256: sha256(BODY_TEXT), results: [], cr_skipped: true, cr_skip_reason: 'flag', cr_finished_runs: 0 });
 
-function run(command: string): { verdict: string; used: string[] } {
+/** A stamp of a finished CLI review (no skip): the normal path, where no tap is read at all. */
+const normalStamp = JSON.stringify({ head: HEAD, branch: 'feat/x', at: new Date(NOW - 3_600_000).toISOString(), body_sha256: sha256(BODY_TEXT), results: [] });
+const DC_TOOL = 'mcp__plugin_desktop-commander_desktop-commander__start_process';
+
+function run(command: string, tool = 'Bash', stampText = stamp): { verdict: string; used: string[]; reason: string } {
   const rows: Record<string, { label: string; at: string }> = {
     [`cli-skip\n${KEY}\n${HEAD}`]: { label: SKIP_LABEL, at: new Date(NOW).toISOString() },
     [`open-pr\n${KEY}\n${HEAD}`]: { label: OPEN_LABEL, at: new Date(NOW).toISOString() },
@@ -40,7 +44,7 @@ function run(command: string): { verdict: string; used: string[] } {
     git: (cwd: string, args: string[]) => {
       const key = args.join(' ');
       if (key === 'rev-parse --verify --quiet refs/remotes/fork/main') return { status: 0, stdout: '' };
-      if (key === 'show refs/remotes/fork/main:review-router.config.json') return { status: 0, stdout: stamp };
+      if (key === 'show refs/remotes/fork/main:review-router.config.json') return { status: 0, stdout: stampText };
       if (key === 'rev-parse --show-toplevel') return { status: 0, stdout: `${cwd}\n` };
       if (key === 'remote -v') return { status: 0, stdout: REMOTES };
       if (key === 'worktree list --porcelain') return { status: 0, stdout: '' };
@@ -49,14 +53,14 @@ function run(command: string): { verdict: string; used: string[] } {
       if (args[0] === 'rev-parse' && args[1]?.endsWith('^{commit}')) return { status: 0, stdout: `${HEAD}\n` };
       return { status: 1, stdout: '' };
     },
-    readFile: (p: string) => (p === BODY_PATH ? BODY_TEXT : p.replace(/\\/g, '/').endsWith(`${ROOT}/review-router.config.json`) ? JSON.stringify({ decisions: { enforce: true } }) : stamp),
+    readFile: (p: string) => (p === BODY_PATH ? BODY_TEXT : p.replace(/\\/g, '/').endsWith(`${ROOT}/review-router.config.json`) ? JSON.stringify({ decisions: { enforce: true } }) : stampText),
     now: () => NOW,
     env: {},
     decisionRead: (t: { step: string; key: string; head: string }) => rows[`${t.step}\n${t.key}\n${t.head.toLowerCase()}`] ?? null,
     decisionUse: (t: { step: string; key: string; head: string }) => { used.push(`${t.step}\n${t.key}\n${t.head}`); return { ok: true }; },
   } as unknown as Deps;
-  const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'ks-parity', tool_input: { command }, cwd: ROOT }), deps) || '{}');
-  return { verdict: out.hookSpecificOutput?.permissionDecision ?? 'allow', used };
+  const out = JSON.parse(handle(JSON.stringify({ tool_name: tool, session_id: 'ks-parity', tool_input: { command }, cwd: ROOT }), deps) || '{}');
+  return { verdict: out.hookSpecificOutput?.permissionDecision ?? 'allow', used, reason: out.hookSpecificOutput?.permissionDecisionReason ?? '' };
 }
 
 describe('P: pre-pr-gate and decision-gate read the same create', () => {
@@ -116,5 +120,43 @@ describe('P: pre-pr-gate and decision-gate read the same create', () => {
     const r = run(`gh pr create --draft --head feat/x ${B}`);
     expect(r.verdict).toBe('allow');
     expect(r.used).toEqual([`cli-skip\n${KEY}\n${HEAD}`]);
+  });
+
+  it('P9 (aegis F1): on a NORMAL stamp, a create the hand reader cannot read but that names a head is denied; with no head word it is allowed (B1 control)', () => {
+    // Breaks when: an unreadable create falls back to the checkout head on the normal stamp path, while decision-gate (through its parser) reads --head feat/y and allows on feat/y's open-pr tap.
+    for (const command of [`gh pr create --draft --head feat/y ${B} 2>&1`, `gh pr create --draft --head feat/y --title "$(echo t)" ${B}`, `gh pr create --draft -H feat/y ${B} 2>&1`, `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/y -F body=@${BODY_ARG} 2>&1`]) {
+      const r = run(command, 'Bash', normalStamp);
+      expect(r.verdict, command).toBe('deny');
+      expect(r.reason, command).toMatch(/head/i);
+    }
+    expect(run(`gh pr create --draft ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('allow');
+    expect(run(`gh pr create --draft --head feat/x ${B}`, 'Bash', normalStamp).verdict).toBe('allow');
+  });
+
+  it('P10 (aegis F2): a PowerShell doubled single quote is unreadable: deny on both stamp paths and keep the tap', () => {
+    // Breaks when: pairedWords reads 'feat''x' as featx while the parser reads feat'x (decision-gate uses the parser read).
+    const command = `gh pr create --draft --head 'feat''x' ${B}`;
+    const flag = run(command, 'PowerShell');
+    expect(flag.verdict).toBe('deny');
+    expect(flag.used).toEqual([]);
+    expect(run(command, 'PowerShell', normalStamp).verdict).toBe('deny');
+  });
+
+  it('P11: the PowerShell tool and a Desktop Commander call read the create as the Bash tool does (echo prefix)', () => {
+    // Breaks when: the tool name is not passed to the shared reader, or a union reading lets one view through.
+    const command = `echo Starting pr create && gh pr create --draft --head feat/y ${B}`;
+    for (const tool of ['PowerShell', DC_TOOL]) {
+      const r = run(command, tool);
+      expect(r.verdict, tool).toBe('deny');
+      expect(r.used, tool).toEqual([]);
+    }
+  });
+
+  it('P12: the reasons are the ones that name the cause (a stamp or tap that does not match, or a head that cannot be read), not the body rule', () => {
+    // Breaks when: P3 and P4 pass because the body rule denied first (critic: the quoted body file of a wrapper).
+    expect(run(`gh pr create --draft ${B} 2>&1 --head feat/y`).reason).toMatch(/cannot read the head/);
+    expect(run(`bash -c "gh pr create --draft -H feat/y ${B}"`).reason).toMatch(/cannot read the head|body/);
+    expect(run(`gh pr create --draft --head feat/y ${B}`).reason).toMatch(/skipped the CodeRabbit CLI review/);
+    expect(run(`gh pr create --draft --head feat/x --head Rev4nchist:feat/x ${B}`).reason).toMatch(/more than one head/);
   });
 });

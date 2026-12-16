@@ -32,7 +32,7 @@ const sha256 = (t: string) => createHash('sha256').update(t).digest('hex');
 const stampJson = (over: Record<string, unknown> = {}): string => JSON.stringify({ head: HEAD, branch: 'feat/x', at: new Date(NOW - 3_600_000).toISOString(), body_sha256: sha256(BODY_TEXT), results: [], ...over });
 const flagStamp = (over: Record<string, unknown> = {}) => stampJson({ cr_skipped: true, cr_skip_reason: 'flag', cr_finished_runs: 0, ...over });
 
-type Row = { label: string; at?: string };
+type Row = { label: string; at?: string | null };
 /** A store of decisions keyed "step\nkey\nhead", the shape of decisions.mjs. `unreadable` makes every read throw. */
 function store(rows: Record<string, Row> = {}, unreadable: boolean | 'open-pr' = false, autoOpenPr = true) {
   const used: string[] = [];
@@ -43,7 +43,9 @@ function store(rows: Record<string, Row> = {}, unreadable: boolean | 'open-pr' =
     used,
     decisionRead: (t: { step: string; key: string; head: string }): Row | null => {
       if (unreadable === true || (unreadable === 'open-pr' && t.step === 'open-pr')) throw new Error('store unreadable');
-      return rows[idOf(t)] ?? null;
+      const row = rows[idOf(t)];
+      // A real store row always has a time; a row here gets "now" unless it says `at: null` (a row with no time, which the store would prune at the next use).
+      return row === undefined ? null : row.at === null ? { label: row.label } : { ...row, at: row.at ?? new Date(NOW).toISOString() };
     },
     decisionUse: (t: { step: string; key: string; head: string }): { ok: boolean } => {
       const id = idOf(t);
@@ -265,6 +267,13 @@ describe('KT: a tap is used up only when the create can run (card tap-used-on-re
       expect(verdictOf(s), `${ageDays} days`).toBe(expected);
       expect(s.used, `${ageDays} days`).toEqual(expected === 'allow' ? [tap()] : []);
     }
+  });
+
+  it('KT14 (critic, closing review): an open-pr row with no time counts as stale: the store prunes such a row at the next use, so it cannot pay for the create', () => {
+    // Breaks when: a row with no `at` passes openPrDecided (the store drops it during the use of the cli-skip tap and decision-gate then refuses the create).
+    const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL, at: null } }, false, false);
+    expect(verdictOf(s)).toBe('deny');
+    expect(s.used).toEqual([]);
   });
 
   it('KT12 (counsel 1851 T6): the denial for two heads has no pre-pr rerun footer and no CLI review advice', () => {

@@ -12,7 +12,7 @@
  *   - a create with no head counts a head                                   -> H8
  */
 import { describe, expect, it } from 'vitest';
-import { createHeadsOf, headBranchOf } from '../pre-pr-gate.js';
+import { createFactsOf, createHeadsOf, headBranchOf } from '../pre-pr-gate.js';
 
 // decision-gate's own reader (shared/create-read.ts) now reads the create (Dave's pick 12-15 19:05): the old hand lexer and headCountOf are gone.
 const headCountOf = (c: string): number => createHeadsOf(c).length;
@@ -84,6 +84,18 @@ describe('H: the heads of a create call', () => {
     const c = `gh api repos/${REPO}/pulls -X POST -f head=feat/x -f base=main -F body=@/work/body.md`;
     expect(createHeadsOf(c)).toEqual(['feat/x']);
     expect(headCountOf(c)).toBe(1);
+  });
+
+  it('H9 (critic, closing review): a command that holds no create the shared reader can find reports noRead, so the tap path treats it as unreadable', () => {
+    // Breaks when: a create that pre-pr-gate sees but the shared reader does not (no read at all) leaves `unreadable` null and the tap path checks the checkout branch.
+    expect(createFactsOf('echo hello').noRead).toBe(true);
+    expect(createFactsOf(`gh pr create --draft --head feat/x ${TAIL}`).noRead).toBe(false);
+  });
+
+  it('H10 (aegis F2): a PowerShell doubled single quote makes the create unreadable; bash keeps reading it', () => {
+    // Breaks when: pairedWords joins 'feat''x' into featx while the parser reads feat'x.
+    expect(createFactsOf(`gh pr create --head 'feat''x' ${TAIL}`, 'PowerShell').unreadable).not.toBeNull();
+    expect(createFactsOf(`gh pr create --head 'feat''x' ${TAIL}`, 'Bash').unreadable).toBeNull();
   });
 
   it('H8: a create with no head names none', () => {
