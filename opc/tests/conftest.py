@@ -24,7 +24,10 @@ sys.path.insert(0, str(opc_root / "scripts" / "core"))
 
 
 def pytest_configure(config):
-    """Register the database url guard (card opc-pytest-core-collect): it fails the session when a url the session started with changes after import."""
+    """Register the database url guard (card opc-pytest-core-collect).
+
+    It fails the session when a url the session started with changes after import.
+    """
     sys.path.insert(0, str(Path(__file__).parent))
     import _db_url_guard
 

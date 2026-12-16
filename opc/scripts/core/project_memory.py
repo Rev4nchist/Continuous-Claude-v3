@@ -110,10 +110,14 @@ def _read_index_file(index_path: Path) -> dict | None:
 def init_project_index(project_dir: str) -> dict:
     """Create or load project memory index.
 
-    Safe for concurrent calls (card opc-pytest-core-collect, 12-16). The old code checked exists() and then read the file, while
-    another call had just opened it with "w" (truncated): json.load raised JSONDecodeError. Now an empty or half written file reads as
-    "no index yet", and the file is created with "x", so two calls never truncate each other's file. The call that loses the create
-    keeps its own copy: same project id, same content. A corrupt index.json is not repaired here; save_index replaces it atomically.
+    Safe for concurrent calls (card opc-pytest-core-collect, 12-16). The old code checked exists()
+    and then read the file, while
+    another call had just opened it with "w" (truncated): json.load raised JSONDecodeError. Now an
+    empty or half written file reads as
+    "no index yet", and the file is created with "x", so two calls never truncate each other's file.
+    The call that loses the create
+    keeps its own copy: same project id, same content. A corrupt index.json is not repaired here;
+    save_index replaces it atomically.
     """
     memory_dir = get_memory_dir(project_dir)
     index_path = get_index_path(project_dir)

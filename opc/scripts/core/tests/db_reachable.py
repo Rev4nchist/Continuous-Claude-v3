@@ -1,10 +1,14 @@
 """Reachability skip for database tests (card opc-pytest-core-collect, E2-01, 02, 04 and 20).
 
-The old guard skipped a database test only when a url was UNSET. CI sets a DEAD url (postgresql://127.0.0.1:1/none), so a test that sits in testpaths
-would not skip: it would fail with ConnectionRefused. `requires_database` skips when no url is set or when a set url does not answer a TCP connect.
+The old guard skipped a database test only when a url was UNSET. CI sets a DEAD url
+(postgresql://127.0.0.1:1/none), so a test that sits in testpaths
+would not skip: it would fail with ConnectionRefused. `requires_database` skips when no url is set
+or when a set url does not answer a TCP connect.
 
-- It checks the urls these files read: OPC_POSTGRES_URL and DATABASE_URL. Every one that is set must answer.
-- It opens a TCP connection only (no login, no query), with a 1 second limit, once when the module is imported.
+- It checks the urls these files read: OPC_POSTGRES_URL and DATABASE_URL. Every one that is set must
+  answer.
+- It opens a TCP connection only (no login, no query), with a 1 second limit, once when the module
+  is imported.
 - The reason names scheme-less host and port only. Never a user name or a password.
 """
 from __future__ import annotations
@@ -27,7 +31,7 @@ def _host_port(url: str) -> tuple[str | None, int]:
 
 
 def unreachable_reason(environ=None, timeout: float = 1.0) -> str | None:
-    """None when every database url that is set answers a TCP connect (and at least one is set). Else the reason text."""
+    """None when every set database url answers a TCP connect (and one is set). Else the reason."""
     env = os.environ if environ is None else environ
     urls = {key: env[key] for key in URL_KEYS if env.get(key)}
     if not urls:
@@ -44,4 +48,6 @@ def unreachable_reason(environ=None, timeout: float = 1.0) -> str | None:
 
 
 _REASON = unreachable_reason()
-requires_database = pytest.mark.skipif(_REASON is not None, reason=_REASON or "the database answers")
+requires_database = pytest.mark.skipif(
+    _REASON is not None, reason=_REASON or "the database answers"
+)

@@ -1,14 +1,20 @@
-"""E2-03 of card opc-pytest-core-collect: importing the two project-memory test files must not drop unrelated sys.path entries.
+"""E2-03 of card opc-pytest-core-collect.
+
+Importing the two project-memory test files must not drop unrelated sys.path entries.
 
 opc/scripts/core/test_project_memory.py and test_project_memory_thorough.py ran, at import,
     sys.path = [p for p in sys.path if 'core' not in p or ...]
-That removes every sys.path entry whose text holds the letters "core": the opc/scripts/core entry that opc/tests/conftest.py adds, and also a repo or
-worktree folder such as ".../opc-pytest-core-collect/opc" and any other folder with "core" in its name. Both files sit outside testpaths today, so a shared
-run never imports them. Moving them into testpaths would, and every later bare import would then depend on what they dropped.
+That removes every sys.path entry whose text holds the letters "core": the opc/scripts/core entry
+that opc/tests/conftest.py adds, and also a repo or
+worktree folder such as ".../opc-pytest-core-collect/opc" and any other folder with "core" in its
+name. Both files sit outside testpaths today, so a shared
+run never imports them. Moving them into testpaths would, and every later bare import would then
+depend on what they dropped.
 
 Ways it can fail, and the row that catches it:
   an unrelated sys.path entry with "core" in its name is dropped at import      -> P1 (both files)
-  the file does not import at all in the probe (a missing dependency)           -> P1 (it asserts imported first)
+  the file does not import at all in the probe (a missing dependency) -> P1 (it asserts imported
+  first)
 """
 from __future__ import annotations
 
@@ -23,7 +29,14 @@ import pytest
 OPC_ROOT = Path(__file__).resolve().parent.parent.parent
 CORE_DIR = OPC_ROOT / "scripts" / "core"
 DEAD = "postgresql://127.0.0.1:1/none"
-URL_KEYS = ("OPC_POSTGRES_URL", "CONTINUOUS_CLAUDE_DB_URL", "DATABASE_URL", "POSTGRES_URL", "AGENTIC_OS_DATABASE_URL", "AGENTICA_POSTGRES_URL")
+URL_KEYS = (
+    "OPC_POSTGRES_URL",
+    "CONTINUOUS_CLAUDE_DB_URL",
+    "DATABASE_URL",
+    "POSTGRES_URL",
+    "AGENTIC_OS_DATABASE_URL",
+    "AGENTICA_POSTGRES_URL",
+)
 
 PROBE = r"""
 import importlib.util, json, sys, tempfile
@@ -63,8 +76,12 @@ def _run_probe(tmp_path, filename):
 
 
 @pytest.mark.parametrize("filename", ["test_project_memory.py", "test_project_memory_thorough.py"])
-def test_p1_importing_a_project_memory_test_file_keeps_unrelated_sys_path_entries(tmp_path, filename):
+def test_p1_importing_a_project_memory_test_file_keeps_unrelated_sys_path_entries(
+    tmp_path, filename
+):
     got = _run_probe(tmp_path, filename)
     assert got["imported"], f"{filename} did not import in the probe: {got['error']}"
     assert got["other_kept"], "an entry with no 'core' in its name was dropped"
-    assert got["sentinel_kept"], f"{filename} dropped a sys.path entry whose folder name holds 'core'"
+    assert got["sentinel_kept"], (
+        f"{filename} dropped a sys.path entry whose folder name holds 'core'"
+    )

@@ -1,15 +1,21 @@
 """Session guard for database urls (card opc-pytest-core-collect, seat ruling 12-15 16:13 CST).
 
-A pytest plugin. It records the database urls the session starts with (the CI dead urls, or a scratch database a builder set) and fails the whole
-session when one of them has changed by the end of collection or by the end of the run. Why: opc/scripts/core modules call
-load_dotenv(opc/.env, override=True) when they are imported. Under the CI dead urls, one import of recall_learnings turned CONTINUOUS_CLAUDE_DB_URL into
-the live memory database (measured 12-15). The load order belongs to card memory-db-url-one-resolver; this guard keeps any test from reaching the live
+A pytest plugin. It records the database urls the session starts with (the CI dead urls, or a
+scratch database a builder set) and fails the whole
+session when one of them has changed by the end of collection or by the end of the run. Why:
+opc/scripts/core modules call
+load_dotenv(opc/.env, override=True) when they are imported. Under the CI dead urls, one import of
+recall_learnings turned CONTINUOUS_CLAUDE_DB_URL into
+the live memory database (measured 12-15). The load order belongs to card
+memory-db-url-one-resolver; this guard keeps any test from reaching the live
 database in the meantime.
 
 Rules:
-- Only a url that was SET at the start counts. A url unset at the start is the normal local run, and nothing here claims it.
+- Only a url that was SET at the start counts. A url unset at the start is the normal local run, and
+  nothing here claims it.
 - The report holds scheme, host, port and database only. Never a user name or a password.
-- A change at collection stops the session at once (exit 3). A change that happens during a test (a lazy import) fails the run at the end (exit 3).
+- A change at collection stops the session at once (exit 3). A change that happens during a test (a
+  lazy import) fails the run at the end (exit 3).
 """
 from __future__ import annotations
 
@@ -33,7 +39,10 @@ _BEFORE: dict[str, str] = {}
 
 
 def redact(url: str | None) -> str:
-    """scheme://host:port/database, with no user name and no password. A url that cannot be read prints no part of itself."""
+    """scheme://host:port/database, with no user name and no password.
+
+    A url that cannot be read prints no part of itself.
+    """
     if not url:
         return "(unset)"
     try:
@@ -68,7 +77,8 @@ def drift(before: dict[str, str], environ=None) -> list[str]:
 def _message(lines: list[str]) -> str:
     return (
         "database url guard: a url the session started with changed after import "
-        "(a load_dotenv override in opc/.env is the known cause). No test may run against a database the session did not choose.\n  "
+        "(a load_dotenv override in opc/.env is the known cause). "
+        "No test may run against a database the session did not choose.\n  "
         + "\n  ".join(lines)
     )
 

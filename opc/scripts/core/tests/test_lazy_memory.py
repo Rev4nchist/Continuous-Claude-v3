@@ -24,6 +24,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+
 from scripts.core.tests.db_reachable import requires_database
 
 # Ensure scripts/core is importable as a package via PYTHONPATH=opc
@@ -31,7 +32,6 @@ _CORE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_CORE_DIR))
 
 import lazy_memory  # noqa: E402
-
 
 # ---------------------------------------------------------------------------
 # Fixtures

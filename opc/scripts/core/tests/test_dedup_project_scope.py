@@ -28,6 +28,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+
 from scripts.core.tests.db_reachable import requires_database
 
 # Ensure scripts/core is importable as a package
@@ -35,7 +36,6 @@ _CORE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_CORE_DIR))
 
 import store_learning  # noqa: E402
-
 
 # ---------------------------------------------------------------------------
 # Unit tests: confirm v2 calls search_vector_for_dedup with right scope/project

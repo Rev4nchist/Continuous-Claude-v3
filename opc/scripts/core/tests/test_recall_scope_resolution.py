@@ -175,13 +175,17 @@ def test_the_real_registry_resolves_this_repo_from_opc():
 
     resolved = R._resolve_registered_root(str(opc_dir))
     if resolved is None and os.environ.get("CI"):
-        # The registry holds this machine's folders. A CI runner folder is in no registry: nothing to guard there (card opc-pytest-core-collect).
-        pytest.skip("CI checkout: the project registry maps this machine's folders, not the runner's")
+        # The registry holds this machine's folders. A CI runner folder is in no registry: nothing
+        # to guard there (card opc-pytest-core-collect).
+        pytest.skip(
+            "CI checkout: the project registry maps this machine's folders, not the runner's"
+        )
     assert resolved is not None, (
         "the live registry no longer maps this repo -- PROJECT recall would "
         "silently fall back to GLOBAL-only"
     )
     resolved_root = Path(resolved).resolve()
     here_root = repo_root.resolve()
-    # A card worktree (<primary>/.claude/worktrees/<card>) resolves to the registered PRIMARY checkout, which holds the worktree folder.
+    # A card worktree (<primary>/.claude/worktrees/<card>) resolves to the registered PRIMARY
+    # checkout, which holds the worktree folder.
     assert resolved_root == here_root or resolved_root in here_root.parents

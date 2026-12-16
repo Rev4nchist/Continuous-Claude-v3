@@ -23,8 +23,10 @@ import pytest
 
 current_dir = os.path.dirname(__file__)
 parent_dir = os.path.join(current_dir, "..")
-# Put this folder and its parent first. Drop only their own old copies. The filter that stood here removed every sys.path entry with 'core' in its
-# text (the scripts/core entry of opc/tests/conftest.py, a worktree folder named ...core..., any other): card opc-pytest-core-collect, E2-03.
+# Put this folder and its parent first. Drop only their own old copies. The filter that stood here
+# removed every sys.path entry with 'core' in its
+# text (the scripts/core entry of opc/tests/conftest.py, a worktree folder named ...core..., any
+# other): card opc-pytest-core-collect, E2-03.
 _own = {os.path.abspath(current_dir), os.path.abspath(parent_dir)}
 sys.path[:] = [p for p in sys.path if os.path.abspath(p) not in _own]
 sys.path.insert(0, current_dir)
@@ -196,9 +198,10 @@ class TestLocalIndexEdgeCases:
             assert len(set(project_ids)) == 1  # All same
 
     def test_concurrent_init_never_reads_a_half_written_index(self):
-        """Card opc-pytest-core-collect, 12-16: test_concurrent_init failed in pre-pr (alone 1 run in 5).
-        init_project_index checked exists(), then read the file while another call had just opened it with "w" (truncated):
-        json.load raised JSONDecodeError. A Barrier makes every thread start at once, so the race shows in a few rounds, not one run in five."""
+        """Card opc-pytest-core-collect, 12-16: test_concurrent_init failed in pre-pr (1 in 5).
+        init_project_index checked exists(), then read the file while another call had just
+        opened it with "w" (truncated): json.load raised JSONDecodeError. A Barrier makes every
+        thread start at once, so the race shows in a few rounds, not one run in five."""
         errors = []
         for _ in range(40):
             with tempfile.TemporaryDirectory() as tmpdir:
@@ -222,7 +225,10 @@ class TestLocalIndexEdgeCases:
         assert errors == []
 
     def test_init_on_a_corrupt_index_returns_a_usable_index(self):
-        """A corrupt or empty index.json (a crash mid-write) must not make init raise: it returns a fresh index with the project id."""
+        """A corrupt or empty index.json (a crash mid-write) must not make init raise.
+
+        It returns a fresh index with the project id.
+        """
         with tempfile.TemporaryDirectory() as tmpdir:
             memory_dir = Path(tmpdir) / ".claude" / "memory"
             memory_dir.mkdir(parents=True)
