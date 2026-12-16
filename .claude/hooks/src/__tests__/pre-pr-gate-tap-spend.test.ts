@@ -44,12 +44,12 @@ function store() {
       return null;
     },
     // The old spend-at-allow seam must not be used any more.
-    decisionUse: () => { throw new Error('spent at the allow'); },
+    decisionUse: (): { ok: boolean } => { throw new Error('spent at the allow'); },
     // Seat ruling 17:37: the guard decision log says whether any PreToolUse hook denied that tool_use_id. The test double answers from a set.
     guardDenied: (toolUseId: string) => s.denied.has(toolUseId),
     decisionReserve: (t: { toolUseId: string; now: number; voidIf?: (id: string) => boolean }) => {
-      if (!s.tapLeft) return { ok: false };
-      if (s.reserved && t.now - s.reserved.at < TEN_MIN && !(t.voidIf?.(s.reserved.toolUseId) ?? false)) return { ok: false };
+      if (!s.tapLeft) return { ok: false, reason: 'no-decision' };
+      if (s.reserved && t.now - s.reserved.at < TEN_MIN && !(t.voidIf?.(s.reserved.toolUseId) ?? false)) return { ok: false, reason: 'reserved' };
       s.reserved = { toolUseId: t.toolUseId, at: t.now };
       return { ok: true };
     },
@@ -62,7 +62,8 @@ function store() {
   };
 }
 
-function deps(st: ReturnType<typeof store>): Deps {
+/** `flag` is the text of decisions.spendAfterCreate in the config of the folder of the command: true turns reserve-then-spend on (critic H2). */
+function deps(st: ReturnType<typeof store>, flag: boolean | 'absent' = true): Deps {
   return {
     git: (cwd: string, args: string[]) => {
       const key = args.join(' ');
@@ -76,7 +77,7 @@ function deps(st: ReturnType<typeof store>): Deps {
       if (args[0] === 'rev-parse' && args[1]?.endsWith('^{commit}')) return { status: 0, stdout: `${HEAD}\n` };
       return { status: 1, stdout: '' };
     },
-    readFile: (p: string) => (p === BODY_PATH ? BODY_TEXT : flagStamp),
+    readFile: (p: string) => (p === BODY_PATH ? BODY_TEXT : p.replace(/\\/g, '/').endsWith(`${ROOT}/review-router.config.json`) ? JSON.stringify({ decisions: { enforce: true, ...(flag === 'absent' ? {} : { spendAfterCreate: flag }) } }) : flagStamp),
     now: () => st.s.now,
     env: {},
     decisionRead: st.decisionRead,
@@ -89,7 +90,7 @@ function deps(st: ReturnType<typeof store>): Deps {
 
 const pre = (id: string) => JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: id, session_id: 'ts', tool_input: { command: CREATE }, cwd: ROOT });
 const post = (id: string, response: Record<string, unknown>) => JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: id, session_id: 'ts', tool_input: { command: CREATE }, tool_response: response, cwd: ROOT });
-const verdict = (raw: string, st: ReturnType<typeof store>): string => JSON.parse(handle(raw, deps(st)) || '{}').hookSpecificOutput?.permissionDecision ?? 'allow';
+const verdict = (raw: string, st: ReturnType<typeof store>, flag: boolean | 'absent' = true): string => JSON.parse(handle(raw, deps(st, flag)) || '{}').hookSpecificOutput?.permissionDecision ?? 'allow';
 const handlePost = (raw: string, st: ReturnType<typeof store>): string => (gate as unknown as { handlePost: (r: string, d: Deps) => string }).handlePost(raw, deps(st));
 
 describe('TS: the cli-skip tap is spent after the create (card tap-spend-after-create)', () => {
@@ -166,6 +167,73 @@ describe('TS: the cli-skip tap is spent after the create (card tap-spend-after-c
     st.s.denied.add('someone-else');
     expect(verdict(pre('t2'), st)).toBe('deny');
     expect(st.s.reserved?.toolUseId).toBe('t1');
+  });
+
+  it('S13: without decisions.spendAfterCreate the tap is spent at the allow, as before (nothing would spend a reservation until PostToolUse is registered)', () => {
+    // Breaks when: reserve runs with the flag off or absent (critic and aegis H2: every allow would reserve, nothing would spend, the tap would free itself after 10 minutes).
+    for (const flag of [false, 'absent' as const]) {
+      const st = store();
+      st.decisionUse = () => { st.s.spent += 1; st.s.tapLeft = false; return { ok: true }; };
+      expect(verdict(pre('t1'), st, flag), String(flag)).toBe('allow');
+      expect(st.s.reserved).toBeNull();
+      expect(st.s.spent).toBe(1);
+      expect(verdict(pre('t2'), st, flag), String(flag)).toBe('deny');
+    }
+  });
+
+  it('S14: with the flag on and no tool_use_id the create is refused and nothing is spent or reserved', () => {
+    // Breaks when: the fallback spends beside a live reservation (critic M4: one tap, two PRs).
+    const st = store();
+    expect(verdict(pre('t1'), st)).toBe('allow');
+    const noId = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 'ts', tool_input: { command: CREATE }, cwd: ROOT });
+    expect(verdict(noId, st)).toBe('deny');
+    expect(st.s.spent).toBe(0);
+    expect(st.s.reserved?.toolUseId).toBe('t1');
+  });
+
+  it('S15: a create refused because another create holds the tap says so, and does not send the builder to Dave', () => {
+    // Breaks when: the "reserved" refusal reuses the "store busy or decision gone" text (critic M5).
+    const st = store();
+    verdict(pre('t1'), st);
+    const out = JSON.parse(handle(pre('t2'), deps(st)) || '{}').hookSpecificOutput;
+    expect(out.permissionDecision).toBe('deny');
+    expect(out.permissionDecisionReason).toMatch(/another create holds/);
+    expect(out.permissionDecisionReason).not.toMatch(/ask Dave/);
+  });
+
+  it('S16: the payloads Claude Code really sends: PostToolUse with no exit code spends; PostToolUseFailure with an error and no tool_response releases', () => {
+    // Breaks when: the settle depends on an exit_code field the real payload does not carry (critic M6). Shapes follow fixtures/correct/posttooluse-bash-exit0.json and posttoolusefailure-bash-exit3.json.
+    const ok = store();
+    verdict(pre('t1'), ok);
+    handlePost(JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: CREATE }, tool_response: { stdout: 'ok', stderr: '', interrupted: false }, cwd: ROOT }), ok);
+    expect(ok.s.spent).toBe(1);
+    const failed = store();
+    verdict(pre('t1'), failed);
+    handlePost(JSON.stringify({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: CREATE }, error: 'Exit code 3\ngh: HTTP 500', cwd: ROOT }), failed);
+    expect(failed.s.released).toBe(1);
+    expect(failed.s.tapLeft).toBe(true);
+  });
+
+  it('S17: a failed create whose error shows the URL of a PR that already exists releases the tap; a new PR URL spends it', () => {
+    // Breaks when: any PR URL in a failure spends the tap (critic M2).
+    const dup = store();
+    verdict(pre('t1'), dup);
+    handlePost(post('t1', { exit_code: 1, stdout: '', stderr: 'a pull request for branch "feat/x" into branch "main" already exists:\nhttps://github.com/Rev4nchist/Continuous-Claude-v3/pull/7' }), dup);
+    expect(dup.s.released).toBe(1);
+    const made = store();
+    verdict(pre('t1'), made);
+    handlePost(JSON.stringify({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: CREATE }, error: 'label failed\nhttps://github.com/Rev4nchist/Continuous-Claude-v3/pull/8', cwd: ROOT }), made);
+    expect(made.s.spent).toBe(1);
+  });
+
+  it('S18: only a parsed top-level PostToolUse event is routed to handlePost; the words inside tool_input are not', () => {
+    // Breaks when: main routes on a regex over the raw text (aegis finding 2: a nested key skipped the whole gate).
+    const isPostEvent = (gate as unknown as { isPostEvent: (r: string) => boolean }).isPostEvent;
+    expect(isPostEvent(JSON.stringify({ hook_event_name: 'PostToolUse' }))).toBe(true);
+    expect(isPostEvent(JSON.stringify({ hook_event_name: 'PostToolUseFailure' }))).toBe(true);
+    expect(isPostEvent(JSON.stringify({ hook_event_name: 'PreToolUse', tool_input: { x: { hook_event_name: 'PostToolUse' } } }))).toBe(false);
+    expect(isPostEvent('{"hook_event_name":"PostToolUse" garbage')).toBe(false);
+    expect(isPostEvent('')).toBe(false);
   });
 
   it('S9: a Post for another tool_use_id settles nothing', () => {

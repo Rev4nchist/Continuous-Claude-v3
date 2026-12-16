@@ -48,15 +48,15 @@ describe('R: the reservation file', () => {
   it('R2: spend uses the decision up; a later reserve and a second spend find nothing', () => {
     // Breaks when: settle(spend) does not go through decisionUse (one tap, two PRs).
     decisionReserve({ ...tap, toolUseId: 'a', now: T0, env });
-    expect(decisionSettle({ toolUseId: 'a', outcome: 'spend', env })).toEqual({ ok: true });
+    expect(decisionSettle({ toolUseId: 'a', outcome: 'spend' })).toEqual({ ok: true });
     expect(decisionRead(tap)).toBeNull();
-    expect(decisionSettle({ toolUseId: 'a', outcome: 'spend', env }).ok).toBe(false);
+    expect(decisionSettle({ toolUseId: 'a', outcome: 'spend' }).ok).toBe(false);
   });
 
   it('R3: release frees the tap for the next create and spends nothing', () => {
     // Breaks when: release keeps the row or removes the decision.
     decisionReserve({ ...tap, toolUseId: 'a', now: T0, env });
-    expect(decisionSettle({ toolUseId: 'a', outcome: 'release', env })).toEqual({ ok: true });
+    expect(decisionSettle({ toolUseId: 'a', outcome: 'release' })).toEqual({ ok: true });
     expect(decisionRead(tap)).not.toBeNull();
     expect(decisionReserve({ ...tap, toolUseId: 'b', now: T0 + 1000, env }).ok).toBe(true);
   });
@@ -72,8 +72,16 @@ describe('R: the reservation file', () => {
   it('R5: another call cannot settle this reservation', () => {
     // Breaks when: settle matches on the tap and not on the tool_use_id.
     decisionReserve({ ...tap, toolUseId: 'a', now: T0, env });
-    expect(decisionSettle({ toolUseId: 'other', outcome: 'spend', env }).ok).toBe(false);
+    expect(decisionSettle({ toolUseId: 'other', outcome: 'spend' }).ok).toBe(false);
     expect(decisionRead(tap)).not.toBeNull();
+  });
+
+  it('R7: a tap that was spent after a create read it cannot be reserved again (critic H1)', () => {
+    // Breaks when: reserve does not read the tap inside the lock (two PRs from one tap).
+    decisionReserve({ ...tap, toolUseId: 'a', now: T0, env });
+    expect(decisionSettle({ toolUseId: 'a', outcome: 'spend' })).toEqual({ ok: true });
+    expect(decisionReserve({ ...tap, toolUseId: 'b', now: T0 + 1000, env })).toEqual({ ok: false, reason: 'no-decision' });
+    expect(readFileSync(reservePath(env), 'utf8')).not.toMatch(/"b"/);
   });
 
   it('R6: a corrupt reservation file refuses (fail closed) and is not overwritten', () => {

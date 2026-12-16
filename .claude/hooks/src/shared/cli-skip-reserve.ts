@@ -12,7 +12,7 @@ import { dirname, join } from 'path';
 import { readFileSync, renameSync, writeFileSync } from 'fs';
 // @ts-ignore TS7016: file-lock.mjs has no declaration file.
 import { withLock } from '../../../../scripts/github/lib/file-lock.mjs';
-import { decisionUse, decisionsPath, type Step } from './decisions-store.js';
+import { decisionRead, decisionUse, decisionsPath, type Step } from './decisions-store.js';
 
 export const RESERVE_TTL_MS = 10 * 60_000;
 const LOCK_WAIT_MS = 1500;
@@ -48,6 +48,8 @@ export function decisionReserve(a: ReserveArgs): { ok: boolean; reason?: string 
     const out = withLock(file, { lockWaitMs: LOCK_WAIT_MS }, () => {
       const rows = readRows(file);
       const id = idOf(a);
+      // The tap must still exist now: a create that read it before another call spent it must not reserve (critic H1, one tap one PR).
+      if (decisionRead({ step: a.step, key: a.key, head: a.head }) === null) return { ok: false, reason: 'no-decision' };
       const held = rows[id];
       if (held && held.toolUseId !== a.toolUseId && a.now - held.at < RESERVE_TTL_MS && !(a.voidIf?.(held.toolUseId) ?? false)) return { ok: false, reason: 'reserved' };
       rows[id] = { toolUseId: a.toolUseId, at: a.now, step: a.step, key: a.key, head: a.head, ...(a.label ? { label: a.label } : {}) };
@@ -60,11 +62,11 @@ export function decisionReserve(a: ReserveArgs): { ok: boolean; reason?: string 
   }
 }
 
-export interface SettleArgs { toolUseId: string; outcome: 'spend' | 'release'; env?: NodeJS.ProcessEnv }
+export interface SettleArgs { toolUseId: string; outcome: 'spend' | 'release' }
 
-/** Ends the reservation of this call. `spend` uses the tap up through decisionUse; `release` frees it. Another call's reservation is never touched. */
+/** Ends the reservation of this call. `spend` uses the tap up through decisionUse; `release` frees it. Another call's reservation is never touched. Paths come from the process env (decisionsPath), as decisionUse does. */
 export function decisionSettle(a: SettleArgs): { ok: boolean; reason?: string } {
-  const file = reservePath(a.env);
+  const file = reservePath();
   try {
     const out = withLock(file, { lockWaitMs: LOCK_WAIT_MS }, () => {
       const rows = readRows(file);

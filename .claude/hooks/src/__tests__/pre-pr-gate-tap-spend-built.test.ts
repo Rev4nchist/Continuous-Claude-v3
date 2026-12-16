@@ -34,8 +34,8 @@ const git = (cwd: string, ...args: string[]): string => {
   return r.stdout.trim();
 };
 
-async function setup(opts: { enforce?: boolean; openPrTap?: boolean } = {}) {
-  const { enforce = true, openPrTap = true } = opts;
+async function setup(opts: { enforce?: boolean; openPrTap?: boolean; spendAfterCreate?: boolean } = {}) {
+  const { enforce = true, openPrTap = true, spendAfterCreate = true } = opts;
   const real = await import('../shared/decisions-store.js');
   const dir = mkdtempSync(join(tmpdir(), 'tap-spend-'));
   const savedStore = process.env.CCV3_DECISIONS_FILE;
@@ -48,7 +48,7 @@ async function setup(opts: { enforce?: boolean; openPrTap?: boolean } = {}) {
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.email', 't@example.invalid');
   git(dir, 'config', 'user.name', 't');
-  writeFileSync(join(dir, 'review-router.config.json'), JSON.stringify({ checkpoint: { enforce: true }, decisions: { enforce } }));
+  writeFileSync(join(dir, 'review-router.config.json'), JSON.stringify({ checkpoint: { enforce: true }, decisions: { enforce, ...(spendAfterCreate ? { spendAfterCreate: true } : {}) } }));
   git(dir, 'add', '.');
   git(dir, 'commit', '-q', '-m', 'main');
   git(dir, 'remote', 'add', 'fork', `https://github.com/${R}.git`);
@@ -92,7 +92,8 @@ function save(row: string, data: unknown): void {
   writeFileSync(join(out, `built-tap-spend-${row}.json`), JSON.stringify({ row, data }, null, 2));
 }
 
-describe('TB: built hooks, tool_use_id payloads, a temp store (card tap-spend-after-create)', () => {
+// Each row starts several node processes and builds a temp repo: under a loaded machine the 5 s default timed out all six rows once (12-15 18:10).
+describe('TB: built hooks, tool_use_id payloads, a temp store (card tap-spend-after-create)', { timeout: 90_000 }, () => {
   it('TB1: the allow reserves and spends nothing; PostToolUse exit 0 spends the tap', async () => {
     const t = await setup();
     try {
@@ -157,6 +158,27 @@ describe('TB: built hooks, tool_use_id payloads, a temp store (card tap-spend-af
       expect(on.tapKept()).toBe(true);
       expect(on.reservation()).not.toMatch(/toolu_1/);
     } finally { on.done(); }
+  });
+
+  it('TB6 (H2): without decisions.spendAfterCreate the built hook spends at the allow and reserves nothing; a Post event never reaches a gate on the words inside tool_input (M1)', async () => {
+    const t = await setup({ spendAfterCreate: false });
+    try {
+      const allow = t.pre('pre-pr-gate', 'toolu_1');
+      const state = { tapKept: t.tapKept(), reservation: t.reservation() };
+      const second = t.pre('pre-pr-gate', 'toolu_2');
+      save('tb6-flag-off', { allow, state, second });
+      expect(allow.out.permissionDecision, JSON.stringify(allow.out)).not.toBe('deny');
+      expect(state.tapKept).toBe(false);
+      expect(state.reservation).toBe('');
+      expect(second.out.permissionDecision).toBe('deny');
+    } finally { t.done(); }
+    const g = await setup({ spendAfterCreate: false, openPrTap: false });
+    try {
+      // A PreToolUse payload that holds the words of a Post event in tool_input is still gated: here the missing open-pr tap makes pre-pr-gate hold the tap.
+      const nested = g.pre('pre-pr-gate', 'toolu_1', { tool_input: { command: `gh pr create --draft --head feat/x --body-file ${g.dir.replace(/\\/g, '/')}/body.md`, x: { hook_event_name: 'PostToolUse' } } });
+      save('tb6-nested-event-key', { nested });
+      expect(nested.out.permissionDecision, JSON.stringify(nested.out)).toBe('deny');
+    } finally { g.done(); }
   });
 
   it('TB4: two creates with no deny logged and no Post: the second is denied', async () => {

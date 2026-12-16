@@ -1348,6 +1348,7 @@ function decisionReserve(a) {
     const out = withLock(file, { lockWaitMs: LOCK_WAIT_MS }, () => {
       const rows = readRows(file);
       const id = idOf2(a);
+      if (decisionRead2({ step: a.step, key: a.key, head: a.head }) === null) return { ok: false, reason: "no-decision" };
       const held = rows[id];
       if (held && held.toolUseId !== a.toolUseId && a.now - held.at < RESERVE_TTL_MS && !(a.voidIf?.(held.toolUseId) ?? false)) return { ok: false, reason: "reserved" };
       rows[id] = { toolUseId: a.toolUseId, at: a.now, step: a.step, key: a.key, head: a.head, ...a.label ? { label: a.label } : {} };
@@ -1360,7 +1361,7 @@ function decisionReserve(a) {
   }
 }
 function decisionSettle(a) {
-  const file = reservePath(a.env);
+  const file = reservePath();
   try {
     const out = withLock(file, { lockWaitMs: LOCK_WAIT_MS }, () => {
       const rows = readRows(file);
@@ -1995,6 +1996,14 @@ function openPrDecided(deps, key, head) {
     return false;
   }
 }
+function spendAfterCreate(deps, cwd) {
+  try {
+    const home = deps.env.USERPROFILE || deps.env.HOME || homedir4();
+    return routerFlag(cwd || ".", deps.readFile, home, "decisions", "spendAfterCreate");
+  } catch {
+    return false;
+  }
+}
 function decisionsEnforced(deps, dir) {
   try {
     const home = deps.env.USERPROFILE || deps.env.HOME || homedir4();
@@ -2140,10 +2149,13 @@ The stamp comes from: ${RUN}`;
       const toolUseId = typeof input.tool_use_id === "string" ? input.tool_use_id : "";
       const reserve = deps.decisionReserve;
       const tap = { step: "cli-skip", key: d.usedCliSkip.key, head: d.usedCliSkip.head, label: d.usedCliSkip.label };
-      const used = reserve && toolUseId ? reserve({ ...tap, toolUseId, now: deps.now(), voidIf: deps.guardDenied }) : deps.decisionUse?.(tap);
+      const after = reserve !== void 0 && spendAfterCreate(deps, typeof input.cwd === "string" ? input.cwd : "");
+      const used = after ? toolUseId ? reserve({ ...tap, toolUseId, now: deps.now(), voidIf: deps.guardDenied }) : { ok: false, reason: "no-tool-use-id" } : deps.decisionUse?.(tap);
       if (used?.ok !== true) {
-        logGuardDecision(HOOK, input, "deny", "cli-skip-not-used", { command });
-        return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "BLOCKED (pre-pr-gate): Dave's cli-skip decision for this branch and head could not be used up (the decision store was busy or the decision is gone). Run the command again. If it keeps failing, ask Dave with node scripts/github/ship-ask.mjs cli-skip --branch <branch> --json." } });
+        const reason = used?.reason;
+        logGuardDecision(HOOK, input, "deny", reason === "reserved" ? "cli-skip-reserved" : "cli-skip-not-used", { command });
+        const why = reason === "reserved" ? "another create holds Dave's cli-skip tap for this branch and head. Wait for it to end, or run this command again after 10 minutes. The tap is not used up and needs no new question" : "Dave's cli-skip decision for this branch and head could not be used up (the decision store was busy or the decision is gone). Run the command again. If it keeps failing, ask Dave with node scripts/github/ship-ask.mjs cli-skip --branch <branch> --json";
+        return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `BLOCKED (pre-pr-gate): ${why}.` } });
       }
     }
     if (d.action !== "deny") return "{}";
@@ -2265,6 +2277,14 @@ function makeErrorLogger(env = process.env) {
 `, { mode: 384 });
   };
 }
+function isPostEvent(raw) {
+  try {
+    const name = JSON.parse(raw.trim() || "{}")?.hook_event_name;
+    return name === "PostToolUse" || name === "PostToolUseFailure";
+  } catch {
+    return false;
+  }
+}
 var PR_URL2 = /https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+/;
 function responseText2(response) {
   if (typeof response === "string") return response;
@@ -2285,9 +2305,11 @@ function handlePost(raw, deps) {
     if (!COMMAND_TOOLS2.has(tool) || !id || !deps.decisionSettle) return "{}";
     if (!isPrOpenCommand(blankInertQuotes(commandOf(input), tool))) return "{}";
     const failed = input.hook_event_name === "PostToolUseFailure" || exitFailed(input.tool_response);
-    const made = PR_URL2.test(`${responseText2(input.tool_response)}
-${typeof input.error === "string" ? input.error : ""}`);
-    deps.decisionSettle({ toolUseId: id, outcome: made || !failed ? "spend" : "release" });
+    const text = `${responseText2(input.tool_response)}
+${typeof input.error === "string" ? input.error : ""}`;
+    const made = PR_URL2.test(text) && !/already exists/i.test(text);
+    const settled = deps.decisionSettle({ toolUseId: id, outcome: made || !failed ? "spend" : "release" });
+    if (settled && settled.ok !== true && settled.reason !== "no-reservation") deps.logError?.(`cli-skip settle failed: ${settled.reason ?? "unknown"}`, errorContext(null, input));
   } catch (err) {
     try {
       deps.logError?.(String(err?.message ?? err), errorContext(err, null));
@@ -2321,7 +2343,7 @@ async function main2() {
   for await (const chunk of process.stdin) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString("utf-8");
   const deps = realDeps();
-  if (/"hook_event_name"\s*:\s*"PostToolUse(?:Failure)?"/.test(raw)) {
+  if (isPostEvent(raw)) {
     console.log(handlePost(raw, deps));
     return;
   }
@@ -2373,6 +2395,7 @@ export {
   headBranchOf,
   headCountOf,
   isCcv3Remote,
+  isPostEvent,
   makeErrorLogger,
   makeGit2 as makeGit,
   namedRepo,

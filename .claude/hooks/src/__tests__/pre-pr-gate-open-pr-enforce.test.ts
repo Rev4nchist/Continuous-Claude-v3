@@ -72,5 +72,4 @@ describe('E3: the open-pr tap is demanded only where decisions.enforce is true',
   it('E3c: a config with no decisions block: decision-gate warns, so no open-pr tap is demanded', () => {
     // Breaks when: an absent flag counts as enforcing (decision-gate reads only a literal true).
     expect(run(JSON.stringify({ review: { tier: 'none' } })).action).toBe('allow');
-  });
-});
+  });});
