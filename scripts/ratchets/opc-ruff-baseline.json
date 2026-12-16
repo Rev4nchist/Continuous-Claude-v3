@@ -1,6 +1,6 @@
 {
   "minChecked": 247,
-  "count": 1664,
+  "count": 1660,
   "entries": {
     "scripts/archive/memory_daemon.py::E501": 5,
     "scripts/archive/memory_daemon.py::F541": 2,
@@ -127,14 +127,10 @@
     "scripts/core/tests/_phase3c_timing.py::F541": 1,
     "scripts/core/tests/test_dedup_archival_scope.py::F401": 1,
     "scripts/core/tests/test_dedup_archival_scope.py::I001": 1,
-    "scripts/core/tests/test_dedup_project_scope.py::I001": 1,
     "scripts/core/tests/test_lazy_memory.py::E501": 4,
     "scripts/core/tests/test_lazy_memory.py::F401": 2,
-    "scripts/core/tests/test_lazy_memory.py::I001": 1,
     "scripts/core/tests/test_lazy_tree.py::I001": 1,
     "scripts/core/tests/test_project_memory_embedder_cache.py::F841": 1,
-    "scripts/core/tests/test_recall_project_scope.py::I001": 1,
-    "scripts/core/tests/test_recall_scope_resolution.py::F401": 1,
     "scripts/core/tests/test_recall_scope_resolution.py::N802": 1,
     "scripts/core/tests/test_recall_scope_resolution.py::N812": 1,
     "scripts/core/tests/test_rrf_sql.py::F401": 1,

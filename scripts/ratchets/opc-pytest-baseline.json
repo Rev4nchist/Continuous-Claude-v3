@@ -50,5 +50,27 @@
       "id": "tests.unit.test_behavioral_config.TestTemplateContentIntegrity::test_rules_md_template_has_severity_system",
       "reason": "stale test: RULES.md was merged into CLAUDE.md on 2026-09-24, the RULES.md template no longer holds this section"
     }
+  ],
+  "skippedWhole": [
+    {
+      "module": "tests.integration.test_recall_daemon_parity",
+      "reason": "needs a database: CI has none (dead url)"
+    },
+    {
+      "module": "tests.pageindex.e2e.test_cli_e2e",
+      "reason": "needs a database: CI has none (dead url)"
+    },
+    {
+      "module": "tests.pageindex.e2e.test_llm_search_real",
+      "reason": "needs the Claude CLI or an Anthropic API key: CI has neither (the pageindex conftest fixtures skip)"
+    },
+    {
+      "module": "tests.pageindex.e2e.test_search_accuracy",
+      "reason": "needs the Claude CLI or an Anthropic API key: CI has neither (the pageindex conftest fixtures skip)"
+    },
+    {
+      "module": "tests.pageindex.integration.test_postgres_integration",
+      "reason": "needs a database: CI has none (dead url)"
+    }
   ]
 }
