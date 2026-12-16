@@ -46,7 +46,7 @@
     "msys-crash-capture.ts": "b465bbe4929fdcd3680e4e5860690720b502dc6012586fac872e4f69447f463d",
     "navigator-validate.ts": "838f8a918d6784d3e5d7dc5dbd9cb7d91f1b4b58e212b828bef464fa8b56d728",
     "no-haiku-enforcer.ts": "ce43e3c5a2f29b4384b5e39450eef35303c9bef465230e38ad68ead1f20ce7fa",
-    "package-install-guard.ts": "41a56c09e2c42a89a4a0dac08d1dc05aa966ab4835071f7919304cd6e49cda3f",
+    "package-install-guard.ts": "325d571dc7d5a271c860f794a26b2d0a0e82745b09e47b6e968a5a8d8daaa00f",
     "pageindex-watch.ts": "22c2ea3aae22a6600c06ce4041c3733864bc694b062bb9278f05a31290fb0196",
     "patterns/adversarial.ts": "603ed1c809091d0b3f3e31af5c1c3b4fe81b8b1f36d90bdc1b847feceeacb770",
     "patterns/blackboard.ts": "a272b110664d69d176753e69200070e20adf7de599fb5381b3a5ed5c480c5a3a",

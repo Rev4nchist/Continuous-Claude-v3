@@ -40,6 +40,9 @@ const LIST = {
     zzwhole: { blocked_all: true, reason: 'fixture whole' },
     zzbroken: { blocked_all: 'yes' },
     zzmixed: { blocked_all: 'yes', blocked_versions: ['1.0.0'] },
+    zzpre: { blocked_versions: ['1.4.1-1'], reason: 'fixture pre' },
+    zzdup: { blocked_versions: ['1.0.0'], reason: 'fixture dup' },
+    ZZDup: { blocked_versions: ['2.0.0'], reason: 'fixture dup two' },
   },
   pypi: { 'zzfixture-range': { blocked_versions: ['1.82.7', '1.82.8'], reason: 'fixture' } },
 };
@@ -159,9 +162,25 @@ describe('an unpinned npm install of a package with blocked versions', () => {
     expectPinDeny(await guard(`npm install ${spec}`), 'zzpin', ['1.2.3']);
   }, 30_000);
 
-  it.each(['^1.2.0', '~1.2.0', '>=1.0.0', '1.x', '*', '1', '1.2'])('P3 the range zzpin@%s is denied', async (range) => {
+  it.each(['^1.2.0', '~1.2.0', '~v1.2.0', '~>1.2', '>=1.0.0', '1.x', '*', '1', '1.2'])('P3 the range zzpin@%s is denied', async (range) => {
     const quoted = /[<>*]/.test(range) ? `"zzpin@${range}"` : `zzpin@${range}`;
     expectPinDeny(await guard(`npm install ${quoted}`), 'zzpin', ['1.2.3']);
+  }, 30_000);
+
+  // npm reads these as local archive files (its tar.gz rule has an open dot), so cutting the ~ must not hide them.
+  it.each(['zzpin@~1.tar_gz', '@zzs/zzn@~1.tarXgz'])('P3 the archive name in %s is still asked as a non-registry source', async (spec) => {
+    const run = await guard(`npm install ${spec}`);
+    expect(run.decision).toBe('ask');
+    expect(run.text).toContain('Non-registry source');
+    expect(hits).toEqual([]);
+  }, 30_000);
+
+  // A scoped name reaches the version-level source check, so this row fails if every leading ~ is cut.
+  it('P3 a home path after a scoped name is still asked as a non-registry source (control)', async () => {
+    const run = await guard('npm install @zzs/zzn@~/dir');
+    expect(run.decision).toBe('ask');
+    expect(run.text).toContain('Non-registry source');
+    expect(hits).toEqual([]);
   }, 30_000);
 });
 
@@ -188,6 +207,16 @@ describe('an exact pin', () => {
     const run = await guard(`npm install ${spec}`);
     expect(run.decision).toBe('deny');
     expect(hits).toEqual([]);
+  }, 30_000);
+
+  it('P10 a leading zero in a prerelease part does not read as another version', async () => {
+    const run = await guard('npm install zzpre@1.4.1-01');
+    expect(run.decision).toBe('deny');
+    expect(hits).toEqual([]);
+  }, 30_000);
+
+  it('P6 two records under one name: the deny names the versions of both', async () => {
+    expectPinDeny(await guard('npm install zzdup'), 'zzdup', ['1.0.0', '2.0.0']);
   }, 30_000);
 
   it('P4 an exact version that is not listed is not denied by this rule, and the network checks run', async () => {
@@ -228,8 +257,10 @@ describe('update verbs, tags and exec forms', () => {
     30_000,
   );
 
-  it('P12 the deny of an update tells the user to install an exact version', async () => {
-    expect((await guard('npm update zzpin')).text).toContain('npm install zzpin@<version>');
+  it('P12 the deny of an update tells the user which exact spec to type, with no manager named', async () => {
+    const run = await guard('yarn up zzpin');
+    expect(run.text).toContain('zzpin@<version>');
+    expect(run.text).not.toContain('npm install');
   }, 30_000);
 });
 
@@ -290,6 +321,7 @@ describe('what the rule must not touch', () => {
   it('P9 a record that blocks all keeps its own deny, not the pin text (control)', async () => {
     const run = await guard('npm install zzwhole');
     expect(run.decision).toBe('deny');
+    expect(run.text).toContain('fixture whole');
     expect(run.text).not.toContain(PIN_TEXT);
   }, 30_000);
 
