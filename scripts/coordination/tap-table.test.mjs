@@ -214,6 +214,12 @@ test('R23: no code row is left with "no asker known": the step ready is asked by
   assert.ok(readFileSync(REAL_DOC, 'utf8').split('\n').some((l) => l.startsWith('| ready | code | app-ask ready |')), 'the doc has no ready row');
 });
 
+// Lane t3-guard-send-flow, step 1: the step `t3-brief` (Dave's tap on a T3 brief at the seat) joined STEPS. Change that breaks it: drop the asker from tap-table.mjs.
+test('R31: the step t3-brief is asked by t3-brief-ask, and the real doc holds its row', () => {
+  assert.deepEqual(codeSteps().find((s) => s.step === 't3-brief')?.askedBy, ['t3-brief-ask']);
+  assert.ok(readFileSync(REAL_DOC, 'utf8').split('\n').some((l) => l.startsWith('| t3-brief | code | t3-brief-ask |')), 'the doc has no t3-brief row');
+});
+
 test('R30: the spend row keeps the three paid steps and names the one no-tap exception, in the code and in the real doc', () => {
   const row = readFileSync(REAL_DOC, 'utf8').split(/\r?\n/).find((l) => l.startsWith('| spend |')) ?? '';
   for (const text of ['CodeRabbit CLI', 'paid review', 'headless run', 'scripts/lib/api-credits.mjs', 'no per-call tap']) {

@@ -95,14 +95,21 @@ describe('acceptBrief', () => {
     });
   }
 
-  it('C2 a replay is refused: the second run finds no tap and writes nothing more', async () => {
-    await offerAndTap({ label: 'Approve this brief (Recommended)', session: SEAT, entry: 'cli' });
+  it('C2 a replay is refused twice over: the stub blocks it, and with the stub gone the tap itself is used up', async () => {
+    const a = await accept();
+    const brief = await offerAndTap({ label: 'Approve this brief (Recommended)', session: SEAT, entry: 'cli' });
     assert.equal((await run()).ok, true);
     const again = await run();
     assert.equal(again.ok, false);
-    assert.equal(again.reason, 'no-decision');
+    assert.equal(again.reason, 'disposition-exists');
     assert.equal(strayFiles().length, 1);
     noLeak(again);
+    rmSync(a.dispositionPath(primary, REL, brief.sha256));
+    const third = await run();
+    assert.equal(third.ok, false);
+    assert.equal(third.reason, 'no-decision', 'the tap was consumed by the first accept');
+    assert.deepEqual(strayFiles(), []);
+    noLeak(third);
   });
 
   it('C3 a brief that changed by one byte after the offer is refused, and the tap stays for the old bytes', async () => {
