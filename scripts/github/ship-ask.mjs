@@ -436,7 +436,9 @@ function git(args, cwd) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
-const topOf = () => git(['rev-parse', '--show-toplevel'], process.cwd()) ?? ROOT;
+// One answer per folder: the question asks for the top folder many times, and each answer is a git call.
+const topCache = new Map();
+const topOf = () => { const cwd = process.cwd(); if (!topCache.has(cwd)) topCache.set(cwd, git(['rev-parse', '--show-toplevel'], cwd) ?? ROOT); return topCache.get(cwd); };
 
 /**
  * The head of branch B: refs/heads/B, else fork/B. `null` when neither exists.
@@ -554,6 +556,29 @@ function bindsTo(stampHead, prHead, cwd) {
   return gitText(['rev-list', '--no-merges', `${from}..${to}`, `^${main}`], cwd) === '';
 }
 
+/**
+ * The cheap test before any per-checkout git call (card land-tap-plain-description, timing run: 56 stamped worktrees cost 15 s of merge-base calls per question).
+ * A stamp can describe this PR only when its head is the PR head or one of the commits of the PR (reachable from the PR head, not from main). One rev-list, run
+ * once and only when a stamp needs it, gives that set. A stamp head that is on main, or that no ancestry line joins to the PR head, costs no call. Named limit: a
+ * stamp of work already on main never binds, even to a PR that holds only merge commits. A short stamp head keeps the old exact check.
+ */
+function stampFilter(prHead) {
+  const to = String(prHead ?? '').toLowerCase();
+  let commits = null;
+  return (stampHead) => {
+    const from = String(stampHead ?? '').toLowerCase();
+    if (!SHA.test(from) || !SHA.test(to)) return false;
+    if (from.length < 40 || from === to) return true;
+    if (commits === null) {
+      const here = topOf();
+      const main = ['refs/remotes/fork/main', 'refs/heads/main'].find((ref) => gitOk(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], here));
+      const listed = main ? gitText(['rev-list', to, `^${main}`], here) : null;
+      commits = new Set((listed ?? '').split(/\r?\n/).map((l) => l.trim().toLowerCase()).filter(Boolean));
+    }
+    return commits.has(from);
+  };
+}
+
 /** This checkout first, then every other worktree of the repo. */
 function checkoutRoots() {
   const here = topOf();
@@ -564,17 +589,25 @@ function checkoutRoots() {
 
 /** { summary, summaryStale } for a PR head: the bound summary, else the older checked summary with its marker (card land-tap-plain-description), else summary null. */
 function summaryOf(prHead) {
-  const bound = readSummaryFor(prHead);
+  const cands = candidatesOf(prHead);
+  const bound = readSummaryFor(prHead, cands);
   if (bound) return { summary: bound };
-  const old = readStaleSummaryFor(prHead);
+  const old = readStaleSummaryFor(prHead, cands);
   return old ? { summary: old.fields, summaryStale: { at: old.at, later: old.later } } : { summary: null };
 }
 
-/** { problem, change, youWillSee, impact, notIncluded } of the checked pre-pr summary whose stamp binds to prHead, or null. Never throws: any read error is null. */
-function readSummaryFor(prHead) {
+/** The checkouts whose stamp can describe prHead: [{ root, stamp }], read once and cut by stampFilter. Never throws: a read error is an empty list. */
+function candidatesOf(prHead) {
   try {
-    for (const root of checkoutRoots()) {
-      const stamp = readStamp(root);
+    const may = stampFilter(prHead);
+    return checkoutRoots().map((root) => ({ root, stamp: readStamp(root) })).filter(({ stamp }) => may(stamp?.head));
+  } catch { return []; }
+}
+
+/** { problem, change, youWillSee, impact, notIncluded } of the checked pre-pr summary whose stamp binds to prHead, or null. Never throws: any read error is null. */
+function readSummaryFor(prHead, cands = candidatesOf(prHead)) {
+  try {
+    for (const { root, stamp } of cands) {
       const text = checkedSummaryText(stamp, root);
       if (text && bindsTo(stamp.head, prHead, root)) return summaryFieldsOf(text);
     }
@@ -597,16 +630,15 @@ function branchOfHead(prHead, cwd) {
  * a stamp head that is already on main is landed work, and a stamp that names another branch than the one prHead sits on is not this PR's.
  * Every git call runs in this checkout (worktrees share one object store), and the cheap checks come first: the lookup visits every worktree.
  */
-function readStaleSummaryFor(prHead) {
+function readStaleSummaryFor(prHead, cands = candidatesOf(prHead)) {
   try {
     const to = String(prHead ?? '').toLowerCase();
-    if (!SHA.test(to)) return null;
+    if (!SHA.test(to) || cands.length === 0) return null;
     const here = topOf();
     const main = ['refs/remotes/fork/main', 'refs/heads/main'].find((ref) => gitOk(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], here));
     if (!main) return null;
     const branch = branchOfHead(to, here);
-    for (const root of checkoutRoots()) {
-      const stamp = readStamp(root);
+    for (const { root, stamp } of cands) {
       const from = String(stamp?.head ?? '').toLowerCase();
       // When the PR head sits on a fork branch, a stamp must name that branch: a stamp with no branch field cannot show it was written for this one.
       if (!SHA.test(from) || (branch && stamp.branch !== branch)) continue;
@@ -625,8 +657,7 @@ function readStaleSummaryFor(prHead) {
  */
 function readSuggestionsFor(prHead) {
   try {
-    for (const root of checkoutRoots()) {
-      const stamp = readStamp(root);
+    for (const { root, stamp } of candidatesOf(prHead)) {
       if (stamp && bindsTo(stamp.head, prHead, root)) return suggestionsOf(stamp.results);
     }
   } catch { /* the screen says the suggestions were not read */ }
