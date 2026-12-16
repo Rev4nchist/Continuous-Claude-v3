@@ -20,15 +20,7 @@
 import { describe, expect, it } from 'vitest';
 import { readCreates, type CreateEntry } from '../shared/create-reader.js';
 
-const REPO = 'Rev4nchist/Continuous-Claude-v3';
-const B = '--body-file /work/body.md';
-const API = `gh api repos/${REPO}/pulls -X POST`;
-const T = '\t';
-const DC = 'mcp__plugin_desktop-commander_desktop-commander__start_process';
-
-type Want = { verdict: 'read'; head: string | null } | { verdict: 'unread'; field: 'head' | 'body' | 'shell' | 'command' };
-const R = (head: string | null): Want => ({ verdict: 'read', head });
-const U = (field: 'head' | 'body' | 'shell' | 'command'): Want => ({ verdict: 'unread', field });
+import { API, B, CORPUS, DC, R, U, type Want } from './helpers/create-corpus.js';
 
 function check(tool: string, command: string, want: Want): void {
   const entries = readCreates(command, tool);
@@ -38,48 +30,6 @@ function check(tool: string, command: string, want: Want): void {
   if (want.verdict === 'read' && e.verdict === 'read') expect(e.head, `${tool}: ${command}`).toBe(want.head);
   if (want.verdict === 'unread' && e.verdict === 'unread') expect(e.field, `${tool}: ${command}`).toBe(want.field);
 }
-
-/** [command, expected in Bash, expected in PowerShell]. A doubled quote and a glued token are unread in PowerShell: it parses them differently from bash. */
-const CORPUS: [string, Want, Want][] = [
-  [`gh pr create --draft --head feat/x ${B}`, R('feat/x'), R('feat/x')],
-  [`gh pr create --draft --head=feat/x ${B}`, R('feat/x'), R('feat/x')],
-  [`gh pr create --draft -H feat/x ${B}`, R('feat/x'), R('feat/x')],
-  [`gh pr create --draft -Hfeat/x ${B}`, R('feat/x'), R('feat/x')],
-  [`gh pr create --draft -dH feat/x ${B}`, R('feat/x'), R('feat/x')],
-  [`gh pr create --draft --head "feat/x" ${B}`, R('feat/x'), R('feat/x')],
-  [`gh pr create --draft --head 'feat/x' ${B}`, R('feat/x'), R('feat/x')],
-  [`gh pr create --draft --head feat/x"-2" ${B}`, R('feat/x-2'), U('head')],
-  [`gh pr create --draft --head 'feat/x'-2 ${B}`, R('feat/x-2'), U('head')],
-  [`gh pr create --draft --head "feat/x"'-2' ${B}`, R('feat/x-2'), U('head')],
-  [`gh pr create --draft --head Rev4nchist:feat/x ${B}`, R('feat/x'), R('feat/x')],
-  [`gh pr create --draft --head feat/x --head Rev4nchist:feat/x ${B}`, U('head'), U('head')],
-  [`gh pr create --draft --head feat/x --head feat/y ${B}`, U('head'), U('head')],
-  [`gh pr create --draft --title "--head feat/z" --head feat/x ${B}`, R('feat/x'), R('feat/x')],
-  [`gh pr create --draft --title "--head=feat/z" --head feat/x ${B}`, R('feat/x'), R('feat/x')],
-  [`gh pr create --draft --head${T}feat/x ${B}`, R('feat/x'), R('feat/x')],
-  [`gh pr create --draft --title 'Fix --head parsing' --head feat/x ${B}`, R('feat/x'), R('feat/x')],
-  [`gh pr create --draft --body "text -f head=feat/z" --head feat/x ${B}`, U('body'), U('body')],
-  [`gh pr new --draft -H feat/x ${B}`, R('feat/x'), R('feat/x')],
-  [`echo Starting pr create && gh pr create --draft --head feat/y ${B}`, R('feat/y'), R('feat/y')],
-  [`gh pr list --head feat/z && gh pr create --draft --head feat/x ${B}`, R('feat/x'), R('feat/x')],
-  [`GH_REPO=${REPO} gh pr create --draft --head feat/x ${B}`, R('feat/x'), U('command')],
-  [`${API} -f head=feat/x -f title=t -F body=@/work/body.md`, R('feat/x'), R('feat/x')],
-  [`${API} -F head=feat/x -f title=t -F body=@/work/body.md`, R('feat/x'), R('feat/x')],
-  [`${API} --field head=feat/x -f title=t -F body=@/work/body.md`, R('feat/x'), R('feat/x')],
-  [`${API} --raw-field=head=feat/x -f title=t -F body=@/work/body.md`, R('feat/x'), R('feat/x')],
-  [`${API} -fhead=feat/x -f title=t -F body=@/work/body.md`, R('feat/x'), R('feat/x')],
-  [`${API} -f head=feat/x -f head=feat/y -F body=@/work/body.md`, U('head'), U('head')],
-  [`${API} -f title="fix -f head=feat/z" -f head=feat/x -F body=@/work/body.md`, R('feat/x'), R('feat/x')],
-  [`${API} -H "Accept: application/json" -f head=feat/x -F body=@/work/body.md`, R('feat/x'), R('feat/x')],
-  // A doubled quote: bash joins the pieces (featx); PowerShell reads it as one quote inside the word. Both shells refuse to guess: unread in PowerShell.
-  [`gh pr create --draft --head 'feat''x' ${B}`, R('featx'), U('head')],
-  [`${API} -f head='feat''x' -F body=@/work/body.md`, R('featx'), U('head')],
-  [`gh pr create --draft --head "feat""x" ${B}`, R('featx'), U('head')],
-  [`${API} -f head="feat""x" -F body=@/work/body.md`, R('featx'), U('head')],
-  // No head named: the caller uses the checkout branch.
-  [`gh pr create --draft ${B}`, R(null), R(null)],
-  [`${API} -f title=t -F body=@/work/body.md`, R(null), R(null)],
-];
 
 describe('RC1: the 36 commands of the PR 1126 corpus, both shells, no silent skip', () => {
   it('RC1a: the corpus holds 36 commands', () => {
