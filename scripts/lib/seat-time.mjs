@@ -6,14 +6,18 @@
  *   centralDay(ms)      the Central calendar day of an instant, 'YYYY-MM-DD', or null.
  *
  * Central time is America/Chicago by the zone rules, never the zone of the machine. A CST or CDT label only settles the hour
- * that repeats in the fall: people write "CST" all year. A year or a day that a line does not carry comes from the last dated
- * line above it, as the value nearest to that instant. It never comes from the clock. A line with nothing to lean on is unknown.
- * GATE lines go through parseGateLine, the reader that owns their form.
+ * that repeats in the fall: people write "CST" all year. A year or a day that a line does not carry comes from the line
+ * above it, never from the clock. The year is the one nearest to that instant. The day follows file order: the first time the
+ * clock comes round after it, so a pause moves the day on. A pause of over 24 hours with no dated line cannot be seen.
+ * A line with nothing to lean on is unknown. GATE lines go through parseGateLine, the reader that owns their form; a line
+ * inside a ``` fence is an example and is skipped, as in gate-lines.
  */
 import { parseGateLine } from '../coordination/gate-lines.mjs';
 
 const MIN = 60_000;
 const DAY = 86_400_000;
+/** How far a time-only line may stand behind the line above it. Dated lines in the real log step back 8 minutes at most. */
+const LATE = 60 * MIN;
 const chicago = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Chicago', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
 });
@@ -81,14 +85,18 @@ function readLine(line, anchor) {
       const d = new Date(at.getTime() + n * DAY);
       return wallClock(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), ...clock);
     });
-  const ms = nearest(candidates.map((w) => fromCentral(w, label)), anchor);
+  const found = candidates.map((w) => fromCentral(w, label));
+  const ms = month ? nearest(found, anchor) : found.find((v) => v !== null && v >= anchor - LATE) ?? null;
   return ms === null ? { ms, reason: 'not a real date or clock' } : { ms, from: month ? 'year-inferred' : 'date-inferred' };
 }
 
 export function readLogTimes(text) {
   const rows = [];
   let anchor = null;
+  let fenced = false;
   String(text).split(/\r?\n/).forEach((line, i) => {
+    if (/^\s*```/.test(line)) { fenced = !fenced; return; }
+    if (fenced) return;
     const hit = readLine(line, anchor);
     if (!hit) return;
     if (hit.ms !== null) anchor = hit.ms;
