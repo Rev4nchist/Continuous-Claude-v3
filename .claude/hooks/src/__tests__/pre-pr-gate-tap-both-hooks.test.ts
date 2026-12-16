@@ -218,6 +218,23 @@ describe('BH: both built hooks, a real repo, a temp store (counsel verification 
     } finally { t.done(); }
   });
 
+  it('BH8 (seat note, PR 1126 round 5): a plain draft create with a trailing 2>&1: pre-pr-gate refuses it and keeps the tap, while decision-gate ALLOWS it (pinned on purpose)', async () => {
+    const t = await setup();
+    try {
+      t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
+      t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
+      const command = `gh pr create --draft --head feat/x --body-file ${t.bodyPath} 2>&1`;
+      const a = t.pair(command);
+      const state = { cliSkipKept: t.stored('cli-skip', 'feat/x', t.headX) };
+      save('row8-trailing-redirect', command, a, state);
+      expect(a.prePr.permissionDecision).toBe('deny');
+      expect(state.cliSkipKept).toBe(true);
+      // decision-gate's parser reads a trailing 2>&1 and allows it (decision-gate-parser-b-create C5); pre-pr-gate, which takes its head only from the shared hand reader, refuses it. The two do not agree here:
+      // this row pins the known over-refusal (fail closed). If decision-gate ever refuses it too, change this line.
+      expect(a.decisionGate.permissionDecision ?? 'allow', JSON.stringify(a.decisionGate)).not.toBe('deny');
+    } finally { t.done(); }
+  });
+
   it('BH7 (counsel 1851 row 6): an open-pr row older than 7 days does not count: the gate holds the tap and keeps the cli-skip tap', async () => {
     const t = await setup();
     try {

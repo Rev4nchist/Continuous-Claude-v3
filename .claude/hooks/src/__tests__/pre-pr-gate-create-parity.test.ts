@@ -129,41 +129,64 @@ describe('P: pre-pr-gate and decision-gate read the same create', () => {
       expect(r.verdict, command).toBe('deny');
       expect(r.reason, command).toMatch(/cannot read the head/);
     }
-    expect(run(`gh pr create --draft ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('allow');
-    // Seat ruling 19:56: no value is read from unreadable text, so an unreadable create that names even the checkout branch is refused (the deny text says to write the create plainly).
-    expect(run(`gh pr create --draft --head feat/x ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('deny');
-    expect(run(`gh pr create --draft --head Rev4nchist:feat/x ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('deny');
-    // The same create written plainly is read by the shared reader and allowed.
+    // Seat ruling 20:16: the head comes only from the shared createRead and no text is scanned for a head, so an unreadable create is refused also when it names the checkout branch or no head at all.
+    for (const command of [`gh pr create --draft ${B} 2>&1`, `gh pr create --draft --head feat/x ${B} 2>&1`, `gh pr create --draft --head Rev4nchist:feat/x ${B} 2>&1`]) {
+      expect(run(command, 'Bash', normalStamp).verdict, command).toBe('deny');
+    }
+    // The same creates written plainly are read by the shared reader and allowed.
+    expect(run(`gh pr create --draft ${B}`, 'Bash', normalStamp).verdict).toBe('allow');
     expect(run(`gh pr create --draft --head feat/x ${B}`, 'Bash', normalStamp).verdict).toBe('allow');
-    expect(run(`gh pr create --draft --head feat/x ${B}`, 'Bash', normalStamp).verdict).toBe('allow');
+    expect(run(`gh pr create --draft --head "feat/x" ${B}`, 'Bash', normalStamp).verdict).toBe('allow');
   });
 
-  it('P13 (critic, last round): the loose scan cannot be fooled by a glued quote, a quote-split flag or key, a tab, a decoy in the title, a mixed pair or a detached HEAD', () => {
-    // Breaks when: namesHead or looseHeadsOf read the raw text with its quotes (a head value cut at a glued quote reads as the checkout branch; "-H", --he"ad" and -f "head"= are not seen;
-    // a tab is not a separator; `some` becomes `every`). Each command is unreadable (2>&1) and, on a normal stamp, must be refused: decision-gate's parser reads the real head.
+  it('P13 (critic, rounds 3 and 4): no spelling of a head fools the reader: a glued quote, quote-split flags and keys, ANSI-C quotes, a backslash, a backtick, a tab, a decoy title, a mixed pair, -dH, a detached HEAD', () => {
+    // Breaks when: pre-pr-gate reads the head by its own scan of unreadable text. Each command is unreadable to the shared reader and, on a normal stamp, must be refused: decision-gate's parser reads the real head.
     const T = '\t';
+    const API = 'gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST';
     for (const command of [
       `gh pr create --draft --head feat/x"-2" ${B} 2>&1`,
       `gh pr create --draft --head 'feat/x'-2 ${B} 2>&1`,
       `gh pr create --draft "-H" feat/y ${B} 2>&1`,
       `gh pr create --draft --he"ad" feat/y ${B} 2>&1`,
-      `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f "head"=feat/y -F body=@${BODY_ARG} 2>&1`,
-      `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -fhead=feat/y -F body=@${BODY_ARG} 2>&1`,
+      `gh pr create --draft --he$'a'd feat/y ${B}`,
+      `gh pr create --draft -$'H' feat/y ${B}`,
+      `${API} -f he$'a'd=feat/y -F body=@${BODY_ARG}`,
+      `${API} -f "head"=feat/y -F body=@${BODY_ARG} 2>&1`,
+      `${API} -fhead=feat/y -F body=@${BODY_ARG} 2>&1`,
+      `gh pr create --draft --he\\ad feat/y ${B} 2>&1`,
+      `gh pr create --draft -dH feat/y ${B} 2>&1`,
       `gh pr create --draft --title "--head feat/x" --head${T}feat/y ${B} 2>&1`,
       `gh pr create --draft --head feat/x --head feat/y ${B} 2>&1`,
     ]) {
       const r = run(command, 'Bash', normalStamp);
       expect(r.verdict, command).toBe('deny');
-      expect(r.reason, command).toMatch(/cannot read the head/);
+      expect(r.reason, command).toMatch(/cannot read the head|more than one head/);
     }
-    // A detached HEAD: an unreadable create that names a head is refused (nothing to compare is needed any more).
+    // PowerShell: a backtick splits a flag in the middle.
+    expect(run(`gh pr create --draft --he\`ad feat/y ${B} 2>&1`, 'PowerShell', normalStamp).verdict).toBe('deny');
+    // A detached HEAD: nothing is compared and nothing is read from the text; the unreadable create is refused.
     expect(run(`gh pr create --draft --head feat/x ${B} 2>&1`, 'Bash', normalStamp, '').verdict).toBe('deny');
-    // The checkout branch in a tab-separated or quoted spelling is refused too when the create is unreadable; written plainly it is allowed.
-    expect(run(`gh pr create --draft --head${T}feat/x ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('deny');
-    expect(run(`gh pr create --draft --head "feat/x" ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('deny');
-    expect(run(`gh pr create --draft --head "feat/x" ${B}`, 'Bash', normalStamp).verdict).toBe('allow');
-    // A create with no head mention at all keeps today's allow (B1), also when it is unreadable.
-    expect(run(`gh pr create --draft ${B} 2>&1`, 'Bash', normalStamp).verdict).toBe('allow');
+  });
+
+  it('P14 (seat ruling 20:16): one row per shape the shared reader cannot read: each is refused after the stamp rules, with no pre-pr rerun footer', () => {
+    // Breaks when: a createRead-null shape is allowed on the checkout stamp. Each command is one of the reasons createRead returns bad (shared/gh-words.ts, shared/create-read.ts).
+    const API = 'gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST';
+    for (const command of [
+      `bash -c "gh pr create --draft --head feat/y ${B}"`,
+      `sudo gh pr create --draft --head feat/y ${B}`,
+      `gh pr create --draft --head feat/y ${B} > out.log`,
+      `gh pr create --draft --head $BRANCH ${B}`,
+      `gh pr create --draft --head feat/y --title "a $(b) c" ${B}`,
+      `gh pr create --draft --head feat/y --unknown-flag ${B}`,
+      `gh pr create --draft --head= ${B}`,
+      `${API} -f head=@head.txt -F body=@${BODY_ARG}`,
+      `${API} --input payload.json -F body=@${BODY_ARG}`,
+    ]) {
+      const r = run(command, 'Bash', normalStamp);
+      expect(r.verdict, command).toBe('deny');
+      // An earlier rule (the body check) may deny first with its own text and its pre-pr advice; the unreadable-create denial itself carries no footer.
+      if (/cannot read the head/.test(r.reason)) expect(r.reason, command).not.toMatch(/pre-pr\.mjs --body/);
+    }
   });
 
   it('P10 (aegis F2): a PowerShell doubled single quote is unreadable: deny on both stamp paths and keep the tap', () => {

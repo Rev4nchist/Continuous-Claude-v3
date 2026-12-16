@@ -177,16 +177,6 @@ export function createFactsOf(raw: string, tool?: string): CreateFacts {
   return { heads: [...new Set(reads.flatMap((r) => r.heads))], unreadable: bad ? bad.bad : doubled, noRead: reads.length === 0 };
 }
 
-/**
- * True when the RAW command text, unchanged, mentions a head: the word "head" anywhere (--head, head=, a quote-split --he"ad", a glued value) or a short-flag group with H (-H, -dH).
- * No value is read from it. This is the fail-closed test for a create the shared reader cannot read (seat ruling 19:56, PR 1126): a guard that reads shell text fails closed on the raw text.
- * It over-blocks odd spellings and a word such as "ahead" in a path; the deny text tells the builder to write the create plainly.
- */
-const namesHead = (text: string): boolean => {
-  // Tested on the text as it stands AND with its quotes, backslashes and backticks dropped (a flag split by a quote, --he"ad", reads as one word in the shell). Nothing is read from either view.
-  const flat = text.replace(/['"\\`]/g, '');
-  return [text, flat].some((t) => /head/i.test(t) || /(?:^|[\s'"])-[A-Za-z]*H/.test(t));
-};
 
 /** The distinct raw head values the create call of a command names. */
 export function createHeadsOf(command: string, tool?: string): string[] {
@@ -650,6 +640,8 @@ interface Ctx {
   /** The command text as the tool gave it, and the tool the quotes are read for: the shared create reader starts from these (decision-gate reads the same text). */
   raw?: string;
   quoteTool?: string;
+  /** Set by the stamp rule when the shared reader (decision-gate's createRead) cannot read the create: judge refuses it last, with no pre-pr footer (seat ruling 20:16). */
+  unreadCreate?: string;
 }
 
 const once = <T>(f: () => T): (() => T) => {
@@ -746,13 +738,31 @@ function decideAs(input: HookInput, deps: Deps, text?: string, quoteTool: string
   return overrideWasIgnored(command, deps.env, input) ? { ...d, reason: `${d.reason}\n\n${OVERRIDE_IGNORED_NOTE}`, overrideIgnored: true } : d;
 }
 
+/**
+ * The create the shared reader cannot read is refused after every other rule (seat ruling 20:16, PR 1126). pre-pr-gate takes the head only from the shared createRead, the call decision-gate makes:
+ * where it returns a head, that head's stamp is checked; where it cannot read the create (a read with `bad` set, a PowerShell doubled single quote, no read at all), decision-gate refuses it too
+ * (its parser can accept some of them, and then it reads a head this gate cannot check), so nothing real is lost. No text is scanned for a head: the denial does not depend on a spelling.
+ */
+function unreadCreateDeny(ctx: Ctx): Decision | null {
+  if (ctx.unreadCreate === undefined) return null;
+  return { action: 'deny', pattern: 'head-unresolved', reason: `BLOCKED (pre-pr-gate): this gate cannot read the head of this create the way decision-gate does (${ctx.unreadCreate}), so it cannot check the stamp of that head. Write the create plainly, with the head once: gh pr create --head <branch> --body-file <file>, or gh api .../pulls -X POST -f head=<branch> -F body=@<file>, with no redirect, no quote inside a flag name and no $ or backtick` };
+}
+
 function judge(command: string, deps: Deps, ctx: Ctx, shapes: Shapes): Decision {
   const moved = repoMovedDeny(command, shapes);
   if (moved) return moved;
   const where = positionDeny(ctx, shapes);
   // An open: the position deny is a stamp-rule deny (hard) and comes first, as its text tells the fix. It is null unless CCv3 may be the folder,
   // so every other deny still runs for a position that cannot be CCv3. Any other shape: its own soft rules first, then the position.
-  if (shapes.create) return where ?? stampDeny(command, deps, ctx) ?? checkpointDeny(deps, ctx, shapes) ?? { action: 'allow' };
+  if (shapes.create) {
+    const early = where ?? stampDeny(command, deps, ctx);
+    if (early) return early;
+    const cp = checkpointDeny(deps, ctx, shapes);
+    // A soft checkpoint deny in warn mode (decideAs turns it into an allow) must not hide the unreadable-create deny, which is hard: it is the head of the create that cannot be checked.
+    const cpHolds = cp !== null && !(cp.action === 'deny' && cp.soft === true && !ctx.enforcing());
+    if (cpHolds) return cp;
+    return unreadCreateDeny(ctx) ?? cp ?? { action: 'allow' };
+  }
   return checkpointDeny(deps, ctx, shapes) ?? where ?? { action: 'allow' };
 }
 
@@ -844,12 +854,12 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
   const whole = singleBodyFile(ctx.bodyView);
   const bodyPath = whole !== null && whole === singleBodyFile(openSegmentOf(ctx.bodyView, shell)) ? whole : null;
   if (bodyPath === null) return rule('body', BODY_UNVERIFIABLE);
-  // The create is read by decision-gate's own reader (shared/create-read.ts), so both hooks see one head, or both refuse (counsel 1851 T1 to T3).
+  // The create is read by decision-gate's own reader (shared/create-read.ts, the hand-reader path of its shapesOf), so the head is the one decision-gate reads there (counsel 1851 T1 to T3).
   const facts = createFactsOf(ctx.raw ?? command, ctx.quoteTool);
   // These denials say nothing about the stamp, so they carry no "run pre-pr.mjs again" footer: a paid CLI run does not fix a create that decision-gate refuses (counsel 1851 T6).
   const plain = (pattern: string, why: string): Decision => ({ action: 'deny', pattern, reason: `BLOCKED (pre-pr-gate): ${why}${ctx.dirs.length > 1 ? '. The command can run in more than one folder. This check is for ' + dir : ''}` });
-  // A create this gate cannot read the way decision-gate reads it (a read with `bad` set, or no read at all): the other stamp rules keep their own denials for it (the old tests pin them);
-  // the cli-skip tap path keeps the tap unused (`decided` below), and the head test after the stamp rules refuses it on every path when its raw text mentions a head (seat ruling 19:56).
+  // A create this gate cannot read the way decision-gate reads it (a read with `bad` set, a PowerShell doubled single quote, or no read at all): the other rules keep their own denials for it
+  // (the old tests pin them); the cli-skip tap path keeps the tap unused (`decided` below), and judge refuses it last on every path (seat ruling 20:16).
   const unread = facts.unreadable ?? (facts.noRead ? 'no create call could be found in the command text' : null);
   // decision-gate counts the raw values of --head, and refuses a create that names two. Allowing it here would use up Dave's cli-skip tap on a command that cannot run.
   if (facts.heads.length > 1) return plain('two-heads', 'this create names more than one head (a head with an owner prefix and the same head without it count as two). Name one head once');
@@ -884,12 +894,10 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
     if (heldCheck?.problem) return { action: 'deny', pattern: 'held-tap', reason: `BLOCKED (pre-pr-gate): ${heldCheck.problem}` };
     return rule('stamp', checks[0]?.problem ?? 'no stamp');
   }
-  // A create that mentions a head but that this gate cannot read the way decision-gate does (decision-gate's parser may read it and allow it on another head's open-pr tap) would be checked
-  // here against the checkout head. After the stamp rules, on every path, refuse it when its RAW text mentions a head (aegis F1, seat ruling 19:56): no value is read from unreadable text.
-  // A create with no head mention keeps today's allow (B1). No second reading path is left in this hook: where the shared reader reads the create its head is used, else this fail-closed test.
-  if (unread !== null && namesHead(ctx.raw ?? command)) {
-    return plain('head-unresolved', `this gate cannot read the head of this create the way decision-gate does (${unread}), so it cannot check the stamp of that head. Write the create plainly, with the head once: gh pr create --head <branch> --body-file <file>, or gh api .../pulls -X POST -f head=<branch> -F body=@<file>, with no redirect, no quote inside a flag name and no $ or backtick`);
-  }
+  // The head comes only from the shared createRead (seat ruling 20:16, aegis F1): where it returns a head, that head's stamp was checked above. Where it cannot read the create, the head is unknown
+  // (decision-gate's parser can read some of these and allow them on another head's open-pr tap, a head this gate cannot check), so the create is refused. No text is scanned for a head and
+  // no other reading path is left in this hook. The denial itself comes last (judge), after the checkpoint rules, so every denial that has its own text and its own test keeps it.
+  if (unread !== null) ctx.unreadCreate = unread;
   // A skip that rests on Dave's tap is used up at the allow (handle), once the whole decision is an allow.
   if (passed.relied) ctx.cliSkipUsed = passed.relied;
   const pushed = pushedProblem(deps, top, branch, head);

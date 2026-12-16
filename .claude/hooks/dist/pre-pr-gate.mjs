@@ -1684,10 +1684,6 @@ function createFactsOf(raw, tool) {
   const doubled = tool === "PowerShell" && /''/.test(raw) ? "a doubled single quote (PowerShell reads it as one quote)" : null;
   return { heads: [...new Set(reads.flatMap((r) => r.heads))], unreadable: bad ? bad.bad : doubled, noRead: reads.length === 0 };
 }
-var namesHead = (text) => {
-  const flat = text.replace(/['"\\`]/g, "");
-  return [text, flat].some((t) => /head/i.test(t) || /(?:^|[\s'"])-[A-Za-z]*H/.test(t));
-};
 function createHeadsOf(command, tool) {
   return createFactsOf(command, tool).heads;
 }
@@ -2044,11 +2040,22 @@ function decideAs(input, deps, text, quoteTool = input.tool_name || input.tool) 
 
 ${OVERRIDE_IGNORED_NOTE}`, overrideIgnored: true } : d;
 }
+function unreadCreateDeny(ctx) {
+  if (ctx.unreadCreate === void 0) return null;
+  return { action: "deny", pattern: "head-unresolved", reason: `BLOCKED (pre-pr-gate): this gate cannot read the head of this create the way decision-gate does (${ctx.unreadCreate}), so it cannot check the stamp of that head. Write the create plainly, with the head once: gh pr create --head <branch> --body-file <file>, or gh api .../pulls -X POST -f head=<branch> -F body=@<file>, with no redirect, no quote inside a flag name and no $ or backtick` };
+}
 function judge(command, deps, ctx, shapes) {
   const moved = repoMovedDeny(command, shapes);
   if (moved) return moved;
   const where = positionDeny(ctx, shapes);
-  if (shapes.create) return where ?? stampDeny(command, deps, ctx) ?? checkpointDeny(deps, ctx, shapes) ?? { action: "allow" };
+  if (shapes.create) {
+    const early = where ?? stampDeny(command, deps, ctx);
+    if (early) return early;
+    const cp = checkpointDeny(deps, ctx, shapes);
+    const cpHolds = cp !== null && !(cp.action === "deny" && cp.soft === true && !ctx.enforcing());
+    if (cpHolds) return cp;
+    return unreadCreateDeny(ctx) ?? cp ?? { action: "allow" };
+  }
   return checkpointDeny(deps, ctx, shapes) ?? where ?? { action: "allow" };
 }
 var MOVE_ENV_MASKED = /(?:^|\W)GIT_(?:DIR|WORK_TREE|COMMON_DIR)(?!\w)/i;
@@ -2144,9 +2151,7 @@ function stampDenyIn(command, deps, ctx, dir) {
     if (heldCheck?.problem) return { action: "deny", pattern: "held-tap", reason: `BLOCKED (pre-pr-gate): ${heldCheck.problem}` };
     return rule("stamp", checks[0]?.problem ?? "no stamp");
   }
-  if (unread !== null && namesHead(ctx.raw ?? command)) {
-    return plain("head-unresolved", `this gate cannot read the head of this create the way decision-gate does (${unread}), so it cannot check the stamp of that head. Write the create plainly, with the head once: gh pr create --head <branch> --body-file <file>, or gh api .../pulls -X POST -f head=<branch> -F body=@<file>, with no redirect, no quote inside a flag name and no $ or backtick`);
-  }
+  if (unread !== null) ctx.unreadCreate = unread;
   if (passed.relied) ctx.cliSkipUsed = passed.relied;
   const pushed = pushedProblem(deps, top, branch, head);
   return pushed ? rule("pushed-head", pushed) : null;

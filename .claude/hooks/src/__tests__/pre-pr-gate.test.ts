@@ -164,7 +164,13 @@ describe('P: continued lines and field values', () => {
       for (const tool of ['Bash', 'PowerShell']) {
         expect(decide(input(c, { tool_name: tool }), deps({ stamp: null })).action, `${tool}: ${JSON.stringify(c)}`).toBe('deny');
       }
-      expect(decide(input(c), deps({ stamp: stampJson() })).action, JSON.stringify(c)).toBe('allow');
+      // Seat ruling 20:16 (PR 1126): the shared createRead (decision-gate's) reads a bash backslash-newline join, but a PowerShell backtick continuation leaves a backtick it does not model, so such a
+      // create is refused after the stamp rules (head-unresolved); a create it reads keeps the allow.
+      // Only the CLI form with a backtick changes (its bash view keeps a backtick word); the gh api forms are read through the PowerShell join and keep the allow.
+      const d = decide(input(c), deps({ stamp: stampJson() }));
+      const refused = c.startsWith('gh pr create') && c.includes('`');
+      expect(d.action, JSON.stringify(c)).toBe(refused ? 'deny' : 'allow');
+      if (refused) expect(d.action === 'deny' ? d.pattern : '', JSON.stringify(c)).toBe('head-unresolved');
     }
   });
 
@@ -1444,11 +1450,15 @@ describe('B: the checkpoint gate (PR B)', () => {
     // Dave A.d: a draft create WITHOUT a review: label stays allowed (guards: they pass today and must keep passing).
     `gh pr create --draft --label risk:low --body-file ${DB}`,
     `gh pr create --draft -l "area:hooks" --title "review: tidy up" --body-file ${DB}`,
-    // Fix round guards: a redirect after the draft token, gh.exe with --draft, and a draft create chained before a gh api read.
-    `gh pr create --draft --body-file ${DB} 2>&1`,
-    `gh pr create --draft --body-file ${DB} > out.log`,
+    // Fix round guards: gh.exe with --draft, and a draft create chained before a gh api read. (A redirect after the draft token moved to DRAFT_UNREADABLE below: seat ruling 20:16, PR 1126.)
     `gh.exe pr create --draft --body-file ${DB}`,
     `gh pr create --draft --body-file ${DB} && gh api repos/Rev4nchist/Continuous-Claude-v3/pulls/201/comments`,
+  ];
+  /** Draft creates the shared reader (decision-gate's createRead) cannot read: a redirect after the body flag, a `$` in a double-quoted title. They were allowed before; now they are refused after every other rule (head-unresolved). */
+  const DRAFT_UNREADABLE = [
+    `gh pr create --draft --body-file ${DB} 2>&1`,
+    `gh pr create --draft --body-file ${DB} > out.log`,
+    `gh pr create --draft --title "costs $5" --body-file ${DB}`,
   ];
   const NON_DRAFT = [
     `gh pr create --body-file ${DB}`,
@@ -1503,6 +1513,18 @@ describe('B: the checkpoint gate (PR B)', () => {
       for (const tool of ['Bash', 'PowerShell']) {
         expect(act(c, { config: ENFORCE }, tool).action, `${tool}: ${c}`).toBe('allow');
         expect(act(c, { config: ENFORCE, pathway: pathwayFor(HEAD) }, tool).action, `${tool} + pathway: ${c}`).toBe('allow');
+      }
+    }
+  });
+
+  it('B1u (seat ruling 20:16, PR 1126): a draft create the shared reader cannot read is denied head-unresolved, with a valid stamp, on Bash and PowerShell, in enforce mode', () => {
+    // Behaviour change: pre-pr-gate takes the head only from decision-gate's createRead. Where it cannot read the create (a redirect, a `$` in a quoted title) decision-gate refuses it too.
+    for (const c of DRAFT_UNREADABLE) {
+      for (const tool of ['Bash', 'PowerShell']) {
+        const d = denied(c, { config: ENFORCE }, tool);
+        expect(d, `${tool}: ${c}`).not.toBeNull();
+        expect(d?.pattern, `${tool}: ${c}`).toBe('head-unresolved');
+        expect(d?.reason ?? '', `${tool}: ${c}`).not.toMatch(/pre-pr\.mjs --body/);
       }
     }
   });
@@ -1572,7 +1594,8 @@ describe('B: the checkpoint gate (PR B)', () => {
   it('B4: warn mode (a readable config: enforce false, no key): every new deny is ALLOWED and logs one warn row of the pinned shape', () => {
     const configs: Array<[string, string | undefined]> = [['enforce false', WARN_OFF], ['no key', JSON.stringify({ checkpoint: {} })]];
     for (const [label, config] of configs) {
-      for (const n of NEW_DENIES) {
+      // The non-literal repo create (`--repo $REPO`) has a `$` the shared createRead does not model: it is refused as head-unresolved even in warn mode (seat ruling 20:16, PR 1126), a hard deny, so it is no warn row.
+      for (const n of NEW_DENIES.filter((x) => x.pattern !== 'nonliteral-repo')) {
         for (const tool of ['Bash', 'PowerShell']) {
           let out = '';
           const rows = logged(() => { out = handle(payload(n.command, tool), gdeps({ config })); });
@@ -1583,6 +1606,18 @@ describe('B: the checkpoint gate (PR B)', () => {
           expect(String(rows[0].command), n.name).toContain(n.command.slice(0, 20));
           expect(String(rows[0].command).length, n.name).toBeLessThanOrEqual(80);
         }
+      }
+    }
+  });
+
+  it('B4u (seat ruling 20:16, PR 1126): in warn mode a create with a non-literal --repo is refused as head-unresolved, a hard deny that no warn mode turns into an allow', () => {
+    // Before, this create was a soft nonliteral-repo deny, allowed with a warn row in warn mode. Its `$REPO` is a character the shared createRead does not model, so pre-pr-gate cannot read its head.
+    const n = NEW_DENIES.find((x) => x.pattern === 'nonliteral-repo');
+    for (const config of [WARN_OFF, JSON.stringify({ checkpoint: {} })]) {
+      for (const tool of ['Bash', 'PowerShell']) {
+        const out = JSON.parse(handle(payload(n!.command, tool), gdeps({ config })) || '{}');
+        expect(out.hookSpecificOutput?.permissionDecision, `${tool}`).toBe('deny');
+        expect(String(out.hookSpecificOutput?.permissionDecisionReason ?? ''), `${tool}`).toMatch(/cannot read the head/);
       }
     }
   });
@@ -2371,7 +2406,6 @@ describe('B: the checkpoint gate (PR B)', () => {
       `gh pr create --draft --repo Rev4nchist/Continuous-Claude-v3 --body-file ${DB}`,
       `gh pr create --draft --repo "Rev4nchist/Continuous-Claude-v3" --body-file ${DB}`,
       `gh pr create --draft -R Rev4nchist/Continuous-Claude-v3 --body-file ${DB}`,
-      `gh pr create --draft --title "costs $5" --body-file ${DB}`,
     ]) {
       expect(act(c, { config: ENFORCE }).action, c).toBe('allow');
     }
@@ -2853,10 +2887,12 @@ describe('W: the folders a PR open may run in (cds before the open only)', () =>
     for (const [name, build, expected, tool] of ROWS) {
       for (const [cwdName, want] of Object.entries(expected)) {
         const base = Array.isArray(want) ? want[form === 'CLI' ? 0 : 1] : want;
-        // Seat ruling 19:56 (PR 1126, counsel 1851 F1): a create the shared reader cannot read (the `)` or backtick of these four wrappers glues to the body path) whose text mentions a head
-        // is refused after the stamp rules, also when it names the checkout branch: no value is read from unreadable text. These rows pinned allow or stamp before; the deny text tells the builder to write the create plainly.
-        const unreadableWrapper = /^(?:if cd X; then open; fi|\(cd X && open \)|x=\$\(cd X && open \)|x=`cd X && open `) \[X=([AB])\]$/.exec(name);
-        const exp = unreadableWrapper !== null && (cwdName === 'B' || (form === 'CLI' && cwdName === 'C' && unreadableWrapper[1] === 'B')) ? 'head-unresolved' : base;
+        // Seat ruling 20:16 (PR 1126, counsel 1851 F1): pre-pr-gate takes the head only from the shared createRead. These four wrappers make the create unreadable for it: the `)` of
+        // `(cd X && open )` and `$(...)` and the backtick are separate words it does not model, and the `then` of `if cd X; then open; fi` is a prefix that is not a NAME=value setting before gh.
+        // A create it cannot read is refused after every other rule (decision-gate refuses it too), so a row that was allow, in the folder whose stamp passes, is head-unresolved now. A row that was
+        // `stamp` stays `stamp`: the stamp rules run first.
+        const unreadableWrapper = /^(?:if cd X; then open; fi|\(cd X && open \)|x=\$\(cd X && open \)|x=`cd X && open `) \[X=B\]$/.exec(name);
+        const exp = unreadableWrapper !== null && base === 'allow' && (cwdName === 'B' || (form === 'CLI' && cwdName === 'C')) ? 'head-unresolved' : base;
         // a trailing backslash is a path separator only on Windows: on POSIX path.resolve keeps it in the folder name, so the [X=B] folder is not found
         const posixBackslash = process.platform !== 'win32' && tool === 'PowerShell' && /X\\ && open \[X=B\]/.test(name);
         it.skipIf(posixBackslash)(`W-${form}: from ${cwdName}, \`${name}\` is ${exp}${tool ? ` (${tool})` : ''}`, () => {
