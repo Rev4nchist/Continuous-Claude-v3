@@ -221,7 +221,7 @@ describe('an exact pin', () => {
     expect(hits).toEqual([]);
   }, 30_000);
 
-  it.each(['zzpin@V1.2.5', 'zzpin@==1.2.5'])('P10 %s is not a version to npm, so it is denied', async (spec) => {
+  it.each(['zzpin@V1.2.5', 'zzpin@==1.2.5'])('P10 %s is not counted as an exact pin, so it is denied', async (spec) => {
     expectPinDeny(await guard(`npm install ${spec}`), 'zzpin', ['1.2.3']);
   }, 30_000);
 

@@ -2353,7 +2353,8 @@ function checkMaliciousPackage(name, version, ecosystem) {
   const results = records.map((record) => checkRecord(record, name, pinned, ecosystemKey));
   const found = results.find((r) => r.blocked) ?? results.find((r) => r.unavailable) ?? results.find((r) => r.warning) ?? { blocked: false };
   const pins = [...new Set(results.flatMap((r) => r.pins ?? []))];
-  return !found.blocked && pins.length ? { ...found, pins } : found;
+  const pinReason = [...new Set(results.flatMap((r) => r.pinReason ?? []))].join("; ") || void 0;
+  return !found.blocked && pins.length ? { ...found, pins, pinReason } : found;
 }
 var RECORD_FAULT = "blocklist record for";
 function checkRecord(entry, name, version, ecosystem) {
@@ -2368,7 +2369,7 @@ function checkRecord(entry, name, version, ecosystem) {
   const problem = recordProblem(entry);
   if (problem) return malformed(problem);
   if (!version && pins.length > 0) {
-    return { blocked: false, warning: `Package "${name}" has known malicious versions: ${pins.join(", ")}. Ensure you are installing a safe version.`, pins };
+    return { blocked: false, warning: `Package "${name}" has known malicious versions: ${pins.join(", ")}. Ensure you are installing a safe version.`, pins, pinReason: reason };
   }
   return { blocked: false };
 }
@@ -2489,7 +2490,7 @@ var NPM_ONE_VERSION = /^((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|
 function canonicalVersion(version, ecosystem) {
   if (!version) return void 0;
   if (ecosystem === "pypi") return pep440Key(version);
-  const v = version.trim().replace(/^=+/, "").replace(/^v/i, "");
+  const v = version.trim().replace(/^=/, "").replace(/^v/, "");
   return NPM_ONE_VERSION.exec(v)?.[1];
 }
 var EXACT_SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -2936,7 +2937,7 @@ function localCheck(name, version, ecosystem, checks = {}) {
     if (mal.blocked) {
       return { deny: `PACKAGE SECURITY: Known malicious package/version. ${mal.reason}. Package: ${name}${version ? "@" + version : ""}. ${OVERRIDE}` };
     }
-    return { warning: mal.warning, unavailable: mal.unavailable, pins: mal.pins };
+    return { warning: mal.warning, unavailable: mal.unavailable, pins: mal.pins, pinReason: mal.pinReason };
   } catch (err) {
     return { unavailable: `local check failed for "${name}": ${errorText(err)}` };
   }
@@ -2959,22 +2960,23 @@ function checkLocal(segment, cwd, tool) {
     if (!local.deny && !exact) local = localCheck(pkg.name, void 0, ecosystem);
     if (local.deny) return { asks, advisories, deny: local.deny };
     if (local.warning) advisories.push(local.warning);
-    if (ecosystem === "npm" && local.pins) unpinnedListed.push({ name: pkg.name, pins: local.pins });
+    if (ecosystem === "npm" && local.pins) unpinnedListed.push({ name: pkg.name, pins: local.pins, reason: local.pinReason });
     if (local.unavailable) faults.push(local.unavailable);
     lookups.push({
       name: pkg.name,
       ecosystem,
       // A range is named as typed: litellm@1.0 would read as a pin.
       shown: exact ? `${pkg.name}${pkg.version ? "@" + pkg.version : ""}` : pipSpec(raw),
-      osvVersion: exact ? pkg.version : void 0,
+      // npm: =1.2.5 and v1.2.5 are asked about as 1.2.5, or OSV answers for every version of the name.
+      osvVersion: !exact ? void 0 : ecosystem === "npm" ? canonicalVersion(pkg.version, ecosystem) : pkg.version,
       // F15 repair: npm install --tag next x installs the next tag, so age that one.
       ageVersion: pkg.version ?? install.tag
     });
   }
   if (unpinnedListed.length > 0) {
-    const listed = unpinnedListed.map((p) => `${p.name} (${p.pins.join(", ")})`).join("; ");
+    const listed = unpinnedListed.map((p) => `${p.name} (${p.pins.join(", ")})${p.reason ? `: ${p.reason}` : ""}`).join("; ");
     const first = unpinnedListed[0].name;
-    return { asks, advisories, deny: `PACKAGE SECURITY: Known malicious versions of ${listed}. A bare name, a tag or a range may install one. Pin an exact version that is not listed, for example ${first}@<version>. ${OVERRIDE}` };
+    return { asks, advisories, deny: `PACKAGE SECURITY: Known malicious versions of ${listed}. A bare name, a tag or a range may install one. Check the package first. Pin an exact version that is not listed: install --save-exact ${first}@<version>. ${OVERRIDE}` };
   }
   const unpinned = unpinnedPipPackages(segment);
   if (unpinned.length > 0) {
