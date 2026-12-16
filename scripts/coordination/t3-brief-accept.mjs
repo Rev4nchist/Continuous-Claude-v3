@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { decisionRead, decisionUse } from '../github/lib/decisions.mjs';
 import { repoPath } from './canon-home.mjs';
 import { DEFAULT_BOARD, resolveBoard } from './lane-board.mjs';
-import { seatHolder } from './t3-brief-ask.mjs';
+import { OWN_CHECKOUT, seatHolder } from './t3-brief-ask.mjs';
 import { APPROVE_LABEL, BriefStop, STEP, TERMINAL_ENTRIES, dispositionPath, isCarrierPath, stubMatches, tableState } from './t3-brief-lib.mjs';
 import { requireDep } from '../lib/resolve-deps.mjs';
 
@@ -118,7 +118,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`)) {
   const { file } = parseArgs(argv);
   const primary = repoPath();
   const board = resolveBoard(process.cwd(), { cli: true })?.key ?? DEFAULT_BOARD;
-  const { Client } = requireDep('pg', { repoRoot: primary });
+  const { Client } = requireDep('pg', { repoRoot: OWN_CHECKOUT });
   const url = process.env.CONTINUOUS_CLAUDE_DB_URL || process.env.DATABASE_URL || process.env.OPC_POSTGRES_URL || 'postgresql://claude:claude_dev@localhost:5432/continuous_claude';
   const client = new Client({ connectionString: url, connectionTimeoutMillis: 4000, query_timeout: 8000 });
   await client.connect();

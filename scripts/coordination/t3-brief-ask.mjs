@@ -14,6 +14,7 @@
  * Exit: 0 ok, 1 a refusal (the message holds no brief text), 2 not the seat, 3 a database or other error.
  */
 import { existsSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireDep } from '../lib/resolve-deps.mjs';
 import { decisionRead, offerRead, offerWrite } from '../github/lib/decisions.mjs';
@@ -22,6 +23,7 @@ import { DEFAULT_BOARD, resolveBoard } from './lane-board.mjs';
 import { APPROVE_LABEL, BriefStop, KINDS, NOT_YET_LABEL, SHA256_RE, STEP, isCarrierPath, readDisposition } from './t3-brief-lib.mjs';
 
 export { APPROVE_LABEL, NOT_YET_LABEL };
+export const OWN_CHECKOUT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 /** Rows per page of the --list query. A test sets T3_BRIEF_EVENT_PAGE to a small number to prove that no page boundary hides a brief. */
 const EVENT_PAGE = Math.max(1, Number.parseInt(process.env.T3_BRIEF_EVENT_PAGE ?? '', 10) || 500);
 export const SENDER = 't3-advisor';
@@ -138,7 +140,8 @@ function connString() {
 }
 
 async function withDb(fn) {
-  const { Client } = requireDep('pg', { repoRoot: repoPath() });
+  // The checkout of THIS script, not the primary folder of repoPath(): a stand-in home (a probe) has no node_modules.
+  const { Client } = requireDep('pg', { repoRoot: OWN_CHECKOUT });
   const client = new Client({ connectionString: connString(), connectionTimeoutMillis: 4000, query_timeout: 8000 });
   await client.connect();
   try { return await fn(client); } finally { await client.end().catch(() => {}); }
