@@ -2,7 +2,7 @@
 name: gitleaks
 on:
   pull_request:
-    branches: [main]
+    branches: [main, protect-probe]
   push:
     branches: [main]
 permissions:
