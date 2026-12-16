@@ -1065,6 +1065,26 @@ test('SA16e: a stamp of landed work, or of another branch, never describes this 
   assert.match(landQuestion(repo, fix), STALE1, 'a stamp of this branch is still stale and counted');
 });
 
+test('SA16f: the summary lookup runs a bounded number of git calls however many worktrees hold a stamp of other work (timing run, card land-tap-plain-description)', async () => {
+  const { repo, g, commit, b } = landRepo();
+  await stampIn(repo, b);
+  // Eight more checkouts, each with a checked stamp of work that is no ancestor of the PR head. The lookup must not run a merge-base in each of them.
+  for (let i = 1; i <= 8; i += 1) {
+    const wt = path.join(temp('shipask-manywt-'), 'wt');
+    g(repo, 'worktree', 'add', '-q', '-b', `side${i}`, wt, 'main');
+    await stampIn(wt, commit(wt, `x${i}.txt`), { branch: `side${i}` });
+  }
+  const fix = commit(repo, 'd.txt');
+  const traceFile = path.join(temp('shipask-trace-'), 'trace.txt');
+  writeFileSync(traceFile, '');
+  const status = { pr: 349, head: fix, ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [] };
+  const r = run(['land', '--pr', '349', '--json'], { cwd: repo, env: { SHIP_ASK_STATUS_SCRIPT: fakeStatus(repo, status), GIT_TRACE: traceFile } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(JSON.parse(r.stdout).question, STALE1, 'the stamp of this branch still gives the stale marker');
+  const mergeBases = (readFileSync(traceFile, 'utf8').match(/built-in: git merge-base/g) ?? []).length;
+  assert.ok(mergeBases <= 8, `merge-base ran ${mergeBases} times for 9 stamped checkouts; the unrelated stamps must cost none`);
+});
+
 test('SA16d: a fix commit that reached the local main, but not fork/main, does not bind (breaks if the local main is excluded together with fork/main)', async () => {
   const { repo, g, commit, a, b } = landRepo();
   g(repo, 'update-ref', 'refs/remotes/fork/main', a);
