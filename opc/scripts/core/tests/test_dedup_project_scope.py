@@ -29,12 +29,13 @@ from unittest import mock
 
 import pytest
 
+from scripts.core.tests.db_reachable import requires_database_url
+
 # Ensure scripts/core is importable as a package
 _CORE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_CORE_DIR))
 
 import store_learning  # noqa: E402
-
 
 # ---------------------------------------------------------------------------
 # Unit tests: confirm v2 calls search_vector_for_dedup with right scope/project
@@ -305,10 +306,7 @@ def cleanup_db(canary_prefix):
     _clean_sync()  # post-test
 
 
-@pytest.mark.skipif(
-    not os.environ.get("DATABASE_URL"),
-    reason="DATABASE_URL not set; skipping integration test",
-)
+@requires_database_url
 def test_same_content_same_project_different_sessions_deduped(
     canary_prefix, cleanup_db, reset_postgres_pool
 ):
@@ -381,10 +379,7 @@ def test_same_content_same_project_different_sessions_deduped(
     )
 
 
-@pytest.mark.skipif(
-    not os.environ.get("DATABASE_URL"),
-    reason="DATABASE_URL not set; skipping integration test",
-)
+@requires_database_url
 def test_same_content_different_projects_both_stored(
     canary_prefix, cleanup_db, reset_postgres_pool
 ):
