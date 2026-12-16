@@ -189,6 +189,17 @@ describe('P: pre-pr-gate and decision-gate read the same create', () => {
     }
   });
 
+  it('P15 (final critic read, seat ruling 20:43): under the PowerShell tool a doubled DOUBLE quote is unreadable, as a doubled single quote is: deny on a normal stamp', () => {
+    // Breaks when: pairedWords joins "feat""x" into featx (the checked-out branch, stamped) while PowerShell and decision-gate's parser read the head feat"x. Built main denied this spelling (by accident), so it is a regression if it allows.
+    for (const command of [`gh pr create --draft --head "feat""x" ${B}`, `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head="feat""x" -F body=@${BODY_ARG}`]) {
+      const r = run(command, 'PowerShell', normalStamp);
+      expect(r.verdict, command).toBe('deny');
+      expect(r.reason, command).toMatch(/cannot read the head/);
+    }
+    // Bash reads "" as an empty piece: both readers join it the same way (A1 pins that), so the Bash tool keeps reading it.
+    expect(run(`gh pr create --draft --head "feat""x" ${B}`, 'Bash', normalStamp).verdict).not.toBe('deny');
+  });
+
   it('P10 (aegis F2): a PowerShell doubled single quote is unreadable: deny on both stamp paths and keep the tap', () => {
     // Breaks when: pairedWords reads 'feat''x' as featx while the parser reads feat'x (decision-gate uses the parser read).
     const command = `gh pr create --draft --head 'feat''x' ${B}`;

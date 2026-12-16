@@ -1681,7 +1681,7 @@ var isDesktopCommander = (input) => (input.tool_name || input.tool || "").starts
 function createFactsOf(raw, tool) {
   const { reads } = createReadsOfCommand(raw, tool);
   const bad = reads.find((r) => r.bad !== null);
-  const doubled = tool === "PowerShell" && /''/.test(raw) ? "a doubled single quote (PowerShell reads it as one quote)" : null;
+  const doubled = tool === "PowerShell" && /''|""/.test(raw) ? "a doubled quote (PowerShell reads it as one quote)" : null;
   return { heads: [...new Set(reads.flatMap((r) => r.heads))], unreadable: bad ? bad.bad : doubled, noRead: reads.length === 0 };
 }
 function createHeadsOf(command, tool) {

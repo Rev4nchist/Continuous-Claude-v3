@@ -59,6 +59,9 @@ const CORPUS: string[] = [
   // A doubled single quote: the shell joins the pieces (bash: featx), PowerShell reads '' as one quote (feat'x). The hand reader joins; createFactsOf marks the PowerShell form unreadable.
   `gh pr create --draft --head 'feat''x' ${B}`,
   `${API} -f head='feat''x' -F body=@/work/body.md`,
+  // A doubled DOUBLE quote: bash joins the pieces (featx); PowerShell reads "" inside "..." as one quote (feat"x). createFactsOf marks the PowerShell form unreadable (final critic read).
+  `gh pr create --draft --head "feat""x" ${B}`,
+  `${API} -f head="feat""x" -F body=@/work/body.md`,
   `gh pr create --draft ${B}`,
   `${API} -f title=t -F body=@/work/body.md`,
 ];

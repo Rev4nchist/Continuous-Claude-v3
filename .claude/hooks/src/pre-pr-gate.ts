@@ -173,7 +173,8 @@ export function createFactsOf(raw: string, tool?: string): CreateFacts {
   const { reads } = createReadsOfCommand(raw, tool);
   const bad = reads.find((r) => r.bad !== null);
   // PowerShell reads '' inside single quotes as one quote; the hand reader joins the pieces. decision-gate takes the parser's read, so the two would name different heads (aegis F2).
-  const doubled = tool === 'PowerShell' && /''/.test(raw) ? 'a doubled single quote (PowerShell reads it as one quote)' : null;
+  // The same holds for "" inside a double-quoted word: "feat""x" is feat"x in PowerShell (and in the parser), featx for the hand reader (final critic read, seat ruling 20:43).
+  const doubled = tool === 'PowerShell' && /''|""/.test(raw) ? 'a doubled quote (PowerShell reads it as one quote)' : null;
   return { heads: [...new Set(reads.flatMap((r) => r.heads))], unreadable: bad ? bad.bad : doubled, noRead: reads.length === 0 };
 }
 
