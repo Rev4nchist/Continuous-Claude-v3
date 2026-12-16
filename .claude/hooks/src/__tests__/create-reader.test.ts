@@ -281,6 +281,16 @@ describe('RC11: a PR list call is not a create (second look)', () => {
     // Breaks when: a read-only list call is refused by pre-pr-gate.
     expect(readCreates(command, 'Bash')).toEqual([]);
   });
+  it('RC11d: a backtick part that runs the api path as a program is unread in Bash', () => {
+    // Breaks when: a hidden repos/ line is accepted, so a file in the folder writes the arguments of gh.
+    check('Bash', `gh api -X POST -f base=main ${BF} -F draft=true \`\nrepos/${REPO}/pulls \`\n`, U('command'));
+  });
+  it('RC11e: an ordinary command with two backtick line ends is not a create, so the backtick refusal does not reach it', () => {
+    // Breaks when: the refusal is applied to every Bash command, not only to a PR create.
+    for (const command of ['ls `\n -l `\n -a', 'gh pr list `\n --state open `\n --limit 5', 'gh pr merge 12 `\n --squash `\n --auto']) {
+      expect(readCreates(command, 'Bash'), command).toEqual([]);
+    }
+  });
   it('RC11b: a piped POST stays unread', () => {
     // Breaks when: the pipe rule is dropped with the list fix.
     check('Bash', `gh api repos/${REPO}/pulls -f head=feat/y | jq .`, U('command'));

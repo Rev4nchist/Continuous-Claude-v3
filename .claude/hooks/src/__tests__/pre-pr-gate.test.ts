@@ -164,7 +164,10 @@ describe('P: continued lines and field values', () => {
       for (const tool of ['Bash', 'PowerShell']) {
         expect(decide(input(c, { tool_name: tool }), deps({ stamp: null })).action, `${tool}: ${JSON.stringify(c)}`).toBe('deny');
       }
-      expect(decide(input(c), deps({ stamp: stampJson() })).action, JSON.stringify(c)).toBe('allow');
+      // Report 40 item 2: two backtick line ends are a substitution in the Bash tool, so bash does not give gh those lines. PowerShell joins them.
+      const ticks = (c.match(/`\r?\n/g) ?? []).length;
+      expect(decide(input(c), deps({ stamp: stampJson() })).action, JSON.stringify(c)).toBe(ticks > 1 ? 'deny' : 'allow');
+      if (ticks > 0) expect(decide(input(c, { tool_name: 'PowerShell' }), deps({ stamp: stampJson() })).action, JSON.stringify(c)).toBe('allow');
     }
   });
 

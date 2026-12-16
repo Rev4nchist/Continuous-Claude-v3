@@ -157,6 +157,38 @@ describe('N: the built hooks with one shared reader (design note v3)', { timeout
     } finally { t.done(); }
   });
 
+  it('N22 (report 40): a POST the old shape test misses is refused, and a title that holds create words is not refused by the reader (main\'s old draft rule still refuses it)', async () => {
+    // Breaks when: -X=POST or a URL fragment opens a PR with no stamp and no tap, or a title is counted as a second create.
+    const t = await setup();
+    try {
+      t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
+      t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
+      const tail = `-f head=feat/y -f base=main -F draft=true -F body=@${t.bodyPath}`;
+      for (const command of [`gh api repos/${R}/pulls -X GET -X=POST ${tail}`, `gh api repos/${R}/pulls# -X POST ${tail}`]) {
+        const bad = t.pair(command);
+        expect(verdict(bad.prePr), command).toBe('deny');
+      }
+      const ok = t.pair(`gh pr create --head feat/x --draft --body-file ${t.bodyPath} --title "docs: gh pr create forms"`);
+      // PIN of main behaviour, not of this card: main's old draft rule refuses this title too (probed on main's built hook, 12-16). The reader no longer adds its own refusal.
+      expect(verdict(ok.prePr), JSON.stringify(ok.prePr)).toBe('deny');
+      expect(JSON.stringify(ok.prePr)).toContain('open as draft');
+      expect(JSON.stringify(ok.prePr)).not.toContain('could not read');
+      expect(verdict(ok.decisionGate), JSON.stringify(ok.decisionGate)).toBe('allow');
+    } finally { t.done(); }
+  });
+
+  it('N23 (seat check 17:36): an ordinary Bash command with two backtick line ends is allowed by both built hooks', async () => {
+    // Breaks when: the backtick refusal of a PR create reaches every Bash call.
+    const t = await setup();
+    try {
+      for (const command of ['ls `\n -l `\n -a', 'gh pr list `\n --state open `\n --limit 5']) {
+        const a = t.pair(command);
+        expect(verdict(a.prePr), JSON.stringify(a.prePr)).toBe('allow');
+        expect(verdict(a.decisionGate), JSON.stringify(a.decisionGate)).toBe('allow');
+      }
+    } finally { t.done(); }
+  });
+
   it('N3: an owner-qualified head (parcadei:feat/x) is refused by both hooks and the cli-skip tap is kept (T4)', async () => {
     // Breaks when: a hook strips the owner and lets the stamp and the taps of feat/x pay for parcadei:feat/x.
     const t = await setup();

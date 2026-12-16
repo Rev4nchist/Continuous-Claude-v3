@@ -114,7 +114,7 @@ export const EXTRA: [string, Want, Want][] = [
   [`MSYS_NO_PATHCONV=1 gh pr create --draft --head feat/x ${B}`, U('shell'), U('command')],
   [`gh pr create --draft --head feat/x --body-file fork/x:y.md`, U('body'), U('body')],
   // Reviews of the wired source (13 aegis, 14 critic): spellings the first reader read other than what gh receives.
-  [`gh pr create --draft ${B} --title t \`\n --head feat/x \`\n`, U('head'), R('feat/x')],
+  [`gh pr create --draft ${B} --title t \`\n --head feat/x \`\n`, U('command'), R('feat/x')],
   // Second look: two backtick pairs hide the draft flag from gh in Bash; a quoted piece hides a brace list; named parameters and other env writes.
   [`gh pr create --title t \`\n--draft \`\n${B}`, U('command'), R(null)],
   [`gh pr create --draft ${B} \`\n --title t; echo --head=feat/y \`\n`, U('command'), R(null)],
@@ -137,6 +137,21 @@ export const EXTRA: [string, Want, Want][] = [
   [`PATH+=:/x; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
   [`hash -p /x/evil gh; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
   [`alias -- gh=true; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
+  // Report 40 (final review): three paths with no stamp, four misreads, one false refusal.
+  [`gh api repos/${REPO}/pulls -X GET -X=POST -f head=feat/y ${BF}`, U('command'), U('command')],
+  [`gh api repos/${REPO}/pulls# -X POST -f head=feat/y ${BF}`, U('command'), U('command')],
+  [`gh api https://api.github.com/repos/${REPO}/pulls#x -f head=feat/y ${BF}`, U('command'), U('command')],
+  [`${API} -f base=main \`\n -f head=feat/y \`\n ${BF}`, U('command'), R('feat/y')],
+  [`gh pr create --draft ${B} \`\n --title x \`\n`, U('command'), R(null)],
+  [`export "GH_REPO"=parcadei/other && gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
+  [`export GH''_REPO=parcadei/other; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
+  [`Set-Alias "gh" x; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
+  [`Set-Alias -Name 'gh' -Value x; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
+  [`gh pr create --draft --head feat/x ${B} --recover r.json`, U('command'), U('command')],
+  [`gh pr create --draft --head feat/x ${B} --title "docs: gh pr create forms"`, R('feat/x'), R('feat/x')],
+  [`gh pr create --draft --head feat/x ${B} --title='gh pr new and gh pr create'`, R('feat/x'), R('feat/x')],
+  [`gh pr create --draft --head feat/x ${B} -t 'gh pr create'`, R('feat/x'), R('feat/x')],
+  [`gh pr create --draft --head feat/x ${B} --title "$(gh pr create --head feat/y)"`, U('command'), U('command')],
   // An option the reader does not know is unread, field command (an allowlist, not a deny list).
   [`gh pr create --draft --head feat/x ${B} --unknown-flag`, U('command'), U('command')],
 ];

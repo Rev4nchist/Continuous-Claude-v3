@@ -59,7 +59,7 @@ const ECHO_WORDS = /^(?:echo|printf|write-output|write-host|write-error|write-ve
 /** The text without its quote characters: `gh pr cre''ate` becomes `gh pr create`. Used only to COUNT create words, never to read a value. */
 const squash = (s: string): string => s.replace(/["'`]/g, '');
 
-const CREATE_WORDS = /\bgh(?:\.exe)?\s+(?:pr\s+(?:create|new)\b|api\b[^|;&\n]*?\s\/?repos\/[^\s]+\/pulls(?=\s|$))/g;
+const CREATE_WORDS = /\bgh(?:\.exe)?\s+(?:pr\s+(?:create|new)\b|api\b[^|;&\n]*?\s(?:https?:\/\/[^\s\/]+)?\/?repos\/[^\s]+\/pulls(?=\s|$|\/?#))/g;
 const countCreateWords = (s: string): number => (squash(s).match(CREATE_WORDS) ?? []).length;
 
 /** Split the text at ; && || | & and line ends outside quotes. Marks ( ) $( ) and a backtick outside quotes (a subshell or a command substitution). */
@@ -157,7 +157,7 @@ const newDraft = (): Draft => ({ heads: [], headBad: null, bodyFiles: [], bodyOt
 const PR_BOOLS = 'dfwe';
 const PR_VALUES = 'HtbFBlamrpRT';
 const PR_LONG_BOOL = new Set(['--draft', '--fill', '--fill-first', '--fill-verbose', '--dry-run', '--web', '--no-maintainer-edit', '--editor']);
-const PR_LONG_VALUE = new Set(['--head', '--title', '--body', '--body-file', '--base', '--label', '--assignee', '--milestone', '--reviewer', '--project', '--repo', '--template', '--recover']);
+const PR_LONG_VALUE = new Set(['--head', '--title', '--body', '--body-file', '--base', '--label', '--assignee', '--milestone', '--reviewer', '--project', '--repo', '--template']);
 
 function takeHead(d: Draft, value: string, word: Word | null): void {
   // A variable or a substitution in the head value is unread; in a title or a body text it is one word of text (a nested create is counted apart).
@@ -220,10 +220,12 @@ function parseApi(words: Word[], shell: ShellName, d: Draft): { isCreate: boolea
   let method = '';
   let hasField = false;
   let sawInput = false;
+  let methods = 0;
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
     const t = w.text;
     const next = words[i + 1];
+    if (/^(?:-X|--method(?:=|$))/.test(t) && (++methods > 1 || t.startsWith('-X='))) d.problems.push(new Unread('command', 'the api method is written twice or with an equals sign'));
     const field = (kv: string, word: Word | null): void => {
       hasField = true;
       const eq = kv.indexOf('=');
@@ -289,8 +291,8 @@ function envFacts(text: string, shell: ShellName): { repo: string; problem: Unre
   return { repo, problem: null };
 }
 
-const SHADOWS = /(?:^|[\s;&|({])(?:(?:function|filter)\s+(?:(?:global|script|local):)?gh\b|gh\s*\(\s*\)|alias\s+(?:-\S+\s+)*['"]?gh=|(?:Set-Alias|New-Alias|sal|nal)(?:\s+-\w+)*\s+gh\b|(?:Set-Item|New-Item|si|ni)(?:\s+-\w+)*\s+(?:alias|function):|\$\{?function:gh\b|hash\s+-p\s)/i;
-const ENV_WRITE = /\bGH_[A-Z0-9_]+\s*\+?=|\bPATH\s*\+?=|env:(?:GH_[A-Za-z0-9_]+|PATH)\b|SetEnvironmentVariable|(?:Set-Item|New-Item|si|ni)(?:\s+-\w+)*\s+env:|env:\\(?:GH_|PATH)|\b(?:printf\s+-v|read(?:\s+-\w+)*|export)\s+GH_\w+/i;
+const SHADOWS = /(?:^|[\s;&|({])(?:(?:function|filter)\s+(?:(?:global|script|local):)?gh\b|gh\s*\(\s*\)|alias\s+(?:-\S+\s+)*['"]?gh=|(?:Set-Alias|New-Alias|sal|nal)(?:\s+-\w+)*\s+['"]?gh\b|(?:Set-Item|New-Item|si|ni)(?:\s+-\w+)*\s+(?:alias|function):|\$\{?function:gh\b|hash\s+-p\s)/i;
+const ENV_WRITE = /\bGH_[A-Z0-9_]+\s*\+?=|\bPATH\s*\+?=|env:(?:GH_[A-Za-z0-9_]+|PATH)\b|SetEnvironmentVariable|(?:Set-Item|New-Item|si|ni)(?:\s+-\w+)*\s+env:|env:\\(?:GH_|PATH)|\b(?:printf\s+-v|read(?:\s+-\w+)*|export)\s+GH_\w+|(?:^|[;&|\n])\s*(?:export|declare|typeset|readonly)\s+(?:-\w+\s+)*[A-Za-z_]*["'\\]/i;
 const NEVER = /createPullRequest|\bgh\s+alias\s+(?:set|import)\b|\bgh\s+repo\s+set-default\b(?!\s+(?:--view|-v)\b)/i;
 const MSYS = /MSYS_NO_PATHCONV|MSYS2_ARG_CONV_EXCL|MSYS2_ENV_CONV_EXCL/;
 
@@ -330,12 +332,9 @@ function unwrapCd(text: string, shell: ShellName): string {
   return text;
 }
 
-/** What bash may run between two backticks without printing a word for gh: a blank, or one line that starts with a flag or the api path. */
-const HIDDEN_OK = /^(?:\s*|\r?\n[ \t]*(?:-|\/?repos\/)[A-Za-z0-9 \t\-_./=:@{},+]*)$/;
-
 /**
- * The strict reader. See the file header. In the Bash tool two or more backticks before line ends also read as continuations (seat ruling A1), but
- * bash runs the text between each pair as a substitution. So the text bash leaves for gh is read too: a create in it must read the same.
+ * The strict reader. See the file header. In the Bash tool two or more backticks before line ends run the text between each
+ * pair as a command, so such a create is unread unless those parts are blank. One backtick is a syntax error in bash and runs nothing.
  */
 export function readCreates(command: string, tool: string): CreateEntry[] {
   const text = String(command ?? '');
@@ -343,13 +342,8 @@ export function readCreates(command: string, tool: string): CreateEntry[] {
   const parts = text.split('`');
   if (shellOf(tool) !== 'bash' || joined.length === 0 || parts.length < 3 || parts.length - 1 !== (text.match(/`\r?\n/g) ?? []).length) return joined;
   if (joined.some((e) => e.verdict === 'unread')) return joined;
-  const cause = 'the Bash tool runs the text between two backticks as a substitution, so gh may not get every flag';
-  // A hidden part is run by bash and its output goes to gh. It may hold one line of plain flag text or the api path, nothing that can print or chain.
-  if (parts.some((p, i) => i % 2 === 1 && !HIDDEN_OK.test(p))) return [unread('command', cause)];
-  const ran = readJoined(parts.filter((_, i) => i % 2 === 0).join(''), tool);
-  if (ran.length === 0 || JSON.stringify(ran) === JSON.stringify(joined)) return joined;
-  const headOf = (list: CreateEntry[]): string => list.map((e) => (e.verdict === 'read' ? String(e.head) : '')).join();
-  return [unread(ran.every((e) => e.verdict === 'read') && headOf(ran) !== headOf(joined) ? 'head' : 'command', cause)];
+  if (!parts.some((p, i) => i % 2 === 1 && p.trim() !== '')) return joined;
+  return [unread('command', 'the Bash tool runs the text between two backticks as a command, so gh may not get what the text shows')];
 }
 
 function readJoined(command: string, tool: string): CreateEntry[] {
@@ -418,6 +412,8 @@ function readJoined(command: string, tool: string): CreateEntry[] {
     }
     if (!isCreate) { if (head[0]?.text === 'api' && d.problems.length === 0) { createWords -= cw; continue; } unparsed += cw; continue; }
     if (inPipe) { unparsed += cw; continue; }
+    // Create words inside a quoted title are text. A title with a substitution still counts: the shell runs it.
+    createWords -= words.reduce((n, w, k) => (!w.subst && w.pieces.some((p) => p.kind !== 'bare') && (/^(?:-t|--title)$/.test(words[k - 1]?.text ?? '') || /^(?:--)?title=/.test(w.text)) ? n + countCreateWords(w.text) : n), 0);
     // PowerShell splits a word where a quote is glued to a flag: any glued word is a head the reader cannot place.
     if (shell === 'powershell' && head.some((w) => w.glued)) d.headBad = d.headBad ?? 'PowerShell splits a word where a quote is glued to it';
     const bodyPath = d.bodyFiles.length === 1 ? d.bodyFiles[0] : '';

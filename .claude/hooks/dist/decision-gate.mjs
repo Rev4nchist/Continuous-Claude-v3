@@ -760,7 +760,7 @@ function readyCallsAcrossShells(raw) {
 function isReadyShape(raw) {
   return readyCalls(raw).open > 0;
 }
-var GH_API_GRAPHQL = /\bapi[ \t]+(?:[^\s|;&]+[ \t]+)*?graphql\b/i;
+var GH_API_GRAPHQL = /\bapi[ \t]+(?:[^\s|;&]+[ \t]+)*?(?:(?:https?:\/\/[^\s\/|;&]+)?\/)?graphql\b/i;
 var FILE_QUERY_FLAG = /(?:^|[ \t])(?:-[Ff]|--field|--raw-field)(?:=|[ \t]*)query=@|(?:^|[ \t])--input(?:=|[ \t]|$)/i;
 var RUNS_INSIDE = /\$\(|`|<\(/;
 function fileFedGraphql(raw) {
@@ -2830,7 +2830,7 @@ var QUOTED_OK = /^[\x20-\x7E\n]$/;
 var INTERPRETERS = /* @__PURE__ */ new Set(["bash", "sh", "zsh", "dash", "ksh", "pwsh", "powershell", "cmd", "iex", "invoke-expression", "eval", "source", ".", "xargs", "env", "command", "sudo", "time", "nohup", "exec", "start", "call", "node", "python", "python3"]);
 var ECHO_WORDS = /^(?:echo|printf|write-output|write-host|write-error|write-verbose|print)$/i;
 var squash = (s) => s.replace(/["'`]/g, "");
-var CREATE_WORDS = /\bgh(?:\.exe)?\s+(?:pr\s+(?:create|new)\b|api\b[^|;&\n]*?\s\/?repos\/[^\s]+\/pulls(?=\s|$))/g;
+var CREATE_WORDS = /\bgh(?:\.exe)?\s+(?:pr\s+(?:create|new)\b|api\b[^|;&\n]*?\s(?:https?:\/\/[^\s\/]+)?\/?repos\/[^\s]+\/pulls(?=\s|$|\/?#))/g;
 var countCreateWords = (s) => (squash(s).match(CREATE_WORDS) ?? []).length;
 function splitSegments(text, shell) {
   const out3 = [];
@@ -2966,7 +2966,7 @@ var newDraft = () => ({ heads: [], headBad: null, bodyFiles: [], bodyOther: null
 var PR_BOOLS = "dfwe";
 var PR_VALUES = "HtbFBlamrpRT";
 var PR_LONG_BOOL = /* @__PURE__ */ new Set(["--draft", "--fill", "--fill-first", "--fill-verbose", "--dry-run", "--web", "--no-maintainer-edit", "--editor"]);
-var PR_LONG_VALUE = /* @__PURE__ */ new Set(["--head", "--title", "--body", "--body-file", "--base", "--label", "--assignee", "--milestone", "--reviewer", "--project", "--repo", "--template", "--recover"]);
+var PR_LONG_VALUE = /* @__PURE__ */ new Set(["--head", "--title", "--body", "--body-file", "--base", "--label", "--assignee", "--milestone", "--reviewer", "--project", "--repo", "--template"]);
 function takeHead(d, value, word) {
   if (word !== null && word.subst) {
     d.headBad = d.headBad ?? "the head holds a variable the hook cannot expand";
@@ -3061,10 +3061,12 @@ function parseApi(words, shell, d) {
   let method = "";
   let hasField = false;
   let sawInput = false;
+  let methods = 0;
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
     const t = w.text;
     const next = words[i + 1];
+    if (/^(?:-X|--method(?:=|$))/.test(t) && (++methods > 1 || t.startsWith("-X="))) d.problems.push(new Unread("command", "the api method is written twice or with an equals sign"));
     const field = (kv, word) => {
       hasField = true;
       const eq = kv.indexOf("=");
@@ -3180,8 +3182,8 @@ function envFacts(text, shell) {
   void shell;
   return { repo, problem: null };
 }
-var SHADOWS = /(?:^|[\s;&|({])(?:(?:function|filter)\s+(?:(?:global|script|local):)?gh\b|gh\s*\(\s*\)|alias\s+(?:-\S+\s+)*['"]?gh=|(?:Set-Alias|New-Alias|sal|nal)(?:\s+-\w+)*\s+gh\b|(?:Set-Item|New-Item|si|ni)(?:\s+-\w+)*\s+(?:alias|function):|\$\{?function:gh\b|hash\s+-p\s)/i;
-var ENV_WRITE = /\bGH_[A-Z0-9_]+\s*\+?=|\bPATH\s*\+?=|env:(?:GH_[A-Za-z0-9_]+|PATH)\b|SetEnvironmentVariable|(?:Set-Item|New-Item|si|ni)(?:\s+-\w+)*\s+env:|env:\\(?:GH_|PATH)|\b(?:printf\s+-v|read(?:\s+-\w+)*|export)\s+GH_\w+/i;
+var SHADOWS = /(?:^|[\s;&|({])(?:(?:function|filter)\s+(?:(?:global|script|local):)?gh\b|gh\s*\(\s*\)|alias\s+(?:-\S+\s+)*['"]?gh=|(?:Set-Alias|New-Alias|sal|nal)(?:\s+-\w+)*\s+['"]?gh\b|(?:Set-Item|New-Item|si|ni)(?:\s+-\w+)*\s+(?:alias|function):|\$\{?function:gh\b|hash\s+-p\s)/i;
+var ENV_WRITE = /\bGH_[A-Z0-9_]+\s*\+?=|\bPATH\s*\+?=|env:(?:GH_[A-Za-z0-9_]+|PATH)\b|SetEnvironmentVariable|(?:Set-Item|New-Item|si|ni)(?:\s+-\w+)*\s+env:|env:\\(?:GH_|PATH)|\b(?:printf\s+-v|read(?:\s+-\w+)*|export)\s+GH_\w+|(?:^|[;&|\n])\s*(?:export|declare|typeset|readonly)\s+(?:-\w+\s+)*[A-Za-z_]*["'\\]/i;
 var NEVER = /createPullRequest|\bgh\s+alias\s+(?:set|import)\b|\bgh\s+repo\s+set-default\b(?!\s+(?:--view|-v)\b)/i;
 var MSYS = /MSYS_NO_PATHCONV|MSYS2_ARG_CONV_EXCL|MSYS2_ENV_CONV_EXCL/;
 function joinLines(text, shell) {
@@ -3223,19 +3225,14 @@ function unwrapCd(text, shell) {
   if (branch) return `${branch[1]} && ${branch[2]}`;
   return text;
 }
-var HIDDEN_OK = /^(?:\s*|\r?\n[ \t]*(?:-|\/?repos\/)[A-Za-z0-9 \t\-_./=:@{},+]*)$/;
 function readCreates(command, tool) {
   const text = String(command ?? "");
   const joined = readJoined(text, tool);
   const parts = text.split("`");
   if (shellOf(tool) !== "bash" || joined.length === 0 || parts.length < 3 || parts.length - 1 !== (text.match(/`\r?\n/g) ?? []).length) return joined;
   if (joined.some((e) => e.verdict === "unread")) return joined;
-  const cause = "the Bash tool runs the text between two backticks as a substitution, so gh may not get every flag";
-  if (parts.some((p, i) => i % 2 === 1 && !HIDDEN_OK.test(p))) return [unread("command", cause)];
-  const ran = readJoined(parts.filter((_, i) => i % 2 === 0).join(""), tool);
-  if (ran.length === 0 || JSON.stringify(ran) === JSON.stringify(joined)) return joined;
-  const headOf = (list) => list.map((e) => e.verdict === "read" ? String(e.head) : "").join();
-  return [unread(ran.every((e) => e.verdict === "read") && headOf(ran) !== headOf(joined) ? "head" : "command", cause)];
+  if (!parts.some((p, i) => i % 2 === 1 && p.trim() !== "")) return joined;
+  return [unread("command", "the Bash tool runs the text between two backticks as a command, so gh may not get what the text shows")];
 }
 function readJoined(command, tool) {
   const shell = shellOf(tool);
@@ -3314,6 +3311,7 @@ function readJoined(command, tool) {
       unparsed += cw;
       continue;
     }
+    createWords -= words.reduce((n, w, k) => !w.subst && w.pieces.some((p) => p.kind !== "bare") && (/^(?:-t|--title)$/.test(words[k - 1]?.text ?? "") || /^(?:--)?title=/.test(w.text)) ? n + countCreateWords(w.text) : n, 0);
     if (shell === "powershell" && head.some((w) => w.glued)) d.headBad = d.headBad ?? "PowerShell splits a word where a quote is glued to it";
     const bodyPath = d.bodyFiles.length === 1 ? d.bodyFiles[0] : "";
     const list = [...d.problems];
