@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, clockAndRef, runName, staleAfterHours, isParked, goIdleAlert, parseAreaMap, areaOf, staleMapRows, flagOf, areaRollup } from './v2-rules.mjs';
+import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, clockAndRef, runName, staleAfterHours, isParked, goIdleAlert, parseAreaMap, areaOf, staleMapRows, flagOf, areaRollup, laneExportDir, requireLaneExport } from './v2-rules.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // Output goes to a per-run folder: --out <dir> (required), so the bytes scanned are the bytes that upload.
@@ -23,9 +23,11 @@ let CLOCK;
 try { CLOCK = clockAndRef(JSON.parse(readFileSync(resolve(argOf('--facts')), 'utf8')), argOf('--ref')); } catch (e) { console.error(`build-v2: ${e.message}; nothing written`); process.exit(2); }
 const REF = CLOCK.ref;
 const ROOT = 'C:/Users/dkhay/continuous-claude';
-// --export <dir> and --areas <file> are for tests and proof runs only: they need PAGES_V2_TEST=1, so a real run reads the live export and the seat map.
+// --export <dir> and --areas <file> are for tests and proof runs only: they need PAGES_V2_TEST=1, so a real run reads the export of its own run and the seat map.
 for (const flag of ['--export', '--areas']) if (process.argv.includes(flag) && process.env.PAGES_V2_TEST !== '1') { console.error(`build-v2: ${flag} is for tests only (set PAGES_V2_TEST=1)`); process.exit(2); }
-const EXPORT = argOf('--export') ? resolve(argOf('--export')) : join(homedir(), '.claude', 'state', 'lane-dash');
+// The lane export is the one collect-facts.mjs wrote for this run (<run folder>/lane-dash, beside facts.json), never the live ~/.claude/state/lane-dash folder.
+const EXPORT = resolve(laneExportDir({ factsPath: resolve(argOf('--facts')), exportFlag: argOf('--export'), testMode: process.env.PAGES_V2_TEST === '1' }));
+try { requireLaneExport(EXPORT, existsSync); } catch (e) { console.error(`build-v2: ${e.message}; nothing written`); process.exit(2); }
 // The seat-owned lane-to-area map beside the v1 data (git-excluded, in the primary checkout). A missing file leaves every lane unmapped; a bad file stops the build.
 const AREAS_FILE = argOf('--areas') ? resolve(argOf('--areas')) : join(ROOT, '.claudedocs', 'ccv3-done-2026-12-05', 'lane-areas.json');
 let AREAS = null;
