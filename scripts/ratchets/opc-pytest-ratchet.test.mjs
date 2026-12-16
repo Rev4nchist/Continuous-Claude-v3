@@ -274,3 +274,19 @@ test('R19: with --prev, a skippedWhole entry that is new to the list fails, and 
   assert.equal(noReason.status, 1, noReason.out);
   assert.match(noReason.out, /BASELINE/);
 });
+
+// CLI run 1 on 2c67471d (major, opc-pytest-baseline.json:54): the base branch baseline has no "skippedWhole" key before this card lands, so the first
+// listing of 3 modules read as "new" and the first CI run failed with LIST GREW. A base file with no key is the first run of the list, like a missing base file.
+test('R20: with --prev, a base baseline that has no skippedWhole key at all takes the first list; an explicit empty list on the base still fails growth', () => {
+  const report = junit([{ ...A }, { ...B }, S1, S2]);
+  const withEntry = skipBaseline([wholeEntry('scripts.core.tests.test_db_only')], 2);
+  const oldBase = JSON.stringify({ count: 0, minExecuted: 2, failing: [] });
+  const first = run({ 'report.xml': report, 'baseline.json': withEntry, 'prev.json': oldBase },
+    ['--report', (p) => p['report.xml'], '--baseline', (p) => p['baseline.json'], '--prev', (p) => p['prev.json']]);
+  assert.equal(first.status, 0, first.out);
+  assert.match(first.out, /first (run|list)|no skippedWhole/i);
+  const again = run({ 'report.xml': report, 'baseline.json': withEntry, 'prev.json': skipBaseline([], 2) },
+    ['--report', (p) => p['report.xml'], '--baseline', (p) => p['baseline.json'], '--prev', (p) => p['prev.json']]);
+  assert.equal(again.status, 1, again.out);
+  assert.match(again.out, /SKIPPED-WHOLE LIST GREW/);
+});

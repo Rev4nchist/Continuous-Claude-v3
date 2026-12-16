@@ -108,7 +108,7 @@ export function readBaseline(text) {
       whole.set(module, reason);
     }
   }
-  return { ids, minExecuted, whole, problems };
+  return { ids, minExecuted, whole, wholeDeclared: doc.skippedWhole !== undefined, problems };
 }
 
 function argsOf(argv) {
@@ -154,8 +154,12 @@ function main(argv) {
       const added = [...base.ids].filter((id) => !prev.ids.has(id));
       if (added.length) { for (const id of added) console.error(`BASELINE GREW: ${id} is new to the baseline (the baseline may only shrink)`); bad++; }
       // The floor may only rise: with the same ids a lower minExecuted would let a mass-skipped run pass (CodeRabbit CLI finding on 6d974bb8).
-      const wholeAdded = [...base.whole.keys()].filter((m) => !prev.whole.has(m));
-      for (const m of wholeAdded) { console.error(`SKIPPED-WHOLE LIST GREW: ${m} is new to the skippedWhole list (the list may only shrink)`); bad++; }
+      // A base baseline with no "skippedWhole" key at all is from before the list existed: this pull request writes the first list (like a missing base file).
+      // An explicit list on the base, also an empty one, is compared: it may only shrink.
+      if (prev.wholeDeclared) {
+        const wholeAdded = [...base.whole.keys()].filter((m) => !prev.whole.has(m));
+        for (const m of wholeAdded) { console.error(`SKIPPED-WHOLE LIST GREW: ${m} is new to the skippedWhole list (the list may only shrink)`); bad++; }
+      } else console.log('opc-pytest-ratchet: the base baseline has no skippedWhole list: this baseline holds the first list, so the list growth check is skipped (first run of the list)');
       if (base.minExecuted < prev.minExecuted) { console.error(`FLOOR LOWERED: minExecuted fell from ${prev.minExecuted} on the base branch to ${base.minExecuted} (the floor may only rise)`); bad++; }
     }
   }
