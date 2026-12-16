@@ -51,7 +51,26 @@ export function globToRegExp(glob) {
   return new RegExp(`^${re}$`);
 }
 
-/** The commands of the `run:` keys of one workflow file: single-line values, and `|` or `>` blocks. Comments, names and `if:` lines are not commands. */
+/**
+ * Cuts a shell comment: from the first `#` that starts a word (line start or after a space) and is outside quotes, to the end.
+ * Card prepr-preflight-cheap-checks (counsel T3): this is what bash does with a command line, so a reader that counts the files after the `#` counts files CI never runs.
+ */
+export function stripShellComment(line) {
+  let quote = '';
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
+    if (quote) { if (c === quote) quote = ''; continue; }
+    if (c === '"' || c === "'") { quote = c; continue; }
+    if (c === '#' && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i).trimEnd();
+  }
+  return line;
+}
+
+/**
+ * The commands of the `run:` keys of one workflow file: single-line values, and `|` or `>` blocks. Names and `if:` lines are not commands.
+ * A `|` block keeps one command per line, so a `#` line cuts only itself. A `>` block folds into ONE line (YAML keeps a `#` line as text), so the first
+ * `#` word cuts everything after it, as bash does.
+ */
 export function commandsOfWorkflow(text) {
   const lines = text.split(/\r?\n/);
   const out = [];
@@ -67,8 +86,9 @@ export function commandsOfWorkflow(text) {
         if (l.trim() !== '' && l.length - l.trimStart().length <= indent) break;
         body.push(l.trim());
       }
-      out.push(body.filter((l) => l && !l.startsWith('#')).join(value[0] === '>' ? ' ' : '\n'));
-    } else if (value) out.push(value.replace(/\s#.*$/, ''));
+      const nonEmpty = body.filter(Boolean);
+      out.push(value[0] === '>' ? stripShellComment(nonEmpty.join(' ')) : nonEmpty.map(stripShellComment).filter(Boolean).join('\n'));
+    } else if (value) out.push(stripShellComment(value));
   }
   return out;
 }
@@ -195,6 +215,8 @@ export function parseSkipFile(json) {
   return { skip: read('skip', true), ciGaps: read('ciGaps', false), deadGates: read('deadGates', false), problems };
 }
 
+const COORDINATION_FLAT = /^scripts\/coordination\/[\w-]+\.test\.mjs$/;
+
 /** The verdict: problems and counts. `ci` and `prepr` are the sets of files each side gates; `tokens` the test paths and globs the gates name. */
 export function evaluate({ files, ci, prepr, skip, ciGaps, deadGates = [], tokens = [] }) {
   const problems = [];
@@ -215,6 +237,10 @@ export function evaluate({ files, ci, prepr, skip, ciGaps, deadGates = [], token
   const ungated = files.filter((f) => !gatedOf(f) && !skipOf(f)).sort();
   counts.ungated = ungated.length;
   if (ungated.length) problems.push({ kind: 'ungated', message: `${ungated.length} test file(s) are in no gate and on no skip entry`, files: ungated });
+  // Card prepr-preflight-cheap-checks (counsel E2): a coordination test that CI runs and pre-pr does not. Test CO1 finds it too, but only after the slow gates ran.
+  // The flat file pattern is the one CO1 and the old coordination-twin step read; scripts/coordination/lib/** is not in the coordination gates.
+  const ciOnlyCoord = files.filter((f) => COORDINATION_FLAT.test(f) && ci.has(f) && !prepr.has(f)).sort();
+  if (ciOnlyCoord.length) problems.push({ kind: 'ci-only-coordination', message: `${ciOnlyCoord.length} scripts/coordination test file(s) run in CI and not in pre-pr: add each to COORDINATION_TESTS or COORDINATION_DB_TESTS in scripts/github/pre-pr.mjs (test CO1 fails a full run on this, late)`, files: ciOnlyCoord });
   const preOnly = files.filter((f) => prepr.has(f) && !ci.has(f));
   const gapM = match(ciGaps);
   const unnamed = preOnly.filter((f) => !gapM.some((m) => m.re.test(f)));
