@@ -735,19 +735,15 @@ test('PL6: a builder row that states a machine fact (band, mergeable, open threa
   }
 });
 
-test('PL8: a summary written before later commits shows one marker in the place of the Why row, and the question stays at seven lines or fewer', async () => {
+test('PL8: with no summary the Land question has the one NO_SUMMARY line and stays at seven lines or fewer; a stale marker is gone (Dave, 12-16: "Cut the stale path")', async () => {
   const m = await load();
-  const stale = { at: 'abc1234def5678', later: 2 };
-  const lines = m.landSpec({ ...LAND, band: BAND, summary: FULL, summaryStale: stale, suggestions: ['coderabbit 0 findings'] }).question.split('\n');
-  assert.ok(lines.length <= 7, `${lines.length} lines`);
-  assert.equal(lines[0], 'Description written at abc1234; 2 later commits are not in it.');
-  assert.ok(!lines.some((l) => l.startsWith('Why:')), 'the marker takes the place of the Why row');
-  assert.equal(lines[1], `What it does: ${SUM.change}`);
-  const one = m.landSpec({ ...LAND, band: BAND, summary: FULL, summaryStale: { at: 'abc1234', later: 1 } }).question.split('\n')[0];
-  assert.equal(one, 'Description written at abc1234; 1 later commit is not in it.');
-  const none = m.landSpec({ ...LAND, band: BAND, summary: null, summaryStale: stale }).question.split('\n');
-  assert.ok(none.length <= 7);
-  assert.ok(!none.join('\n').includes('no checked summary for this head'), 'a stale summary is not NO_SUMMARY');
+  const none = m.landSpec({ ...LAND, band: BAND, summary: null, suggestions: ['coderabbit 0 findings'] }).question.split('\n');
+  assert.ok(none.length <= 7, `${none.length} lines`);
+  assert.equal(none[0], 'What it does: no checked summary for this head. Read the PR body before you answer.');
+  // An old caller that still passes summaryStale gets no marker: the field is not read any more.
+  const old = m.landSpec({ ...LAND, band: BAND, summary: FULL, summaryStale: { at: 'abc1234def5678', later: 2 } }).question;
+  assert.ok(!old.includes('Description written at'), 'no stale marker');
+  assert.ok(old.startsWith('Why: '), 'a bound summary starts with the Why row');
 });
 
 test('PL9: a withheld row adds no line: the question has the same line count with and without a withheld Not included', async () => {
@@ -759,15 +755,12 @@ test('PL9: a withheld row adds no line: the question has the same line count wit
   assert.equal(new Set(withheld.map((l) => l.split(': ')[0])).size, withheld.length, 'no label repeats');
 });
 
-test('PL10: reviewBlockLines gives the four rows of the review-pick question (no Impact, State or Suggestions), and a stale marker takes the Why place', async () => {
+test('PL10: reviewBlockLines gives the four rows of the review-pick question (no Impact, State or Suggestions), and the one NO_SUMMARY line when no summary binds', async () => {
   const m = await load();
   const rows = m.reviewBlockLines(FULL);
   assert.deepEqual(rows.map((l) => l.split(': ')[0]), ['Why', 'What it does', 'How you use it', 'What it does not do']);
   assert.equal(rows[3], 'What it does not do: The review-pick question is not changed here.');
-  const stale = m.reviewBlockLines(FULL, { at: 'abc1234def5678', later: 3 });
-  assert.equal(stale.length, 4);
-  assert.equal(stale[0], 'Description written at abc1234; 3 later commits are not in it.');
-  assert.deepEqual(m.reviewBlockLines(null), [], 'no summary: no block, the question keeps its own three lines');
+  assert.deepEqual(m.reviewBlockLines(null), ['What it does: no checked summary for this head. Read the PR body before you answer.'], 'no summary: the NO_SUMMARY line, never silence (counsel T3)');
   const withheld = m.reviewBlockLines({ ...FULL, notIncluded: 'Band LOW, mergeable clean.' });
   assert.equal(withheld.length, 4, 'a withheld row adds no line');
   assert.equal(withheld[3], `What it does not do: ${WITHHELD}`);
@@ -905,24 +898,23 @@ function landRepo() {
 }
 const SUMMARY_TEXT = 'Branch: feat/land\nProblem: Dave cannot see what the change is for.\nChange: The Land question now starts with a description.\nYou will see: Three plain lines.\nRisk: Low\n';
 /** Writes the summary file and a stamp for `head` under root. */
-async function stampIn(root, head, { text = SUMMARY_TEXT, sha, status = 'PASS', ok, raw, rows = [], branch } = {}) {
+async function stampIn(root, head, { text = SUMMARY_TEXT, sha, status = 'PASS', ok, raw, rows = [], branch = 'feat/land' } = {}) {
   const dir = path.join(root, '.claude', 'cache', 'pre-pr');
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, 'summary.md'), text);
   const { hashOf } = await import(pathToFileURL(path.join(HERE, 'lib', 'pr-summary.mjs')).href);
-  writeFileSync(path.join(dir, 'stamp.json'), raw ?? JSON.stringify({ head, at: new Date().toISOString(), summary_sha256: sha ?? hashOf(text), ...(ok === undefined ? {} : { summary_ok: ok }), ...(branch === undefined ? {} : { branch }), results: [{ step: 'summary', status, detail: 'x' }, ...rows] }));
+  writeFileSync(path.join(dir, 'stamp.json'), raw ?? JSON.stringify({ head, at: new Date().toISOString(), summary_sha256: sha ?? hashOf(text), ...(ok === undefined ? {} : { summary_ok: ok }), ...(branch === null ? {} : { branch }), results: [{ step: 'summary', status, detail: 'x' }, ...rows] }));
 }
 /** The Land question of the real path, asked from cwd for a PR at `head`. The exit code must be 0. */
-function landQuestion(cwd, head, branch) {
-  const status = { pr: 349, head, ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [], ...(branch === undefined ? {} : { branch }) };
+function landQuestion(cwd, head, branch = 'feat/land') {
+  // The status script names the PR branch (review-status.mjs returns pull.head.ref). `null` leaves it out: a PR with no known branch.
+  const status = { pr: 349, head, ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [], ...(branch === null ? {} : { branch }) };
   const r = run(['land', '--pr', '349', '--json'], { cwd, env: { SHIP_ASK_STATUS_SCRIPT: fakeStatus(cwd, status) } });
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout).question;
 }
 const SHOWN = /^Why: Dave cannot see what the change is for\.\nWhat it does: The Land question now starts with a description\.\nHow you use it: Three plain lines\.\nState: PR #349 is READY/;
 const FALLBACK = /^What it does: no checked summary for this head\. Read the PR body before you answer\.\nState: PR #349 is READY/;
-// Card land-tap-plain-description: one commit after the checked head shows the marker in the place of Why, then the rest of the checked summary.
-const STALE1 = /^Description written at [0-9a-f]{7}; 1 later commit is not in it\.\nWhat it does: The Land question now starts with a description\.\nHow you use it: Three plain lines\.\nState: PR #349 is READY/;
 
 test('SA16: the real land path shows the summary only when its stamp binds to the PR head (seat Q3), and any read error gives the defined line (seat L1c)', async () => {
   const { repo, g, commit, b } = landRepo();
@@ -935,9 +927,9 @@ test('SA16: the real land path shows the summary only when its stamp binds to th
   g(repo, 'merge', '-q', '--no-ff', '-m', 'merge main', 'main');
   const merged = g(repo, 'rev-parse', 'HEAD');
   assert.match(landQuestion(repo, merged), SHOWN, 'a merge of main after pre-pr keeps the description');
-  // A fix commit after pre-pr: pre-pr never saw it. The marker shows (written at sha7, 1 later commit) until pre-pr runs again; it never reads NO_SUMMARY.
+  // A fix commit after pre-pr: pre-pr never saw it. The description is not shown; the one NO_SUMMARY line is (Dave, 12-16: "Cut the stale path").
   const fix = commit(repo, 'd.txt');
-  assert.match(landQuestion(repo, fix), STALE1, 'a commit after the stamp head that is not a merge gives the stale marker');
+  assert.match(landQuestion(repo, fix), FALLBACK, 'a commit after the stamp head that is not a merge gives NO_SUMMARY');
   // A stamp whose head is not an ancestor of the PR head (the stamp of later or other work).
   await stampIn(repo, fix);
   assert.match(landQuestion(repo, b), FALLBACK, 'a stamp head that is not an ancestor of the PR head');
@@ -1058,11 +1050,11 @@ test('SA16e: a stamp of landed work, or of another branch, never describes this 
   await stampIn(repo, b, { branch: 'card/other' });
   assert.match(landQuestion(repo, fix), FALLBACK, 'a stamp of another branch');
   // The branch of the PR head is known, so a stamp with no branch field cannot show it was written for this branch (CLI run 1 minor).
-  await stampIn(repo, b);
+  await stampIn(repo, b, { branch: null });
   assert.match(landQuestion(repo, fix), FALLBACK, 'a stamp with no branch field when the branch is known');
-  // The same stamp with this branch name shows the marker: one commit (d.txt) is not in the description.
+  // A stamp of this branch at an older head: the commit d.txt is not in the description, so nothing is shown.
   await stampIn(repo, b, { branch: 'feat/land' });
-  assert.match(landQuestion(repo, fix), STALE1, 'a stamp of this branch is still stale and counted');
+  assert.match(landQuestion(repo, fix), FALLBACK, 'a stamp of this branch older than the PR head');
 });
 
 test('SA16f: the summary lookup runs a bounded number of git calls however many worktrees hold a stamp of other work (timing run, card land-tap-plain-description)', async () => {
@@ -1104,11 +1096,11 @@ test('SA17: a summary shows only when its stamp is for this exact head or a merg
   g(repo, 'update-ref', 'refs/remotes/fork/feat/land-copy', b);
   assert.match(landQuestion(repo, b, 'feat/land'), FALLBACK, 'two fork refs at the head do not switch the check off');
   // A stamp with no branch field cannot show it was written for this branch.
-  await stampIn(repo, b);
+  await stampIn(repo, b, { branch: null });
   assert.match(landQuestion(repo, b, 'feat/land'), FALLBACK, 'a stamp with no branch field');
   // An unknown PR branch is no match: the screen fails closed.
   await stampIn(repo, b, { branch: 'feat/land' });
-  assert.match(landQuestion(repo, b), FALLBACK, 'a PR with no branch name');
+  assert.match(landQuestion(repo, b, null), FALLBACK, 'a PR with no branch name');
   // A commit after the stamp head: the old stale marker is gone (E1, Dave: "Cut the stale path").
   const fix = commit(repo, 'd.txt');
   assert.match(landQuestion(repo, fix, 'feat/land'), FALLBACK);
@@ -1146,7 +1138,7 @@ test('SA16d: a fix commit that reached the local main, but not fork/main, does n
   await stampIn(repo, b);
   const fix = commit(repo, 'd.txt');
   g(repo, 'update-ref', 'refs/heads/main', fix);
-  assert.match(landQuestion(repo, fix), STALE1, 'the fix is still not in the summary: the marker counts it');
+  assert.match(landQuestion(repo, fix), FALLBACK, 'the fix is not in the summary: nothing is shown');
 });
 
 test('SA16b: the stamp of the PR branch is found in another worktree when the question is asked from a checkout that has none', async () => {

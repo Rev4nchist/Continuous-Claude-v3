@@ -283,15 +283,12 @@ function notIncludedLine(text, forPick = false) {
 }
 const LAND_ROWS = [['Why', 'problem'], ['What it does', 'change'], ['How you use it', 'youWillSee'], ['Impact', 'impact'], ['What it does not do', 'notIncluded']];
 const PICK_ROWS = LAND_ROWS.filter(([, key]) => key !== 'impact');
-/** The line that takes the Why place when the checked summary is older than the head: written at sha7, N later commits. */
-const staleMarker = (s) => `Description written at ${String(s.at).slice(0, 7)}; ${s.later} later ${s.later === 1 ? 'commit is' : 'commits are'} not in it.`;
-/** The rows of the plain block, one line each, in order. A row with no text is not there. A stale summary puts the marker where Why was. */
-function blockRows(summary, stale, keys, forPick = false) {
+/** The rows of the plain block, one line each, in order. A row with no text is not there. */
+function blockRows(summary, keys, forPick = false) {
   const rows = keys.map(([label, key]) => {
     const text = key === 'notIncluded' ? notIncludedLine(summary?.[key], forPick) : builderLine(summary?.[key], forPick);
     return text ? `${label}: ${text}` : null;
   });
-  if (stale) rows[0] = staleMarker(stale);
   return rows.filter(Boolean);
 }
 
@@ -299,22 +296,25 @@ function blockRows(summary, stale, keys, forPick = false) {
  * The description lines of the Land question: Why, What it does, How you use it, Impact, What it does not do (card land-tap-plain-description).
  * At most five lines, so the State line and the last line make seven. With no field at all: the one NO_SUMMARY line.
  */
-function describeLines(summary, stale) {
-  const lines = blockRows(summary, stale, LAND_ROWS);
+function describeLines(summary) {
+  const lines = blockRows(summary, LAND_ROWS);
   return lines.length > 0 ? lines : [NO_SUMMARY];
 }
 
-/** The four rows of the review-pick question (Why, What it does, How you use it, What it does not do), or none when no summary was read. */
-export function reviewBlockLines(summary, stale) {
-  return blockRows(summary, stale, PICK_ROWS, true);
+/**
+ * The four rows of the review-pick question (Why, What it does, How you use it, What it does not do). With no summary, or none with text, the one NO_SUMMARY line:
+ * a HIGH or CRITICAL pick that skips the Land question must not read as silence (counsel T3).
+ */
+export function reviewBlockLines(summary) {
+  const lines = blockRows(summary, PICK_ROWS, true);
+  return lines.length > 0 ? lines : [NO_SUMMARY];
 }
 
-/** reviewBlockLines for a PR head, read from the checked pre-pr summary of this repo's checkouts. Never throws: any error is no block. */
-export function reviewBlockFor(prHead) {
+/** reviewBlockLines for a PR head and its branch, read from the checked pre-pr summary of this repo's checkouts. Never throws: any error is the NO_SUMMARY line. */
+export function reviewBlockFor(prHead, branch) {
   try {
-    const { summary, summaryStale } = summaryOf(prHead);
-    return reviewBlockLines(summary, summaryStale);
-  } catch { return []; }
+    return reviewBlockLines(summaryOf(prHead, branch).summary);
+  } catch { return reviewBlockLines(null); }
 }
 
 // A file name goes on the State line only when it is made of plain path characters. The PR author picks file names (.githooks/** is a forced-HIGH path),
@@ -387,14 +387,14 @@ export function suggestionsOf(results) {
   return out;
 }
 
-/** land. data: { pr, head, ready, reasons, mergeable, unresolved, pathway, by, summary, summaryStale, band, suggestions }. summary is { problem, change, youWillSee, impact, notIncluded } of the pre-pr summary that binds to this head, or null. summaryStale is { at, later } when the summary is older than the head (the marker takes the Why place). band is the bandOf result for the PR files, or null. suggestions is suggestionsOf of the stamp, or null. */
+/** land. data: { pr, head, ready, reasons, mergeable, unresolved, pathway, by, summary, band, suggestions }. summary is { problem, change, youWillSee, impact, notIncluded } of the pre-pr summary that binds to this exact head and branch, or null (the NO_SUMMARY line). band is the bandOf result for the PR files, or null. suggestions is suggestionsOf of the stamp, or null. */
 export function landSpec(d) {
   const state = d.ready ? 'READY' : 'NOT READY';
   const review = d.pathway ? `review ${d.pathway}${d.by ? `, recorded by ${d.by}` : ''}` : 'no review recorded';
   // The description first, then the machine facts on one line that starts with "State:", then one last line: every blocker (never cut) or the suggestions. At most 7 lines.
   const blockers = [].concat(d.reasons ?? []).map(plainOf).filter(Boolean);
   const lines = [
-    ...describeLines(d.summary, d.summaryStale),
+    ...describeLines(d.summary),
     `State: PR #${d.pr} is ${state} at ${String(d.head).slice(0, 7)}: mergeable ${d.mergeable ?? 'unknown'}, ${plural(d.unresolved ?? 0, 'open thread')}. ${bandText(d.band)} Review: ${review}.`,
     d.ready ? suggestionLine(d.suggestions) : `Not ready: ${blockers.length ? blockers.join('; ') : 'no reason given'}.`,
   ];
@@ -587,13 +587,12 @@ function checkoutRoots() {
   return [here, ...listed].filter((root) => { const k = path.resolve(root).toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
 }
 
-/** { summary, summaryStale } for a PR head: the bound summary, else the older checked summary with its marker (card land-tap-plain-description), else summary null. */
-function summaryOf(prHead) {
-  const cands = candidatesOf(prHead);
-  const bound = readSummaryFor(prHead, cands);
-  if (bound) return { summary: bound };
-  const old = readStaleSummaryFor(prHead, cands);
-  return old ? { summary: old.fields, summaryStale: { at: old.at, later: old.later } } : { summary: null };
+/**
+ * { summary } for a PR head and its branch: the checked summary whose stamp binds to this exact head and branch, else summary null (the NO_SUMMARY line).
+ * There is no older-summary path: a summary that pre-pr did not check at this head, or one written for another branch, is never shown (counsel T1, T5; Dave, 12-16).
+ */
+function summaryOf(prHead, branch) {
+  return { summary: readSummaryFor(prHead, branch, candidatesOf(prHead)) };
 }
 
 /** The checkouts whose stamp can describe prHead: [{ root, stamp }], read once and cut by stampFilter. Never throws: a read error is an empty list. */
@@ -604,62 +603,38 @@ function candidatesOf(prHead) {
   } catch { return []; }
 }
 
-/** { problem, change, youWillSee, impact, notIncluded } of the checked pre-pr summary whose stamp binds to prHead, or null. Never throws: any read error is null. */
-function readSummaryFor(prHead, cands = candidatesOf(prHead)) {
-  try {
-    for (const { root, stamp } of cands) {
-      const text = checkedSummaryText(stamp, root);
-      if (text && bindsTo(stamp.head, prHead, root)) return summaryFieldsOf(text);
-    }
-  } catch { /* the question shows the NO_SUMMARY line */ }
-  return null;
-}
-
-/** The fork branch whose tip is prHead (one name), or null when none or several. The PR head sits on fork/<branch> once it is pushed. */
-function branchOfHead(prHead, cwd) {
-  const out = gitText(['for-each-ref', '--points-at', prHead, '--format=%(refname)', 'refs/remotes/fork'], cwd) ?? '';
-  const names = out.split(/\r?\n/).map((r) => r.trim().replace(/^refs\/remotes\/fork\//, '')).filter((n) => n && n !== 'HEAD' && n !== 'main');
-  return names.length === 1 ? names[0] : null;
-}
-
 /**
- * A checked summary that is older than prHead: { fields, at, later }, or null. `at` is the head the summary was checked at. `later` counts the commits after it that
- * are not merges and not on main (the same set bindsTo refuses). Only when the stamp head is an ancestor of prHead and later is 1 or more; any other case, and any
- * read or git error, is null (the question then shows NO_SUMMARY, as before). The suggestions never read a stale stamp.
- * It is called only after the bound lookup found nothing, so it never asks bindsTo again. Two guards keep another PR's description out (critic and aegis major):
- * a stamp head that is already on main is landed work, and a stamp that names another branch than the one prHead sits on is not this PR's.
- * Every git call runs in this checkout (worktrees share one object store), and the cheap checks come first: the lookup visits every worktree.
+ * The candidate whose stamp binds to prHead for this branch: { root, stamp }, or null. The stamp must name the PR's branch (a stamp with no branch field cannot show it
+ * was written for this one, and an unknown PR branch matches nothing: the lookup fails closed). Two passes, so the order of the worktrees cannot decide (counsel T2):
+ * first a stamp at exactly the PR head, then a stamp whose head is an ancestor with only merge commits after it (bindsTo).
  */
-function readStaleSummaryFor(prHead, cands = candidatesOf(prHead)) {
+function boundCandidate(prHead, branch, cands) {
+  const own = typeof branch === 'string' && branch !== '' ? cands.filter(({ stamp }) => stamp && stamp.branch === branch) : [];
+  const to = String(prHead ?? '').toLowerCase();
+  const exact = own.find(({ stamp }) => String(stamp.head ?? '').toLowerCase() === to);
+  if (exact) return exact;
+  return own.find(({ root, stamp }) => bindsTo(stamp.head, prHead, root)) ?? null;
+}
+
+/** { problem, change, youWillSee, impact, notIncluded } of the checked pre-pr summary whose stamp binds to prHead and branch, or null. Never throws: any read error is null. */
+function readSummaryFor(prHead, branch, cands = candidatesOf(prHead)) {
   try {
-    const to = String(prHead ?? '').toLowerCase();
-    if (!SHA.test(to) || cands.length === 0) return null;
-    const here = topOf();
-    const main = ['refs/remotes/fork/main', 'refs/heads/main'].find((ref) => gitOk(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], here));
-    if (!main) return null;
-    const branch = branchOfHead(to, here);
-    for (const { root, stamp } of cands) {
-      const from = String(stamp?.head ?? '').toLowerCase();
-      // When the PR head sits on a fork branch, a stamp must name that branch: a stamp with no branch field cannot show it was written for this one.
-      if (!SHA.test(from) || (branch && stamp.branch !== branch)) continue;
-      const text = checkedSummaryText(stamp, root);
-      if (!text || gitOk(['merge-base', '--is-ancestor', from, main], here) || !gitOk(['merge-base', '--is-ancestor', from, to], here)) continue;
-      const later = Number.parseInt(gitText(['rev-list', '--no-merges', '--count', `${from}..${to}`, `^${main}`], here) ?? '', 10);
-      if (Number.isInteger(later) && later > 0) return { fields: summaryFieldsOf(text), at: from, later };
-    }
+    // The first candidate in order whose summary file passes the check; the pass order is exact head first, then merge-only ancestors.
+    const checked = cands.filter(({ root, stamp }) => checkedSummaryText(stamp, root));
+    const hit = boundCandidate(prHead, branch, checked);
+    return hit ? summaryFieldsOf(checkedSummaryText(hit.stamp, hit.root)) : null;
   } catch { /* the question shows the NO_SUMMARY line */ }
   return null;
 }
 
 /**
- * The suggestions of the stamp that binds to prHead: suggestionsOf of its result rows, or null when no checkout holds a stamp for that head.
+ * The suggestions of the stamp that binds to prHead and branch: suggestionsOf of its result rows, or null when no checkout holds a stamp for that head.
  * Never throws: a read error is null, and the screen says the suggestions were not read.
  */
-function readSuggestionsFor(prHead) {
+function readSuggestionsFor(prHead, branch) {
   try {
-    for (const { root, stamp } of candidatesOf(prHead)) {
-      if (stamp && bindsTo(stamp.head, prHead, root)) return suggestionsOf(stamp.results);
-    }
+    const hit = boundCandidate(prHead, branch, candidatesOf(prHead).filter(({ stamp }) => stamp));
+    if (hit) return suggestionsOf(hit.stamp.results);
   } catch { /* the screen says the suggestions were not read */ }
   return null;
 }
@@ -877,8 +852,8 @@ export function gatherLand({ pr, repo }, env = process.env) {
   // The band and the stamp rows are CCv3 facts: another repo has no config or stamp here, so its screen says "Band unknown." and "not read".
   const labelNames = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean);
   const band = repoName === DEFAULT_REPO && isCcv3Folder() ? readBandFor(s.head, labelNames) : null;
-  const suggestions = repoName === DEFAULT_REPO ? readSuggestionsFor(s.head) : null;
-  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, ...summaryOf(s.head), band, suggestions, pickLand, ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
+  const suggestions = repoName === DEFAULT_REPO ? readSuggestionsFor(s.head, s.branch) : null;
+  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, ...summaryOf(s.head, s.branch), band, suggestions, pickLand, ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
 }
 
 function readJson(file) {

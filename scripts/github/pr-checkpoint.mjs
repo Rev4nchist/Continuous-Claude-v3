@@ -1220,10 +1220,23 @@ function runApply(o) {
   console.log(`pr-checkpoint: PR #${o['--apply']} labelled ${record.label} and marked ready.`);
 }
 
-/** The plain block above the review question (card land-tap-plain-description): HIGH and CRITICAL PRs only. A dynamic import: ship-ask.mjs reaches this file through cr-paid.mjs. */
-async function blockOf(result) {
+/** True when the current folder is inside a git work tree. */
+function inGitTree() {
+  const r = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { encoding: 'utf8', windowsHide: true });
+  return r.status === 0 && r.stdout.trim() === 'true';
+}
+
+/**
+ * The plain block above the review question (card land-tap-plain-description): HIGH and CRITICAL PRs of CCv3 only, read for this branch.
+ * It reads the stamps of the checkouts of this repo, so it is scoped (counsel T6): another repo gets no block, and a fixture run (--facts) from a folder
+ * that is not a git checkout reads none, instead of falling back to the live checkout. With nothing that binds, the one NO_SUMMARY line (counsel T3).
+ * A dynamic import: ship-ask.mjs reaches this file through cr-paid.mjs.
+ */
+export async function blockOf(result, { repo, branch, fixture = false } = {}) {
   if (!['HIGH', 'CRITICAL'].includes(result.auto?.band) || typeof result.head !== 'string') return [];
-  try { return (await import('./ship-ask.mjs')).reviewBlockFor(result.head); } catch { return []; }
+  if (repo !== undefined && String(repo).toLowerCase() !== DEFAULT_REPO.toLowerCase()) return [];
+  if (fixture && !inGitTree()) return [];
+  try { return (await import('./ship-ask.mjs')).reviewBlockFor(result.head, branch); } catch { return []; }
 }
 
 async function runRecommend(o) {
@@ -1235,7 +1248,8 @@ async function runRecommend(o) {
   const { facts, policy } = inputsOf(o, defaultStateDir(), o['--probe'] === true && o['--json'] === true);
   const result = recommend(facts, policy);
   const asks = o['--json'] && pr !== null && !o['--no-ledger'] && ledgerOn(policy);
-  const block = asks ? await blockOf(result) : [];
+  const branch = asks ? (spawnSync('git', ['branch', '--show-current'], { encoding: 'utf8', windowsHide: true }).stdout ?? '').trim() : '';
+  const block = asks ? await blockOf(result, { repo: o['--repo'], branch, fixture: o['--facts'] !== undefined }) : [];
   const ledger = asks ? ledgerStep({ pr, repo: o['--repo'], result, slotLine: slotText(result.capacity, clockMs(facts)), askAnyway: o['--ask-anyway'] === true, now: clockMs(facts), repickSince: o['--repick-since'] ?? null, block }) : null;
   console.log(o['--json'] ? JSON.stringify(ledger ? { ...result, ledger } : result) : renderText(result));
 }
