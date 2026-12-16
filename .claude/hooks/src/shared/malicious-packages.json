@@ -89911,6 +89911,26 @@
       "reason": "ascii2text malicious PyPI package (GHSA-hqmv-64pp-q4xw)",
       "date": "2022-08-30",
       "advisory": "https://github.com/advisories/GHSA-hqmv-64pp-q4xw"
+    },
+    "tickmetric": {
+      "blocked_versions": [
+        "1.0"
+      ],
+      "reason": "Malicious code in tickmetric (PyPI) (GHSA-w55g-wmqj-qm4f)",
+      "date": "2026-12-15",
+      "advisory": "https://github.com/advisories/GHSA-w55g-wmqj-qm4f"
+    },
+    "asyn-scan": {
+      "blocked_versions": [
+        "1.4.0",
+        "1.4.1",
+        "1.4.2",
+        "1.4.3"
+      ],
+      "reason": "Malicious code in asyn-scan (PyPI) (GHSA-rrgq-5gfr-vf76)",
+      "date": "2026-12-15",
+      "advisory": "https://github.com/advisories/GHSA-rrgq-5gfr-vf76",
+      "blocked_all": true
     }
   },
   "npm": {
@@ -117052,6 +117072,132 @@
       "reason": "Malware in @danielparker04051997/glow-tele (GHSA-hxp5-g87g-gww9)",
       "date": "2026-12-14",
       "advisory": "https://github.com/advisories/GHSA-hxp5-g87g-gww9"
+    },
+    "@highflame/overwatch-linux-arm64": {
+      "blocked_all": true,
+      "reason": "Malware in @highflame/overwatch-linux-arm64 (GHSA-6rfh-vvgx-vgm9)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-6rfh-vvgx-vgm9"
+    },
+    "keyframes-namespace-kit": {
+      "blocked_all": true,
+      "reason": "Malware in keyframes-namespace-kit (GHSA-7hf4-j55r-44p2)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-7hf4-j55r-44p2"
+    },
+    "@neope/keyframe-sync": {
+      "blocked_all": true,
+      "reason": "Malware in @neope/keyframe-sync (GHSA-x9hc-pc7w-4h7v)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-x9hc-pc7w-4h7v"
+    },
+    "env-flag-fetch-helper": {
+      "blocked_all": true,
+      "reason": "Malicious code in env-flag-fetch-helper (npm) (GHSA-5r29-g67p-4xcc)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-5r29-g67p-4xcc"
+    },
+    "banner-debounce-utils": {
+      "blocked_all": true,
+      "reason": "Malicious code in banner-debounce-utils (npm) (GHSA-44r2-5f68-wv22)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-44r2-5f68-wv22"
+    },
+    "tiny-pixel-beacon-helper": {
+      "blocked_all": true,
+      "reason": "Malicious code in tiny-pixel-beacon-helper (npm) (GHSA-fhw8-r52m-2hj4)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-fhw8-r52m-2hj4"
+    },
+    "@betterleaks/cli-darwin-arm64": {
+      "blocked_all": true,
+      "reason": "Malware in @betterleaks/cli-darwin-arm64 (GHSA-4pvw-42h6-6f74)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-4pvw-42h6-6f74"
+    },
+    "softswiss": {
+      "blocked_all": true,
+      "reason": "Malicious code in softswiss (npm) (GHSA-v72j-8f5v-rm2q)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-v72j-8f5v-rm2q"
+    },
+    "7bitsoft": {
+      "blocked_all": true,
+      "reason": "Malicious code in 7bitsoft (npm) (GHSA-7pfx-j36p-4p6v)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-7pfx-j36p-4p6v"
+    },
+    "betspace-core-ui": {
+      "blocked_all": true,
+      "reason": "Malicious code in betspace-core-ui (npm) (GHSA-gc9m-c2gq-xhg2)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-gc9m-c2gq-xhg2"
+    },
+    "softswiss-core-ui": {
+      "blocked_all": true,
+      "reason": "Malicious code in softswiss-core-ui (npm) (GHSA-g7h5-jhg6-xf56)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-g7h5-jhg6-xf56"
+    },
+    "tiny-metrics-helper": {
+      "blocked_all": true,
+      "reason": "Malicious code in tiny-metrics-helper (npm) (GHSA-2h5q-p3gc-6g5h)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-2h5q-p3gc-6g5h"
+    },
+    "gs-uitk-function-utils": {
+      "blocked_all": true,
+      "reason": "Malicious code in gs-uitk-function-utils (npm) (GHSA-5g7v-wmcp-7cx9)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-5g7v-wmcp-7cx9"
+    },
+    "gs-uitk-array-utils": {
+      "blocked_all": true,
+      "reason": "Malicious code in gs-uitk-array-utils (npm) (GHSA-2xmh-897w-5c9h)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-2xmh-897w-5c9h"
+    },
+    "gs-uitk-string-utils": {
+      "blocked_all": true,
+      "reason": "Malicious code in gs-uitk-string-utils (npm) (GHSA-jq46-2cmg-m95j)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-jq46-2cmg-m95j"
+    },
+    "@senpi/runtime": {
+      "blocked_all": true,
+      "reason": "Malicious code in @senpi/runtime (npm) (GHSA-986p-r333-92hr)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-986p-r333-92hr"
+    },
+    "@expofp/floorplan": {
+      "blocked_all": true,
+      "reason": "Malicious code in @expofp/floorplan (npm) (GHSA-fqh6-2frf-qhqj)",
+      "date": "2026-12-16",
+      "advisory": "https://github.com/advisories/GHSA-fqh6-2frf-qhqj"
+    },
+    "@umage.ai/decks-viewer-win32-x64": {
+      "blocked_all": true,
+      "reason": "Malware in @umage.ai/decks-viewer-win32-x64 (GHSA-3q5j-w2p2-v822)",
+      "date": "2026-12-15",
+      "advisory": "https://github.com/advisories/GHSA-3q5j-w2p2-v822"
+    },
+    "@dead.internet.company/llm-redteam-fuzzer": {
+      "blocked_all": true,
+      "reason": "Malware in @dead.internet.company/llm-redteam-fuzzer (GHSA-v2jh-p2cm-8vm9)",
+      "date": "2026-12-15",
+      "advisory": "https://github.com/advisories/GHSA-v2jh-p2cm-8vm9"
+    },
+    "@dead.internet.company/hal-assistant": {
+      "blocked_all": true,
+      "reason": "Malware in @dead.internet.company/hal-assistant (GHSA-3qrx-gggc-6rv4)",
+      "date": "2026-12-15",
+      "advisory": "https://github.com/advisories/GHSA-3qrx-gggc-6rv4"
+    },
+    "@onecrew/lite-win32-x64": {
+      "blocked_all": true,
+      "reason": "Malware in @onecrew/lite-win32-x64 (GHSA-9hq7-pf57-p2mq)",
+      "date": "2026-12-15",
+      "advisory": "https://github.com/advisories/GHSA-9hq7-pf57-p2mq"
     }
   }
 }
