@@ -68,6 +68,8 @@ let preload: string;
 let hook: string;
 let overlay: string;
 let hits: string[] = [];
+/** The version each OSV query named, or undefined. */
+let osvVersions: (string | undefined)[] = [];
 /** A negative number never answers: the registry and OSV are offline. */
 let delayMs = 0;
 
@@ -83,14 +85,23 @@ beforeAll(async () => {
   server = createServer((req, res) => {
     const path = req.url ?? '';
     hits.push(path);
-    req.resume();
-    if (delayMs < 0) return;
-    const body = path.startsWith('/api.osv.dev/')
-      ? { vulns: [] }
-      : path.startsWith('/pypi.org/')
-        ? { info: { version: '9.0.0' }, releases: { '9.0.0': [{ upload_time_iso_8601: OLD }] } }
-        : { 'dist-tags': { latest: '1.0.0' }, time: { '1.0.0': OLD } };
-    setTimeout(() => res.end(JSON.stringify(body)), delayMs);
+    let sent = '';
+    req.on('data', (chunk) => { sent += chunk; });
+    req.on('end', () => {
+      if (delayMs < 0) return;
+      let body: unknown;
+      if (path.startsWith('/api.osv.dev/')) {
+        const query = JSON.parse(sent || '{}');
+        osvVersions.push(query.version);
+        const bad = query.package?.name === 'zzpin' && !query.version;
+        body = { vulns: bad ? [{ id: 'MAL-2026-0001', summary: 'fixture advisory' }] : [] };
+      } else {
+        body = path.startsWith('/pypi.org/')
+          ? { info: { version: '9.0.0' }, releases: { '9.0.0': [{ upload_time_iso_8601: OLD }] } }
+          : { 'dist-tags': { latest: '1.0.0' }, time: { '1.0.0': OLD, '1.2.5': OLD, '1.2.5-rc.1': OLD, '2.0.1': OLD, '3.0.1': OLD } };
+      }
+      setTimeout(() => res.end(JSON.stringify(body)), delayMs);
+    });
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
 });
@@ -103,6 +114,7 @@ afterAll(() => {
 
 beforeEach(() => {
   hits = [];
+  osvVersions = [];
   delayMs = 0;
 });
 
@@ -195,7 +207,7 @@ describe('an exact pin', () => {
 
   it.each(['zzpin@=1.2.5', 'zzpin@v1.2.5', 'zzpin@1.2.5+build.1', 'zzpin@1.2.5-rc.1'])('P11 the exact spelling in %s is not denied', async (spec) => {
     const run = await guard(`npm install ${spec}`);
-    expect(run.decision).not.toBe('deny');
+    expect(run.decision).toBe('allow');
     expect(run.text).not.toContain(PIN_TEXT);
   }, 30_000);
 
@@ -207,6 +219,16 @@ describe('an exact pin', () => {
     const run = await guard(`npm install ${spec}`);
     expect(run.decision).toBe('deny');
     expect(hits).toEqual([]);
+  }, 30_000);
+
+  it.each(['zzpin@V1.2.5', 'zzpin@==1.2.5'])('P10 %s is not a version to npm, so it is denied', async (spec) => {
+    expectPinDeny(await guard(`npm install ${spec}`), 'zzpin', ['1.2.3']);
+  }, 30_000);
+
+  it.each(['zzpin@=1.2.5', 'zzpin@v1.2.5', 'zzpin@1.2.5+build.1'])('P11 OSV is asked about 1.2.5 for %s', async (spec) => {
+    const run = await guard(`npm install ${spec}`);
+    expect(run.decision).toBe('allow');
+    expect(osvVersions).toEqual(['1.2.5']);
   }, 30_000);
 
   it('P10 a leading zero in a prerelease part does not read as another version', async () => {
@@ -221,7 +243,7 @@ describe('an exact pin', () => {
 
   it('P4 an exact version that is not listed is not denied by this rule, and the network checks run', async () => {
     const run = await guard('npm install zzpin@1.2.5');
-    expect(run.decision).not.toBe('deny');
+    expect(run.decision).toBe('allow');
     expect(run.text).not.toContain(PIN_TEXT);
     expect(hits.some((h) => h.startsWith('/api.osv.dev/'))).toBe(true);
   }, 30_000);
@@ -243,7 +265,7 @@ describe('runners and other managers', () => {
 
   it.each(['npx zzpin@1.2.5', 'pnpm dlx zzpin@1.2.5', 'yarn add zzpin@1.2.5'])('P5 %s (an exact version that is not listed) is not denied', async (command) => {
     const run = await guard(command);
-    expect(run.decision).not.toBe('deny');
+    expect(run.decision).toBe('allow');
     expect(run.text).not.toContain(PIN_TEXT);
   }, 30_000);
 });
@@ -261,6 +283,20 @@ describe('update verbs, tags and exec forms', () => {
     const run = await guard('yarn up zzpin');
     expect(run.text).toContain('zzpin@<version>');
     expect(run.text).not.toContain('npm install');
+  }, 30_000);
+});
+
+describe('the deny text', () => {
+  it('P1 names the record reason and asks for an exact save', async () => {
+    const run = await guard('npm install zzpin');
+    expect(run.text).toContain('fixture pin');
+    expect(run.text).toContain('install --save-exact zzpin@<version>');
+  }, 30_000);
+
+  it('P6 gives the reason of each package', async () => {
+    const run = await guard('npm install zzpin zzother');
+    expect(run.text).toContain('fixture pin');
+    expect(run.text).toContain('fixture other');
   }, 30_000);
 });
 
@@ -283,7 +319,7 @@ describe('two packages in one command', () => {
 
   it('P6 both pinned to versions that are not listed: not denied', async () => {
     const run = await guard('npm install zzother@2.0.1 zzpin@1.2.5');
-    expect(run.decision).not.toBe('deny');
+    expect(run.decision).toBe('allow');
   }, 30_000);
 });
 
@@ -295,7 +331,7 @@ describe('the overlay', () => {
 
   it('P7 the same package at an exact version that is not listed is not denied', async () => {
     const run = await guard('npm install zzoverlay@3.0.1', { CCV3_BLOCKLIST_OVERLAY: overlay });
-    expect(run.decision).not.toBe('deny');
+    expect(run.decision).toBe('allow');
   }, 30_000);
 });
 
@@ -314,7 +350,7 @@ describe('offline', () => {
 describe('what the rule must not touch', () => {
   it('P9 a package with no record is not denied (control)', async () => {
     const run = await guard('npm install zznone');
-    expect(run.decision).not.toBe('deny');
+    expect(run.decision).toBe('allow');
     expect(run.text).not.toContain(PIN_TEXT);
   }, 30_000);
 
@@ -328,7 +364,7 @@ describe('what the rule must not touch', () => {
   it.each(['npm uninstall zzpin', 'npm view zzpin versions', 'npm ls zzpin', 'npm outdated zzpin', 'git commit -m "npm install zzpin"', 'npm install zzother@2.0.1 -w zzpin'])(
     'P13 %s is not denied by this rule',
     async (command) => {
-      expect((await guard(command)).text).not.toContain(PIN_TEXT);
+      expect((await guard(command)).decision).toBe('allow');
     },
     30_000,
   );
@@ -337,7 +373,8 @@ describe('what the rule must not touch', () => {
     mkdirSync(join(home, 'node_modules', '.bin'), { recursive: true });
     writeFileSync(join(home, 'node_modules', '.bin', 'zzpin'), '#!/bin/sh\n');
     try {
-      expect((await guard('npx zzpin')).text).not.toContain(PIN_TEXT);
+      expect((await guard('npx zzpin')).decision).toBe('allow');
+      expect(hits).toEqual([]);
     } finally {
       rmSync(join(home, 'node_modules'), { recursive: true, force: true });
     }
@@ -357,7 +394,7 @@ describe('what the rule must not touch', () => {
 
   it('P9 PyPI keeps its warning for a range, which pip rules already cover (control)', async () => {
     const run = await guard('uv add "zzfixture-range>=1.0"');
-    expect(run.decision).not.toBe('deny');
+    expect(run.decision).toBe('allow');
     expect(run.text).toContain('known malicious versions');
     expect(run.text).not.toContain(PIN_TEXT);
   }, 30_000);
