@@ -52,7 +52,7 @@ Shared pages (reference: Shared pages):
 - Fix a wrong status at the source with `L note`, then send the holder the correction. Publish after a lane change only when the Stop gate asks.
 
 Heavy runs and PRs (reference: One service line):
-- A pre-pr or hook build may start when `pre-pr.mjs --preflight` passes and memory is 3 GB or more free and load is under 70 percent, read twice 30 seconds apart. Start the run with `--wait-lock`. Write the START in your lane note ("waiting for the lock" until the run holds a place) and send the seat one line. A run lock answer of exit 75 after the 60 minutes is VOID: nothing ran. Send the END word within 1 minute.
+- A pre-pr or hook build may start when `pre-pr.mjs --preflight` passes and memory is 3 GB or more free and load is under 70 percent, read twice 30 seconds apart. Start the run with `--wait-lock`: the script writes the START, END and VOID lines itself as seat events and leaves your lane note alone (V7.2). Send the seat one line before the run, and one `SendMessage` within 1 minute of the END or VOID line (a lane DM wakes no idle seat).
 - A pre-pr needs the seat's `GO <head sha>`. A head that is the GO head plus merges of `fork/main` keeps it: `node scripts/coordination/v710-check.mjs --go <GO head> --new <head> --files <a,b>`.
 - Land only after Dave's Land tap and the seat's go, with `scripts/github/land-pr.ps1`. After the land the seat rechecks and sends `LAND DONE <PR> <sha>`. A "landed" claim to Dave cites the merged sha on `main`.
 - A change in a critical file plans one review and no fix push after it. A guard that reads shell text fails closed on the raw text.

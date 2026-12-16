@@ -301,7 +301,7 @@ test('W22: START, END and VOID are appended events; START names free memory and 
   assert.deepEqual(started.map((a) => a[0]), ['say', 'say', 'say'], 'three events, no note');
   assert.match(started[0][1], /free 8\.5 GB/);
   assert.match(started[0][1], /load 12/);
-  assert.match(noteText({ word: 'START', head: 'abc12345', free: 8.5, load: 12, now: new Date('2026-12-16T14:00:00Z') }), /PRE-PR START \S+ \S+ \S+ head abc12345/, 'the clock stays right after START (the wrap table)');
+  assert.match(noteText({ word: 'START', head: 'abc12345', free: 8.5, load: 12, now: new Date('2026-12-16T14:00:00Z') }), /PRE-PR START \d{2}:\d{2} \S+ head abc12345/, 'the clock stays right after START (the wrap table)');
   assert.doesNotMatch(noteText({ word: 'START', head: 'abc12345', now: new Date('2026-12-16T14:00:00Z') }), /free|load/, 'without the numbers the text claims none');
 });
 
@@ -431,7 +431,8 @@ function wiringProblems(src) {
   if (at('summaryBeforeLock(') < 0) problems.push('main() has no early stop to order against');
   if (at('laneReporter(') >= 0 && at('summaryBeforeLock(') >= 0 && at('laneReporter(') > at('summaryBeforeLock(')) problems.push('the reporter is built after the early stops');
   if (!/earlyFail[\s\S]{0,400}word: 'VOID'/.test(main)) problems.push('an early stop on a --wait-lock run reports no VOID');
-  if (!/prepared\.refused[\s\S]{0,700}cleanupOnVoid\(/.test(main)) problems.push('the refusal before the wait does not clean up the stamp and the carried rows');
+  // The cleanup must stand inside the refusal block, before its process.exit (a later call of the same name must not satisfy it).
+  if (!/if \(prepared\.refused\) \{(?:(?!process\.exit)[\s\S])*cleanupOnVoid\(/.test(main)) problems.push('the refusal before the wait does not clean up the stamp and the carried rows');
   if (!/cleanup: \(\) => cleanupOnVoid\(/.test(main)) problems.push('takeRunLock gets no cleanup for a moved main');
   return problems;
 }

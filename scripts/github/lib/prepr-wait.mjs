@@ -19,10 +19,12 @@ const short = (h) => (h ? String(h).slice(0, 8) : 'none');
  * The text of one lane note and seat line. START and END are the words land-wrap and the seat read; VOID says nothing ran.
  * Only END PASS tells the builder to push. A FAIL, an ERROR or a VOID never does (counsel T7).
  */
-export function noteText({ word, head, result, failing, reason, now = new Date() }) {
+export function noteText({ word, head, result, failing, reason, free, load, now = new Date() }) {
   const at = clock(now);
   // The clock stands right after START: the wrap table counts a START only with a time or a pid after the word (wrap-all-table.mjs noteSignals).
-  if (word === 'START') return `PRE-PR START ${at} head ${short(head)} (--wait-lock run). WAITS ON: the run. NEXT: the END line.`;
+  // V7.2: the START names free memory and load as read at the grant. A value that was not read is left out, never typed.
+  const reads = `${Number.isFinite(Number(free)) && free !== null && free !== undefined ? ` free ${free} GB` : ''}${Number.isFinite(Number(load)) && load !== null && load !== undefined ? ` load ${load}` : ''}`;
+  if (word === 'START') return `PRE-PR START ${at} head ${short(head)} (--wait-lock run)${reads}. WAITS ON: the run. NEXT: the END line.`;
   if (word === 'VOID') return `${at} PRE-PR VOID ${short(head)} (${reason ?? 'no reason given'}): nothing ran. NEXT: merge fork/main if it moved, then run pre-pr --wait-lock again.`;
   const failed = failing ? ` (${failing})` : '';
   if (result === 'PASS') return `${at} PRE-PR END PASS ${short(head)}. NEXT: push the head, then Open PR.`;
@@ -34,7 +36,8 @@ export function noteText({ word, head, result, failing, reason, now = new Date()
 export const startDetached = (cmd, args, spawnFn = spawn) => spawnFn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
 
 /**
- * The reporter of one run: ({ word, head, result, failing, reason, note }) writes a lane note and a seat line. Both commands are only started: the run
+ * The reporter of one run: ({ word, head, result, failing, reason, note }) appends one seat line (a lane event). It never writes the lane note: `lane note` replaces
+ * the whole note of the builder (V7.10 proof, MS: links) and two detached writers have no order (counsel T4, round 5). The command is only started: the run
  * goes on at once. A line that cannot be written never stops the run: it is printed when its command ends, so the builder sends it by hand.
  * The END and VOID text is always printed too, because the process can end before a failed command reports back.
  * Without a lane (a branch that is not card/x) the text is printed only.
@@ -51,10 +54,7 @@ export function laneReporter({ lane, say, start = startDetached, now = () => new
   };
   return (event) => {
     const text = `${noteText({ ...event, now: now() })}${event.note ? ` (${event.note})` : ''}`;
-    if (lane) {
-      send(['note', lane, text]);
-      send(['say', `lane ${lane}: ${text}`, '--to', SEAT]);
-    }
+    if (lane) send(['say', `lane ${lane}: ${text}`, '--to', SEAT]);
     if (event.word !== 'START') say(`pre-pr: the ${event.word} lane line${lane ? ', send it by hand if it was not written' : ' (this branch is no card lane: nothing was written)'}: ${text}`);
   };
 }
@@ -65,6 +65,18 @@ export function mainMovedReason({ before, now }) {
   if (!now) return 'the fork/main tip could not be read after the grant';
   if (before === now) return null;
   return `fork/main moved while the run waited (${short(before)} to ${short(now)})`;
+}
+
+/**
+ * Why the run is no longer the run that waited, or null: the branch or HEAD changed while it waited (counsel T6). A START or END would go to the lane of the old branch,
+ * and the merge-base check was made for the old HEAD. `before` and `now` are { head, branch }. A value that was not read is a reason: fail closed.
+ */
+export function selfChangedReason({ before, now }) {
+  if (!before) return 'the branch and HEAD were not read before the wait';
+  if (!now) return 'the branch and HEAD could not be read after the grant';
+  if (before.branch !== now.branch) return `the branch changed from ${before.branch || 'none'} to ${now.branch || 'none'} while the run waited`;
+  if (before.head !== now.head) return `HEAD moved from ${short(before.head)} to ${short(now.head)} while the run waited`;
+  return null;
 }
 
 /** Why the run must not start to wait, or null: the head has not merged fork/main (git:behind would refuse it after the wait), or the tip is unread. */
@@ -92,7 +104,7 @@ export function readMainTip({ git, fork = 'fork', base = 'main', fetch }) {
  * seat (nothing waited, nothing ran): the builder reads stderr, the seat reads the lane. A git error from the ancestor check (status other than 0 or 1) reads
  * as "could not be read", never as "does not contain". Returns { refused, watch }: `watch` is what takeRunLock reads at the grant.
  */
-export function prepareWait({ git, fetch, readTip = readMainTip, head, report, fork = 'fork', base = 'main' }) {
+export function prepareWait({ git, fetch, readTip = readMainTip, head, report, fork = 'fork', base = 'main', self = null }) {
   const read = () => readTip({ git, fork, base, fetch });
   const tip = read();
   let contains = null;
@@ -105,7 +117,8 @@ export function prepareWait({ git, fetch, readTip = readMainTip, head, report, f
     try { report({ word: 'VOID', head, reason: refused }); } catch { /* a lane line never stops the run */ }
     return { refused, watch: null };
   }
-  return { refused: null, watch: { report, tip: { before: tip, read } } };
+  // `self` ({ before, read }) is the branch and HEAD of this run: takeRunLock compares them at each retry and at the grant (selfChangedReason).
+  return { refused: null, watch: { report, tip: { before: tip, read }, ...(self ? { self } : {}) } };
 }
 
 /** Why `head` is new since `lastHead`, the head of the newest gate-log row of this branch. A read that fails never says "only a merge". */
