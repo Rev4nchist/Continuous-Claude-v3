@@ -36,7 +36,7 @@ const junit = (cases) => {
   }).join('\n');
   return `<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" tests="${cases.length}">${body}</testsuite></testsuites>`;
 };
-const baselineOf = (entries, minExecuted = 1) => JSON.stringify({ count: entries.length, minExecuted, failing: entries });
+const baselineOf = (entries, minExecuted = 1) => JSON.stringify({ count: entries.length, minExecuted, failing: entries, skippedWhole: [] });
 const known = (id, reason = 'template changed') => ({ id, reason });
 
 function run(files, args = []) {

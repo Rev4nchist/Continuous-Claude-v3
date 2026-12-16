@@ -77,7 +77,7 @@ export function skippedWhole(cases) {
 }
 
 /** Read and check a baseline. Returns { ids: Set, minExecuted, problems: string[] }. */
-export function readBaseline(text) {
+export function readBaseline(text, { requireWhole = false } = {}) {
   const problems = [];
   let doc;
   try { doc = JSON.parse(text); } catch (e) { return { ids: new Set(), minExecuted: 0, whole: new Map(), problems: [`baseline is not JSON: ${e.message}`] }; }
@@ -96,6 +96,9 @@ export function readBaseline(text) {
     if (!reason || /^unclassified/i.test(reason)) problems.push(`baseline entry ${id} needs a reason (got ${JSON.stringify(e.reason ?? null)})`);
   }
   const whole = new Map();
+  // The baseline in the pull request must declare the list, an empty one included: with the key optional, one pull request could delete it (a shrink)
+  // and the next could "add the first list" with no growth check (CLI run 2 major). The base copy (--prev) may lack the key: that is the first list.
+  if (requireWhole && doc.skippedWhole === undefined) problems.push('baseline needs "skippedWhole", a list of { module, reason } (an empty list is fine): without the key a later pull request could add the first list with no growth check');
   const wholeList = doc.skippedWhole === undefined ? [] : doc.skippedWhole;
   if (!Array.isArray(wholeList)) problems.push('baseline "skippedWhole" must be a list of { module, reason }');
   else {
@@ -142,7 +145,7 @@ function main(argv) {
 
   let baselineText;
   try { baselineText = readFileSync(args.baseline, 'utf8'); } catch (e) { console.error(`opc-pytest-ratchet: cannot read the baseline ${args.baseline}: ${e.code ?? e.message}`); return 1; }
-  const base = readBaseline(baselineText);
+  const base = readBaseline(baselineText, { requireWhole: true });
   if (base.problems.length) { for (const p of base.problems) console.error(`BASELINE: ${p}`); return 1; }
 
   let bad = 0;
