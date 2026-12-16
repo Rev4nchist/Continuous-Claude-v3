@@ -131,6 +131,9 @@ export function setup(): void {
   process.env.TEMP = runRoot;
   process.env.TMP = runRoot;
   process.env.TMPDIR = runRoot;
+  // A test with no store override of its own writes this file in the run folder, never the live decision store (card decision-store-test-leak:
+  // fourteen fake tap rows reached ~/.claude/state/ccv3-mods on 12-15). A test that sets CCV3_DECISIONS_FILE itself overrides it.
+  process.env.CCV3_DECISIONS_FILE = join(runRoot, 'decisions.test.json');
   // vitest may leave through process.exit after Ctrl+C; the exit handler is the same remove and runs once.
   process.once('exit', teardown);
 }
