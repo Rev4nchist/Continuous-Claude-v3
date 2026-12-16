@@ -496,7 +496,8 @@ class TestSearchLearningsPostgres:
         with patch("db.postgres_pool.get_pool", mock_get_pool), \
              patch("db.postgres_pool.init_pgvector", mock_init_pgvector), \
              patch("db.embedding_service.EmbeddingService", return_value=mock_embedder), \
-             patch.dict("sys.modules", {"core.embedding_daemon": mock_daemon_module}):
+             patch.dict("sys.modules", {"core.embedding_daemon": mock_daemon_module}), \
+             patch("core.embedding_daemon", mock_daemon_module, create=True):
             results = await search_learnings_postgres("typescript", k=5)
 
         assert len(results) == 1
