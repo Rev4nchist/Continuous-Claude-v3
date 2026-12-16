@@ -489,12 +489,14 @@ class TestSearchLearningsPostgres:
         # sys.modules stub alone is bypassed in a whole-file run. Patch the
         # package attribute too (card recall-test-whole-file).
         from scripts.core.recall_learnings import search_learnings_postgres
+        # Reproduce the whole-file state in a single run: an earlier real import
+        # has already set the attribute on the core package.
+        import core.embedding_daemon  # noqa: F401
 
         with patch("db.postgres_pool.get_pool", mock_get_pool), \
              patch("db.postgres_pool.init_pgvector", mock_init_pgvector), \
              patch("db.embedding_service.EmbeddingService", return_value=mock_embedder), \
-             patch.dict("sys.modules", {"core.embedding_daemon": mock_daemon_module}), \
-             patch("core.embedding_daemon", mock_daemon_module, create=True):
+             patch.dict("sys.modules", {"core.embedding_daemon": mock_daemon_module}):
             results = await search_learnings_postgres("typescript", k=5)
 
         assert len(results) == 1
