@@ -315,7 +315,7 @@
     },
     {
       "path": "opc/**/test_*.py",
-      "reason": "opc pytest: the pre-pr gate opc-pytest runs only the opc test files a change touches (appendTouched, pre-pr.mjs), never the whole folder; CI has no pytest step"
+      "reason": "opc pytest: the pre-pr gate opc-pytest runs only the opc test files a change touches (appendTouched, pre-pr.mjs), never the whole folder; the CI job coordination-db runs the whole opc suite under the ratchet (card ci-opc-pytest, opc-pytest-core-collect)"
     },
     {
       "path": "scripts/start-embedding-daemon-pipe.test.mjs",

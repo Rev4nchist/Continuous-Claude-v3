@@ -23,7 +23,12 @@ import pytest
 
 current_dir = os.path.dirname(__file__)
 parent_dir = os.path.join(current_dir, "..")
-sys.path = [p for p in sys.path if 'core' not in p or 'core\\core' in p or 'core/core' in p]
+# Put this folder and its parent first. Drop only their own old copies. The filter that stood here
+# removed every sys.path entry with 'core' in its
+# text (the scripts/core entry of opc/tests/conftest.py, a worktree folder named ...core..., any
+# other): card opc-pytest-core-collect, E2-03.
+_own = {os.path.abspath(current_dir), os.path.abspath(parent_dir)}
+sys.path[:] = [p for p in sys.path if os.path.abspath(p) not in _own]
 sys.path.insert(0, current_dir)
 sys.path.insert(1, parent_dir)
 
@@ -191,6 +196,46 @@ class TestLocalIndexEdgeCases:
             assert len(results) == 5
             project_ids = [r["project_id"] for r in results]
             assert len(set(project_ids)) == 1  # All same
+
+    def test_concurrent_init_never_reads_a_half_written_index(self):
+        """Card opc-pytest-core-collect, 12-16: test_concurrent_init failed in pre-pr (1 in 5).
+        init_project_index checked exists(), then read the file while another call had just
+        opened it with "w" (truncated): json.load raised JSONDecodeError. A Barrier makes every
+        thread start at once, so the race shows in a few rounds, not one run in five."""
+        errors = []
+        for _ in range(40):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                barrier = threading.Barrier(8)
+                results = []
+
+                def init_thread():
+                    barrier.wait()
+                    try:
+                        results.append(init_project_index(tmpdir))
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(f"{type(exc).__name__}: {exc}")
+
+                threads = [threading.Thread(target=init_thread) for _ in range(8)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                assert len({r["project_id"] for r in results}) <= 1
+                assert load_index(tmpdir) is not None  # the file on disk is whole afterwards
+        assert errors == []
+
+    def test_init_on_a_corrupt_index_returns_a_usable_index(self):
+        """A corrupt or empty index.json (a crash mid-write) must not make init raise.
+
+        It returns a fresh index with the project id.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            memory_dir = Path(tmpdir) / ".claude" / "memory"
+            memory_dir.mkdir(parents=True)
+            (memory_dir / "index.json").write_text("")
+            idx = init_project_index(tmpdir)
+            assert idx["project_id"]
+            assert idx["sessions"] == {}
 
     def test_corrupted_index_recovery(self):
         """Corrupted index.json should return None gracefully."""

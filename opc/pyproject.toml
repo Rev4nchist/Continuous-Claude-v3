@@ -128,7 +128,7 @@ ignore = ["N815"]  # Allow mixedCase variable names for config compatibility
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-testpaths = ["tests"]
+testpaths = ["tests", "scripts/core"]  # scripts/core joined 12-15 (card opc-pytest-core-collect); scripts/dashboard/tests stays out: 13 of its tests fail (E2-05, see the card notes)
 pythonpath = ["src", "."]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
