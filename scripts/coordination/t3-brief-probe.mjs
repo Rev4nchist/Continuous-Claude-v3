@@ -106,8 +106,7 @@ export async function runProbe({ child: sc = child, makeFixture: mk = makeFixtur
   }
   assertScratchUrl(url);
   let fx = null; // made inside the try below, so that a throwing fixture still reaches the drop
-  const { Client } = requireDep('pg', { repoRoot: REPO });
-  const db = new Client({ connectionString: url, connectionTimeoutMillis: 5000 });
+  let db = null; // the same for the client: a missing pg module must still reach the drop (aegis nit)
 
   const logFile = () => path.join(fx.tmp, 'decision-log.jsonl');
   const env = (session, extra = {}) => laneEnv(url, fx, { CCV3_USER_HOME: fx.home, CCV3_DECISIONS_FILE: fx.store, CCV3_DECISION_LOG_FILE: logFile(), CLAUDE_CODE_SESSION_ID: session, ...extra });
@@ -139,6 +138,8 @@ export async function runProbe({ child: sc = child, makeFixture: mk = makeFixtur
 
   try {
     fx = mk();
+    const { Client } = requireDep('pg', { repoRoot: REPO });
+    db = new Client({ connectionString: url, connectionTimeoutMillis: 5000 });
     await db.connect();
     await db.query(`SELECT set_config('lane.client_version', '2', false)`);
     await db.query(
@@ -228,7 +229,7 @@ export async function runProbe({ child: sc = child, makeFixture: mk = makeFixtur
     process.stderr.write(`t3-brief-probe: ${e.stack || e.message}\n`);
     failed += 1;
   } finally {
-    await db.end().catch(() => {});
+    await db?.end().catch(() => {});
     // The fixture cleanup has its own try: a throw there must never skip the drop of the scratch database.
     try { fx?.cleanup(); } catch (e) { process.stderr.write(`t3-brief-probe: fixture cleanup failed: ${e.message}\n`); failed += 1; }
     const dropped = await sc(SCRATCH, ['drop', url], { cwd: REPO });

@@ -17,7 +17,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireDep } from '../lib/resolve-deps.mjs';
-import { decisionRead, decisionRowRead, offerRead, offerWrite } from '../github/lib/decisions.mjs';
+import { decisionRowRead, offerRead, offerWrite } from '../github/lib/decisions.mjs';
 import { repoPath } from './canon-home.mjs';
 import { DEFAULT_BOARD, resolveBoard } from './lane-board.mjs';
 import { APPROVE_LABEL, BriefStop, KINDS, NOT_YET_LABEL, SHA256_RE, STEP, TERMINAL_ENTRIES, isCarrierPath, readDisposition } from './t3-brief-lib.mjs';
@@ -100,10 +100,17 @@ export function writeBriefOffer(brief, { seatSessionId } = {}) {
 }
 
 /** The three questions of listPending, answered from the real stores: the open offer, the label of the recorded tap and the stub of the seat-owned disposition file. */
-export function storeReaders(primary) {
+export function storeReaders(primary, seatSessionId) {
   return {
     offerOpen: (f, s) => offerRead({ step: STEP, key: f, head: s })?.open === true,
-    decisionLabel: (f, s) => decisionRead({ step: STEP, key: f, head: s })?.label ?? null,
+    // An Approve tap that the accept run would refuse (another session, an entry that is not terminal) is no accept: the state stays ask (aegis, step 2).
+    // With no seat id the check fails closed, the same way as the accept run.
+    decisionLabel: (f, s) => {
+      const row = decisionRowRead({ step: STEP, key: f, head: s });
+      if (row === null) return null;
+      if (row.label === APPROVE_LABEL && !(typeof seatSessionId === 'string' && seatSessionId !== '' && row.sessionId === seatSessionId && TERMINAL_ENTRIES.includes(row.entry))) return null;
+      return row.label;
+    },
     dispositionOf: (f, s) => readDisposition(primary, f, s),
   };
 }
@@ -120,8 +127,10 @@ export function listPending({ events, offerOpen, decisionLabel, dispositionOf })
   // and a later legacy row hides an older hashed one; the legacy rows of one file list once.
   const newest = new Map();
   const out = [];
+  // A hashed row always beats a legacy row of the same file, whatever the order (aegis, step 2): a later legacy DM must not hide the row that is gated by Dave's tap.
   const keep = (file, entry) => {
     const seen = newest.get(file);
+    if (seen && Boolean(seen.legacy) !== Boolean(entry.legacy)) { if (!entry.legacy) newest.set(file, entry); return; }
     if (!seen || Number(entry.id) > Number(seen.id)) newest.set(file, entry);
   };
   for (const row of events) {
@@ -203,7 +212,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`)) {
         if (rows.length < EVENT_PAGE) break;
         before = rows[rows.length - 1].id;
       }
-      const found = listPending({ events: events.reverse(), ...storeReaders(primary) });
+      const found = listPending({ events: events.reverse(), ...storeReaders(primary, owner) });
       out(found.length === 0 ? 'No T3 brief waits.' : found.map((r) => `${r.state}\tevent ${r.id}\t${r.kind ?? '-'}\t${r.file ?? '-'}`).join('\n'));
       return;
     }
