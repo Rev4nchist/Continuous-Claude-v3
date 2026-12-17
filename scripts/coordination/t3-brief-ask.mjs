@@ -17,10 +17,10 @@ import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireDep } from '../lib/resolve-deps.mjs';
-import { decisionRead, offerRead, offerWrite } from '../github/lib/decisions.mjs';
+import { decisionRowRead, offerRead, offerWrite } from '../github/lib/decisions.mjs';
 import { repoPath } from './canon-home.mjs';
 import { DEFAULT_BOARD, resolveBoard } from './lane-board.mjs';
-import { APPROVE_LABEL, BriefStop, KINDS, NOT_YET_LABEL, SHA256_RE, STEP, isCarrierPath, readDisposition } from './t3-brief-lib.mjs';
+import { APPROVE_LABEL, BriefStop, KINDS, NOT_YET_LABEL, SHA256_RE, STEP, TERMINAL_ENTRIES, isCarrierPath, readDisposition } from './t3-brief-lib.mjs';
 
 export { APPROVE_LABEL, NOT_YET_LABEL };
 export const OWN_CHECKOUT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -85,16 +85,32 @@ export function askSpec(brief) {
   };
 }
 
-/** Writes the offer for the brief (step t3-brief, key = the carrier path, head = the sha256). A new sha256 of the same file closes the older offer. */
-export function writeBriefOffer(brief) {
+/**
+ * Writes the offer for the brief (step t3-brief, key = the carrier path, head = the sha256). A new sha256 of the same file closes the older offer.
+ * Step 2, item 1 (the lost tap): offerWrite deletes the tap row of the same bytes. So when Dave's Approve tap stands for this seat session with the terminal entry
+ * (the same test that the accept run makes), a second ask is refused with `already-approved` and the tap stays for the accept run.
+ * Any other tap (Not yet, another session, an entry that is not terminal) is replaced as before.
+ */
+export function writeBriefOffer(brief, { seatSessionId } = {}) {
+  const tap = decisionRowRead({ step: STEP, key: brief.file, head: brief.sha256 });
+  if (tap !== null && tap.label === APPROVE_LABEL && typeof seatSessionId === 'string' && seatSessionId !== '' && tap.sessionId === seatSessionId && TERMINAL_ENTRIES.includes(tap.entry)) {
+    return { ok: false, reason: 'already-approved' };
+  }
   return offerWrite({ step: STEP, key: brief.file, head: brief.sha256, spec: askSpec(brief), tree: null, cwd: process.cwd() });
 }
 
 /** The three questions of listPending, answered from the real stores: the open offer, the label of the recorded tap and the stub of the seat-owned disposition file. */
-export function storeReaders(primary) {
+export function storeReaders(primary, seatSessionId) {
   return {
     offerOpen: (f, s) => offerRead({ step: STEP, key: f, head: s })?.open === true,
-    decisionLabel: (f, s) => decisionRead({ step: STEP, key: f, head: s })?.label ?? null,
+    // An Approve tap that the accept run would refuse (another session, an entry that is not terminal) is no accept: the state stays ask (aegis, step 2).
+    // With no seat id the check fails closed, the same way as the accept run.
+    decisionLabel: (f, s) => {
+      const row = decisionRowRead({ step: STEP, key: f, head: s });
+      if (row === null) return null;
+      if (row.label === APPROVE_LABEL && !(typeof seatSessionId === 'string' && seatSessionId !== '' && row.sessionId === seatSessionId && TERMINAL_ENTRIES.includes(row.entry))) return null;
+      return row.label;
+    },
     dispositionOf: (f, s) => readDisposition(primary, f, s),
   };
 }
@@ -107,22 +123,30 @@ export function storeReaders(primary) {
  * A brief with a filled table is finished and is not listed. The unread marker of the inbox is never read.
  */
 export function listPending({ events, offerOpen, decisionLabel, dispositionOf }) {
+  // Step 2, item 7: a legacy DM (no sha256) is keyed by its file like a hashed one. The newest event of a file wins, so a later hashed row hides an older legacy row
+  // and a later legacy row hides an older hashed one; the legacy rows of one file list once.
   const newest = new Map();
-  const legacy = [];
+  const out = [];
+  // A hashed row always beats a legacy row of the same file, whatever the order (aegis, step 2): a later legacy DM must not hide the row that is gated by Dave's tap.
+  const keep = (file, entry) => {
+    const seen = newest.get(file);
+    if (seen && Boolean(seen.legacy) !== Boolean(entry.legacy)) { if (!entry.legacy) newest.set(file, entry); return; }
+    if (!seen || Number(entry.id) > Number(seen.id)) newest.set(file, entry);
+  };
   for (const row of events) {
     try {
       const b = briefOfEvent(row);
-      const seen = newest.get(b.file);
-      if (!seen || Number(row.id) > Number(seen.id)) newest.set(b.file, { id: row.id, b });
+      keep(b.file, { id: row.id, b });
     } catch (e) {
       if (e instanceof BriefStop && e.legacy) {
         const detail = typeof row.detail === 'string' ? safeJson(row.detail) : row.detail;
-        legacy.push({ id: row.id, file: detail?.file ?? null, sha256: null, kind: detail?.kind ?? null, state: 'legacy' });
+        // briefOfEvent checks the carrier path before it throws a legacy stop, so detail.file is always a carrier path here.
+        keep(detail.file, { id: row.id, legacy: { id: row.id, file: detail.file, sha256: null, kind: detail.kind ?? null, state: 'legacy' } });
       }
     }
   }
-  const out = [...legacy];
-  for (const { id, b } of newest.values()) {
+  for (const { id, b, legacy } of newest.values()) {
+    if (legacy) { out.push(legacy); continue; }
     const disp = dispositionOf(b.file, b.sha256);
     if (disp === 'filled') continue;
     const label = decisionLabel(b.file, b.sha256);
@@ -187,7 +211,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`)) {
         if (rows.length < EVENT_PAGE) break;
         before = rows[rows.length - 1].id;
       }
-      const found = listPending({ events: events.reverse(), ...storeReaders(primary) });
+      const found = listPending({ events: events.reverse(), ...storeReaders(primary, owner) });
       out(found.length === 0 ? 'No T3 brief waits.' : found.map((r) => `${r.state}\tevent ${r.id}\t${r.kind ?? '-'}\t${r.file ?? '-'}`).join('\n'));
       return;
     }
@@ -197,7 +221,8 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`)) {
     if (readDisposition(primary, brief.file, brief.sha256) !== null) {
       throw new BriefStop(1, 'REFUSED: this brief has a disposition file already (see --list: state rule means run the accept script, which reprints it); no offer written');
     }
-    const w = writeBriefOffer(brief);
+    const w = writeBriefOffer(brief, { seatSessionId: owner });
+    if (w.reason === 'already-approved') throw new BriefStop(1, 'REFUSED: Dave already approved these bytes. Run t3-brief-accept.mjs. No offer written');
     if (!w.ok) throw new BriefStop(1, `REFUSED: the offer was not written (${w.reason}). Do not ask.`);
     out(JSON.stringify(askSpec(brief)));
   });

@@ -253,6 +253,7 @@ const COORDINATION_TESTS = [
   'land-cascade',
   't3-brief-accept',
   't3-brief-ask',
+  't3-brief-probe',
   'run-probes',
   'tracker-page',
   'counsel-candidates',

@@ -365,11 +365,14 @@ export function decisionRead({ step, key, head }) {
 /** The label, the row time, the tap time and the entry stamp of a stored row. A missing or non-text tapAt or entry is null (never defaulted). */
 const stampedRow = (d) => ({ label: d.label, at: d.at, tapAt: isText(d.tapAt) ? d.tapAt : null, entry: isText(d.entry) ? d.entry : null });
 
-/** decisionRowRead({ step, key, head }) -> { label, at, tapAt, entry } | null. Like decisionRead, with the stamp. No lock; any read error is null. */
+/**
+ * decisionRowRead({ step, key, head }) -> { label, at, tapAt, entry, sessionId } | null. Like decisionRead, with the stamp and the recording session.
+ * `sessionId` is the full id that decisionRecord stored, or null (never defaulted). No lock; any read error is null.
+ */
 export function decisionRowRead({ step, key, head }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return null;
   const d = readStore(decisionsPath()).decisions[idOf({ step, key, head })];
-  return d && typeof d.label === 'string' ? stampedRow(d) : null;
+  return d && typeof d.label === 'string' ? { ...stampedRow(d), sessionId: isText(d.sessionId) && d.sessionId !== '' ? d.sessionId : null } : null;
 }
 
 /** The cap in whole cents that a label names with "up to $X" (up to 2 decimals), or null: a label with no price is no paid yes. Only a positive price counts. */
@@ -405,10 +408,11 @@ export function paidRoundWrite({ key, head, label, tapAt, entry }) {
  * `paidRound` (card prflow-paid-run-guard, seat option A): in the SAME lock that uses the tap up, the paid-round row of the same key and head is written from the used
  * row (its label, tapAt and entry stamp). The tap and its paid row are one step: a drop of the taps before the use leaves no tap and so no row; a drop after it removes the
  * row. The result then carries `paid`: { ok: true } or { ok: false, reason } (no price, no stamp: the tap is still used up and no row is written).
+ * `keepOfferOnMiss` (step 2, item 5): with no row, return `no-decision` and keep the open offer. One call in one lock replaces a read followed by a use.
  * `landRow` (card high-pick-land-when-ready): the same for the land decision of the pick "No review, land when READY": step `land`, label LAND_PICK_LABEL, the tap's stamp;
  * the result carries `land`. A review use WITHOUT landRow removes an earlier pick land row of the same key and head in the same lock; a Land-screen tap stays.
  */
-export function decisionUse({ step, key, head, label, at, check, returnRow = false, paidRound = false, landRow = false }) {
+export function decisionUse({ step, key, head, label, at, check, returnRow = false, paidRound = false, landRow = false, keepOfferOnMiss = false }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: 'no-decision' };
   return update((store) => {
     const id = idOf({ step, key, head });
@@ -416,6 +420,8 @@ export function decisionUse({ step, key, head, label, at, check, returnRow = fal
     if (typeof at === 'string' && store.decisions[id] && store.decisions[id].at !== at) return { ok: false, reason: 'tap-changed' };
     if (typeof check === 'function' && store.decisions[id] && check(store.decisions[id]) !== true) return { ok: false, reason: 'slot-changed' };
     const row = store.decisions[id];
+    // `keepOfferOnMiss` (step 2, item 5): with no tap recorded, leave the open offer alone, so Dave's later tap still records. The default closes it (other callers).
+    if (!row && keepOfferOnMiss === true) return { ok: false, reason: 'no-decision' };
     delete store.decisions[id];
     delete store.offers[id];
     delete store.misses[id];
