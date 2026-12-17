@@ -63,6 +63,27 @@ describe('commandsOfWorkflow', () => {
   it('an empty workflow gives no command (the caller must fail on that)', () => {
     assert.deepEqual(commandsOfWorkflow('name: x\non: push\n'), []);
   });
+  // Card prepr-preflight-cheap-checks, counsel T3: YAML keeps a `#` line inside a folded `run: >-` as text, and bash then reads
+  // everything after the `#` word as a comment. A reader that drops the `#` line still counts the files after it: a false PASS.
+  const folded = (body) => ['jobs:', '  a:', '    steps:', '      - name: t', '        run: >-', ...body.map((l) => `          ${l}`)].join('\n');
+  it('a # line inside a folded run: cuts the rest of the command, as bash does (T3)', () => {
+    const text = commandsOfWorkflow(folded(['node --test', 'scripts/before.test.mjs', '# a note', 'scripts/after-a.test.mjs', 'scripts/after-b.test.mjs'])).join('\n');
+    assert.ok(text.includes('scripts/before.test.mjs'), 'the file before the # stays');
+    assert.ok(!text.includes('after-a'), 'a file after the # is not run by bash');
+    assert.ok(!text.includes('after-b'), 'a file after the # is not run by bash');
+  });
+  it('a # that ends a folded line cuts the rest too; a # inside quotes or without a space before it does not (T3)', () => {
+    assert.ok(!commandsOfWorkflow(folded(['node --test scripts/x.test.mjs # tail', 'scripts/y.test.mjs'])).join('\n').includes('y.test'));
+    const kept = commandsOfWorkflow(folded(['node --test "scripts/a#b.test.mjs"', 'scripts/c#d.test.mjs'])).join('\n');
+    assert.ok(kept.includes('a#b.test.mjs'), 'a # in quotes is not a comment');
+    assert.ok(kept.includes('c#d.test.mjs'), 'a # glued to a word is not a comment');
+  });
+  it('in a literal | block each line is its own command, so a # line cuts only itself', () => {
+    const lit = ['jobs:', '  a:', '    steps:', '      - run: |', '          node --test scripts/l1.test.mjs', '          # node --test scripts/l2.test.mjs', '          node --test scripts/l3.test.mjs'].join('\n');
+    const text = commandsOfWorkflow(lit).join('\n');
+    assert.ok(text.includes('l1.test') && text.includes('l3.test'));
+    assert.ok(!text.includes('l2.test'));
+  });
 });
 
 describe('runsOf', () => {
@@ -162,6 +183,26 @@ describe('evaluate', () => {
   });
   it('a gate that names a test file that is not tracked is a problem', () => {
     assert.deepEqual(names(evaluate({ ...base, tokens: [...base.tokens, 'a/deleted.test.mjs'] })), ['missing-gate-file', 'ungated']);
+  });
+  // Card prepr-preflight-cheap-checks (counsel E2, seat disposition 12-16 08:14): the old coordination-twin preflight step, as a gate-coverage rule.
+  // A coordination test that CI runs and pre-pr does not is found in seconds, not by test CO1 after the slow gates.
+  const coord = { ...base, files: [...files, 'scripts/coordination/x.test.mjs', 'scripts/coordination/lib/y.test.mjs'] };
+  it('a scripts/coordination test that CI runs and pre-pr does not is a ci-only-coordination problem that names the file', () => {
+    const r = evaluate({ ...coord, ci: new Set([...base.ci, 'scripts/coordination/x.test.mjs']) });
+    const p = r.problems.find((q) => q.kind === 'ci-only-coordination');
+    assert.ok(p, `problems: ${names(r)}`);
+    assert.deepEqual(p.files, ['scripts/coordination/x.test.mjs']);
+    assert.match(p.message, /CI.*pre-pr|pre-pr.*CI/i);
+  });
+  it('no ci-only-coordination problem when both sides run the file, or when only pre-pr runs it', () => {
+    const both = evaluate({ ...coord, ci: new Set([...base.ci, 'scripts/coordination/x.test.mjs']), prepr: new Set([...base.prepr, 'scripts/coordination/x.test.mjs']) });
+    assert.ok(!names(both).includes('ci-only-coordination'));
+    const preOnly = evaluate({ ...coord, prepr: new Set([...base.prepr, 'scripts/coordination/x.test.mjs']), ciGaps: [...base.ciGaps, { path: 'scripts/coordination/x.test.mjs', reason: 'no CI runner' }] });
+    assert.ok(!names(preOnly).includes('ci-only-coordination'));
+  });
+  it('the rule reads the flat scripts/coordination/<name>.test.mjs files only, as test CO1 does (a lib/ file is not named)', () => {
+    const r = evaluate({ ...coord, ci: new Set([...base.ci, 'scripts/coordination/lib/y.test.mjs']) });
+    assert.ok(!names(r).includes('ci-only-coordination'), names(r).join(','));
   });
   it('fails closed: no test file, or no gated file at all, is a problem (a reader that found nothing must not pass)', () => {
     assert.deepEqual(names(evaluate({ ...base, files: [] })), ['no-test-files']);

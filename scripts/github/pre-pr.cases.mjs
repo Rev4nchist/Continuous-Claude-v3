@@ -254,7 +254,7 @@ test('CO1: a scripts/coordination change runs the same coordination test files a
   assert.ok(start >= 0, 'the workflow has the coordination-db job');
   const rest = wf.slice(start + 1);
   const next = rest.slice(1).search(/\n  [\w-]+:/);
-  const job = (next < 0 ? rest : rest.slice(0, next + 1)).split('\n').map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n'); // drop YAML and shell comments
+  const job = (next < 0 ? rest : rest.slice(0, next + 1)).split(/\r?\n/).map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n'); // drop YAML and shell comments
   const ci = [...job.matchAll(/scripts\/coordination\/[\w-]+\.test\.mjs/g)].map((m) => m[0]);
   assert.ok(ci.length > 0, 'the CI job lists coordination test files');
   for (const p of ['scripts/coordination/lane.mjs', 'scripts/coordination/render-board.test.mjs', '.claude/scripts/lane.mjs', 'docker/init-schema.sql', 'apps/agentic-os/drizzle/0004_x.sql']) {
@@ -280,7 +280,7 @@ test('CO2: reminder-sync.test.mjs runs in the pre-pr coordination-tests gate and
   assert.ok(start >= 0, 'the workflow has the coordination-db job');
   const rest = wf.slice(start + 1);
   const next = rest.slice(1).search(/\n  [\w-]+:/);
-  const job = (next < 0 ? rest : rest.slice(0, next + 1)).split('\n').map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n');
+  const job = (next < 0 ? rest : rest.slice(0, next + 1)).split(/\r?\n/).map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n');
   assert.ok(job.includes(file), `a step of CI job coordination-db runs ${file}`);
 });
 
@@ -6475,4 +6475,109 @@ process.stdout.write(JSON.stringify(out));
   const done = JSON.parse(/DONE (.*)\n/.exec(readFileSync(logPath, 'utf8'))[1]);
   assert.equal(fxReal(done.cwd), fxReal(c.primary));
   assert.deepEqual(done.argv.slice(0, 4), ['--range', `${FX_SHADOW.baseCommit}..${FX_SHADOW.head}`, '--live-range', '--branch']);
+});
+
+// ---------- --preflight, card prepr-preflight-cheap-checks: two checks that took seconds but failed a run late ----------
+// 12-15: three runs failed after 23 to 32 minutes on a check that takes seconds: the CO1 twin list (CI job coordination-db against COORDINATION_TESTS) twice,
+// and an opc ruff E501 once. The preflight now runs both before START.
+//   an opc change does not run opc-ruff in the preflight, or opc-mypy (a slow gate) runs with it       -> PFL11
+//   a branch with no opc change runs opc-ruff                                                            -> PFL12
+//   a CI-only test line in coordination-db passes the preflight                                          -> PFL13
+//   the twin check fails an equal pair, or runs when neither list changed                                -> PFL14
+
+/** The coordination test files the pre-pr gates run, as CI job coordination-db lists them (what CO1 compares). */
+const coordGateFiles = () => gatesFor(['scripts/coordination/lane.mjs']).filter((g) => g.id.startsWith('coordination-')).flatMap((g) => g.args.slice(1));
+const twinWorkflow = (files) => `name: ccv3-checks\njobs:\n  other-job:\n    steps:\n      - run: node --test scripts/x.test.mjs\n  coordination-db:\n    steps:\n      - run: node --test ${files.join(' ')}\n`;
+const idsExec = (ids, failing = {}) => (spec) => { ids.push(spec.id); return failing[spec.id] ?? { status: 0, stdout: 'ran\n', stderr: '' }; };
+
+test('PFL11: an opc change runs opc-ruff in the preflight, and its own text is the FAIL (a new E501), and opc-mypy does not run', async () => {
+  const repo = makeRepo({ files: { 'opc/scripts/core/x.py': 'x = 1\n' } });
+  const ids = [];
+  const ruff = { status: 1, stdout: 'opc-lint-ratchet: ruff checked 1 files, 3 findings, 1 problems\n  NEW E501 x3 opc/scripts/core/x.py\n', stderr: '' };
+  const { result } = await preflight(repo, { exec: idsExec(ids, { 'opc-ruff': ruff }), bodyText: featureBody(repo.head, repo.red) });
+  assert.ok(ids.includes('opc-ruff'), `opc-ruff ran: ${ids.join(', ')}`);
+  assert.equal(ids.includes('opc-mypy'), false, 'opc-mypy takes minutes: it stays out of the preflight');
+  assert.equal(result.ok, false, result.lines.join('\n'));
+  const r = result.results.find((x) => x.step === 'gate:opc-ruff');
+  assert.equal(r?.status, 'FAIL');
+  assert.match([r.detail, ...(r.notes ?? [])].join('\n'), /E501/);
+});
+
+test('PFL12: a branch with no opc change does not run opc-ruff in the preflight', async () => {
+  const repo = makeRepo({ files: { 'scripts/github/x.mjs': 'export const x = 1;\n' } });
+  const ids = [];
+  const { result } = await preflight(repo, { exec: idsExec(ids), bodyText: featureBody(repo.head, repo.red) });
+  assert.equal(result.ok, true, result.lines.join('\n'));
+  assert.equal(ids.includes('opc-ruff'), false, `opc-ruff did not run: ${ids.join(', ')}`);
+});
+
+test('PFL13: a test file in CI job coordination-db that COORDINATION_TESTS lacks FAILs the preflight, naming the file and both lists', async () => {
+  const repo = makeRepo({ files: { '.github/workflows/ccv3-checks.yml': twinWorkflow([...coordGateFiles(), 'scripts/coordination/ci-only.test.mjs']) } });
+  const { result } = await preflight(repo, { bodyText: featureBody(repo.head, repo.red) });
+  assert.equal(result.ok, false, result.lines.join('\n'));
+  const r = result.results.find((x) => x.step === 'coordination-twin');
+  assert.equal(r?.status, 'FAIL', result.lines.join('\n'));
+  const text = [r.detail, ...(r.notes ?? [])].join('\n');
+  assert.match(text, /scripts\/coordination\/ci-only\.test\.mjs/);
+  assert.match(text, /COORDINATION_TESTS/);
+  assert.match(text, /coordination-db/);
+});
+
+test('PFL14: equal lists pass the twin check, and a branch that touches neither list runs no twin check', async () => {
+  const equal = makeRepo({ files: { '.github/workflows/ccv3-checks.yml': twinWorkflow(coordGateFiles()) } });
+  const a = await preflight(equal, { bodyText: featureBody(equal.head, equal.red) });
+  assert.equal(a.result.results.find((x) => x.step === 'coordination-twin')?.status, 'PASS', a.result.lines.join('\n'));
+  const none = makeRepo({ files: { 'scripts/github/x.mjs': 'export const x = 1;\n' } });
+  const b = await preflight(none, { bodyText: featureBody(none.head, none.red) });
+  assert.equal(b.result.results.some((x) => x.step === 'coordination-twin'), false, 'no twin step when neither list changed');
+});
+
+// The critic of this card (read-only, 12-15) found six gaps. One row each (PFL15 to PFL19), plus a stronger PFL14:
+//   a CRLF workflow file (the Windows checkout) with a comment that names a test file is a false FAIL     -> PFL15
+//   the branch deletes the job or renames it: no row at all, CO1 fails the run late                       -> PFL16
+//   a test file named twice in the gate list passes the Set compare                                       -> PFL17
+//   a twin FAIL makes every later gate a SKIP, which a real run would not do                              -> PFL18
+//   a branch that changes only pre-pr.mjs (the second trigger) runs no twin step                          -> PFL19
+
+test('PFL15: a workflow file with CRLF line ends and a comment that names a test file is not a false FAIL', async () => {
+  const yml = twinWorkflow([...coordGateFiles(), '# scripts/coordination/commented-out.test.mjs']).replace(/\n/g, '\r\n').replace('# scripts/coordination/commented-out.test.mjs', '\r\n        # node --test scripts/coordination/commented-out.test.mjs');
+  const repo = makeRepo({ files: { '.github/workflows/ccv3-checks.yml': yml } });
+  const { result } = await preflight(repo, { bodyText: featureBody(repo.head, repo.red) });
+  const r = result.results.find((x) => x.step === 'coordination-twin');
+  assert.equal(r?.status, 'PASS', result.lines.join('\n'));
+});
+
+test('PFL16: a branch that removes the coordination-db job FAILs the twin step instead of skipping it', async () => {
+  const repo = makeRepo({ files: { '.github/workflows/ccv3-checks.yml': 'name: ccv3-checks\njobs:\n  other-job:\n    steps:\n      - run: node --test scripts/x.test.mjs\n' } });
+  const { result } = await preflight(repo, { bodyText: featureBody(repo.head, repo.red) });
+  assert.equal(result.ok, false, result.lines.join('\n'));
+  const r = result.results.find((x) => x.step === 'coordination-twin');
+  assert.equal(r?.status, 'FAIL', result.lines.join('\n'));
+  assert.match([r.detail, ...(r.notes ?? [])].join('\n'), /coordination-db/);
+});
+
+test('PFL17: a test file named twice in the coordination gates FAILs the twin step (a Set compare hides it, CO1 sees it)', () => {
+  const files = coordGateFiles();
+  const root = mkdtempSync(path.join(os.tmpdir(), 'prepr-twin-'));
+  mkdirSync(path.join(root, '.github', 'workflows'), { recursive: true });
+  writeFileSync(path.join(root, '.github', 'workflows', 'ccv3-checks.yml'), twinWorkflow(files));
+  const r = PRE.coordinationTwinStep({ root, paths: ['.github/workflows/ccv3-checks.yml'], files: [...files, files[0]] });
+  assert.equal(r?.status, 'FAIL');
+  assert.match([r.detail, ...(r.notes ?? [])].join('\n'), new RegExp(files[0].replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')));
+  assert.match([r.detail, ...(r.notes ?? [])].join('\n'), /twice|duplicate/i);
+});
+
+test('PFL18: a twin FAIL does not hide the cheap gates: they still run and show their own result', async () => {
+  const repo = makeRepo({ files: { '.github/workflows/ccv3-checks.yml': twinWorkflow([...coordGateFiles(), 'scripts/coordination/ci-only.test.mjs']), 'scripts/github/x.mjs': 'export const x = 1;\n' } });
+  const ids = [];
+  const { result } = await preflight(repo, { exec: idsExec(ids), bodyText: featureBody(repo.head, repo.red) });
+  assert.equal(result.results.find((x) => x.step === 'coordination-twin')?.status, 'FAIL', result.lines.join('\n'));
+  assert.ok(ids.includes('gate-coverage'), `a cheap gate ran beside the twin FAIL: ${ids.join(', ')}`);
+  assert.equal(result.results.some((x) => x.status === 'SKIP' && /coordination-twin failed/.test(x.detail)), false, 'no gate is skipped for the twin FAIL');
+});
+
+test('PFL19: a branch that changes only scripts/github/pre-pr.mjs runs the twin step (the second trigger)', async () => {
+  const repo = makeRepo({ files: { 'scripts/github/pre-pr.mjs': 'export {};\n' } });
+  const { result } = await preflight(repo, { bodyText: featureBody(repo.head, repo.red) });
+  assert.ok(result.results.some((x) => x.step === 'coordination-twin'), `the twin step is present: ${result.lines.join('\n')}`);
 });
