@@ -17,7 +17,9 @@
  * The default checks look at the files the PR changes in the merged tree:
  *   .claude/hooks/**   hooks build, then vitest on the changed hook test files
  *   any *.test.mjs     node --test on the changed test files
- *   no file under .claude/hooks, scripts or .githooks (docs, opc, data): "no code", it passes with nothing to run
+ *   any other changed code file: one parse-only check each, never a run: node --check (.mjs .cjs .js), the PowerShell parser (.ps1),
+ *     bash -n (.sh, extensionless .githooks files), py_compile (.py), JSON.parse (.json). See parseChecks.
+ *   no file under .claude/hooks, scripts or .githooks (docs, opc, data), or only a doc file there (.md .txt .yml .yaml .csv): "no code", it passes with nothing to run
  *   a code change with no check that applies (checks_run 0) is a REFUSAL: a pass with nothing run is not a pass.
  *
  * Exit: 0 = pass, skipped, or a warn-mode finding. 1 = refused (conflict, a failed or hung check, checks_run 0).
@@ -33,6 +35,9 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const CODE_PREFIXES = ['.claude/hooks/', 'scripts/', '.githooks/'];
+// A doc or data file under a code folder is not code: a README in scripts/ needs no check (named pass rule, card combined-check-all-surfaces).
+const DOC_EXT = /\.(md|txt|ya?ml|csv)$/i;
+const isCode = (file) => CODE_PREFIXES.some((p) => file.startsWith(p)) && !DOC_EXT.test(file);
 const GITQ = ['-c', 'user.name=land-combined-check', '-c', 'user.email=land-combined-check@localhost', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=NUL'];
 
 const git = (cwd, args, opts = {}) => execFileSync('git', [...GITQ, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim();
@@ -77,10 +82,39 @@ export function defaultChecks(changed, tree) {
   }
   const nodeTests = changed.filter((f) => /\.test\.mjs$/.test(f) && existsSync(join(tree, f)));
   if (nodeTests.length) checks.push({ name: 'node --test on changed tests', argv: [process.execPath, '--test', ...nodeTests], cwd: tree });
+  checks.push(...parseChecks(changed, tree));
   return checks;
 }
 
-const isCode = (file) => CODE_PREFIXES.some((p) => file.startsWith(p));
+/** Git Bash for `bash -n`: the env path, the usual install folders, then bash on PATH (on this machine that is WSL, which cannot read a C: tree). */
+function bashPath() {
+  const env = process.env.CLAUDE_CODE_GIT_BASH_PATH;
+  if (env && existsSync(env)) return env;
+  for (const p of ['C:/Program Files/Git/bin/bash.exe', 'C:/Program Files/Git/usr/bin/bash.exe']) if (existsSync(p)) return p;
+  return 'bash';
+}
+
+/** The PowerShell parser on one file. It parses and never runs the file. */
+const psParse = (file) => `$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath '${file.replace(/'/g, "''")}').Path,[ref]$t,[ref]$e);if($e -and $e.Count){$e|ForEach-Object{$_.Message};exit 1}`;
+
+/**
+ * Parse-only checks for code the test checks above do not cover, one check per changed file (a script change must not pass with nothing run).
+ * Each check parses the file and never runs it: node --check (.mjs .cjs .js, not a .test.mjs: node --test runs that), the PowerShell parser (.ps1),
+ * bash -n (.sh and the extensionless .githooks files), py_compile (.py) and JSON.parse (.json). A code file of another kind gets no check and is named in the refusal.
+ */
+export function parseChecks(changed, tree) {
+  const code = changed.filter((f) => isCode(f) && existsSync(join(tree, f)));
+  const checks = [];
+  const add = (name, argv) => checks.push({ name, argv, cwd: tree });
+  for (const f of code) {
+    if (/\.(mjs|cjs|js)$/.test(f) && !/\.test\.mjs$/.test(f)) add(`node --check ${f}`, [process.execPath, '--check', f]);
+    else if (/\.ps1$/.test(f)) add(`powershell parse ${f}`, ['pwsh', '-NoProfile', '-NonInteractive', '-Command', psParse(f)]);
+    else if (/\.sh$/.test(f) || (f.startsWith('.githooks/') && !/\.[^/]+$/.test(f))) add(`bash -n ${f}`, [bashPath(), '-n', f]);
+    else if (/\.py$/.test(f)) add(`py_compile ${f}`, ['python', '-m', 'py_compile', f]);
+    else if (/\.json$/.test(f)) add(`json parse ${f}`, [process.execPath, '-e', 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))', f]);
+  }
+  return checks;
+}
 
 function fetchWithRetry(repoPath, remote, ref, tries = 3) {
   let last = null;
@@ -183,7 +217,7 @@ export function runCombinedCheck(opts, deps = {}) {
     else if (opts.checkCmd) checks = [{ name: opts.checkCmd, argv: tokenize(opts.checkCmd).map((w, i) => (i === 0 && w === 'node' ? process.execPath : w)), cwd: tree }];
     else if (!changed.some(isCode)) return (result = finish({ ok: true, code: 0, skipped: true, message: `combined check: skipped (no code in the PR: ${changed.length} file(s) outside .claude/hooks, scripts and .githooks)` }));
     else checks = defaultChecks(changed, tree);
-    if (!checks.length) return (result = refuse('checks_run 0: the PR changes code and no check applies, so no check ran. A pass with nothing run is not a pass', { checksRun: 0 }));
+    if (!checks.length) return (result = refuse(`checks_run 0: the PR changes code and no check applies, so no check ran (code files: ${changed.filter(isCode).slice(0, 5).join(', ')}). A pass with nothing run is not a pass`, { checksRun: 0 }));
     let run = 0;
     for (const check of checks) {
       const one = runOne(check, timeoutSec);
