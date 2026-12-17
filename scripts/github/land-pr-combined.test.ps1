@@ -40,7 +40,7 @@ $branch = 'fix/combined-wiring'
 $prUrl = 'repos/Rev4nchist/Continuous-Claude-v3/pulls/7'
 $gitq = @('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=NUL')
 
-function New-Case([string]$name, [int]$CombinedExit = 0, [int]$CiExit = 0, [string]$Config = '', [int]$RunsExit = 0, $RunsText = $null) {
+function New-Case([string]$name, [int]$CombinedExit = 0, [int]$CiExit = 0, [string]$Config = '', [int]$RunsExit = 0, $RunsText = $null, [string]$MergeRewrite = '') {
   $dir = Join-Path $work $name; $stub = Join-Path $dir 'stub'; $repo = Join-Path $dir 'repo'; $remote = Join-Path $dir 'fork.git'
   New-Item -ItemType Directory -Force -Path $stub, $repo | Out-Null
   git init -q -b main $repo 2>&1 | Out-Null
@@ -60,6 +60,8 @@ function New-Case([string]$name, [int]$CombinedExit = 0, [int]$CiExit = 0, [stri
   Set-Content -LiteralPath (Join-Path $stub 'runs-exit.txt') -Value $RunsExit
   if ($null -eq $RunsText) { $RunsText = switch ($RunsExit) { 0 { 'no open run' } 1 { 'open runs: stub answer' } default { '' } } }
   Set-Content -LiteralPath (Join-Path $stub 'runs-out.txt') -Value $RunsText
+  # MergeRewrite: the stub merge call rewrites the config of the repo, as the fast-forward after a real merge brings in the PR's own config.
+  $mergeRewriteLine = if ($MergeRewrite) { 'echo ' + $MergeRewrite + '> "' + (Join-Path $repo 'review-router.config.json') + '"' } else { 'rem no rewrite' }
   Set-Content -LiteralPath (Join-Path $stub 'gh.cmd') -Encoding ascii -Value @(
     '@echo off',
     "if `"%~1`"==`"api`" if `"%~2`"==`"$prUrl/merge`" goto merge",
@@ -68,6 +70,7 @@ function New-Case([string]$name, [int]$CombinedExit = 0, [int]$CiExit = 0, [stri
     'exit /b 1',
     ':merge',
     'echo merged> "%~dp0merge.flag"',
+    $mergeRewriteLine,
     'echo {}',
     'exit /b 0',
     ':pull',
@@ -140,6 +143,7 @@ try {
   $r = Invoke-Land $c $p
   Check 'W1 enforce refusal: exit 1' ($r.Code -eq 1)
   Check 'W1 enforce refusal: STOPPED text names the check and says nothing was merged' ($r.Text -match 'combined check stopped #7 \(exit 1\)\. Nothing was merged')
+  Check 'W1 enforce refusal: the text says a return to warn needs Dave''s tap, not that setting warn is a fix' ($r.Text -match 'needs Dave''s tap' -and $r.Text -notmatch 'turns the stop into a warning')
   Check 'W1 enforce refusal: no merge call' (-not (Test-Path $c.Merge))
   Check 'W1 enforce refusal: no lock file is left' (-not (Test-Path $p.Lock))
   $args1 = Read-Text $c.CombinedArgs
@@ -204,7 +208,19 @@ try {
   $c = New-Case 'w11' -Config '{ this is not json'; $p = New-Paths 'w11'
   $r = Invoke-Land $c $p
   Check 'W11 unreadable config: a WARNING names the config file' ($r.Text -match 'WARNING: .*review-router\.config\.json.*cannot be read')
-  Check 'W11 unreadable config: the default warn mode applies and the land succeeds' ((Read-Text $c.CombinedArgs) -cmatch '--mode warn' -and $r.Code -eq 0)
+  Check 'W11 unreadable config: it counts as enforce, not as an absent key (aegis finding 2)' ((Read-Text $c.CombinedArgs) -cmatch '--mode enforce' -and $r.Code -eq 0)
+
+  # W18: keys that differ only in case cannot be parsed by ConvertFrom-Json. The root counts as enforce, never as a quiet warn default.
+  $c = New-Case 'w18' -CombinedExit 1 -Config '{"land":{"combined_check":"warn"},"a":1,"A":2}'; $p = New-Paths 'w18'
+  $r = Invoke-Land $c $p
+  Check 'W18 keys that differ only in case: the root counts as enforce (refused, no merge)' ((Read-Text $c.CombinedArgs) -cmatch '--mode enforce' -and $r.Code -eq 1 -and -not (Test-Path $c.Merge))
+  Check 'W18 keys that differ only in case: a WARNING names the config file' ($r.Text -match 'WARNING: .*review-router\.config\.json.*cannot be read')
+
+  # W17: the PR's own config must not decide its main CI hold. The mode is read once before the merge; the stub merge rewrites the config to warn,
+  # as the fast-forward brings in the PR's config. Enforce was read before the merge, so a red main CI still holds the sync (aegis finding 1).
+  $c = New-Case 'w17' -CiExit 1 -Config $enforce -MergeRewrite '{"land":{"combined_check":"warn"}}'; $p = New-Paths 'w17'
+  $r = Invoke-Land $c $p @()
+  Check 'W17 the mode is read before the merge: red CI still holds the sync' ($r.Text -match 'SYNC HELD: main CI: stub answer' -and -not (Test-Path $c.BashRan) -and $r.Code -eq 1)
 
   # W12: the combined check runs for the CCv3 repo only. A real app-repo land needs the app contract harness (land-pr-app-repo.test.ps1),
   # so this row reads the source: the check block must be guarded by $isCcv3Repo, and the warning text must say the skip.
