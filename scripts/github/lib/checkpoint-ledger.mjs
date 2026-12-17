@@ -107,12 +107,13 @@ function describe(pathway, result, first, slot) {
   return `${base}${spend}${drift}`.trim() || 'No details.';
 }
 
-function questionOf(pr, result, slotLine) {
+function questionOf(pr, result, slotLine, block = []) {
   const [why] = result.why.map((w) => w.replace(/[.\s]+$/, '')).filter(Boolean);
   const files = result.size.files;
   const rec = recommendedOf(result);
   const because = rec === result.recommended ? why : `${NAMES[result.recommended]} is held`;
   return [
+    ...(Array.isArray(block) ? block.filter((l) => typeof l === 'string' && l) : []),
     `PR #${pr}, band ${result.auto?.band ?? 'unknown'}, ${files} ${files === 1 ? 'file' : 'files'}.`,
     `Recommended: ${NAMES[rec]}${because ? `, because ${clip(because, 140)}` : ''}.`,
     `CodeRabbit slot: ${slotLine}`,
@@ -124,13 +125,13 @@ function questionOf(pr, result, slotLine) {
  * The recommendation carries " (Recommended)" at its row. Row 0 is a $0 row (Keep as draft, or none when it is the recommendation). 2 to 4 options.
  * `now` is the clock in ms: the CodeRabbit slot is read at that time (slotStateOf). Tests inject it.
  */
-export function askSpecOf(pr, result, slotLine, now = Date.now(), repo = undefined) {
+export function askSpecOf(pr, result, slotLine, now = Date.now(), repo = undefined, block = []) {
   const slot = slotStateOf(result.capacity, now);
   const rows = rowsOf(result, slot, repo);
   const rec = recommendedOf(result);
   const options = rows.map((p, i) => ({ label: `${labelOf(p, result, slot)}${p === rec ? RECOMMENDED : ''}`, description: describe(p, result, i === 0, slot) }));
   const values = Object.fromEntries(rows.map((p, i) => [options[i].label, p === NONE_LAND ? 'none' : p]));
-  return { header: clip(`PR #${pr}`, 12), question: questionOf(pr, result, slotLine), options, values };
+  return { header: clip(`PR #${pr}`, 12), question: questionOf(pr, result, slotLine, block), options, values };
 }
 
 const printable = ({ header, question, options }) => ({ header, question, options });
@@ -198,10 +199,10 @@ function changedNote(result, label, pathway) {
  * kept-draft (nothing recorded), stop (the re-asks are used up).
  */
 export function ledgerStep(args) {
-  const { pr, repo, result, slotLine, askAnyway = false, now = Date.now(), repickSince = null, d = store, judged = 0 } = args;
+  const { pr, repo, result, slotLine, askAnyway = false, now = Date.now(), repickSince = null, d = store, judged = 0, block = [] } = args;
   if (result.recommended === null || (result.auto?.eligible === true && askAnyway !== true) || result.options.length === 0) return { state: 'none', text: 'No question is needed.' };
   const triple = { step: 'review', key: keyOf(pr, repo), head: result.head };
-  const spec = askSpecOf(pr, result, slotLine, now, repo);
+  const spec = askSpecOf(pr, result, slotLine, now, repo, block);
   const tapped = d.decisionRead(triple);
   const pathway = valueOf(triple, d, tapped);
   if (pathway === null) return askAgain(pr, triple, spec, d);
