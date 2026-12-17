@@ -408,10 +408,11 @@ export function paidRoundWrite({ key, head, label, tapAt, entry }) {
  * `paidRound` (card prflow-paid-run-guard, seat option A): in the SAME lock that uses the tap up, the paid-round row of the same key and head is written from the used
  * row (its label, tapAt and entry stamp). The tap and its paid row are one step: a drop of the taps before the use leaves no tap and so no row; a drop after it removes the
  * row. The result then carries `paid`: { ok: true } or { ok: false, reason } (no price, no stamp: the tap is still used up and no row is written).
+ * `keepOfferOnMiss` (step 2, item 5): with no row, return `no-decision` and keep the open offer. One call in one lock replaces a read followed by a use.
  * `landRow` (card high-pick-land-when-ready): the same for the land decision of the pick "No review, land when READY": step `land`, label LAND_PICK_LABEL, the tap's stamp;
  * the result carries `land`. A review use WITHOUT landRow removes an earlier pick land row of the same key and head in the same lock; a Land-screen tap stays.
  */
-export function decisionUse({ step, key, head, label, at, check, returnRow = false, paidRound = false, landRow = false }) {
+export function decisionUse({ step, key, head, label, at, check, returnRow = false, paidRound = false, landRow = false, keepOfferOnMiss = false }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: 'no-decision' };
   return update((store) => {
     const id = idOf({ step, key, head });
@@ -419,6 +420,8 @@ export function decisionUse({ step, key, head, label, at, check, returnRow = fal
     if (typeof at === 'string' && store.decisions[id] && store.decisions[id].at !== at) return { ok: false, reason: 'tap-changed' };
     if (typeof check === 'function' && store.decisions[id] && check(store.decisions[id]) !== true) return { ok: false, reason: 'slot-changed' };
     const row = store.decisions[id];
+    // `keepOfferOnMiss` (step 2, item 5): with no tap recorded, leave the open offer alone, so Dave's later tap still records. The default closes it (other callers).
+    if (!row && keepOfferOnMiss === true) return { ok: false, reason: 'no-decision' };
     delete store.decisions[id];
     delete store.offers[id];
     delete store.misses[id];

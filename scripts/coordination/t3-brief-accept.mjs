@@ -18,7 +18,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decisionRead, decisionUse } from '../github/lib/decisions.mjs';
+import { decisionUse } from '../github/lib/decisions.mjs';
 import { repoPath } from './canon-home.mjs';
 import { DEFAULT_BOARD, resolveBoard } from './lane-board.mjs';
 import { OWN_CHECKOUT, seatHolder } from './t3-brief-ask.mjs';
@@ -79,10 +79,10 @@ export function acceptBrief({ file, primary, seatSessionId, now = () => new Date
     if (stubMatches(text, file, sha256) && tableState(text) === 'empty') return { ok: true, reprint: true, file, sha256, disposition: stub, body: bytes.toString('utf8') };
     return refuse('disposition-exists');
   }
-  // decisionUse closes the open offer even when no tap exists. A run before Dave taps must not do that: his later tap would then record nothing.
-  if (decisionRead({ step: STEP, key: file, head: sha256 }) === null) return refuse('no-decision');
+  // decisionUse closes the open offer when no tap exists, unless keepOfferOnMiss: a run before Dave taps must not close it, or his later tap would record nothing.
+  // One call in one lock (step 2, item 5): a tap that lands between a separate read and the use cannot slip through.
   const used = decisionUse({
-    step: STEP, key: file, head: sha256, label: APPROVE_LABEL, returnRow: true,
+    step: STEP, key: file, head: sha256, label: APPROVE_LABEL, returnRow: true, keepOfferOnMiss: true,
     check: (row) => row?.sessionId === seatSessionId && TERMINAL_ENTRIES.includes(row?.entry),
   });
   if (used.ok !== true) return refuse(used.reason);

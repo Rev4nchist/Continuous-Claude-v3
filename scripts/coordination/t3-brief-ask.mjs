@@ -116,22 +116,29 @@ export function storeReaders(primary) {
  * A brief with a filled table is finished and is not listed. The unread marker of the inbox is never read.
  */
 export function listPending({ events, offerOpen, decisionLabel, dispositionOf }) {
+  // Step 2, item 7: a legacy DM (no sha256) is keyed by its file like a hashed one. The newest event of a file wins, so a later hashed row hides an older legacy row
+  // and a later legacy row hides an older hashed one; the legacy rows of one file list once.
   const newest = new Map();
-  const legacy = [];
+  const out = [];
+  const keep = (file, entry) => {
+    const seen = newest.get(file);
+    if (!seen || Number(entry.id) > Number(seen.id)) newest.set(file, entry);
+  };
   for (const row of events) {
     try {
       const b = briefOfEvent(row);
-      const seen = newest.get(b.file);
-      if (!seen || Number(row.id) > Number(seen.id)) newest.set(b.file, { id: row.id, b });
+      keep(b.file, { id: row.id, b });
     } catch (e) {
       if (e instanceof BriefStop && e.legacy) {
         const detail = typeof row.detail === 'string' ? safeJson(row.detail) : row.detail;
-        legacy.push({ id: row.id, file: detail?.file ?? null, sha256: null, kind: detail?.kind ?? null, state: 'legacy' });
+        const file = detail?.file ?? null;
+        const legacy = { id: row.id, file, sha256: null, kind: detail?.kind ?? null, state: 'legacy' };
+        if (file === null) out.push(legacy); else keep(file, { id: row.id, legacy });
       }
     }
   }
-  const out = [...legacy];
-  for (const { id, b } of newest.values()) {
+  for (const { id, b, legacy } of newest.values()) {
+    if (legacy) { out.push(legacy); continue; }
     const disp = dispositionOf(b.file, b.sha256);
     if (disp === 'filled') continue;
     const label = decisionLabel(b.file, b.sha256);
