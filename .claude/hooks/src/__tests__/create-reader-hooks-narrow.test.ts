@@ -133,6 +133,37 @@ describe('counsel 1819: the four live bypasses are refused by both hooks', () =>
   });
 });
 
+// Seat ruling 12-17, review round 3 on b926b20c5: the aegis payloads (trig.mjs, extra.mjs, hooks.mjs) refused by BOTH hooks, with the real reader.
+describe('round 3: the aegis payloads are refused by both hooks', () => {
+  const OTHER = F('feat/other');
+  it.each([
+    ['an env endpoint in quotes', `E=repos/${REPO}/pulls; gh api "$E" -X POST ${OTHER}`],
+    ['an env endpoint after &&', `E=repos/${REPO}/pulls && gh api $E ${OTHER}`],
+    ['a substitution inside the path', `gh api repos/${REPO}/pul$(echo l)s -X POST ${OTHER}`],
+    ['a percent code inside the path', `gh api repos/${REPO}/pul%6cs -X POST ${OTHER}`],
+    ['xargs with no endpoint word', `echo repos/${REPO}/pulls | xargs gh api -X POST ${OTHER}`],
+    ['a variable as the program', `g=gh; $g api repos/${REPO}/pulls ${OTHER}`],
+    ['a brace list of flags', `gh api repos/${REPO}/pulls {-X,POST} {-f,head=feat/other} {-f,base=main}`],
+    ['a GraphQL query with a substitution', `gh api graphql -f query="mutation{createPull$(echo Request)(input:{headRefName:\\"feat/other\\"})}"`],
+    ['a GraphQL query from a file', 'gh api graphql -F query=@q.graphql -f repositoryId=X'],
+    ['a GraphQL request body from a file', 'gh api graphql --input q.json'],
+    ['an ANSI-C word as the path', `gh api $'repos/${REPO}/pu\\x6cls' -X POST ${OTHER}`],
+  ])('%s', (_n, command) => {
+    expect(pg(command), 'pre-pr-gate').toBe('deny');
+    expect(dg(command), 'decision-gate').toBe('deny');
+  });
+  it('PowerShell: a splat and a concatenated path are refused by pre-pr-gate', () => {
+    expect(pg(`$a = @('api','repos/${REPO}/pulls','-X','POST','-f','head=feat/other'); gh @a`, { tool: 'PowerShell' })).toBe('deny');
+    expect(pg(`gh api ("repos/${REPO}/" + "pulls") -X POST ${OTHER}`, { tool: 'PowerShell' })).toBe('deny');
+  });
+  it('the false-deny guard: a reply below one pull request and an issue comment stay allowed', () => {
+    // Breaks when: any $ beside gh api counts as a create (critic, medium).
+    expect(pg(`gh api repos/${REPO}/pulls/$PR/comments/$ID/replies -f body=hi`)).toBe('allow');
+    expect(pg(`gh api repos/${REPO}/issues/$N/comments -f body=hi`)).toBe('allow');
+    expect(dg(`gh api repos/${REPO}/issues/$N/comments -f body=hi`)).toBe('allow');
+  });
+});
+
 describe('ordinary commands are left alone by both hooks', () => {
   it.each([
     'git status',

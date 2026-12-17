@@ -66,6 +66,13 @@ describe('the override in a folder with no repo', () => {
     expect(run(`SKIP_PRE_PR_GATE=1 ${PLAIN} -R Rev4nchist/Continuous-Claude-v3`, { status: 128, stderr: NO_REPO })).toBe('deny');
   });
 
+  it('a relative cd after an earlier cd is resolved in order (critic, b926b20c5)', () => {
+    // The second cd ../ccv3/w is relative to /tmp, not to the cwd: only the plan resolves it to /ccv3/w. Breaks when the override lifts the refusal
+    // because the candidate list resolved that target against the cwd and so never saw the CCv3 folder.
+    expect(run(`cd /tmp && cd ../ccv3/w && ${PLAIN}`, { status: 128, stderr: NO_REPO }, { SKIP_PRE_PR_GATE: '1' }, '/no/repo')).toBe('deny');
+    expect(run(`cd /tmp; cd ../ccv3/w; ${PLAIN}`, { status: 128, stderr: NO_REPO }, { SKIP_PRE_PR_GATE: '1' }, '/no/repo')).toBe('deny');
+  });
+
   it('a subshell cd to a folder with no repo does not hide a CCv3 cwd (critic, 9bd40fec4)', () => {
     // The cd inside the parentheses does not last, so gh runs in the CCv3 cwd. Breaks when the final folder's "not a repo" answer
     // ends the check before the other candidate folders are read, and the override then lifts the reader refusal.

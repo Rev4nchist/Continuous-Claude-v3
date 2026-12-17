@@ -1481,7 +1481,7 @@ function parseApi(words, shell, d) {
         else d.bodyOther = d.bodyOther ?? (v.startsWith("@") && !typed ? "a raw -f body is literal text: gh reads a body file only through -F" : "the body is inline text, not a file the stamp checked");
       } else if (k === "base") d.base = v;
       else if (k === "title") {
-      } else if (k === "draft") d.draft = v === "true";
+      } else if (k === "draft") d.draft = typed && v === "true";
       else d.problems.push(new Unread("command", `the api call sets a field the reader does not know (${k.slice(0, 40)})`));
     };
     if (t === "--input" || t.startsWith("--input=")) {
@@ -1571,8 +1571,7 @@ function firstProblem(list) {
 var PR_CREATE = /(?:^|[^\w.-])gh(?:\.exe)?(?:\s+-\S*(?:\s+(?!pr\b)[^-\s]\S*)?)*\s+pr(?:\s+-\S*(?:\s+(?!(?:create|new)\b)[^-\s]\S*)?)*\s+(?:create|new)(?![\w-])/i;
 var GH_API2 = /(?:^|[^\w.-])gh(?:\.exe)?(?:\s+\S+)?\s+api(?![\w-])/i;
 var GH_API_ANY = /(?:^|[^\w.-])gh(?:\.exe)?\s[^;&|\n]{0,200}?\bapi(?![\w-])/i;
-var PULLS = /repos\/[^\s/]+\/[^\s/]+\/pulls(?![\w-]|\/\d)/i;
-var EXPANDED_PATH = /(?:repos|repositories)\/\S*[$%`]/i;
+var PULLS = /repos\/[^\s/]+\/[^\s/]+\/pulls(?![\w-]|\/[^\s/?#])/i;
 var METHOD = /(?:^|\s)(?:-[A-Za-z]*X|--method)[ \t=]*(\S*)/g;
 var FIELD = /(?:^|\s)(?:-[A-Za-z]*[fF]|--field|--raw-field|--input)/;
 var EXPANDS = /(?:^|\s)[$@][A-Za-z_{]/;
@@ -1582,6 +1581,197 @@ function writes(segment) {
   if (methods.length > 0) return methods.length > 1 || methods[0] !== "GET";
   return FIELD.test(segment) || EXPANDS.test(segment);
 }
+function looseWords(seg) {
+  const out = [];
+  let q = "";
+  let plain = "";
+  let raw = "";
+  let active = false;
+  let lit = "";
+  let last = -1;
+  let started = false;
+  const mark = () => {
+    if (!active) {
+      active = true;
+      lit = plain;
+    }
+    last = plain.length;
+  };
+  const end = () => {
+    if (started) out.push({ plain, active, lit: active ? lit : plain, raw, last });
+    plain = "";
+    raw = "";
+    active = false;
+    lit = "";
+    last = -1;
+    started = false;
+  };
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i];
+    if (q === "'") {
+      raw += ch;
+      if (ch === "'") q = "";
+      else plain += ch;
+      continue;
+    }
+    if (q === '"') {
+      raw += ch;
+      if (ch === '"') q = "";
+      else {
+        if (ch === "$" || ch === "`") mark();
+        plain += ch;
+      }
+      continue;
+    }
+    if (ch === " " || ch === "	" || ch === "\r" || ch === "\n") {
+      end();
+      continue;
+    }
+    started = true;
+    raw += ch;
+    if (ch === "'" || ch === '"') {
+      q = ch;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < seg.length && seg[i + 1] !== "\n") {
+      i++;
+      raw += seg[i];
+      plain += seg[i];
+      continue;
+    }
+    if ("$`{(?*[%".includes(ch) || ch === "@" && plain === "" && raw.length === 1) mark();
+    plain += ch;
+  }
+  end();
+  return out;
+}
+var GH_PROGRAM = /(?:^|[\\/])gh(?:\.exe)?$/i;
+var COMMAND_PREFIX = /^(?:[A-Za-z_]\w*=.*|&|\.|call|env|command|exec|sudo|time|nohup)$/i;
+var API_VALUE_FLAGS = /* @__PURE__ */ new Set(["-H", "--header", "--hostname", "-q", "--jq", "-t", "--template", "--cache", "-p", "--preview"]);
+var API_FIELD_FLAGS = /* @__PURE__ */ new Set(["-f", "-F", "--field", "--raw-field"]);
+function endpointKind(path3) {
+  const bare = path3.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, "").split(/[?#]/)[0];
+  const segs = bare.split("/").filter((s) => s !== "" && s !== ".");
+  if (segs.includes("..")) return "unknown";
+  const head = (segs[0] ?? "").toLowerCase();
+  if (head === "graphql") return "graphql";
+  const at = head === "repos" ? 3 : head === "repositories" ? 2 : -1;
+  if (at < 0) return head === "" ? "unknown" : "other";
+  if ((segs[at] ?? "").toLowerCase() === "pulls") return segs.length === at + 1 ? "create" : "other";
+  return "other";
+}
+function otherCallBeforeExpansion(w) {
+  const segStart = w.plain.lastIndexOf("/") + 1;
+  const tail = w.plain.slice(segStart);
+  if (tail !== "" && w.last < segStart && !/^pulls$/i.test(tail) && /^\/?(?:repos|repositories)\//i.test(w.plain.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, ""))) return true;
+  const m = /^\/?repos\/[\w.-]+\/[\w.-]+\/([\w.-]+)\/(.*)$/s.exec(w.lit);
+  if (m === null || w.lit.length === w.plain.length) return false;
+  if (m[1].toLowerCase() !== "pulls") return true;
+  return /\/[A-Za-z]/.test(w.plain.slice(w.lit.length));
+}
+function apiMayCreate(rest) {
+  const methods = [];
+  let fields = false;
+  let endpoint = null;
+  let flagsActive = false;
+  const fieldValues = /* @__PURE__ */ new Set();
+  for (let j = 0; j < rest.length; j++) {
+    const w = rest[j];
+    const p = w.plain;
+    if (p === "-X" || p === "--method") {
+      if (rest[j + 1]) {
+        methods.push(rest[j + 1].plain.toUpperCase());
+        if (rest[j + 1].active) flagsActive = true;
+        j++;
+      }
+      continue;
+    }
+    if (/^-X./.test(p)) {
+      methods.push(p.slice(2).toUpperCase());
+      continue;
+    }
+    if (/^--method=/i.test(p)) {
+      methods.push(p.slice(9).toUpperCase());
+      continue;
+    }
+    if (API_FIELD_FLAGS.has(p)) {
+      fields = true;
+      if (rest[j + 1]) {
+        fieldValues.add(rest[j + 1]);
+        j++;
+      }
+      continue;
+    }
+    if (/^(?:-[fF]|--field=|--raw-field=)./.test(p)) {
+      fields = true;
+      continue;
+    }
+    if (p === "--input" || p.startsWith("--input=")) {
+      fields = true;
+      if (p === "--input") j++;
+      continue;
+    }
+    if (API_VALUE_FLAGS.has(p)) {
+      j++;
+      continue;
+    }
+    if (!p.startsWith("-") || w.active) {
+      if (endpoint === null && !p.startsWith("-")) {
+        endpoint = w;
+        continue;
+      }
+      if (w.active) flagsActive = true;
+    }
+  }
+  const nonGet = methods.some((m) => m !== "GET");
+  const canWrite = nonGet || methods.length === 0 && fields || flagsActive;
+  if (endpoint === null) return canWrite;
+  if (endpoint.active) return canWrite && !otherCallBeforeExpansion(endpoint);
+  const kind = endpointKind(endpoint.plain);
+  if (kind === "graphql") {
+    return rest.some((w) => w.active || /^query=@/.test(w.plain) || w.plain === "--input" || w.plain.startsWith("--input="));
+  }
+  return canWrite && (kind === "create" || kind === "unknown");
+}
+var MAX_API_WORDS = 400;
+function ghCallMayOpen(words, from) {
+  let at = from;
+  const free = [];
+  while (at < words.length && free.length < 2 && at < from + 16) {
+    const a = words[at];
+    if (a.plain === "-R" || a.plain === "--repo") {
+      at += 2;
+      continue;
+    }
+    if (a.plain.startsWith("-") && !a.active) {
+      at++;
+      continue;
+    }
+    free.push(at);
+    at++;
+  }
+  if (words[free[0]]?.active) return true;
+  const sub2 = (words[free[0]]?.plain ?? "").toLowerCase();
+  if (sub2 === "api") {
+    if (words.length - free[0] > MAX_API_WORDS) return true;
+    return apiMayCreate(words.slice(free[0] + 1));
+  }
+  if (sub2 === "pr") return words[free[1]]?.active === true || /^(?:create|new)$/i.test(words[free[1]]?.plain ?? "");
+  return false;
+}
+function segmentMayOpen(seg) {
+  const words = looseWords(seg);
+  let prefixOnly = true;
+  for (let g = 0; g < words.length; g++) {
+    const w = words[g];
+    const program = GH_PROGRAM.test(w.plain);
+    const viaVariable = prefixOnly && w.active && /^[$&]/.test(w.raw) && /^(?:api|pr)$/i.test(words[g + 1]?.plain ?? "");
+    if ((program || viaVariable) && ghCallMayOpen(words, g + 1)) return true;
+    prefixOnly = prefixOnly && COMMAND_PREFIX.test(w.plain);
+  }
+  return false;
+}
+var WRAPPER = /(?:^|[^\w.-])(?:bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?(?:\s[^|;&]*?)?\s(?:-c|-Command|\/c)(?![\w-])/i;
 function mayOpenPr(command) {
   try {
     const raw = String(command ?? "");
@@ -1591,11 +1781,12 @@ function mayOpenPr(command) {
       if (views.some((v) => /createPullRequest/i.test(v) && GH_API_ANY.test(v))) return true;
       for (const shell of ["bash", "cmd"]) {
         for (const seg of splitSegments(joined, shell)) {
+          if (segmentMayOpen(seg.text)) return true;
           const text = squash(seg.text);
           for (const v of [text, text.replace(/[\\`^]/g, "")]) {
             if (PR_CREATE.test(v) || ALIAS.test(v)) return true;
             if (PULLS.test(v) && (GH_API2.test(v) || GH_API_ANY.test(v)) && writes(v)) return true;
-            if (EXPANDED_PATH.test(v) && (GH_API2.test(v) || GH_API_ANY.test(v)) && writes(v)) return true;
+            if (WRAPPER.test(v) && /(?:^|[^\w.-])gh(?:\.exe)?(?![\w-])/i.test(v) && /(?:^|[\s(])(?:api|pr)(?![\w-])/i.test(v)) return true;
           }
         }
       }
@@ -2298,7 +2489,10 @@ function answerAtDeadline(raw) {
 function anyCcv3Candidate(command, input, deps) {
   try {
     const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd();
-    return candidateDirs(command, cwd, shellOf2(input)).some((d) => isCcv3Dir(deps, d));
+    const shell = shellOf2(input);
+    const plan = planRun(command, cwd, shell, deps.env);
+    const dirs = /* @__PURE__ */ new Set([...candidateDirs(command, cwd, shell), ...plan.dirs, ...plan.states, plan.final]);
+    return [...dirs].some((d) => isCcv3Dir(deps, d));
   } catch {
     return true;
   }

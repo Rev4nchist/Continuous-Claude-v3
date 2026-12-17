@@ -943,7 +943,11 @@ function answerAtDeadline(raw: string): void {
 function anyCcv3Candidate(command: string, input: HookInput, deps: Deps): boolean {
   try {
     const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
-    return candidateDirs(command, cwd, shellOf(input)).some((d) => isCcv3Dir(deps, d));
+    const shell = shellOf(input);
+    // The plan resolves a relative cd after an earlier cd in order (`cd /a && cd ../ccv3`), which the cd targets alone cannot (critic round 2, high).
+    const plan = planRun(command, cwd, shell, deps.env);
+    const dirs = new Set([...candidateDirs(command, cwd, shell), ...plan.dirs, ...plan.states, plan.final]);
+    return [...dirs].some((d) => isCcv3Dir(deps, d));
   } catch {
     return true;
   }

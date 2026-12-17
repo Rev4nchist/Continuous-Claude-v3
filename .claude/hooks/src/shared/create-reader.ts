@@ -170,7 +170,7 @@ function parseApi(words: Word[], shell: ShellName, d: Draft): { isCreate: boolea
       }
       else if (k === 'base') d.base = v;
       else if (k === 'title') { /* the title is text: the stamp does not bind it */ }
-      else if (k === 'draft') d.draft = v === 'true';
+      else if (k === 'draft') d.draft = typed && v === 'true'; // a raw -f sends the string "true", not a boolean (seat ruling 12-17, aegis)
       // Any other key can change what the PR is (`issue` turns an issue into the PR, with that issue's title and body): the accepted form sets only these five.
       else d.problems.push(new Unread('command', `the api call sets a field the reader does not know (${k.slice(0, 40)})`));
     };
@@ -225,10 +225,8 @@ const PR_CREATE = /(?:^|[^\w.-])gh(?:\.exe)?(?:\s+-\S*(?:\s+(?!pr\b)[^-\s]\S*)?)
 const GH_API = /(?:^|[^\w.-])gh(?:\.exe)?(?:\s+\S+)?\s+api(?![\w-])/i;
 const GH_API_ANY = /(?:^|[^\w.-])gh(?:\.exe)?\s[^;&|\n]{0,200}?\bapi(?![\w-])/i;
 // The pull list of a repo, also with a query, a fragment, a trailing slash or a full URL. `pulls/<number>` is another call.
-const PULLS = /repos\/[^\s/]+\/[^\s/]+\/pulls(?![\w-]|\/\d)/i;
-// A repos/ or repositories/ path with an expansion or a percent code in it. The whole word is read up to a space, so `pul$(echo` matches.
-const EXPANDED_PATH = /(?:repos|repositories)\/\S*[$%`]/i;
-const METHOD =/(?:^|\s)(?:-[A-Za-z]*X|--method)[ \t=]*(\S*)/g;
+const PULLS = /repos\/[^\s/]+\/[^\s/]+\/pulls(?![\w-]|\/[^\s/?#])/i;
+const METHOD = /(?:^|\s)(?:-[A-Za-z]*X|--method)[ \t=]*(\S*)/g;
 const FIELD = /(?:^|\s)(?:-[A-Za-z]*[fF]|--field|--raw-field|--input)/;
 // A word the shell expands could carry the flags of a POST.
 const EXPANDS = /(?:^|\s)[$@][A-Za-z_{]/;
@@ -240,6 +238,146 @@ function writes(segment: string): boolean {
   if (methods.length > 0) return methods.length > 1 || methods[0] !== 'GET';
   return FIELD.test(segment) || EXPANDS.test(segment);
 }
+
+// ---------- the fail-closed segment rule (seat ruling 12-17, review round 3: "Any doubt says yes") ----------
+
+/** One word of a segment as the shell would see it. `active`: the shell may expand it (a $ or backtick, outside single quotes; a { ( ? * [ % outside all quotes; a leading @). */
+interface LooseWord { plain: string; active: boolean; lit: string; raw: string; last: number }
+
+/** Split a segment into words with no model of the shell and no throw. `lit` is the text before the first active character. */
+function looseWords(seg: string): LooseWord[] {
+  const out: LooseWord[] = [];
+  let q = '';
+  let plain = '';
+  let raw = '';
+  let active = false;
+  let lit = '';
+  let last = -1;
+  let started = false;
+  const mark = (): void => { if (!active) { active = true; lit = plain; } last = plain.length; };
+  const end = (): void => { if (started) out.push({ plain, active, lit: active ? lit : plain, raw, last }); plain = ''; raw = ''; active = false; lit = ''; last = -1; started = false; };
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i];
+    if (q === "'") { raw += ch; if (ch === "'") q = ''; else plain += ch; continue; }
+    if (q === '"') { raw += ch; if (ch === '"') q = ''; else { if (ch === '$' || ch === '`') mark(); plain += ch; } continue; }
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') { end(); continue; }
+    started = true;
+    raw += ch;
+    if (ch === "'" || ch === '"') { q = ch; continue; }
+    if (ch === '\\' && i + 1 < seg.length && seg[i + 1] !== '\n') { i++; raw += seg[i]; plain += seg[i]; continue; }
+    if ('$`{(?*[%'.includes(ch) || (ch === '@' && plain === '' && raw.length === 1)) mark();
+    plain += ch;
+  }
+  end();
+  return out;
+}
+
+const GH_PROGRAM = /(?:^|[\\/])gh(?:\.exe)?$/i;
+const COMMAND_PREFIX = /^(?:[A-Za-z_]\w*=.*|&|\.|call|env|command|exec|sudo|time|nohup)$/i;
+/** gh flags that take their value in the next word, with the flags of `gh api` whose value is not an endpoint. */
+const API_VALUE_FLAGS = new Set(['-H', '--header', '--hostname', '-q', '--jq', '-t', '--template', '--cache', '-p', '--preview']);
+const API_FIELD_FLAGS = new Set(['-f', '-F', '--field', '--raw-field']);
+
+/** The kind of a literal api path: the pull list (a create when POSTed), GraphQL, another call, or one the reader cannot place. */
+function endpointKind(path: string): 'create' | 'graphql' | 'other' | 'unknown' {
+  const bare = path.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '').split(/[?#]/)[0];
+  const segs = bare.split('/').filter((s) => s !== '' && s !== '.');
+  if (segs.includes('..')) return 'unknown';
+  const head = (segs[0] ?? '').toLowerCase();
+  if (head === 'graphql') return 'graphql';
+  const at = head === 'repos' ? 3 : head === 'repositories' ? 2 : -1;
+  if (at < 0) return head === '' ? 'unknown' : 'other';
+  if ((segs[at] ?? '').toLowerCase() === 'pulls') return segs.length === at + 1 ? 'create' : 'other';
+  return 'other';
+}
+
+/** An endpoint word with an expansion in it, but a literal repos/<o>/<r>/<word>/ before it that names another call: not the pull list (the false-deny guard, critic). */
+function otherCallBeforeExpansion(w: LooseWord): boolean {
+  // The last path segment is a literal word other than pulls (`.../pulls/5/merge`, `.../comments`): not the pull list, whatever the expansions before it.
+  const segStart = w.plain.lastIndexOf('/') + 1;
+  const tail = w.plain.slice(segStart);
+  if (tail !== '' && w.last < segStart && !/^pulls$/i.test(tail) && /^\/?(?:repos|repositories)\//i.test(w.plain.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, ''))) return true;
+  const m = /^\/?repos\/[\w.-]+\/[\w.-]+\/([\w.-]+)\/(.*)$/s.exec(w.lit);
+  if (m === null || w.lit.length === w.plain.length) return false;
+  if (m[1].toLowerCase() !== 'pulls') return true;
+  // pulls/<expansion>/<literal word>...: a path below one pull request, not the pull list.
+  return /\/[A-Za-z]/.test(w.plain.slice(w.lit.length));
+}
+
+/** The words after `gh api`: can this call write, and does it name the pull list (or something the reader cannot place)? */
+function apiMayCreate(rest: LooseWord[]): boolean {
+  const methods: string[] = [];
+  let fields = false;
+  let endpoint: LooseWord | null = null;
+  let flagsActive = false;
+  const fieldValues = new Set<LooseWord>();
+  for (let j = 0; j < rest.length; j++) {
+    const w = rest[j];
+    const p = w.plain;
+    if (p === '-X' || p === '--method') { if (rest[j + 1]) { methods.push(rest[j + 1].plain.toUpperCase()); if (rest[j + 1].active) flagsActive = true; j++; } continue; }
+    if (/^-X./.test(p)) { methods.push(p.slice(2).toUpperCase()); continue; }
+    if (/^--method=/i.test(p)) { methods.push(p.slice(9).toUpperCase()); continue; }
+    if (API_FIELD_FLAGS.has(p)) { fields = true; if (rest[j + 1]) { fieldValues.add(rest[j + 1]); j++; } continue; }
+    if (/^(?:-[fF]|--field=|--raw-field=)./.test(p)) { fields = true; continue; }
+    if (p === '--input' || p.startsWith('--input=')) { fields = true; if (p === '--input') j++; continue; }
+    if (API_VALUE_FLAGS.has(p)) { j++; continue; }
+    if (!p.startsWith('-') || w.active) {
+      if (endpoint === null && !p.startsWith('-')) { endpoint = w; continue; }
+      if (w.active) flagsActive = true;
+    }
+  }
+  const nonGet = methods.some((m) => m !== 'GET');
+  const canWrite = nonGet || (methods.length === 0 && fields) || flagsActive;
+  if (endpoint === null) return canWrite;
+  if (endpoint.active) return canWrite && !otherCallBeforeExpansion(endpoint);
+  const kind = endpointKind(endpoint.plain);
+  if (kind === 'graphql') {
+    // A GraphQL call whose query is not a plain literal (an expansion, a file, stdin or a whole request body) may hold the createPullRequest mutation.
+    return rest.some((w) => w.active || /^query=@/.test(w.plain) || w.plain === '--input' || w.plain.startsWith('--input='));
+  }
+  return canWrite && (kind === 'create' || kind === 'unknown');
+}
+
+/** The words after a gh program word: does the call open a PR, or could it (a hidden subcommand, an expanded word, a write to an api path)? */
+const MAX_API_WORDS = 400;
+function ghCallMayOpen(words: LooseWord[], from: number): boolean {
+  let at = from;
+  const free: number[] = [];
+  while (at < words.length && free.length < 2 && at < from + 16) {
+    const a = words[at];
+    if (a.plain === '-R' || a.plain === '--repo') { at += 2; continue; }
+    if (a.plain.startsWith('-') && !a.active) { at++; continue; }
+    free.push(at);
+    at++;
+  }
+  // The subcommand word itself is hidden (`gh $'pr' create`, `gh {pr,create}`, `gh @a`).
+  if (words[free[0]]?.active) return true;
+  const sub = (words[free[0]]?.plain ?? '').toLowerCase();
+  if (sub === 'api') {
+    // A very long call is a doubt: a linear scan stays cheap, and any doubt says yes.
+    if (words.length - free[0] > MAX_API_WORDS) return true;
+    return apiMayCreate(words.slice(free[0] + 1));
+  }
+  if (sub === 'pr') return words[free[1]]?.active === true || /^(?:create|new)$/i.test(words[free[1]]?.plain ?? '');
+  return false;
+}
+
+/** One segment of the raw text: a gh call (also behind xargs, env, &, a path, a quoted gh or a variable as the program) that may open a PR. */
+function segmentMayOpen(seg: string): boolean {
+  const words = looseWords(seg);
+  let prefixOnly = true; // every word before this one is an assignment, a call operator or a command prefix
+  for (let g = 0; g < words.length; g++) {
+    const w = words[g];
+    const program = GH_PROGRAM.test(w.plain);
+    const viaVariable = prefixOnly && w.active && /^[$&]/.test(w.raw) && /^(?:api|pr)$/i.test(words[g + 1]?.plain ?? '');
+    if ((program || viaVariable) && ghCallMayOpen(words, g + 1)) return true;
+    prefixOnly = prefixOnly && COMMAND_PREFIX.test(w.plain);
+  }
+  return false;
+}
+
+// A shell or PowerShell started with a command text that holds gh with api or pr: the text is read again by that shell.
+const WRAPPER = /(?:^|[^\w.-])(?:bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?(?:\s[^|;&]*?)?\s(?:-c|-Command|\/c)(?![\w-])/i;
 
 /** True when the text may open a PR. Broad on purpose: a true answer only means "it must be the accepted form". Linear, and never throws. */
 export function mayOpenPr(command: string): boolean {
@@ -253,12 +391,14 @@ export function mayOpenPr(command: string): boolean {
       if (views.some((v) => /createPullRequest/i.test(v) && GH_API_ANY.test(v))) return true;
       for (const shell of ['bash', 'cmd'] as const) {
         for (const seg of splitSegments(joined, shell)) {
+          // The fail-closed rule reads the RAW segment (quotes and expansions intact): any doubt about a gh call says yes.
+          if (segmentMayOpen(seg.text)) return true;
           const text = squash(seg.text);
           for (const v of [text, text.replace(/[\\`^]/g, '')]) {
             if (PR_CREATE.test(v) || ALIAS.test(v)) return true;
             if (PULLS.test(v) && (GH_API.test(v) || GH_API_ANY.test(v)) && writes(v)) return true;
-            // An expansion, a percent code or a backtick inside the repo path (`pul$(echo l)s`, `pul%6cs`) can spell pulls after the shell or gh decodes it.
-            if (EXPANDED_PATH.test(v) && (GH_API.test(v) || GH_API_ANY.test(v)) && writes(v)) return true;
+            // A shell started with a command text that holds gh with api or pr reads that text again, so it is judged as the text of a create.
+            if (WRAPPER.test(v) && /(?:^|[^\w.-])gh(?:\.exe)?(?![\w-])/i.test(v) && /(?:^|[\s(])(?:api|pr)(?![\w-])/i.test(v)) return true;
           }
         }
       }

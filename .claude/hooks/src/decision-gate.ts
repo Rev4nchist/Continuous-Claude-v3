@@ -1254,12 +1254,17 @@ function createCallOf(call: Call): AstCreate | null {
   if (sub(1) !== 'api') return null;
   const args = w.slice(2);
   const valueFlag = (l: string | null | undefined): boolean => l != null && (API_FIELD.test(l) || API_VALUE.has(l));
-  const endpoint = args.find((a, i) => a.lit !== null && !a.lit.startsWith('-') && !valueFlag(args[i - 1]?.lit));
-  if (!endpoint || !API_PULLS_PATH.test(endpoint.lit as string)) return null;
   const flags = args.map((a) => a.lit ?? '');
   const post = flags.some((l, i) => (/^(?:-X|--method)$/i.test(l) && /^POST$/i.test(flags[i + 1] ?? '')) || /^(?:-XPOST|--method=POST)$/i.test(l));
   const anyMethod = flags.some((l) => /^(?:-X|--method)/i.test(l));
   const field = flags.some((l) => /^(?:-[fF]|--(?:raw-field|field|input))/.test(l));
+  // Seat ruling 12-17 (aegis B): the endpoint word itself is not a literal (a variable, a substitution, a splat): the call may be the pull list, so it is unread, not "no create".
+  const freeWord = args.find((a, i) => !a.raw.startsWith('-') && !valueFlag(args[i - 1]?.lit));
+  if ((freeWord === undefined || freeWord.lit === null) && (post || field || args.some((a) => a.lit === null && a !== freeWord && !a.raw.startsWith('"')))) {
+    return { read: BAD(NOT_LITERAL_WORD), cwdBefore, text };
+  }
+  const endpoint = args.find((a, i) => a.lit !== null && !a.lit.startsWith('-') && !valueFlag(args[i - 1]?.lit));
+  if (!endpoint || !API_PULLS_PATH.test(endpoint.lit as string)) return null;
   if (!post && !(field && !anyMethod)) return null;
   const lits: string[] = [];
   for (const a of args) {

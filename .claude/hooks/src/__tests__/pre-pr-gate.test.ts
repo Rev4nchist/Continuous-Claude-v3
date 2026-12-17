@@ -1476,7 +1476,8 @@ describe('B: the checkpoint gate (PR B)', () => {
     `gh pr create --base main --head feat/x --body-file ${DB} --draft`,
     // narrow design: the two api rows get head=feat/x and base=main (the accepted form); the gh pr create rows are refused (create-unread), see B1
     `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F draft=true -f title=t -f head=feat/x -f base=main -F body=@${DB}`,
-    `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f draft=true -f title=t -f head=feat/x -f base=main -F body=@${DB}`,
+    // seat ruling 12-17 (aegis): a raw -f draft=true sends the string "true", so the reader no longer counts it as a draft; the typed form stays in the row above
+    `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F body=@${DB} -f title=t -f head=feat/x -f base=main -F draft=true`,
     // A real draft token outside the quotes still counts, whatever the quoted title says.
     `gh pr create --draft --title "add -d flag" --body-file ${DB}`,
     // Dave A.d: a draft create WITHOUT a review: label stays allowed (guards: they pass today and must keep passing).
@@ -1943,6 +1944,12 @@ describe('B: the checkpoint gate (PR B)', () => {
         }
       }
       // Warn mode with a pathway: allowed, one warn row. (No pathway in warn mode is B4.)
+      // Seat ruling 12-17 (round 3, "any doubt says yes"): `gh pr {ready,ready}` holds a hidden pr subcommand, so the trigger may-opens it and the reader refuses it
+      // in warn mode too (create-unread). It stays denied in enforce mode with its ready text above.
+      if (/^gh pr \{/.test(c)) {
+        expect(JSON.parse(handle(payload(c), gdeps({ config: WARN_OFF, pathway: pathwayFor(HEAD) }))).hookSpecificOutput.permissionDecision, `warn, hidden subcommand: ${c}`).toBe('deny');
+        continue;
+      }
       for (const config of [WARN_OFF]) {
         let out = '';
         const rows = logged(() => { out = handle(payload(c), gdeps({ config, pathway: pathwayFor(HEAD) })); });
@@ -2138,6 +2145,12 @@ describe('B: the checkpoint gate (PR B)', () => {
     for (const c of NOT_UNDO) {
       for (const tool of ['Bash', 'PowerShell']) {
         expect(denied(c, { config: ENFORCE }, tool)?.pattern, `enforce ${tool}: ${JSON.stringify(c)}`).toBe('ready');
+      }
+      // Seat ruling 12-17 (round 3): a shell started with a command text that holds gh pr is read again by that shell, so the trigger may-opens it and the
+      // reader refuses it in warn mode too (create-unread). It stays denied in enforce mode with its ready text above.
+      if (/^bash -c /.test(c)) {
+        expect(JSON.parse(handle(payload(c), gdeps({ config: WARN_OFF }))).hookSpecificOutput.permissionDecision, `warn, wrapper: ${c}`).toBe('deny');
+        continue;
       }
       let out = '';
       const rows = logged(() => { out = handle(payload(c), gdeps({ config: WARN_OFF })); });
