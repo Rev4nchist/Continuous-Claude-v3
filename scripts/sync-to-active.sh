@@ -138,7 +138,7 @@ fi
 #     guard: a local-only commit on main is a normal state, not an error. No fork remote (a fixture,
 #     a clone that never added it) warns and goes on. A dry run changes nothing and skips the check.
 # -----------------------------------------------------------------------------
-sync_home_is_temp() {
+sync_home_temp_calc() {
     local h t norm roots=()
     norm() { local d; d="$(cd "$1" 2>/dev/null && { pwd -W 2>/dev/null || pwd -P; })" || return 1; printf '%s' "${d,,}" | tr '\\' '/'; }
     h="$(norm "$HOME")" || return 1
@@ -160,6 +160,14 @@ sync_home_is_temp() {
         [[ -n "$t" && ( "$h" == "$t" || "$h" == "$t"/* ) ]] && return 0
     done
     return 1
+}
+# Each call forks several processes (about 0.7 s in Git Bash), so the answer is computed once per run.
+SYNC_HOME_TEMP=""
+sync_home_is_temp() {
+    if [[ -z "$SYNC_HOME_TEMP" ]]; then
+        if sync_home_temp_calc; then SYNC_HOME_TEMP=yes; else SYNC_HOME_TEMP=no; fi
+    fi
+    [[ "$SYNC_HOME_TEMP" == yes ]]
 }
 if ! $SYNC_ON_MAIN && [[ "${SYNC_ALLOW_BRANCH:-0}" == "1" ]] && ! $DRY_RUN && ! sync_home_is_temp; then
     echo "Sync refused: SYNC_ALLOW_BRANCH=1 is dry-run only on a live HOME ($HOME). Merge to main, then run scripts/sync-to-active.sh --changed. A temp HOME under TMPDIR, TEMP or TMP still accepts it." >&2

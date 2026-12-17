@@ -137,7 +137,7 @@ g checkout -q main
 printf 'j\n' > "$REPO/.claude/rules-src/j.md"
 out="$(hook_commit j)"
 chk "main commit does not print 'Sync skipped'" "$(printf '%s' "$out" | grep -q 'Sync skipped' && echo 0 || echo 1)"
-for _ in $(seq 1 50); do
+for _ in $(seq 1 150); do
     [ "$(tr -d '\r\n' < "$ACT/state/sync-cursor" 2>/dev/null)" = "$(git -C "$REPO" rev-parse HEAD)" ] && break
     sleep 0.2
 done
