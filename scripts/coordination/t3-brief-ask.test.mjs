@@ -182,6 +182,50 @@ describe('listPending', () => {
   });
 });
 
+describe('a second ask after Dave tapped (step 2, item 1: the lost tap)', () => {
+  const SEAT = '45a61c13-7739-4f3e-b80f-55c082105b49';
+  const OTHER = '9f8e7d6c-1111-4222-8333-444455556666';
+  /** An offer for the row, then Dave's tap with the given label, session and entry. */
+  async function offerAndTap({ label, session = SEAT, entry = 'cli' }) {
+    const a = await ask();
+    const d = await decisions();
+    const brief = a.briefOfEvent(row());
+    assert.equal(a.writeBriefOffer(brief, { seatSessionId: SEAT }).ok, true);
+    if (label !== undefined) assert.equal(d.decisionRecord({ step: 't3-brief', key: brief.file, head: brief.sha256, label, entry, session }).ok, true);
+    return { a, d, brief };
+  }
+  const tapOf = (d, brief) => d.decisionRead({ step: 't3-brief', key: brief.file, head: brief.sha256 });
+
+  it('B1 the Approve tap of the live seat is kept: a second ask refuses and the tap stays for the accept run', async () => {
+    const { a, d, brief } = await offerAndTap({ label: 'Approve this brief (Recommended)' });
+    const second = a.writeBriefOffer(brief, { seatSessionId: SEAT });
+    assert.equal(second.ok, false, 'no new offer while an unused approval stands');
+    assert.equal(second.reason, 'already-approved');
+    assert.equal(tapOf(d, brief)?.label, 'Approve this brief (Recommended)', 'the tap is still on record');
+  });
+
+  it('B2 a "Not yet" tap is replaced: the seat may ask again, and the old tap is gone', async () => {
+    const { a, d, brief } = await offerAndTap({ label: 'Not yet' });
+    assert.equal(a.writeBriefOffer(brief, { seatSessionId: SEAT }).ok, true);
+    assert.equal(tapOf(d, brief), null);
+    assert.equal(d.offerList().filter((o) => o.open === true).length, 1);
+  });
+
+  it('B3 an Approve tap that the accept run would refuse (another session, or an entry that is not the terminal) is replaced, so a handover can ask again', async () => {
+    for (const over of [{ session: OTHER }, { entry: 'sdk-ts' }, { entry: null }]) {
+      const { a, d, brief } = await offerAndTap({ label: 'Approve this brief (Recommended)', ...over });
+      assert.equal(a.writeBriefOffer(brief, { seatSessionId: SEAT }).ok, true, JSON.stringify(over));
+      assert.equal(tapOf(d, brief), null, JSON.stringify(over));
+      process.env.CCV3_DECISIONS_FILE = join(dir, `decisions-${Math.random().toString(16).slice(2)}.json`);
+    }
+  });
+
+  it('B4 an offer that has no tap yet is written again without refusal (the seat lost the question, not a tap)', async () => {
+    const { a, brief } = await offerAndTap({});
+    assert.equal(a.writeBriefOffer(brief, { seatSessionId: SEAT }).ok, true);
+  });
+});
+
 describe('the Seat Disposition table', () => {
   it('A10 a stub is empty until something follows the heading, and a stub with no heading counts as empty', async () => {
     const lib = await import(pathToFileURL(join(HERE, 't3-brief-lib.mjs')).href);
