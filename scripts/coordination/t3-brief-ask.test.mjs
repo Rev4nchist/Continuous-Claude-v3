@@ -164,6 +164,21 @@ describe('listPending', () => {
     assert.equal(r.decisionLabel(brief.file, brief.sha256), a.NOT_YET_LABEL);
   });
 
+  it('A15 an Approve tap that the accept run would refuse (another session, a non-terminal entry) lists as ask, not accept; the seat tap lists as accept (aegis, step 2)', async () => {
+    const a = await ask();
+    const d = await decisions();
+    const SEAT = '45a61c13-7739-4f3e-b80f-55c082105b49';
+    const cases = [['same', SEAT, 'cli', 'accept'], ['other', '9f8e7d6c-1111-4222-8333-444455556666', 'cli', 'ask'], ['entry', SEAT, 'sdk-ts', 'ask'], ['noentry', SEAT, null, 'ask']];
+    for (const [name, session, entry, want] of cases) {
+      const ev = row({ id: 30 }, { file: adv(`a15-${name}`), sha256: sha('7') });
+      const brief = a.briefOfEvent(ev);
+      assert.equal(a.writeBriefOffer(brief).ok, true);
+      assert.equal(d.decisionRecord({ step: 't3-brief', key: brief.file, head: brief.sha256, label: a.APPROVE_LABEL, entry, session }).ok, true);
+      const out = a.listPending({ events: [ev], ...a.storeReaders(join(dir, 'primary'), SEAT) });
+      assert.deepEqual(out.map((x) => x.state), [want], name);
+    }
+  });
+
   it('A8 one row per file: the newest event wins and older hashes of the same file are dropped (counsel T7)', async () => {
     const a = await ask();
     const events = [
@@ -265,7 +280,7 @@ describe('listPending: legacy rows (step 2, item 7)', () => {
   const readers = () => ({ offerOpen: () => false, decisionLabel: () => null, dispositionOf: () => null });
   const adv = (n) => `.claudedocs/adversarial/${n}.md`;
 
-  it('A13 one legacy row per file: the newest event of a file wins, and a legacy row older than a hashed row of the same file is dropped', async () => {
+  it('A13 one legacy row per file: the newest legacy event wins; a hashed row of the same file always beats a legacy row, older or newer (aegis: a legacy DM must not hide the tap-gated row)', async () => {
     const a = await ask();
     const events = [
       legacyRow(1, adv('one')), legacyRow(2, adv('one')), legacyRow(3, adv('one')),
@@ -274,6 +289,6 @@ describe('listPending: legacy rows (step 2, item 7)', () => {
       row({ id: 7 }, { file: adv('four'), sha256: 'cd34'.repeat(16) }), legacyRow(8, adv('four')),
     ];
     const out = a.listPending({ events, ...readers() });
-    assert.deepEqual(out.map((r) => [r.id, r.file, r.state]), [[3, adv('one'), 'legacy'], [5, adv('two'), 'ask'], [6, adv('three'), 'legacy'], [8, adv('four'), 'legacy']]);
+    assert.deepEqual(out.map((r) => [r.id, r.file, r.state]), [[3, adv('one'), 'legacy'], [5, adv('two'), 'ask'], [6, adv('three'), 'legacy'], [7, adv('four'), 'ask']]);
   });
 });
