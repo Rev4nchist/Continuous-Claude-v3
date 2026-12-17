@@ -15,7 +15,7 @@
  * Exit: 0 accepted, 1 a refusal, 2 not the seat, 3 a database or other error.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decisionUse } from '../github/lib/decisions.mjs';
@@ -61,12 +61,13 @@ function stubText({ file, sha256, tapAt, session, acceptedAt }) {
  * acceptBrief({ file, primary, seatSessionId, now?, realpath? }) -> { ok: true, file, sha256, disposition, body, reprint? } | { ok: false, reason }.
  * `seatSessionId` is the full id of the live holder of re-program (main reads it from the board). The tap row must carry that id and the terminal entry.
  * `realpath` is a test seam for the real-path step (a link out of the carrier folder); the default is the native real path.
+ * `writeStub` is a test seam for the stub write (step 2, item 8): a write that throws leaves a matching stub in place and removes a partial one.
  * A stub that exists already: when its File and SHA256 header lines name these bytes and its Seat Disposition table is still empty, the seat accepted the brief
  * earlier and has not ruled (a crash, a compact or a handover came between): the body is printed again, `reprint` is true, no tap is used and no stub is written
  * (design counsel T5). A stub with a filled table, or one that does not match, refuses.
  * Reasons: bad-file, no-folder, no-file, outside, not-file, no-seat, disposition-exists, and the store reasons no-decision, label-changed, slot-changed.
  */
-export function acceptBrief({ file, primary, seatSessionId, now = () => new Date().toISOString(), realpath = (p) => realpathSync.native(p) }) {
+export function acceptBrief({ file, primary, seatSessionId, now = () => new Date().toISOString(), realpath = (p) => realpathSync.native(p), writeStub = writeFileSync }) {
   if (typeof seatSessionId !== 'string' || seatSessionId === '') return refuse('no-seat');
   const located = carrierReal(file, primary, realpath);
   if (located.reason) return refuse(located.reason);
@@ -86,10 +87,16 @@ export function acceptBrief({ file, primary, seatSessionId, now = () => new Date
     check: (row) => row?.sessionId === seatSessionId && TERMINAL_ENTRIES.includes(row?.entry),
   });
   if (used.ok !== true) return refuse(used.reason);
+  const text = stubText({ file, sha256, tapAt: used.row?.tapAt, session: seatSessionId, acceptedAt: now() });
   try {
     mkdirSync(dirname(stub), { recursive: true });
-    writeFileSync(stub, stubText({ file, sha256, tapAt: used.row?.tapAt, session: seatSessionId, acceptedAt: now() }), { flag: 'wx' });
+    writeStub(stub, text, { flag: 'wx' });
   } catch {
+    // Step 2, item 8: the tap is used up already. A truncated stub would block both a reprint and a new offer for ever, so remove it;
+    // a stub that matches these bytes stays (the seat can still rule, and the next run reprints it).
+    try {
+      if (existsSync(stub) && !stubMatches(readFileSync(stub, 'utf8'), file, sha256)) unlinkSync(stub);
+    } catch { /* a stub that cannot be read or removed stays: the refusal below still tells the seat to tell Dave */ }
     return refuse('stub-write-failed');
   }
   return { ok: true, file, sha256, disposition: stub, body: bytes.toString('utf8') };
