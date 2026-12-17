@@ -79,22 +79,6 @@
             "command": "node",
             "timeout": 5,
             "args": [
-              "{{CLAUDE_HOME}}/hooks/dist/navigator-validate.mjs"
-            ]
-          },
-          {
-            "type": "command",
-            "command": "node",
-            "timeout": 5,
-            "args": [
-              "{{CLAUDE_HOME}}/hooks/dist/task-router.mjs"
-            ]
-          },
-          {
-            "type": "command",
-            "command": "node",
-            "timeout": 5,
-            "args": [
               "{{CLAUDE_HOME}}/hooks/dist/pre-tool-knowledge.mjs"
             ]
           },
