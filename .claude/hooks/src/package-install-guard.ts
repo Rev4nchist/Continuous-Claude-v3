@@ -353,7 +353,9 @@ const LEADER = new RegExp(String.raw`^(?:(?:${[
 /** Drop what runs a command without being it: sudo, env, timeout, exec, time, nohup, a brace or parenthesis. */
 function stripLeaders(segment: string): string {
   return segment.trim()
-    .replace(/(\bcorepack(?:\.cmd|\.exe)?["']?\s+(?:-\S+\s+)*["']?)(npm|pnpm|yarn|pnpx)@[^\s"']+/i, '$1$2')
+    // One optional flag and a word start keep this linear: -corepack repeated took seconds.
+    .replace(/((?:^|\s)corepack(?:\.cmd|\.exe)?["']?\s+(?:-\S+\s+)?["']?)(npm|npx|pnpm|pnpx|yarnpkg|yarn)@[^\s"']+/i,
+      (_, head: string, name: string) => head + (name.toLowerCase() === 'yarnpkg' ? 'yarn' : name))
     .replace(LEADER, '').replace(/\s*[})]\s*$/, '');
 }
 
@@ -1128,6 +1130,11 @@ function packageFlagValues(words: string[], table: FlagTable): string[] {
 // What a runner can run that installs: a manager or another runner, with or without a version.
 const WRAPPED_NAME = /^(npm|pnpm|yarn|yarnpkg|bun|npx|pnpx|bunx|corepack)(?:@[^\s/]*)?$/;
 
+const NPM_UNKNOWN_FLAGS = new Set(['--dir', '--filter', '--modules-folder', '--network-concurrency']);
+// Runner and manager words as whole words; more of them than any real command holds is not read, so it asks.
+const RUNNER_WORD = /(?:^|\s)(?:npm|npx|pnpm|pnpx|yarn|bunx|bun|corepack)(?=\s|$)/g;
+const MAX_NESTED = 8;
+
 /**
  * The manager command a runner segment runs (npx npm i x, pnpm dlx yarn add x, npm exec -- npm i x), or null.
  * The runner's own flags are read with its flag table, so --loglevel warn does not hide the command word.
@@ -1136,14 +1143,16 @@ const WRAPPED_NAME = /^(npm|pnpm|yarn|yarnpkg|bun|npx|pnpx|bunx|corepack)(?:@[^\
 function wrappedManager(segment: string): string | null {
   const install = matchInstall(segment);
   if (install?.pattern.kind !== 'first' || install.pattern.ecosystem !== 'npm') return null;
-  const table = FLAG_TABLES[install.pattern.flags];
+  const table = install.pattern.npmExec ? NPM_EXEC_FLAGS : FLAG_TABLES[install.pattern.flags];
   const tokens = [...install.args.matchAll(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g)];
   for (let i = 0; i < tokens.length; i++) {
     const text = tokens[i][0].replace(/["']/g, '');
     if (text === '--') continue;
     if (text.startsWith('-')) {
       const { name, inline } = splitFlag(text, table);
-      if (inline === undefined && takesValue(table, name)) i++;
+      // npm does not know these: before a manager word they take no value, and npm runs that word.
+      const next = tokens[i + 1]?.[0].replace(/["']/g, '') ?? '';
+      if (inline === undefined && takesValue(table, name) && !(NPM_UNKNOWN_FLAGS.has(name) && WRAPPED_NAME.test(next))) i++;
       continue;
     }
     const manager = text.match(WRAPPED_NAME)?.[1];
@@ -1337,6 +1346,7 @@ function analyzeInstall(command: string): InstallAnalysis | null {
     execPackages.forEach(add);
     pkgFlagSeen = true;
   }
+  if (runner && (install.args.match(RUNNER_WORD)?.length ?? 0) > MAX_NESTED) out.ambiguous.push('nested package runners');
   for (let i = 0; i < words.length; i++) {
     const word = words[i];
     if (word.startsWith('-')) {
@@ -1346,7 +1356,7 @@ function analyzeInstall(command: string): InstallAnalysis | null {
       if (isIndexFlag(table, name)) out.customIndex.push(`${name} ${value ?? ''}`.trim());
       // npx -c / npm exec --call: npm runs the value as a shell command. The checks cannot read it.
       else if (pattern.flags === 'node' && (name === '-c' || name === '--call')) out.ambiguous.push(`${name} ${value ?? ''}`.trim());
-      else if (table.pkg.has(name) && value !== undefined) { pkgFlagSeen = true; if (execPackages.length === 0) add(value); }
+      else if (table.pkg.has(name) && value !== undefined) { pkgFlagSeen = true; if (!execPackages.includes(value)) add(value); }
       else if (table.extra.has(name) && value !== undefined) add(value);
       else if (table.source.has(name) && value !== undefined && isRemoteSource(value)) out.unparsed.push(value);
       // F11 repair: a URL the flag tables did not place (pip -qiURL, --proxy URL, npm --reg=URL) asks.
@@ -1399,7 +1409,7 @@ function classifyToken(token: string, pattern: InstallPattern): { pkg?: PackageI
     // name@npm:target@spec installs target, so target is what the checks read.
     const alias = token.match(/^(?:@[\w.~-]+\/)?[\w.~-]+@npm:(.+)$/i);
     if (alias) return /@npm:/i.test(alias[1]) ? { unparsed: true } : classifyToken(alias[1], pattern);
-    if (pattern.localPaths && !/^[\\/]{2}/.test(token) && /^(?:\.{1,2}(?:[\\/]|$)|[\\/]|~[\\/]|[A-Za-z]:[\\/])/.test(token)) return {};
+    if (pattern.localPaths && !/^[\\/]{2}|\.(?:tgz|tar|tar.gz)$/i.test(token) && /^(?:\.{1,2}(?:[\\/]|$)|[\\/]|~[\\/]|[A-Za-z]:[\\/])/.test(token)) return {};
     if (NPM_NON_REGISTRY.test(token)) return { unparsed: true };
     const pkg = parsePackageToken(token, ecosystem);
     // F12 repair: the spec after the last @ can be a source too (@scope/name@user/repo, @scope/name@../dir).

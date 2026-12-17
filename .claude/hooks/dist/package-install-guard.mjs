@@ -1682,7 +1682,10 @@ var LEADER = new RegExp(String.raw`^(?:(?:${[
   "corepack"
 ].join("|")})\s+|[{(]\s*)+`);
 function stripLeaders(segment) {
-  return segment.trim().replace(/(\bcorepack(?:\.cmd|\.exe)?["']?\s+(?:-\S+\s+)*["']?)(npm|pnpm|yarn|pnpx)@[^\s"']+/i, "$1$2").replace(LEADER, "").replace(/\s*[})]\s*$/, "");
+  return segment.trim().replace(
+    /((?:^|\s)corepack(?:\.cmd|\.exe)?["']?\s+(?:-\S+\s+)?["']?)(npm|npx|pnpm|pnpx|yarnpkg|yarn)@[^\s"']+/i,
+    (_, head, name) => head + (name.toLowerCase() === "yarnpkg" ? "yarn" : name)
+  ).replace(LEADER, "").replace(/\s*[})]\s*$/, "");
 }
 function stripPrefixes(command) {
   let s = command.trim();
@@ -2188,17 +2191,21 @@ function packageFlagValues(words, table) {
   return values;
 }
 var WRAPPED_NAME = /^(npm|pnpm|yarn|yarnpkg|bun|npx|pnpx|bunx|corepack)(?:@[^\s/]*)?$/;
+var NPM_UNKNOWN_FLAGS = /* @__PURE__ */ new Set(["--dir", "--filter", "--modules-folder", "--network-concurrency"]);
+var RUNNER_WORD = /(?:^|\s)(?:npm|npx|pnpm|pnpx|yarn|bunx|bun|corepack)(?=\s|$)/g;
+var MAX_NESTED = 8;
 function wrappedManager(segment) {
   const install = matchInstall(segment);
   if (install?.pattern.kind !== "first" || install.pattern.ecosystem !== "npm") return null;
-  const table = FLAG_TABLES[install.pattern.flags];
+  const table = install.pattern.npmExec ? NPM_EXEC_FLAGS : FLAG_TABLES[install.pattern.flags];
   const tokens = [...install.args.matchAll(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g)];
   for (let i = 0; i < tokens.length; i++) {
     const text = tokens[i][0].replace(/["']/g, "");
     if (text === "--") continue;
     if (text.startsWith("-")) {
       const { name, inline } = splitFlag(text, table);
-      if (inline === void 0 && takesValue(table, name)) i++;
+      const next = tokens[i + 1]?.[0].replace(/["']/g, "") ?? "";
+      if (inline === void 0 && takesValue(table, name) && !(NPM_UNKNOWN_FLAGS.has(name) && WRAPPED_NAME.test(next))) i++;
       continue;
     }
     const manager = text.match(WRAPPED_NAME)?.[1];
@@ -2322,6 +2329,7 @@ function analyzeInstall(command) {
     execPackages.forEach(add);
     pkgFlagSeen = true;
   }
+  if (runner && (install.args.match(RUNNER_WORD)?.length ?? 0) > MAX_NESTED) out.ambiguous.push("nested package runners");
   for (let i = 0; i < words.length; i++) {
     const word2 = words[i];
     if (word2.startsWith("-")) {
@@ -2332,7 +2340,7 @@ function analyzeInstall(command) {
       else if (pattern.flags === "node" && (name === "-c" || name === "--call")) out.ambiguous.push(`${name} ${value ?? ""}`.trim());
       else if (table.pkg.has(name) && value !== void 0) {
         pkgFlagSeen = true;
-        if (execPackages.length === 0) add(value);
+        if (!execPackages.includes(value)) add(value);
       } else if (table.extra.has(name) && value !== void 0) add(value);
       else if (table.source.has(name) && value !== void 0 && isRemoteSource(value)) out.unparsed.push(value);
       else if (`${word2} ${value ?? ""}`.includes("://")) out.customIndex.push(`${word2} ${value ?? ""}`.trim());
@@ -2365,7 +2373,7 @@ function classifyToken(token, pattern) {
   if (ecosystem === "npm") {
     const alias = token.match(/^(?:@[\w.~-]+\/)?[\w.~-]+@npm:(.+)$/i);
     if (alias) return /@npm:/i.test(alias[1]) ? { unparsed: true } : classifyToken(alias[1], pattern);
-    if (pattern.localPaths && !/^[\\/]{2}/.test(token) && /^(?:\.{1,2}(?:[\\/]|$)|[\\/]|~[\\/]|[A-Za-z]:[\\/])/.test(token)) return {};
+    if (pattern.localPaths && !/^[\\/]{2}|\.(?:tgz|tar|tar.gz)$/i.test(token) && /^(?:\.{1,2}(?:[\\/]|$)|[\\/]|~[\\/]|[A-Za-z]:[\\/])/.test(token)) return {};
     if (NPM_NON_REGISTRY.test(token)) return { unparsed: true };
     const pkg2 = parsePackageToken(token, ecosystem);
     const spec = pkg2?.version?.replace(/^~>?(?=[\sv=xX*\d])/, "");

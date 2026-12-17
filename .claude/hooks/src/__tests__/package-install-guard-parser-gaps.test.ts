@@ -265,8 +265,28 @@ describe('review round: forms the first fix still missed', () => {
     'npx -p npm npx zzwhole',
     'npx npm exec npm exec npm exec npm install zzwhole',
     'pnpm --package=zzwhole dlx zzcmd',
+    'pnpm --package=zznone dlx --package=zzwhole zzcmd',
+    'npx --dir npm install zzwhole',
+    'npm exec --dir npm install zzwhole',
+    'npm exec -p npm install zzwhole',
+    'corepack npx@10.9.2 zzwhole',
+    'corepack yarnpkg@1.22.22 add zzwhole',
   ])('%s is denied', async (command) => {
     expectListed(await guard(command));
+  }, 30_000);
+
+  it('more nested runners than a real command holds is asked, not allowed', async () => {
+    expect((await guard(`${'npm exec '.repeat(17)}npm install zzwhole`)).decision).not.toBe('allow');
+  }, 30_000);
+
+  it('a long row of -corepack words is read in seconds', async () => {
+    const started = Date.now();
+    await guard(`npx zznone${' -corepack'.repeat(20_000)}`);
+    expect(Date.now() - started).toBeLessThan(8_000);
+  }, 60_000);
+
+  it('npm link of a tarball asks', async () => {
+    expect((await guard('npm link ./zzwhole-1.0.0.tgz')).decision).toBe('ask');
   }, 30_000);
 
   it('npm -w ws link asks, as npm -w ws install does', async () => {
