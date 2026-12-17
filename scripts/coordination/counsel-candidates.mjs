@@ -128,11 +128,28 @@ async function loadRouter() {
   return (files) => bandOf(files, config) ?? { band: 'MID', trustFiles: [], tapFiles: [] };
 }
 
-async function goHeads() {
+async function readGoRows() {
   try {
     const { readRows } = await import('./seat-facts.mjs');
-    return new Set(readRows({ kind: 'go' }).map(({ row }) => row.head));
-  } catch { return new Set(); }
+    return readRows({ kind: 'go' }).map(({ row }) => row);
+  } catch { return []; }
+}
+
+/**
+ * A lane with a GO row is listed on the head the packet builds (resolveCardIn: the newest GO head), and the branch that holds that head is not listed
+ * a second time under its own name. A lane whose head the packet would stop on keeps its branch entry, so the build prints the stop line.
+ */
+async function applyGoHeads(found, rows, startMs, add) {
+  const { resolveCardIn } = await import('./counsel-packet.mjs');
+  const lanes = new Set(rows.filter((r) => found.has(r.lane) || Date.parse(r.at) >= startMs).map((r) => r.lane));
+  const taken = new Map();
+  for (const lane of lanes) {
+    const c = resolveCardIn(REPO, lane, { goRows: rows });
+    if (!c || c.stop) continue;
+    add(lane, c.head, c.files);
+    taken.set(c.head, lane);
+  }
+  for (const [id, c] of found) if (taken.has(c.head) && !lanes.has(id)) found.delete(id);
 }
 
 function evidenceOf(id) {
@@ -142,10 +159,12 @@ function evidenceOf(id) {
   return names.some((n) => n.includes('red')) && names.some((n) => n.includes('green'));
 }
 
-/** Card branches of the fork with a head newer than the window start, and cards merged into fork/main since then. */
-export async function gatherCards(startMs) {
+/** Card branches of the fork with a head newer than the window start, cards merged into fork/main since then, and lanes on their newest GO head. */
+export async function gatherCards(startMs, { repo, goRows } = {}) {
+  if (repo) REPO = path.resolve(repo);
   const bandFor = await loadRouter();
-  const go = await goHeads();
+  const rows = goRows ?? await readGoRows();
+  const go = new Set(rows.map((r) => r.head));
   const sinceIso = new Date(startMs).toISOString();
   const found = new Map();
   const add = (id, head, files) => {
@@ -166,6 +185,7 @@ export async function gatherCards(startMs) {
     add(m[1], second, gitLines(['diff', '--name-only', `${first}...${second}`]));
     void sha;
   }
+  await applyGoHeads(found, rows, startMs, add);
   return [...found.values()];
 }
 
