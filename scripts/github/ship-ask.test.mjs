@@ -331,7 +331,7 @@ test('SA4h: a kept head is refused no question only when check-go keeps it: a me
   const sub = keptRepo();
   await sub.writeGo();
   mkdirSync(path.join(sub.repo, 'deep', 'dir'), { recursive: true });
-  assert.equal(sub.ask(path.join(sub.repo, 'deep', 'dir')).status, 1, 'run from a subfolder: the same answer, the proof runs from the top folder');
+  assert.equal(sub.ask(path.join(sub.repo, 'deep', 'dir')).status, 1, 'run from a subfolder: the same answer (the stamp and the rows are read from the top folder)');
   const edited = keptRepo('card-lines');
   await edited.writeGo();
   const e = edited.ask();

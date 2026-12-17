@@ -33,6 +33,9 @@
  *       a kept commit). One next-commit keep per go row: when a next-commit row of the same anchor is already an ancestor, the next plain commit
  *       is NO GO ("the go row allows one next commit"); a merge of main on top is still kept by V7.10. A new go row starts a new allowance.
  *       A go-kept row counts only with its anchor: the anchor go row must exist, pass its digest and match the lane.
+ *       Before it writes a go-kept row for a merge it runs one git ls-remote (remoteMainTruth): refs/remotes/fork/main, a local ref any session can
+ *       move, must equal the real remote main, else NO GO ("run git fetch fork"). GO HELD, a head that already has its row and a next commit need
+ *       no network. Offline, a new merge is NO GO. Git runs with config isolated (no repo or global config, no GIT_* variable, no prompt).
  *       It reads and writes rows only: it never calls a lane verb, writes a note or sends a message.
  *   read [--kind K] [--lane L] [--head H] [--json]     verify     (exit 1 on any row that fails its digest or cannot be parsed)
  * Exits: 0 ok, 1 NO GO or a failed check, 2 usage or git error, 3 control-plane refusal, 4 not the holder.
@@ -391,19 +394,29 @@ const oneLineText = (s, n) => String(s ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').
  * remote, which must be an https github.com URL. A local path, a missing remote, a failed ls-remote or an unreadable answer is not a proof.
  * Seam SEAT_FACTS_LSREMOTE (read only with SEAT_FACTS_ALLOW_ENV=1): MATCH (equal to the local ref), ERROR, or a 40-hex sha. `run` is for tests.
  */
-export function remoteMainTruth(top, env = process.env, run = spawnSync) {
-  const s = seam(env, 'SEAT_FACTS_LSREMOTE');
+export function remoteMainTruth(top, env = process.env, run = spawnSync, ownRoot = OWN_ROOT) {
+  // standIn, not seam: the stand-in counts only with a scratch store dir, so it never skips the proof for a write into the real store.
+  const s = standIn(env, 'SEAT_FACTS_LSREMOTE');
   if (s === 'MATCH') return { ok: true, sha: 'MATCH' };
   if (s === 'ERROR') return { ok: false, why: 'the test seam says the remote is unreachable' };
   if (HEAD40.test(s)) return { ok: true, sha: s };
-  const own = commonDirOf(top) !== null && commonDirOf(top) === commonDirOf(OWN_ROOT);
-  const url = own ? `https://github.com/${DEFAULT_REPO}.git` : gitLine(top, ['remote', 'get-url', 'fork']);
-  if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(url)) return { ok: false, why: `the fork remote is not an https github.com URL${url ? '' : ' (there is no fork remote)'}` };
-  const r = run('git', ['ls-remote', url, 'refs/heads/main'], { cwd: top, encoding: 'utf8', windowsHide: true, timeout: 30_000 });
-  if (r.status !== 0) return { ok: false, why: `git ls-remote failed: ${oneLineText(r.stderr, 80) || 'no answer'}` };
+  const topDir = commonDirOf(top);
+  const own = topDir !== null && topDir === commonDirOf(ownRoot);
+  const url = own ? `https://github.com/${DEFAULT_REPO}.git` : httpsOf(gitLine(top, ['remote', 'get-url', 'fork']));
+  if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(url)) return { ok: false, why: `the fork remote is not a github.com URL${url ? '' : ' (there is no fork remote)'}` };
+  // Git config is out of reach of the session: no repo config (cwd is outside any repo, so url.insteadOf in the checkout does not apply),
+  // no system or global config, no GIT_* variable (GIT_CONFIG_COUNT, GIT_DIR), and no credential prompt.
+  const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !/^GIT_/i.test(k)));
+  const r = run('git', ['ls-remote', url, 'refs/heads/main'], {
+    cwd: os.tmpdir(), encoding: 'utf8', windowsHide: true, timeout: 30_000,
+    env: { ...clean, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: os.devNull, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+  });
+  if (r.status !== 0) return { ok: false, why: `git ls-remote failed: ${oneLineText(r.stderr, 120) || (r.error?.code ? String(r.error.code) : 'no answer')}` };
   const m = /^([0-9a-f]{40})\trefs\/heads\/main$/m.exec(String(r.stdout));
   return m ? { ok: true, sha: m[1] } : { ok: false, why: 'git ls-remote gave no main' };
 }
+/** An scp-like ssh URL (git@github.com:o/r.git) as https, and a slash at the end cut. Any other text stays as it is. */
+const httpsOf = (u) => String(u).replace(/^git@github\.com:/, 'https://github.com/').replace(/\/+$/, '');
 
 /**
  * The check of one head. Returns { exitCode, lines }. Reads and writes rows only (env: the store seam). cwd: the checkout with the heads.
@@ -418,7 +431,7 @@ export function checkGo({ lane, head: headIn, cwd = process.cwd(), env = process
   const top = gitRunner(cwd)(['rev-parse', '--show-toplevel']).stdout.trim() || cwd;
   const git = gitRunner(top);
   const store = scanStore(env);
-  const mine = store.good.filter((e) => e.row.lane === lane && (e.row.kind === 'go' || e.row.kind === 'go-kept'));
+  const mine = store.good.filter((e) => e.row.lane === lane && (e.row.kind === 'go' || e.row.kind === 'go-kept') && e.row.result === 'PASS');
   const badText = store.bad.filter((b) => !b.row || b.row.lane === lane).map((b) => `row ${b.name} fails its checks (${b.problems.join('; ')}) and is ignored`);
   const noGo = (...causes) => ({ exitCode: 1, lines: [`NO GO ${lane} ${headIn.slice(0, 8)}`, ...causes.map((c) => `  cause: ${c}`), ...badText.map((c) => `  cause: ${c}`)] });
   const commit = git(['rev-parse', '--verify', '--quiet', `${headIn}^{commit}`], [0, 1]).stdout.trim();
@@ -439,11 +452,18 @@ export function checkGo({ lane, head: headIn, cwd = process.cwd(), env = process
   let used = mine.find((e) => e.row.kind === 'go-kept' && e.row.facts.via === 'next-commit' && e.row.facts.anchor === anchor.name && onLine.has(e.row.head)) ?? null;
   const mergeFiles = [...new Set([...anchor.row.files, ...(anchor.row.facts.nextFiles ?? [])])];
   const forkMain = git(['rev-parse', '--verify', '--quiet', 'refs/remotes/fork/main'], [0, 1]).stdout.trim();
-  // A row is written below, and the local fork/main is a ref any session can move: it must be the remote's main first. Fail closed.
+  // A merge is judged against refs/remotes/fork/main, a local ref any session can move: before the first merge it must be the remote's main
+  // (one git ls-remote, once). A next commit never reads that ref, so a walk with no merge needs no network. Fail closed.
   // A missing local ref stays the v710Check git error (exit 2, test C4b): it writes no row either.
-  const truth = forkMain ? remoteMainTruth(top, env) : { ok: true, sha: 'MATCH' };
-  if (!truth.ok) return noGo(`refs/remotes/fork/main could not be checked against the remote: ${truth.why}`);
-  if (truth.sha !== 'MATCH' && truth.sha !== forkMain) return noGo(`refs/remotes/fork/main (${forkMain.slice(0, 8)}) is not the remote main (${truth.sha.slice(0, 8)}): run git fetch fork`);
+  let remoteChecked = !forkMain;
+  const remoteProblem = () => {
+    if (remoteChecked) return null;
+    const truth = remoteMainTruth(top, env);
+    if (!truth.ok) return `refs/remotes/fork/main could not be checked against the remote: ${truth.why}`;
+    if (truth.sha !== 'MATCH' && truth.sha !== forkMain) return `refs/remotes/fork/main (${forkMain.slice(0, 8)}) is not the remote main (${truth.sha.slice(0, 8)}): run git fetch fork`;
+    remoteChecked = true;
+    return null;
+  };
   const lines = [];
   let prev = pick.row.head;
   for (const c of line.slice(0, at).reverse()) {
@@ -451,6 +471,8 @@ export function checkGo({ lane, head: headIn, cwd = process.cwd(), env = process
     const step = { commit: c, parents, prev };
     let facts;
     if (parents.length === 2) {
+      const problem = remoteProblem();
+      if (problem) return noGo(problem);
       const r = v710Check({ cwd: top, go: prev, head: c, files: mergeFiles });
       if (r.exitCode === 2) throw new Error(`v710Check could not run: ${r.lines.join(' ')}`);
       if (r.exitCode !== 0) return noGo(`${c.slice(0, 8)} is a merge that V7.10 does not keep`, ...r.lines);
