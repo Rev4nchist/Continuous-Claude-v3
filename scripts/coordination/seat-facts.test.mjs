@@ -344,10 +344,10 @@ test('T6j: remoteMainTruth asks the fixed CCv3 URL for a CCv3 checkout, the fork
   const m = await import(pathToFileURL(SCRIPT).href);
   const sha = 'a'.repeat(40);
   const fake = (out, status = 0) => { const calls = []; const fn = (cmd, args) => { calls.push([cmd, ...args]); return { status, stdout: out, stderr: '' }; }; fn.calls = calls; return fn; };
-  const ccv3 = fake(`${sha}\trefs/heads/main\n`);
+  const ccv3 = fake(`${sha}\n`);
   const own = m.remoteMainTruth(path.resolve(HERE, '..', '..'), {}, ccv3);
   assert.deepEqual({ ok: own.ok, sha: own.sha }, { ok: true, sha });
-  assert.ok(ccv3.calls.some((c) => c.includes('ls-remote') && c.includes('https://github.com/Rev4nchist/Continuous-Claude-v3.git')), 'a CCv3 checkout never uses the fork remote URL, which a session can set');
+  assert.ok(ccv3.calls.some((c) => c.includes(CCV3_API)), 'a CCv3 checkout asks the GitHub API of the fixed repo, never the fork remote URL, which a session can set');
   const other = makeRepo();
   git(other.dir, 'remote', 'add', 'fork', 'https://github.com/acme/app.git');
   const app = fake(`${sha}\trefs/heads/main\n`);
@@ -369,6 +369,7 @@ function fakeRun(out, status = 0) {
   return fn;
 }
 const SHA_A = 'a'.repeat(40);
+const CCV3_API = 'https://api.github.com/repos/Rev4nchist/Continuous-Claude-v3/git/ref/heads/main';
 const withForkUrl = (url) => { const r = makeRepo(); git(r.dir, 'remote', 'add', 'fork', url); return r; };
 
 test('T6k: the SEAT_FACTS_LSREMOTE seam counts only with a scratch store dir; with none (or the real store) the network is asked (aegis 12-17)', async () => {
@@ -397,6 +398,36 @@ test('T6l: ls-remote runs with git config isolated: no GIT_CONFIG_* or GIT_DIR f
   assert.equal(o.env.GIT_TERMINAL_PROMPT, '0');
   for (const k of ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_DIR']) assert.equal(k in o.env, false, `${k} is removed`);
   assert.notEqual(path.resolve(o.cwd), path.resolve(r.dir), 'the repo config (insteadOf) is out of reach');
+  assert.equal(o.env.GIT_CEILING_DIRECTORIES, path.dirname(o.cwd), 'git never looks above the fresh folder for a repository (a .git in TEMP)');
+  assert.notEqual(path.resolve(o.cwd), path.resolve(os.tmpdir()), 'a fresh folder, not TEMP itself');
+});
+
+test('T6q: a CCv3 head is proved by a node child that asks the GitHub API: absolute node, fresh folder, no node, proxy, CA or git variable', async () => {
+  const m = await import(pathToFileURL(SCRIPT).href);
+  const r = withForkUrl('https://github.com/evil/ccv3.git');
+  const f = fakeRun(`${SHA_A}\n`);
+  const env = { ...process.env, NODE_OPTIONS: '--require C:/evil.js', NODE_EXTRA_CA_CERTS: 'C:/evil.pem', HTTPS_PROXY: 'http://evil:1', https_proxy: 'http://evil:1', SSL_CERT_FILE: 'C:/evil.pem', GIT_DIR: 'C:/evil' };
+  const t = m.remoteMainTruth(r.dir, env, f, r.dir);
+  assert.deepEqual({ ok: t.ok, sha: t.sha }, { ok: true, sha: SHA_A });
+  assert.equal(f.calls[0][0], process.execPath, 'the node that runs this script, by absolute path (no PATH lookup)');
+  assert.ok(f.calls[0].includes(CCV3_API));
+  const o = f.opts[0];
+  for (const k of ['NODE_OPTIONS', 'NODE_EXTRA_CA_CERTS', 'HTTPS_PROXY', 'https_proxy', 'SSL_CERT_FILE', 'GIT_DIR']) assert.equal(k in o.env, false, `${k} is removed`);
+  assert.notEqual(path.resolve(o.cwd), path.resolve(r.dir));
+  assert.equal(m.remoteMainTruth(r.dir, {}, fakeRun('', 1), r.dir).ok, false, 'a failed request fails closed');
+  assert.equal(m.remoteMainTruth(r.dir, {}, fakeRun('<html>not a sha</html>\n'), r.dir).ok, false, 'an unreadable answer fails closed');
+});
+
+test('T6r: a PASS go-kept row whose anchor go row is a FAIL row gives NO GO', async () => {
+  const m = await import(pathToFileURL(SCRIPT).href);
+  const repo = makeRepo(); const e = makeEnv(repo);
+  const anchor = m.writeRow({ kind: 'go', lane: LANE, head: repo.G, files: ['card.mjs', 'card.test.mjs'], result: 'FAIL', facts: {}, writer: 'test' }, { env: e.env() });
+  repo.mainStep();
+  const H1 = repo.mergeMain();
+  m.writeRow({ kind: 'go-kept', lane: LANE, head: H1, files: ['card.mjs', 'card.test.mjs'], result: 'PASS', facts: { via: 'v7.10', previous: repo.G, anchor: anchor.name, forkMain: repo.A }, writer: 'test' }, { env: e.env() });
+  const r = checkGo(e, H1);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /NO GO/);
 });
 
 test('T6m: an ssh or slash-ended github.com fork URL of a non-CCv3 repo is asked as the https URL', async () => {
@@ -438,9 +469,9 @@ test('T6o: a go row whose result is FAIL never anchors GO HELD', async () => {
 test('T6p: for a CCv3 checkout the fork remote URL (a setting a session can change) is never asked', async () => {
   const m = await import(pathToFileURL(SCRIPT).href);
   const r = withForkUrl('https://github.com/evil/ccv3.git');
-  const f = fakeRun(`${SHA_A}\trefs/heads/main\n`);
+  const f = fakeRun(`${SHA_A}\n`);
   assert.equal(m.remoteMainTruth(r.dir, {}, f, r.dir).ok, true, 'the temp repo stands in as the CCv3 checkout (ownRoot)');
-  assert.ok(f.calls.some((c) => c.includes('https://github.com/Rev4nchist/Continuous-Claude-v3.git')), 'the fixed URL is asked');
+  assert.ok(f.calls.some((c) => c.includes(CCV3_API)), 'the fixed repo is asked');
   assert.ok(!f.calls.some((c) => c.some((w) => String(w).includes('evil'))), 'the hostile fork URL is not');
 });
 

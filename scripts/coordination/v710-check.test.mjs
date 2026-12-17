@@ -146,6 +146,21 @@ test('V5: a second parent that is not an ancestor of fork/main does not keep the
   } finally { r.done(); }
 });
 
+test('V14 (prflow-one-tap): the base can be a sha: the merge is judged against that sha, not against the ref, which a session can move after the caller proved it', () => {
+  const r = makeRepo();
+  try {
+    r.edit('a.mjs', 2, 'own change at line 2');
+    const go = r.commit('card change');
+    const m1 = r.moveMain(() => { r.edit('a.mjs', 18, 'main change at line 18'); r.put('c.mjs', ['new on main']); });
+    r.git('merge', '-q', '--no-edit', 'fork/main');
+    const head = r.git('rev-parse', 'HEAD');
+    assert.equal(v710Check({ cwd: r.dir, go, head, files: ['a.mjs'], forkMain: m1 }).exitCode, 0, 'the proven sha is the main the merge took');
+    const old = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'], forkMain: r.m0 });
+    assert.equal(old.exitCode, 1, 'the ref says m1, the pinned sha is the older main: the merge is not kept');
+    assert.match(old.lines.join('\n'), /fork\/main/);
+  } finally { r.done(); }
+});
+
 test('V6: a file that is not a card file in the merge fails check 2 and is named', () => {
   const r = makeRepo();
   try {
