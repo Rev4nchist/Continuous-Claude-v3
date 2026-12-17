@@ -234,6 +234,7 @@ function landInFlight(deps, pr, head, repo, notes = []) {
 /**
  * The run locks held now, as a count (card land-word-nosync). A pre-pr or build run holds one file `*.lock` in the run-lock store. A file whose pid runs,
  * and a file that cannot be read, count as held: -NoSync is the safe side, it only moves the sync to the seat's SYNC NOW. No store folder means none.
+ * A wait record (phase "wait") is not a run and counts for none.
  */
 function heldRunLocks(deps) {
   const dir = runLocksDir(deps.env);
@@ -243,6 +244,8 @@ function heldRunLocks(deps) {
   for (const n of names) {
     try {
       const rec = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8'));
+      // A pre-pr --wait-lock waiter holds a record, phase "wait", under the name of its future lock. It runs nothing and holds no place, so it must not stop a land's sync (counsel E1).
+      if (rec.phase === 'wait') continue;
       if (!Number.isInteger(rec.pid) || rec.pid < 1 || deps.alive(rec.pid)) held += 1;
     } catch { held += 1; }
   }

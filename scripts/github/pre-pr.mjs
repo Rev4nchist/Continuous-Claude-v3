@@ -148,6 +148,7 @@ import { stateRoot } from './local-review/record.mjs';
 import { BAND_SET_FILES, REVIEWER_SET_DIR, REVIEWER_SET_FILES } from '../eval/review-eval/engine-version.mjs';
 import { demotedDecision, liveRecordsRoot, savePair } from '../eval/review-eval/band-state.mjs';
 import { acquire as acquireRunLock, lockMode, logRun, releaseSync as releaseRunLockSync, setHeavy, setPhase, waitForGrant } from '../coordination/run-lock.mjs';
+import { laneOfBranch, laneReporter, lastGateHead, mainMovedReason, prepareWait, selfChangedReason, whyNewHead } from './lib/prepr-wait.mjs';
 
 // killTree and processChildren moved to lib/proc.mjs so cursor-review.mjs need not import this file. Kept here for existing importers.
 export { killTree, processChildren };
@@ -2606,6 +2607,25 @@ export async function dropCarriedOnEarlyFail({ root, earlyFail, drop, startHead 
   return dropped.ok ? earlyFail : { ...earlyFail, detail: `${earlyFail.detail} (also: ${carriedDropFailText(dropped.failed)})` };
 }
 
+/**
+ * Card prepr-wait-queue, round 5 (counsel T1): a --wait-lock stop that is about main (the refusal before the wait, a moved main at a retry, at the grant or on the warn path)
+ * must not leave the old stamp or a carried review pick or Land tap: the pre-pr-gate hook accepts a fresh stamp for the head and does not compare it with fork/main.
+ * Before the wait existed this was `git:behind`, which removed both. A refused grant, a timeout, a lock error and a signal keep the stamp: main did not move, so it still matches.
+ * Returns { ok, problems }: a problem is the text the stop prints, never swallowed. `removeStamp`, `drop` and `git` are seams of a test.
+ */
+export async function cleanupOnVoid({ root, startHead = null, git = makeGit(root), removeStamp = removeStampLocked, drop } = {}) {
+  const problems = [];
+  const info = {};
+  let removed = false;
+  try { removed = removeStamp(path.join(root, STAMP_REL), info) === true; } catch { removed = false; }
+  if (!removed) problems.push(stampNotRemovedText(info));
+  let headNow = null;
+  try { const run = git(['rev-parse', 'HEAD']); headNow = run.status === 0 ? run.stdout.trim() : null; } catch { headNow = null; }
+  const dropped = await dropCarriedAtHeads([startHead, headNow], { drop });
+  if (!dropped.ok) problems.push(carriedDropFailText(dropped.failed));
+  return { ok: problems.length === 0, problems };
+}
+
 export async function runPrePr(opts) {
   const ctl = { cr: null };
   try { return await runPrePrSteps(opts, ctl); } catch (err) {
@@ -2940,33 +2960,95 @@ export function runFacts(root, base, git = makeGit(root)) {
  * The lock is freed at exit. GRANTED is not safe from a change of main: the pin keeps the run on its base, and git:behind is a check at the start.
  * Returns { file, onPhase } on a grant: onPhase(phase) writes the phase of this lock (test, then cr). Every dep is a seam for a test.
  */
-export async function takeRunLock({ bodyPath, wait = false, factsOf, lock = LIVE_LOCK, say = console.error, exit = process.exit, sleep = sleepMs, install = installRunLockHandlers, pid = process.pid }) {
+export async function takeRunLock({ bodyPath, wait = false, factsOf, lock = LIVE_LOCK, say = console.error, exit = process.exit, sleep = sleepMs, install = installRunLockHandlers, pid = process.pid, watch = null, why = null, state = lock === LIVE_LOCK ? runLog : { started: null, ended: false, waiting: null } }) {
   install(); // before a wait: a wait record is freed at exit and on a signal
   const holder = `pre-pr ${path.basename(bodyPath)}`;
+  const headNow = () => { try { return factsOf().head ?? null; } catch { return null; } };
+  // Card prepr-wait-queue: a --wait-lock run (`watch`) writes its own START, END and VOID lane lines (appended seat events, never the lane note). `watch.report(event)` writes them,
+  // `watch.tip` ({ before, read }) is fork/main as read before the wait and now, `watch.self` ({ before, read }) the branch and HEAD, and `watch.cleanup()` removes the stamp and the carried rows.
+  // A line that cannot be written never stops the run.
+  const lane = (event) => {
+    if (event.word === 'VOID') state.waiting = null; // reported: the exit handler must not report it again (counsel T8)
+    if (!watch) return;
+    try { watch.report({ head: headNow(), ...event }); } catch { /* a lane line never stops the run */ }
+  };
+  // A stop about main or about this run's own branch: the checks and the stamp were made for another state. Nothing ran. The stamp and the carried rows go first, so a stop leaves none behind (counsel T1).
+  const stopRun = async (reason) => {
+    say(`pre-pr: ${reason}: stopped before any gate, nothing ran. Merge fork/main into the branch (V7.10) and run pre-pr --wait-lock again.`);
+    if (watch?.cleanup) {
+      let cleaned;
+      try { cleaned = await watch.cleanup(); } catch (err) { cleaned = { ok: false, problems: [`the cleanup of the stamp and the carried rows threw (${String(err?.message ?? err).split('\n')[0]})`] }; }
+      if (cleaned?.ok === false) say(`pre-pr: ${(cleaned.problems ?? []).join('; ')}`);
+    }
+    lane({ word: 'VOID', reason });
+    exit(EXIT_LOCK_WAIT);
+    return true;
+  };
+  // Why the run must stop now, or null: fork/main moved (or could not be read), or the branch or HEAD changed (counsel T6). Both are read again at every retry and at the grant.
+  const stopReason = () => {
+    if (watch?.tip) {
+      let nowTip = null;
+      try { nowTip = watch.tip.read(); } catch { /* unread: the reason says so */ }
+      const moved = mainMovedReason({ before: watch.tip.before, now: nowTip });
+      if (moved) return moved;
+    }
+    if (watch?.self) {
+      let nowSelf = null;
+      try { nowSelf = watch.self.read(); } catch { /* unread: the reason says so */ }
+      return selfChangedReason({ before: watch.self.before, now: nowSelf });
+    }
+    return null;
+  };
+  const stoppedByChange = async () => { const reason = stopReason(); return reason ? stopRun(reason) : false; };
   let askedHeavy = false; // the heavy flag of the last ask: the lock was granted with it
-  const optsNow = () => { const o = { kind: 'pre-pr', pid, holder, ...factsOf() }; askedHeavy = o.heavy === true; return o; };
+  let attempts = 0;
+  const optsNow = () => {
+    attempts += 1;
+    // E1: the wait loop asks for these facts at each retry, so a moved main stops the wait at the next retry, not after up to 60 minutes. The first attempt follows the read before the wait.
+    if (wait && watch && attempts > 1) { const reason = stopReason(); if (reason) throw Object.assign(new Error(reason), { code: 'PREPR_STOP' }); }
+    const o = { kind: 'pre-pr', pid, holder, ...factsOf() }; askedHeavy = o.heavy === true; return o;
+  };
+  if (wait && watch) state.waiting = { head: headNow() }; // a signal now ends the process with no START row: endRowAtExit reports VOID
   let r;
   for (let attempt = 0; r === undefined; attempt += 1) {
     try {
       r = wait ? await lock.waitForGrant(optsNow) : await lock.acquire(optsNow());
     } catch (err) {
-      const why = String(err?.message ?? err).split('\n')[0];
-      if (lock.mode() !== 'grant') { say(`pre-pr: the run lock is not available (${why}); the run goes on`); return undefined; }
-      if (attempt >= LOCK_ERROR_RETRIES) { say(`pre-pr: the run lock is not available (${why}) after ${attempt + 1} tries, in grant mode: stopped before any gate`); exit(EXIT_LOCK_WAIT); return undefined; }
-      say(`pre-pr: the run lock is not available (${why}); trying again in ${LOCK_ERROR_GAP_MS / 1000} s`);
+      if (err?.code === 'PREPR_STOP') { await stopRun(err.message); return undefined; }
+      const cause = String(err?.message ?? err).split('\n')[0];
+      if (lock.mode() !== 'grant') {
+        say(`pre-pr: the run lock is not available (${cause}); the run goes on`);
+        if (!watch) return undefined;
+        // A --wait-lock run: fork/main is read again here too, and the START line gets its END (a held run, so reportRunEnd and endRowAtExit write it).
+        if (await stoppedByChange()) return undefined;
+        const head = headNow();
+        // T7: the END row of this run needs a START row, or land-wrap sees no open run while the gates run and the END row has nothing to close.
+        try { lock.logRun({ event: 'start', pid, head, noLock: true, mode: 'warn', ...(why ? { why: why() } : {}) }); } catch { /* a log problem never stops the run */ }
+        state.started = { pid, head, at: Date.now() };
+        state.waiting = null;
+        lane({ word: 'START', note: 'no run lock' });
+        return { file: null, onPhase: () => {} };
+      }
+      if (attempt >= LOCK_ERROR_RETRIES) { say(`pre-pr: the run lock is not available (${cause}) after ${attempt + 1} tries, in grant mode: stopped before any gate`); lane({ word: 'VOID', reason: `the run lock is not available (${cause})` }); exit(EXIT_LOCK_WAIT); return undefined; }
+      say(`pre-pr: the run lock is not available (${cause}); trying again in ${LOCK_ERROR_GAP_MS / 1000} s`);
       await sleep(LOCK_ERROR_GAP_MS);
     }
   }
   for (const line of r.lines ?? []) say(`run-lock: ${line}`);
   if (!r.granted) {
     say('pre-pr: stopped before any gate (the run lock said wait); run it again after the time above');
+    lane({ word: 'VOID', reason: `the run lock said wait: no place within the wait${(r.lines ?? []).length ? ` (${r.lines.join(' ').slice(0, 120)})` : ''}` });
     exit(EXIT_LOCK_WAIT);
     return undefined;
   }
+  // The lock is freed at exit.
+  if (await stoppedByChange()) return undefined;
+  state.waiting = null; // granted: from here the START row below makes the exit handler write an END row
   const facts = factsOf();
   say(`PRE-PR START pid ${pid} head ${facts.head ?? 'none'} ${facts.heavy ? 'heavy' : 'light'} free ${r.freeGB} load ${r.loadPct} mode ${r.mode}`);
-  lock.logRun({ event: 'start', pid, head: facts.head, heavy: facts.heavy, free: r.freeGB, load: r.loadPct, mode: r.mode });
-  if (lock === LIVE_LOCK) runLog.started = { pid, head: facts.head ?? null, at: Date.now() }; // a test's fake lock leaves the process state alone
+  lock.logRun({ event: 'start', pid, head: facts.head, heavy: facts.heavy, free: r.freeGB, load: r.loadPct, mode: r.mode, ...(why ? { why: why() } : {}) });
+  state.started = { pid, head: facts.head ?? null, at: Date.now() }; // a test's fake lock gets a state of its own (the default of `state`), so the process state is left alone
+  lane({ word: 'START', free: r.freeGB, load: r.loadPct }); // V7.2: the START line names free memory and load as read at the grant
   if (facts.heavy && !askedHeavy) {
     // A commit in the read window: the grant read light, this run's own change read finds the hooks-vitest gate. The lock turns heavy for the next ask; no limit is checked again.
     try { if (lock.setHeavy({ file: r.file, pid }).changed) say('NOTE pre-pr: the change set runs the hooks-vitest gate, so the run lock is now marked heavy (the grant read it as light)'); } catch (err) { say(`pre-pr: could not set the run lock to heavy (${String(err?.message ?? err).split('\n')[0]}); the run goes on`); }
@@ -2975,11 +3057,13 @@ export async function takeRunLock({ bodyPath, wait = false, factsOf, lock = LIVE
 }
 
 /** The START/END state of this process's row pair: started ({ pid, head, at }) once START is logged, ended once END is logged. */
-export const newRunLogState = () => ({ started: null, ended: false });
+export const newRunLogState = () => ({ started: null, ended: false, waiting: null });
 const runLog = newRunLogState();
+/** The lane reporter of this process: set only by a --wait-lock run (card prepr-wait-queue), so a plain run writes no lane line. */
+const laneState = { report: null };
 
 /** The END line and its row in runs.jsonl: result, the first failing step and the wall time in minutes (one decimal), so the seat reads one file. */
-export function reportRunEnd({ pid, head, run, startedAt, now = Date.now(), lock = LIVE_LOCK, say = console.error, state = runLog }) {
+export function reportRunEnd({ pid, head, run, startedAt, now = Date.now(), lock = LIVE_LOCK, say = console.error, state = runLog, report = laneState.report }) {
   const failing = run.results.find((x) => x.status === 'FAIL')?.step ?? null;
   const result = run.ok ? 'PASS' : 'FAIL';
   // The same start time as the error END row (endRowAtExit): the grant, not the call of main, which came before a wait of up to 60 minutes.
@@ -2989,18 +3073,28 @@ export function reportRunEnd({ pid, head, run, startedAt, now = Date.now(), lock
   const flakes = run.results.flatMap((x) => x.flakes ?? []);
   for (const file of flakes) say(`pre-pr: FLAKE ${file} (failed in the suite, passed alone)`);
   try { lock.logRun({ event: 'end', pid, head: head ?? null, result, failing, minutes, ...(flakes.length ? { flakes } : {}) }); } catch { /* a log problem never stops the run */ }
+  try { report?.({ word: 'END', head, result, failing }); } catch { /* a lane line never stops the run */ }
 }
 
 /**
  * At exit: the END row of a run that logged START and no END (an error exit 3, a signal stop 130 or 143, any other process.exit). Result ERROR
  * with the exit code. Synchronous (an 'exit' handler waits for no promise) and never throws. Returns true when it wrote the row.
  */
-export function endRowAtExit(code, { state = runLog, lock = LIVE_LOCK, now = Date.now() } = {}) {
+export function endRowAtExit(code, { state = runLog, lock = LIVE_LOCK, now = Date.now(), report = laneState.report } = {}) {
   try {
+    // Counsel T8: a signal or an exit while the run still waits (no START row, no VOID reported) is a VOID on the lane: nothing ran. No row in runs.jsonl (it has no START), and the stamp stays: main did not move.
+    if (!state.started && state.waiting && !state.ended) {
+      state.ended = true;
+      const head = state.waiting.head ?? null;
+      state.waiting = null;
+      try { report?.({ word: 'VOID', head, reason: `the run was stopped (exit ${code}) while it waited for the run lock` }); } catch { /* a lane line never stops the run */ }
+      return true;
+    }
     if (!state.started || state.ended) return false;
     state.ended = true;
     const { pid, head, at } = state.started;
     lock.logRun({ event: 'end', pid, head: head ?? null, result: 'ERROR', failing: null, exitCode: code, minutes: Number(((now - at) / MIN).toFixed(1)) });
+    try { report?.({ word: 'END', head: head ? String(head).slice(0, 8) : null, result: 'ERROR' }); } catch { /* a lane line never stops the run */ }
     return true;
   } catch { return false; }
 }
@@ -3247,6 +3341,10 @@ async function main() {
   const capOverride = capOverrideOfArgs(args, root);
   const wait = args.includes('--wait-lock') || process.env.PRE_PR_WAIT_LOCK === '1';
   const startedAt = Date.now();
+  // Card prepr-wait-queue: a --wait-lock run writes its own START, END and VOID lane lines, so the reporter exists before the first stop (the early checks and the refusal before the wait).
+  const watchGit = makeGit(root);
+  const report = wait && mode === 'ccv3' ? laneReporter({ lane: laneOfBranch(watchGit(['branch', '--show-current']).stdout.trim()), say: (l) => console.error(l) }) : null; // another repo has its own remote and base: its runs keep the plain wait
+  if (report) laneState.report = report;
   const startHeadRun = makeGit(root)(['rev-parse', 'HEAD']); // the head the early checks run on: the stamp removal can wait for a lock while HEAD moves (CodeRabbit pre-pr.mjs:2586)
   const startHead = startHeadRun.status === 0 ? startHeadRun.stdout.trim() : null;
   const summaryFail = summaryBeforeLock({ root, base });
@@ -3254,6 +3352,7 @@ async function main() {
   // Counsel T1-C: the stamp is gone on an early stop; a review pick or Land tap that a carry moved to this head, or to HEAD now, goes too.
   const earlyFail = earlyStop ? await dropCarriedOnEarlyFail({ root, earlyFail: earlyStop, startHead }) : null;
   if (earlyFail) {
+    if (report) { try { report({ word: 'VOID', head: startHead, reason: summaryFail ? 'the summary check failed' : 'CLI review run 2 has no tap' }); } catch { /* a lane line never stops the run */ } }
     if (args.includes('--json')) { // one document, the shape of every other run
       const g = makeGit(root);
       const headRun = g(['rev-parse', 'HEAD']);
@@ -3264,7 +3363,29 @@ async function main() {
     }
     process.exit(1);
   }
-  const held = await takeRunLock({ bodyPath, wait, factsOf: () => {
+  // Card prepr-wait-queue: a --wait-lock run needs fork/main merged in before the wait, reads its tip, and writes its own START, END and VOID lane lines.
+  let watch = null;
+  if (report) {
+    // T6: the branch and HEAD of this run, read again at each retry and at the grant (selfChangedReason).
+    const selfNow = () => { const h = watchGit(['rev-parse', 'HEAD']); const b = watchGit(['branch', '--show-current']); return h.status === 0 && b.status === 0 ? { head: h.stdout.trim(), branch: b.stdout.trim() } : null; };
+    const prepared = prepareWait({ git: watchGit, fetch: (a) => fetchBase(root, a.base), head: startHead, report, fork: FORK, base, self: { before: selfNow(), read: selfNow } }); // a refusal has reported VOID to the lane and the seat
+    if (prepared.refused) {
+      console.error(`pre-pr: ${prepared.refused}`);
+      // T1: a head that does not contain fork/main keeps no stamp and no carried review pick or Land tap (before the wait existed, git:behind removed both).
+      const cleaned = await cleanupOnVoid({ root, startHead });
+      if (!cleaned.ok) console.error(`pre-pr: ${cleaned.problems.join('; ')}`);
+      if (args.includes('--json')) console.log(JSON.stringify({ ok: false, waited: false, refusal: prepared.refused, ...(cleaned.ok ? {} : { cleanupProblems: cleaned.problems }) }));
+      else console.log(`RESULT FAIL: no stamp, nothing waited (${prepared.refused})`);
+      process.exit(1);
+    }
+    watch = { ...prepared.watch, cleanup: () => cleanupOnVoid({ root, startHead }) }; // a moved main at a retry or at the grant cleans up the same way
+  }
+  const why = () => {
+    const git = makeGit(root);
+    const headRun = git(['rev-parse', 'HEAD']);
+    return whyNewHead({ lastHead: lastGateHead(gateLogPath(), git(['branch', '--show-current']).stdout.trim()), head: headRun.stdout.trim(), git });
+  };
+  const held = await takeRunLock({ bodyPath, wait, watch, why, factsOf: () => {
     const git = makeGit(root);
     const remote = mode === 'app' ? appRunOf(git).contract?.remote : null;
     return runFacts(root, base, remote ? onRemote(git, remote) : git);
