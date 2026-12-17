@@ -264,7 +264,7 @@ import {
   coverageOf, ghKey, ghRemote, keyRepo, needsGithubField, oneLine, openPrKey, pushDefaults, pushKey, readRegistry, underLiveRoot, type GitRun, type Registry,
 } from './shared/tap-scope.js';
 import { bodyDiffers, draftCreateOf, hasGoRow, readGoRows, stampProves, type GoRowFile } from './shared/standing-open.js';
-import { createRefusal, readCreates, type ReadCreate } from './shared/create-reader.js';
+import { createRefusal, onePrCreate, readCreates, type ReadCreate } from './shared/create-reader.js';
 // @ts-ignore TS7016: repo-identity.mjs has no declaration file (tap-scope.ts imports it the same way; esbuild bundles it).
 import { stripCredentials } from '../../../scripts/github/lib/repo-identity.mjs';
 
@@ -2284,6 +2284,19 @@ function ghFlagFirstDenies(raw: string, tool: string | undefined, deps: Deps, cw
  * app text (homeFlags), a CCv3 folder or a folder git cannot place the plain text, an uncovered folder nothing (as for every create and merge).
  */
 const GRAPHQL_FILE_WHY = 'a gh api graphql call reads its query from a file, from stdin or from a request body (--input), so this gate cannot read what it sends: a mutation there could mark a PR ready or change a PR with no tap. Put the query inline in the command: gh api graphql -f query=\'...\'. Prose that only names this form (a commit message, a note) should say "a file-fed query".';
+function createShapeDenies(raw: string, tool: string | undefined, deps: Deps, cwd: string, shell: 'bash' | 'pwsh'): Deny[] {
+  // Card stamp-check-in-decision-gate (counsel T2 to T4): the old parser does not see every create, so the one broad trigger is asked here too.
+  const name = tool ?? 'Bash';
+  const reads = readCreates(name.startsWith('mcp__plugin_desktop-commander') ? raw : blankInertQuotes(raw, name), name);
+  const refused = reads.filter((r) => r.verdict === 'unread' && r.field !== 'body');
+  if (refused.length === 0 || onePrCreate(raw, name)) return [];
+  const dirs = rawDirs(raw, tool, cwd, shell, deps.home).filter((d) => !isUnexpanded(d));
+  const lost = rawDirList(raw, tool, cwd, shell).some((d) => isUnexpanded(d) && knownDirs([d], deps.home).length === 0);
+  // Only a repo flag or an api path names the target; the repo's name inside a title or a body does not.
+  const named = new RegExp(`(?:-R|--repo)[= ]+['"]?(?:https://github\\.com/)?${CCV3_REPO}|repos/${CCV3_REPO}/pulls`, 'i').test(raw);
+  if (!named && !lost && !dirs.some((d) => ccv3OrUnplaced(deps, d))) return [];
+  return [deny('create-unread', createRefusal(refused) ?? '')];
+}
 function graphqlFileDenies(raw: string, tool: string | undefined, deps: Deps, cwd: string, shell: 'bash' | 'pwsh'): Deny[] {
   if (!fileFedGraphql(raw)) return [];
   const dirs = rawDirs(raw, tool, cwd, shell, deps.home).filter((d) => !isUnexpanded(d));
@@ -3324,7 +3337,8 @@ function judgeCreate(s: Shape, deps: Deps, dir: string, cmd: CmdRepo, input: Hoo
   const reads = readCreates(tool.startsWith('mcp__plugin_desktop-commander') ? raw : blankInertQuotes(raw, tool), tool);
   // This gate has no body rule, and its route already judged the repo of an {owner}/{repo} api path: pre-pr-gate refuses both.
   // Such an entry is left to the old check, which judged each create of the command on its own shape.
-  const left = (r: (typeof reads)[number]): boolean => r.verdict === 'unread' && (r.field === 'body' || (r.field === 'repo' && r.cause.includes('{placeholder}')));
+  const plainPr = onePrCreate(raw, tool);
+  const left = (r: (typeof reads)[number]): boolean => r.verdict === 'unread' && (r.field === 'body' || plainPr);
   // Seat ruling N14: an old deny stays a deny. Where the reader also calls the create unread, its text says what to fix.
   const hard = reads.filter((r) => r.verdict === 'unread' && !left(r));
   const say = (d: Decision): Decision => (d.action === 'deny' && hard.length > 0 ? { ...d, reason: deny(d.pattern, createRefusal(hard) ?? '').reason } : d);
@@ -4341,6 +4355,7 @@ function judgeCommand(input: HookInput, deps: Deps, notes: Set<string>, denies: 
   for (const d of hiddenGhDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   for (const d of ghFlagFirstDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   for (const d of graphqlFileDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
+  for (const d of createShapeDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   return denies;
 }
 /**

@@ -1287,16 +1287,15 @@ var decisionKey2 = decisionKey;
 
 // src/shared/create-reader.ts
 var FORK_OWNER = "Rev4nchist";
-var PLAIN_FORM = "gh pr create --draft --head <branch> --body-file <file>";
+var PLAIN_FORM = "gh api repos/<owner>/<repo>/pulls -X POST -f head=<branch> -f base=main -f title=<title> -F draft=true -F body=@<file>";
 var FIELD_ORDER = ["command", "shell", "repo", "head", "body"];
-var REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 function shellOf(tool) {
   if (tool === "PowerShell") return "powershell";
   if (/desktop-commander/i.test(tool)) return "cmd";
   return "bash";
 }
 function createRefusal(reads) {
-  const use = `Run it as one plain command: ${PLAIN_FORM}`;
+  const use = `Run it alone, as one plain command (only \`cd <dir> &&\` may come first): ${PLAIN_FORM}`;
   const bad = reads.find((r) => r.verdict === "unread");
   if (bad !== void 0 && bad.verdict === "unread") return `could not read the create's ${bad.field}: ${bad.cause}. ${use}`;
   if (reads.length > 1) return `this is more than one create in one command, so one tap and one stamp cannot be tied to it. ${use}`;
@@ -1314,11 +1313,7 @@ var Unread = class {
 var unread = (field, cause) => ({ verdict: "unread", field, cause });
 var BARE_OK = /^[A-Za-z0-9 \t\-_./=:@{},+]$/;
 var QUOTED_OK = /^[\x20-\x7E\n]$/;
-var INTERPRETERS = /* @__PURE__ */ new Set(["bash", "sh", "zsh", "dash", "ksh", "pwsh", "powershell", "cmd", "iex", "invoke-expression", "eval", "source", ".", "xargs", "env", "command", "sudo", "time", "nohup", "exec", "start", "call", "node", "python", "python3"]);
-var ECHO_WORDS = /^(?:echo|printf|write-output|write-host|write-error|write-verbose|print)$/i;
 var squash = (s) => s.replace(/["'`]/g, "");
-var CREATE_WORDS = /\bgh(?:\.exe)?\s+(?:pr\s+(?:create|new)\b|api\b[^|;&\n]*?\s(?:https?:\/\/[^\s\/]+)?\/?repos\/[^\s]+\/pulls(?=\s|$|\/?#))/g;
-var countCreateWords = (s) => (squash(s).match(CREATE_WORDS) ?? []).length;
 function splitSegments(text, shell) {
   const out = [];
   let q = "";
@@ -1438,22 +1433,7 @@ function tokenize(seg, shell) {
   endWord();
   return words;
 }
-function cluster(w, next, bools, values) {
-  const letters = w.slice(1);
-  for (let k = 0; k < letters.length; k++) {
-    const ch = letters[k];
-    if (bools.includes(ch)) continue;
-    if (!values.includes(ch)) return null;
-    if (k < letters.length - 1) return { used: 0, letter: ch, value: letters.slice(k + 1) };
-    return next === void 0 ? null : { used: 1, letter: ch, value: next };
-  }
-  return { used: 0, letter: null, value: null };
-}
 var newDraft = () => ({ heads: [], headBad: null, bodyFiles: [], bodyOther: null, base: "", draft: false, repo: "", problems: [] });
-var PR_BOOLS = "dfwe";
-var PR_VALUES = "HtbFBlamrpRT";
-var PR_LONG_BOOL = /* @__PURE__ */ new Set(["--draft", "--fill", "--fill-first", "--fill-verbose", "--dry-run", "--web", "--no-maintainer-edit", "--editor"]);
-var PR_LONG_VALUE = /* @__PURE__ */ new Set(["--head", "--title", "--body", "--body-file", "--base", "--label", "--assignee", "--milestone", "--reviewer", "--project", "--repo", "--template"]);
 function takeHead(d, value, word) {
   if (word !== null && word.subst) {
     d.headBad = d.headBad ?? "the head holds a variable the hook cannot expand";
@@ -1468,80 +1448,6 @@ function takeHead(d, value, word) {
     return;
   }
   d.heads.push(value);
-}
-function parsePr(words, shell, d) {
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i];
-    const t = w.text;
-    const next = words[i + 1];
-    if (shell === "powershell" && /^-[A-Za-z][^=\s]*\./.test(t) && !t.startsWith("--")) {
-      d.headBad = d.headBad ?? "PowerShell splits a short flag value at a dot";
-      continue;
-    }
-    if (t.startsWith("--")) {
-      const eq = t.indexOf("=");
-      const name = eq < 0 ? t : t.slice(0, eq);
-      const inline = eq < 0 ? null : t.slice(eq + 1);
-      if (PR_LONG_BOOL.has(name)) {
-        if (name === "--draft") d.draft = inline === null || inline === "true";
-        continue;
-      }
-      if (!PR_LONG_VALUE.has(name)) {
-        d.problems.push(new Unread("command", `an option the reader does not know (${name})`));
-        continue;
-      }
-      let value;
-      let word = w;
-      if (inline !== null) value = inline;
-      else {
-        if (next === void 0) {
-          d.problems.push(new Unread("command", `${name} has no value`));
-          continue;
-        }
-        value = next.text;
-        word = next;
-        i++;
-      }
-      applyPrValue(d, name, value, word);
-      continue;
-    }
-    if (t.startsWith("-") && t.length > 1) {
-      const c = cluster(t, next?.text, PR_BOOLS, PR_VALUES);
-      if (c === null) {
-        d.problems.push(new Unread("command", `a short option the reader does not know (${t})`));
-        continue;
-      }
-      if (/^-[fwe]*d/.test(t)) d.draft = true;
-      if (c.letter !== null) {
-        const valueWord = c.used === 1 ? next ?? null : w;
-        applyPrValue(d, shortToLong(c.letter), c.value ?? "", valueWord);
-        i += c.used;
-      }
-      continue;
-    }
-    d.problems.push(new Unread("command", "gh pr create takes no plain word, so the reader cannot place it"));
-  }
-}
-function shortToLong(letter) {
-  return { H: "--head", t: "--title", b: "--body", F: "--body-file", B: "--base", l: "--label", a: "--assignee", m: "--milestone", r: "--reviewer", p: "--project", R: "--repo", T: "--template" }[letter] ?? `-${letter}`;
-}
-function applyPrValue(d, name, value, word) {
-  if (name === "--head") takeHead(d, value, word);
-  else if (name === "--body-file") {
-    if (value === "-") d.bodyOther = d.bodyOther ?? "the body comes from stdin";
-    else if (word !== null && word.subst) d.bodyOther = d.bodyOther ?? "the body path holds a variable the hook cannot expand";
-    else d.bodyFiles.push(value);
-  } else if (name === "--body") d.bodyOther = d.bodyOther ?? "the body is inline text, not a file the stamp checked";
-  else if (name === "--base") d.base = value;
-  else if (name === "--repo") {
-    if (word !== null && word.subst) {
-      d.problems.push(new Unread("repo", "the repo holds a variable the hook cannot expand"));
-      return;
-    }
-    const repo = value.replace(/^(?:https:\/\/)?github\.com\//i, "");
-    if (REPO_RE.test(repo)) d.repo = repo;
-    else d.problems.push(new Unread("repo", "the repo of the create is not a literal owner/name"));
-  }
 }
 function parseApi(words, shell, d) {
   let endpoint = "";
@@ -1652,193 +1558,90 @@ function firstProblem(list) {
   }
   return null;
 }
-function envFacts(text, shell) {
-  let repo = "";
-  const seen = [];
-  for (const m of text.matchAll(/(?:^|[\s;&|])(?:export\s+)?(GH_[A-Z0-9_]+|PATH)=('[^']*'|"[^"]*"|[^\s;&|]*)/g)) seen.push([m[1], m[2].replace(/^['"]|['"]$/g, "")]);
-  for (const m of text.matchAll(/\$env:(GH_[A-Za-z0-9_]+|PATH)\s*=\s*('[^']*'|"[^"]*"|[^\s;&|]*)/gi)) seen.push([m[1].toUpperCase(), m[2].replace(/^['"]|['"]$/g, "")]);
-  for (const [name, value] of seen) {
-    if (name === "GH_REPO" && REPO_RE.test(value)) {
-      repo = value;
-      continue;
-    }
-    return { repo, problem: new Unread("command", `the command sets ${name}, which can change which gh or which repo runs`) };
-  }
-  const rest = text.replace(/(?:^|(?<=[\s;&|]))(?:export\s+)?GH_REPO=(?:'[^']*'|"[^"]*"|[^\s;&|]*)|\$env:GH_REPO\s*=\s*(?:'[^']*'|"[^"]*"|[^\s;&|]*)/gi, "");
-  if (ENV_WRITE.test(rest)) return { repo, problem: new Unread("command", "the command writes an environment variable in a form the reader does not follow") };
-  void shell;
-  return { repo, problem: null };
+var PR_CREATE = /(?:^|[^\w.-])gh(?:\.exe)?(?:\s+-\S*(?:\s+(?!pr\b)[^-\s]\S*)?)*\s+pr(?:\s+-\S*(?:\s+(?!(?:create|new)\b)[^-\s]\S*)?)*\s+(?:create|new)(?![\w-])/i;
+var GH_API2 = /(?:^|[^\w.-])gh(?:\.exe)?(?:\s+\S+)?\s+api(?![\w-])/i;
+var GH_API_ANY = /(?:^|[^\w.-])gh(?:\.exe)?\s[^;&|\n]{0,200}?\bapi(?![\w-])/i;
+var PULLS = /repos\/[^\s/]+\/[^\s/]+\/pulls(?![\w-]|\/\d)/i;
+var METHOD = /(?:^|\s)(?:-[A-Za-z]*X|--method)[ \t=]*(\S*)/g;
+var FIELD = /(?:^|\s)(?:-[A-Za-z]*[fF]|--field|--raw-field|--input)/;
+var EXPANDS = /(?:^|\s)[$@][A-Za-z_{]/;
+var ALIAS = /(?:^|[^\w.-])gh(?:\.exe)?\s+alias\s+(?:set|import)(?![\w-])/i;
+function writes(segment) {
+  const methods = [...segment.matchAll(METHOD)].map((m) => m[1].toUpperCase());
+  if (methods.length > 0) return methods.length > 1 || methods[0] !== "GET";
+  return FIELD.test(segment) || EXPANDS.test(segment);
 }
-var SHADOWS = /(?:^|[\s;&|({])(?:(?:function|filter)\s+(?:(?:global|script|local):)?gh\b|gh\s*\(\s*\)|alias\s+(?:-\S+\s+)*['"]?gh=|(?:Set-Alias|New-Alias|sal|nal)(?:\s+-\w+)*\s+['"]?gh\b|(?:Set-Item|New-Item|si|ni)(?:\s+-\w+)*\s+(?:alias|function):|\$\{?function:gh\b|hash\s+-p\s)/i;
-var ENV_WRITE = /\bGH_[A-Z0-9_]+\s*\+?=|\bPATH\s*\+?=|env:(?:GH_[A-Za-z0-9_]+|PATH)\b|SetEnvironmentVariable|(?:Set-Item|New-Item|si|ni)(?:\s+-\w+)*\s+env:|env:\\(?:GH_|PATH)|\b(?:printf\s+-v|read(?:\s+-\w+)*|export)\s+GH_\w+|(?:^|[;&|\n])\s*(?:export|declare|typeset|readonly)\s+(?:-\w+\s+)*[A-Za-z_]*["'\\]/i;
-var NEVER = /createPullRequest|\bgh\s+alias\s+(?:set|import)\b|\bgh\s+repo\s+set-default\b(?!\s+(?:--view|-v)\b)/i;
-var MSYS = /MSYS_NO_PATHCONV|MSYS2_ARG_CONV_EXCL|MSYS2_ENV_CONV_EXCL/;
-function joinLines(text, shell) {
-  if (shell === "cmd") return text;
-  const ticks = (text.match(/`/g) ?? []).length;
-  const tickJoins = ticks > 0 && ticks === (text.match(/`\r?\n/g) ?? []).length;
-  const escapes = shell === "powershell" ? ["`"] : tickJoins ? ["\\", "`"] : ["\\"];
-  let q = "";
-  let out = "";
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (q) {
-      out += ch;
-      if (ch === q) q = "";
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      q = ch;
-      out += ch;
-      continue;
-    }
-    if (escapes.includes(ch)) {
-      const eol = /^\r?\n/.exec(text.slice(i + 1, i + 3));
-      if (eol) {
-        out += ch === "\\" ? "" : " ";
-        i += eol[0].length;
-        continue;
+function mayOpenPr(command) {
+  try {
+    const joined = String(command ?? "").replace(/[\\`^]\r?\n/g, " ");
+    const plain = squash(joined);
+    const views = [.../* @__PURE__ */ new Set([plain, plain.replace(/[\\`^]/g, "")])];
+    if (views.some((v) => /createPullRequest/i.test(v) && GH_API_ANY.test(v))) return true;
+    for (const shell of ["bash", "cmd"]) {
+      for (const seg of splitSegments(joined, shell)) {
+        const text = squash(seg.text);
+        for (const v of [text, text.replace(/[\\`^]/g, "")]) {
+          if (PR_CREATE.test(v) || ALIAS.test(v)) return true;
+          if (PULLS.test(v) && (GH_API2.test(v) || GH_API_ANY.test(v)) && writes(v)) return true;
+        }
       }
     }
-    out += ch;
+    return false;
+  } catch {
+    return true;
   }
-  return out;
 }
-function unwrapCd(text, shell) {
-  if (shell !== "bash" || text.length > 500 || countCreateWords(text) === 0) return text;
-  const group = /^\s*\(\s*(cd\s+[^;&|()`$]+?)\s*(?:&&|;)\s*([^`]*?)\s*;?\s*\)\s*$/.exec(text);
-  if (group) return `${group[1]} && ${group[2]}`;
-  const branch = /^\s*if\s+(cd\s+[^;&|()`$]+?)\s*;\s*then\s+([^`]*?)\s*;\s*fi\s*$/.exec(text);
-  if (branch) return `${branch[1]} && ${branch[2]}`;
-  return text;
+var OVERRIDE = /^(?:SKIP_PRE_PR_GATE=1\s+|\$env:SKIP_PRE_PR_GATE\s*=\s*(['"])1\1\s*;\s*)/;
+var CD = /^cd[ \t]+(?:"[^"$`]*"|'[^']*'|[^\s;&|<>()$`"']+)[ \t]*&&[ \t]*/;
+var REDIRECT_END = /\s\d?>>?\s*[^\s"'<>|&;]+\s*$/;
+function accept(command, shell) {
+  let text = String(command ?? "").trim().replace(OVERRIDE, "").replace(CD, "").replace(/[ \t]+2>&1$/, "");
+  if (/[\r\n`]/.test(text)) throw new Unread("command", "the command holds a line end or a backtick");
+  if (shell === "cmd" && (/['^%]/.test(text) || /\\"/.test(text) || /""/.test(text))) throw new Unread("shell", "cmd.exe reads a quote, ^ or % in another way than this reader");
+  if (REDIRECT_END.test(text)) throw new Unread("command", "the command writes to a file");
+  const words = tokenize(text, shell);
+  if (!/^gh(?:\.exe)?$/.test(words[0]?.text ?? "") || words[0].glued) throw new Unread("command", "something comes before gh, or the create is not the only command");
+  if (words.some((w) => w.subst)) throw new Unread("command", "the command holds a variable or a substitution");
+  const head = words.slice(1);
+  const d = newDraft();
+  let urlRepo = "";
+  if (head[0]?.text === "api" && !head[0].glued) {
+    const r = parseApi(head.slice(1), shell, d);
+    if (!r.isCreate) throw new Unread("command", "the api call is not a POST to the plain path repos/<owner>/<repo>/pulls");
+    urlRepo = r.repoFromUrl;
+  } else throw new Unread("command", "gh pr create is not accepted here (it hangs on this machine and takes too many forms), so use the gh api form");
+  if (shell === "powershell" && head.some((w) => w.glued)) d.headBad = d.headBad ?? "PowerShell splits a word where a quote is glued to it";
+  const list = [...d.problems];
+  if (d.headBad !== null) list.push(new Unread("head", d.headBad));
+  if (d.heads.length !== 1) list.push(new Unread("head", d.heads.length === 0 ? "the command names no head" : "the command names the head more than once"));
+  let owner = "";
+  let headName = d.heads[0] ?? "";
+  if (headName.includes(":")) {
+    owner = headName.slice(0, headName.indexOf(":"));
+    headName = headName.slice(headName.indexOf(":") + 1);
+    if (owner.toLowerCase() !== FORK_OWNER.toLowerCase()) list.push(new Unread("head", `the head names the owner ${owner}, and only ${FORK_OWNER} is read`));
+  }
+  if (d.heads.length === 1 && (headName === "" || headName.includes(":") || headName.startsWith("-"))) list.push(new Unread("head", "the head is not a branch or one owner:branch"));
+  const bodyPath = d.bodyFiles.length === 1 ? d.bodyFiles[0] : "";
+  if (d.bodyOther !== null) list.push(new Unread("body", d.bodyOther));
+  else if (d.bodyFiles.length !== 1) list.push(new Unread("body", d.bodyFiles.length === 0 ? "the command names no body file" : "the command names two body flags"));
+  else {
+    const bp = bodyProblem(bodyPath, shell);
+    if (bp !== null) list.push(new Unread("body", bp));
+  }
+  const hit = firstProblem(list);
+  if (hit !== null) throw hit;
+  if (d.base !== "main") throw new Unread("command", "the base is not the literal main, so ask the seat before you open this pull request");
+  return { verdict: "read", head: headName, owner, repo: d.repo || urlRepo, base: d.base, draft: d.draft, bodyPath, bodySource: "file", shell };
 }
 function readCreates(command, tool) {
-  const text = String(command ?? "");
-  const joined = readJoined(text, tool);
-  const parts = text.split("`");
-  if (shellOf(tool) !== "bash" || joined.length === 0 || parts.length < 3 || parts.length - 1 !== (text.match(/`\r?\n/g) ?? []).length) return joined;
-  if (joined.some((e) => e.verdict === "unread")) return joined;
-  if (!parts.some((p, i) => i % 2 === 1 && p.trim() !== "")) return joined;
-  return [unread("command", "the Bash tool runs the text between two backticks as a command, so gh may not get what the text shows")];
-}
-function readJoined(command, tool) {
-  const shell = shellOf(tool);
-  const text = unwrapCd(joinLines(String(command ?? ""), shell), shell).replace(/^\s*(?:SKIP_PRE_PR_GATE=1\s+|\$env:SKIP_PRE_PR_GATE\s*=\s*(['"])1\1\s*;\s*)/, "");
-  const sq = squash(text);
-  const words0 = countCreateWords(text);
-  if (words0 === 0 && !(NEVER.test(sq) && /\bgh(?:\.exe)?\s/.test(sq))) return [];
-  const problems = [];
-  if (NEVER.test(sq)) return [unread("command", "the command uses a GraphQL create, a gh alias or a default repo, which the reader cannot follow")];
-  if (SHADOWS.test(text)) return [unread("command", "the command defines a function or an alias that can change what gh does")];
-  const env = envFacts(text, shell);
-  if (env.problem) return [unread(env.problem.field, env.problem.cause)];
-  if (shell === "bash" && MSYS.test(text)) problems.push(new Unread("shell", "the command turns off the Git Bash path rewrite, which the reader cannot follow"));
-  if (shell === "cmd") {
-    if (/['^%\r\n]/.test(text)) problems.push(new Unread("shell", "cmd.exe reads a single quote, ^, %, or a line end differently from bash, so the reader cannot place the words"));
-    if (/\\"/.test(text)) problems.push(new Unread("shell", "a backslash before a quote is read differently by cmd.exe and gh"));
-    if (/""/.test(text)) problems.push(new Unread("shell", "cmd.exe reads a doubled quote differently from bash"));
+  if (!mayOpenPr(command)) return [];
+  try {
+    return [accept(command, shellOf(tool))];
+  } catch (e) {
+    if (e instanceof Unread) return [unread(e.field, e.cause)];
+    return [unread("command", "the reader could not read this command")];
   }
-  if (shell === "cmd" && problems.length > 0) return [unread(problems[0].field, problems[0].cause)];
-  const segments = splitSegments(text, shell);
-  let createWords = 0;
-  const entries = [];
-  let unparsed = 0;
-  for (let si = 0; si < segments.length; si++) {
-    const seg = segments[si];
-    const segText = seg.text.trim();
-    if (segText === "") continue;
-    const first = (/^\s*(\S+)/.exec(segText)?.[1] ?? "").replace(/^['"]|['"]$/g, "");
-    const nextFirst = (/^\s*(\S+)/.exec(segments[si + 1]?.text ?? "")?.[1] ?? "").toLowerCase();
-    const cw = countCreateWords(segText);
-    const piped = seg.after === "|" && INTERPRETERS.has(nextFirst);
-    if (cw > 0 && ECHO_WORDS.test(first) && !seg.sub && !piped) continue;
-    if (cw === 0) continue;
-    createWords += cw;
-    if (seg.sub || seg.lone) {
-      unparsed += cw;
-      continue;
-    }
-    const inPipe = seg.after === "|" || seg.before === "|";
-    let words;
-    try {
-      words = tokenize(segText, shell);
-    } catch (e) {
-      if (!(e instanceof Unread)) throw e;
-      if (shell !== "powershell" && /^\s*(?:[A-Za-z_]\w*=\S*\s+)*gh(?:\.exe)?\s/.test(segText) || shell === "powershell" && /^\s*gh(?:\.exe)?\s/.test(segText)) entries.push(unread(e.field, e.cause));
-      else unparsed += cw;
-      continue;
-    }
-    let i = 0;
-    while (shell === "bash" && i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i].text) && !words[i].glued) i++;
-    if (!/^gh(?:\.exe)?$/.test(words[i]?.text ?? "") || words[i].glued) {
-      unparsed += cw;
-      continue;
-    }
-    const head = words.slice(i + 1);
-    const d = newDraft();
-    let isCreate = false;
-    let urlRepo = "";
-    if (head[0]?.text === "pr" && (head[1]?.text === "create" || head[1]?.text === "new") && !head[0].glued && !head[1].glued) {
-      isCreate = true;
-      parsePr(head.slice(2), shell, d);
-    } else if (head[0]?.text === "api" && !head[0].glued) {
-      const r = parseApi(head.slice(1), shell, d);
-      isCreate = r.isCreate;
-      urlRepo = r.repoFromUrl;
-    }
-    if (!isCreate) {
-      if (head[0]?.text === "api" && d.problems.length === 0) {
-        createWords -= cw;
-        continue;
-      }
-      unparsed += cw;
-      continue;
-    }
-    if (inPipe) {
-      unparsed += cw;
-      continue;
-    }
-    createWords -= words.reduce((n, w, k) => !w.subst && w.pieces.some((p) => p.kind !== "bare") && (/^(?:-t|--title)$/.test(words[k - 1]?.text ?? "") || /^(?:--)?title=/.test(w.text)) ? n + countCreateWords(w.text) : n, 0);
-    if (shell === "powershell" && head.some((w) => w.glued)) d.headBad = d.headBad ?? "PowerShell splits a word where a quote is glued to it";
-    const bodyPath = d.bodyFiles.length === 1 ? d.bodyFiles[0] : "";
-    const list = [...d.problems];
-    const redirect = /(?:^|\s)\d?>>?\s*([^\s"'<>|&;]+)\s*$/.exec(segText)?.[1];
-    if (redirect !== void 0 && d.bodyFiles.includes(redirect)) list.push(new Unread("body", "a redirect writes the body file before gh reads it"));
-    if (d.heads.length === 0 && head.some((w) => w.subst)) list.push(new Unread("head", "a substitution in the command can switch the branch and no head is named"));
-    if (d.headBad !== null) list.push(new Unread("head", d.headBad));
-    if (new Set(d.heads).size > 1) list.push(new Unread("head", "the command names more than one head"));
-    let owner = "";
-    let headName = d.heads[0] ?? null;
-    if (headName !== null && headName.includes(":")) {
-      owner = headName.slice(0, headName.indexOf(":"));
-      headName = headName.slice(headName.indexOf(":") + 1);
-      if (owner.toLowerCase() !== FORK_OWNER.toLowerCase()) list.push(new Unread("head", `the head names the owner ${owner}, and only ${FORK_OWNER} is read`));
-      if (headName.includes(":") || headName === "") list.push(new Unread("head", "the head is not one owner:branch"));
-    }
-    if (d.bodyOther !== null && d.bodyFiles.length > 0) list.push(new Unread("body", "the command names two body flags (an inline body and a body file)"));
-    else if (d.bodyOther !== null) list.push(new Unread("body", d.bodyOther));
-    else if (d.bodyFiles.length > 1) list.push(new Unread("body", "the command names two body flags"));
-    else if (d.bodyFiles.length === 0) list.push(new Unread("body", "the command names no body file"));
-    else {
-      const bp = bodyProblem(bodyPath, shell);
-      if (bp !== null) list.push(new Unread("body", bp));
-    }
-    list.push(...problems);
-    const hit = firstProblem(list);
-    if (hit !== null) {
-      entries.push(unread(hit.field, hit.cause));
-      continue;
-    }
-    entries.push({ verdict: "read", head: headName, owner, repo: d.repo || urlRepo || env.repo, base: d.base, draft: d.draft, bodyPath, bodySource: "file", shell });
-  }
-  if (unparsed > 0 || createWords > entries.length) {
-    const hit = firstProblem(problems);
-    if (hit !== null && hit.field === "command") return [unread("command", hit.cause)];
-    return [unread("command", "the text holds a create that the reader could not place as one plain gh command")];
-  }
-  const shellHit = firstProblem(problems);
-  if (shellHit !== null) return entries.length > 0 ? entries.map((e) => e.verdict === "read" ? unread(shellHit.field, shellHit.cause) : e) : createWords > 0 ? [unread(shellHit.field, shellHit.cause)] : [];
-  return entries;
 }
 
 // src/shared/shell-tools.ts
@@ -2317,7 +2120,6 @@ ${OVERRIDE_IGNORED_NOTE}` : ""}` };
   }
   if (!ctx.ccv3()) return first;
   const only = reads[0];
-  if (refusal !== null && first.action === "allow" && first.warn === "nonliteral-repo" && shapes.nonLiteral && reads.length === 1) return first;
   if (refusal !== null) return { action: "deny", pattern: "create-unread", reason: `BLOCKED (pre-pr-gate): ${refusal}` };
   const read = only;
   let done = first;
@@ -2458,7 +2260,7 @@ function errorContext(err, input) {
   return { ...typeof code === "string" && code ? { code } : {}, ...typeof cwd === "string" && cwd ? { cwd } : {} };
 }
 function isGatedCall(input, seen, tool) {
-  return isPrOpenCommand(seen) || ["bash", "pwsh"].some((s) => isGated(shapesOf(joinContinuations(seen, isDesktopCommander(input) ? s : shellOf2(input)))));
+  return mayOpenPr(seen) || isPrOpenCommand(seen) || ["bash", "pwsh"].some((s) => isGated(shapesOf(joinContinuations(seen, isDesktopCommander(input) ? s : shellOf2(input)))));
 }
 var LATE_CHECK_MS = 1e3;
 function answerAtDeadline(raw) {

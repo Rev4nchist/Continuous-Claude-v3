@@ -43,7 +43,8 @@ const REMOTES = `fork\thttps://github.com/${REPO}.git (fetch)\nfork\thttps://git
 const BODY_PATH = resolve('/work/default-body.md');
 const BODY_ARG = BODY_PATH.replace(/\\/g, '/');
 const CONFIG = JSON.stringify({ decisions: { enforce: true } });
-const PLAIN = /gh pr create --draft --head <branch> --body-file <file>/;
+// narrow design: the refusal text ends with the gh api plain form (was `gh pr create --draft --head <branch> --body-file <file>`).
+const PLAIN = /gh api repos\/<owner>\/<repo>\/pulls -X POST -f head=<branch> -f base=main -f title=<title> -F draft=true -F body=@<file>/;
 const readEntry = (head: string | null, bodyPath = BODY_ARG) => ({ verdict: 'read', head, owner: '', repo: '', base: '', draft: true, bodyPath, bodySource: 'file', shell: 'bash' });
 const unreadEntry = { verdict: 'unread', field: 'head', cause: 'the head comes from a variable the hook cannot expand' };
 const DENY_TEXT = /could not read the create's head: the head comes from a variable the hook cannot expand/;
@@ -73,7 +74,9 @@ function tap(branch: string): void {
 }
 
 /** decision-gate: only feat/mock and main resolve to a commit. A head the reader names that is neither (feat/other) cannot be tied to a tap. */
-function dgDecide(tool = 'Bash', textHead = 'feat/mock'): { action: string; reason?: string } {
+// narrow design: decision-gate leaves one standalone `gh pr create` text to its old tap path even when the reader says unread, so the rows that need the reader's refusal use the gh api text.
+const apiTextFor = (head: string) => `gh api repos/${REPO}/pulls -X POST -f base=main -f head=${head} -F body=@/repo/b.md`;
+function dgDecide(tool = 'Bash', textHead = 'feat/mock', api = false): { action: string; reason?: string } {
   currentHook = 'decision-gate';
   const files: Record<string, string> = { '/repo/review-router.config.json': CONFIG, '/repo/b.md': BODY };
   const deps = {
@@ -90,7 +93,8 @@ function dgDecide(tool = 'Bash', textHead = 'feat/mock'): { action: string; reas
       return { status: 1, stdout: '' };
     },
   } as unknown as DgDeps;
-  return decide({ session_id: 'cs', tool_name: tool, tool_input: { command: textFor('/repo/b.md').replace('--head feat/mock', `--head ${textHead}`) }, cwd: ROOT }, deps) as { action: string; reason?: string };
+  const command = api ? apiTextFor(textHead) : textFor('/repo/b.md').replace('--head feat/mock', `--head ${textHead}`);
+  return decide({ session_id: 'cs', tool_name: tool, tool_input: { command }, cwd: ROOT }, deps) as { action: string; reason?: string };
 }
 
 /** pre-pr-gate: the stamp belongs to feat/mock at HEAD and to the body file BODY_PATH. A hook that reads the text checks feat/zzz (another commit) and refuses. */
@@ -161,10 +165,20 @@ describe('CS: both hooks take the create from the shared reader', () => {
     // Breaks when: decision-gate falls back to its own reader for a create the shared reader calls unread, or prints a fixed text with no field.
     answer = [unreadEntry];
     tap('feat/mock');
-    const d = dgDecide();
+    // narrow design: the text is the gh api form (a standalone gh pr create text goes to the old tap path, see CS3b).
+    const d = dgDecide('Bash', 'feat/mock', true);
     expect(d.action).toBe('deny');
     expect(d.reason ?? '').toMatch(DENY_TEXT);
     expect(d.reason ?? '').toMatch(PLAIN);
+  });
+
+  it('CS3b (narrow design): a standalone gh pr create text with an unread entry still goes to decision-gate\'s old tap path', () => {
+    // Breaks when: decision-gate refuses the one standalone gh pr create text by the reader (pre-pr-gate refuses it; decision-gate keeps its own tap judgement of it).
+    answer = [unreadEntry];
+    tap('feat/mock');
+    expect(dgDecide().action, 'the tap for feat/mock holds').toBe('allow');
+    const noTap = dgDecide('Bash', 'feat/zzz');
+    expect(noTap.action, 'no tap for the head the text names').toBe('deny');
   });
 
   it('CS4: an unread entry is refused by pre-pr-gate with the field and the cause of the reader', () => {
@@ -194,7 +208,7 @@ describe('CS: both hooks take the create from the shared reader', () => {
     // Breaks when: a hook looks at entries[0] only (the first entry is fine, the second hides the problem).
     answer = [readEntry('feat/mock'), unreadEntry];
     tap('feat/mock');
-    const d = dgDecide();
+    const d = dgDecide('Bash', 'feat/mock', true); // narrow design: gh api text, so decision-gate does not leave the unread entry to the old tap path
     const p = pgRun();
     expect(d.action).toBe('deny');
     expect(p.verdict).toBe('deny');
@@ -270,7 +284,7 @@ describe('CS: both hooks take the create from the shared reader', () => {
     // Breaks when: a hook prints its old text, which sends the builder to a paid CLI run that cannot fix the command.
     answer = [unreadEntry];
     const p = pgRun('Bash', { textHead: '"$H"' });
-    const d = dgDecide('Bash', '"$H"');
+    const d = dgDecide('Bash', '"$H"', true); // narrow design: gh api text (a standalone gh pr create keeps the old decision-gate text)
     for (const [name, verdict, reason] of [['pre-pr-gate', p.verdict, p.reason], ['decision-gate', d.action, d.reason ?? '']]) {
       expect(verdict, name).toBe('deny');
       expect(reason, name).toMatch(DENY_TEXT);

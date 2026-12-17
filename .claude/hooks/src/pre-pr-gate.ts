@@ -89,7 +89,7 @@ import { guardLogPath, logGuardDecision, logGuardError, maskSecrets, shouldWrite
 import { blankInertQuotes, blankInertQuotesAround } from './shared/inert-quotes.js';
 import { maskQuoted } from './shared/mask-quotes.js';
 import { decisionKey, decisionRead, decisionUse, type Step } from './shared/decisions-store.js';
-import { createRefusal, readCreates, type ReadCreate } from './shared/create-reader.js';
+import { createRefusal, mayOpenPr, readCreates, type ReadCreate } from './shared/create-reader.js';
 import { readShellCommand } from './shared/shell-tools.js';
 import { overrideLocked, OVERRIDE_IGNORED_NOTE } from './shared/unattended.js';
 import { answerLate, checkInTime, decideInTime, leftMs } from './shared/guard-deadline.js';
@@ -726,8 +726,6 @@ function decideAs(input: HookInput, deps: Deps, text?: string, quoteTool: string
   }
   if (!ctx.ccv3()) return first;
   const only = reads[0];
-  // A warn-mode allow of a non-literal repo stays a warn: that soft rule already saw it.
-  if (refusal !== null && first.action === 'allow' && first.warn === 'nonliteral-repo' && shapes.nonLiteral && reads.length === 1) return first;
   if (refusal !== null) return { action: 'deny', pattern: 'create-unread', reason: `BLOCKED (pre-pr-gate): ${refusal}` };
   const read = only as ReadCreate;
   // Judged again only when the reader names something else than the old parse did: the same head, body file and repo were already checked.
@@ -913,7 +911,7 @@ function errorContext(err: unknown, input: HookInput | null): ErrorContext {
 
 /** A call of a gated PR-create shape, read from the text alone (no git). */
 function isGatedCall(input: HookInput, seen: string, tool: string): boolean {
-  return isPrOpenCommand(seen) || ['bash', 'pwsh'].some((s) => isGated(shapesOf(joinContinuations(seen, isDesktopCommander(input) ? (s as 'bash' | 'pwsh') : shellOf(input)))));
+  return mayOpenPr(seen) || isPrOpenCommand(seen) || ['bash', 'pwsh'].some((s) => isGated(shapesOf(joinContinuations(seen, isDesktopCommander(input) ? (s as 'bash' | 'pwsh') : shellOf(input)))));
 }
 
 /** The most time the late text check may take. A text that is slower to read counts as gated. */

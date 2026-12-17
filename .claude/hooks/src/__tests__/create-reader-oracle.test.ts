@@ -34,7 +34,8 @@ beforeAll(() => {
   // A copy of node as gh(.exe): the preload logs argv and exits before node reads its first argument as a script.
   copyFileSync(process.execPath, join(dir, WIN ? 'gh.exe' : 'gh'));
   writeFileSync(join(dir, 'shim.cjs'), `require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(1)) + '\\n'); process.exit(0);\n`);
-  env = { ...process.env, NODE_OPTIONS: `--require ${join(dir, 'shim.cjs').replace(/\\/g, '/')}`, PATH: `${dir}${WIN ? ';' : ':'}${process.env.PATH ?? ''}` };
+  // counsel T9: the preload path is quoted so a Windows temp folder with a space works.
+  env = { ...process.env, NODE_OPTIONS: `--require "${join(dir, 'shim.cjs').replace(/\\/g, '/')}"`, PATH: `${dir}${WIN ? ';' : ':'}${process.env.PATH ?? ''}` };
 });
 afterAll(() => { rmSync(dir, { recursive: true, force: true }); });
 
@@ -154,8 +155,8 @@ describe('ORC: the fake gh argv oracle, real shells, a native shim', { timeout: 
       const r = compareAll(tool, shell, readCreates, (row) => row[idx]);
       expect(r.mismatches).toEqual([]);
       expect(r.compared, `${tool}: commands compared`).toBe(r.expected);
-      // The lists hold 38 Bash reads and 34 PowerShell reads today; a floor guards against a list that lost its read rows.
-      expect(r.expected, `${tool}: reads in the lists`).toBeGreaterThanOrEqual(30);
+      // narrow design: only the gh api forms read now. The lists hold 41 Bash reads and 40 PowerShell reads today (was 38 and 34); a floor guards against a list that lost its read rows.
+      expect(r.expected, `${tool}: reads in the lists`).toBeGreaterThanOrEqual(tool === 'Bash' ? 41 : 40);
     });
   }
 
@@ -163,7 +164,8 @@ describe('ORC: the fake gh argv oracle, real shells, a native shim', { timeout: 
     // Breaks when: the reader treats a single quote, a caret, a percent sign or a line end as the bash or PowerShell rules do (cmd.exe passes the quote on as a character).
     const r = compareAll(DC, 'cmd', readCreates, () => null);
     expect(r.mismatches).toEqual([]);
-    expect(r.compared, 'commands compared under cmd.exe').toBeGreaterThanOrEqual(25);
+    // narrow design: the lists hold 38 commands the reader reads under Desktop Commander today (only the gh api forms read).
+    expect(r.compared, 'commands compared under cmd.exe').toBeGreaterThanOrEqual(38);
   });
 
   it.skipIf(!GIT_BASH)('ORC3: a planted misread turns the comparison red', () => {

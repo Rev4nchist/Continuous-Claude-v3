@@ -1,0 +1,148 @@
+/**
+ * The narrow design on BOTH hooks with the REAL reader (no stub): the four live bypasses of counsel 1819 (T1 to T4) and the controls that keep them honest.
+ * In a CCv3 checkout feat/mock is stamped (pre-pr-gate) and tapped (decision-gate); feat/other is neither. A command that names feat/other, or hides a
+ * second create, must be refused by BOTH hooks. The plain control (one gh api create of feat/mock) must be allowed by both, so no deny here is vacuous.
+ */
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { decide, type Deps as DgDeps } from '../decision-gate.js';
+import { handle, type Deps as PgDeps } from '../pre-pr-gate.js';
+import * as store from '../shared/decisions-store.js';
+
+const REPO = 'Rev4nchist/Continuous-Claude-v3';
+const HEAD = 'a'.repeat(40);
+const NOW = Date.parse('2026-12-16T15:00:00Z');
+const BODY = 'default body\n';
+const OPEN_LABEL = 'Open draft PR (Recommended)';
+const ROOT = '/repo';
+const REMOTES = `fork\thttps://github.com/${REPO}.git (fetch)\nfork\thttps://github.com/${REPO}.git (push)\n`;
+const BODY_PATH = resolve('/work/default-body.md');
+const BODY_ARG = BODY_PATH.replace(/\\/g, '/');
+const CONFIG = JSON.stringify({ decisions: { enforce: true } });
+const F = (head: string) => `-f head=${head} -f base=main -f title=t -F draft=true -F body=@${BODY_ARG}`;
+const API = `gh api repos/${REPO}/pulls -X POST`;
+const OK = `${API} ${F('feat/mock')}`;
+
+let dir = '';
+let saved: string | undefined;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'cr-hooks-narrow-'));
+  saved = process.env.CCV3_DECISIONS_FILE;
+  process.env.CCV3_DECISIONS_FILE = join(dir, 'decisions.json');
+  const key = `${REPO}@feat/mock`;
+  const spec = { header: 'Q', question: 'Q?', options: [{ label: OPEN_LABEL }, { label: 'Other' }] };
+  expect(store.offerWrite({ step: 'open-pr', key, head: HEAD, spec }).ok).toBe(true);
+  expect(store.decisionRecord({ step: 'open-pr', key, head: HEAD, label: OPEN_LABEL })).toEqual({ ok: true });
+});
+afterEach(() => {
+  if (saved === undefined) delete process.env.CCV3_DECISIONS_FILE; else process.env.CCV3_DECISIONS_FILE = saved;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function dg(command: string, tool = 'Bash'): string {
+  const files: Record<string, string> = { '/repo/review-router.config.json': CONFIG };
+  const deps = {
+    env: { ...process.env },
+    home: '/home/nobody',
+    now: () => NOW,
+    readFile: (p: string) => files[p.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')] ?? null,
+    git: (_cwd: string, args: string[]) => {
+      const a = args.join(' ');
+      if (a === 'remote -v') return { status: 0, stdout: REMOTES };
+      if (a === 'rev-parse --show-toplevel') return { status: 0, stdout: '/repo\n' };
+      if (a === 'branch --show-current') return { status: 0, stdout: 'feat/mock\n' };
+      if (a === 'rev-parse feat/mock^{commit}') return { status: 0, stdout: `${HEAD}\n` };
+      return { status: 1, stdout: '' };
+    },
+  } as unknown as DgDeps;
+  return (decide({ session_id: 'cs', tool_name: tool, tool_input: { command }, cwd: ROOT }, deps) as { action: string }).action;
+}
+
+function pg(command: string, opts: { gitBroken?: boolean; tool?: string } = {}): string {
+  const stamp = JSON.stringify({ head: HEAD, branch: 'feat/mock', at: new Date(NOW - 3_600_000).toISOString(), body_sha256: createHash('sha256').update(BODY).digest('hex'), results: [] });
+  const stampPath = `${ROOT}/.claude/cache/pre-pr/stamp.json`;
+  const norm = (p: string) => p.replace(/\\/g, '/');
+  const deps = {
+    git: (cwd: string, args: string[]) => {
+      if (opts.gitBroken) throw new Error('git is broken');
+      const key = args.join(' ');
+      if (key === 'rev-parse --verify --quiet refs/remotes/fork/main') return { status: 0, stdout: '' };
+      if (key === 'show refs/remotes/fork/main:review-router.config.json') return { status: 0, stdout: CONFIG };
+      if (key === 'rev-parse --show-toplevel') return { status: 0, stdout: `${cwd}\n` };
+      if (key === 'remote -v') return { status: 0, stdout: REMOTES };
+      if (key === 'worktree list --porcelain') return { status: 0, stdout: '' };
+      if (key === 'rev-parse HEAD') return { status: 0, stdout: `${HEAD}\n` };
+      if (key === 'branch --show-current') return { status: 0, stdout: 'feat/mock\n' };
+      if (key === 'rev-parse feat/mock^{commit}') return { status: 0, stdout: `${HEAD}\n` };
+      if (args[0] === 'rev-parse' && args[1]?.endsWith('^{commit}')) return { status: 0, stdout: `${'b'.repeat(40)}\n` };
+      return { status: 1, stdout: '' };
+    },
+    readFile: (p: string) => {
+      const n = norm(p);
+      if (n === BODY_ARG) return BODY;
+      if (n.endsWith(`${ROOT}/review-router.config.json`)) return CONFIG;
+      if (n === stampPath) return stamp;
+      return null;
+    },
+    now: () => NOW,
+    env: {},
+    decisionRead: () => null,
+    decisionUse: () => ({ ok: true }),
+  } as unknown as PgDeps;
+  const out = JSON.parse(handle(JSON.stringify({ tool_name: opts.tool ?? 'Bash', session_id: 'cs-pg', tool_input: { command }, cwd: ROOT }), deps) || '{}');
+  return out.hookSpecificOutput?.permissionDecision ?? 'allow';
+}
+
+describe('control: the one accepted create passes both hooks', () => {
+  it('the plain gh api create of the stamped and tapped branch', () => {
+    // Breaks when: the refusals below are vacuous because even the control is refused.
+    expect(pg(OK)).toBe('allow');
+    expect(dg(OK)).toBe('allow');
+    expect(pg(`cd ${ROOT} && ${OK}`)).toBe('allow');
+    expect(dg(`cd ${ROOT} && ${OK}`)).toBe('allow');
+  });
+});
+
+describe('counsel 1819: the four live bypasses are refused by both hooks', () => {
+  const OTHER = `-f base=main -f title=t -F draft=true -F body=@${BODY_ARG}`;
+  it.each([
+    ['T1 git switch before an api create', `git switch feat/other && ${API} ${OTHER}`],
+    ['T1 git checkout before an api create', `git checkout feat/other && ${API} ${OTHER}`],
+    ['T1 git switch before a headless pr create', `git switch feat/other && gh pr create --draft --title t --body-file ${BODY_ARG}`],
+    ['T2 flags between pr and create', `gh pr -R ${REPO} create --draft --head feat/other --body-file ${BODY_ARG}`],
+    ['T3 a hidden second create with a query', `${OK}; gh api "repos/${REPO}/pulls?a=1" -X POST ${F('feat/other')}`],
+    ['T3 a second create after &&', `${OK} && ${API} ${F('feat/other')}`],
+    ['T4 GraphQL after an unexpanded cd', `cd $X && gh api graphql -f query='mutation { createPullRequest(input:{headRefName:"feat/other",baseRefName:"main"}) { pullRequest { number } } }'`],
+  ])('%s', (_n, command) => {
+    expect(pg(command), 'pre-pr-gate').toBe('deny');
+    expect(dg(command), 'decision-gate').toBe('deny');
+  });
+
+  it('T4 also when the check itself fails (a git error) and when git is slow', () => {
+    // Breaks when: the catch path decides from the old shape test and lets a GraphQL create through.
+    const command = `cd $X && gh api graphql -f query='mutation { createPullRequest(input:{headRefName:"feat/other"}) { pullRequest { number } } }'`;
+    expect(pg(command, { gitBroken: true })).toBe('deny');
+    expect(pg(`gh api graphql -f query='mutation { createPullRequest(input:{headRefName:"feat/other"}) { pullRequest { number } } }'`, { gitBroken: true })).toBe('deny');
+  });
+
+  it('a PowerShell reading of T2 is refused too', () => {
+    expect(pg(`gh pr -R ${REPO} create --draft --head feat/other --body-file ${BODY_ARG}`, { tool: 'PowerShell' })).toBe('deny');
+  });
+});
+
+describe('ordinary commands are left alone by both hooks', () => {
+  it.each([
+    'git status',
+    'gh pr view 1135 --json title',
+    `gh api repos/${REPO}/pulls --jq length`,
+    `gh api repos/${REPO}/pulls/12/comments -f body=hi`,
+    'rg createPullRequest src && gh pr view 1135',
+    'ls `\n -l `\n -a',
+  ])('%s', (command) => {
+    expect(pg(command), 'pre-pr-gate').toBe('allow');
+    expect(dg(command), 'decision-gate').toBe('allow');
+  });
+});

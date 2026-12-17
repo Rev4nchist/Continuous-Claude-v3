@@ -19,7 +19,8 @@ const REMOTES = 'fork\thttps://github.com/Rev4nchist/Continuous-Claude-v3.git (f
 const BODY_TEXT = 'default body\n';
 const BODY_PATH = resolve('/work/default-body.md');
 const BODY_ARG = BODY_PATH.replace(/\\/g, '/');
-const CREATE = `gh pr create --body-file ${BODY_ARG}`;
+// narrow design: the stamp rows run the one accepted form (explicit head, base main, one body file); gh pr create is refused before the stamp is judged
+const CREATE = `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f base=main -f title=t -F draft=true -F body=@${BODY_ARG}`;
 const sha256 = (t: string) => createHash('sha256').update(t).digest('hex');
 
 const stampJson = (over: Record<string, unknown> = {}): string => JSON.stringify({ head: HEAD, branch: 'feat/x', at: new Date(NOW - 3_600_000).toISOString(), body_sha256: sha256(BODY_TEXT), results: [], ...over });
