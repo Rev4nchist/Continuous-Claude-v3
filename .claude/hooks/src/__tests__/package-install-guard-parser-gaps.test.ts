@@ -345,3 +345,100 @@ describe('F7 more tilde spellings', () => {
     expect((await guard('npm install zzpin@1.2.5')).decision).toBe('allow');
   }, 30_000);
 });
+
+describe('round 4: the counsel findings T1 to T9 and the runner scan (E2)', () => {
+  /** Files under the guard's folder for one run (local bins, a lockfile), removed after it. */
+  const inHome = async (files: Record<string, string>, command: string, extraEnv: Record<string, string> = {}): Promise<Run> => {
+    for (const [rel, body] of Object.entries(files)) {
+      mkdirSync(dirname(join(home, rel)), { recursive: true });
+      writeFileSync(join(home, rel), body);
+    }
+    try {
+      return await guard(command, extraEnv);
+    } finally {
+      for (const rel of Object.keys(files)) rmSync(join(home, rel.split('/')[0]), { recursive: true, force: true });
+    }
+  };
+  const BINS = { 'node_modules/.bin/jest': '#!/bin/sh\n', 'node_modules/.bin/zzwhole': '#!/bin/sh\n' };
+  const LOCK = { 'package-lock.json': '{"lockfileVersion":3,"packages":{}}' };
+
+  it.each(['rm -rf coverage && npx jest', 'npx jest && rm -rf coverage', 'npx jest src/remove.test.ts'])(
+    'T1 %s: a local bin that is not on the blocklist is run',
+    async (command) => {
+      expect((await inHome(BINS, command)).decision).toBe('allow');
+    },
+    30_000,
+  );
+
+  it('T1 a removal before the run still denies a blocklisted local bin', async () => {
+    expectListed(await inHome(BINS, 'npm uninstall zzwhole && npx zzwhole'));
+  }, 30_000);
+
+  it('E3 the switch CCV3_GUARD_REMOVAL_DISTRUST=0 trusts the local bin again after a removal', async () => {
+    expect((await inHome(BINS, 'npm uninstall zzwhole && npx zzwhole', { CCV3_GUARD_REMOVAL_DISTRUST: '0' })).decision).toBe('allow');
+  }, 30_000);
+
+  it.each(['npx --cwd npm install zzwhole', 'npx --dir zzwhole', 'npx --cwd zzwhole', 'npm exec --dir zzwhole'])(
+    'T2 %s is not allowed',
+    async (command) => {
+      expect((await guard(command)).decision).not.toBe('allow');
+    },
+    30_000,
+  );
+
+  it.each([
+    'npm exec --node-options "--package=zznone" zzwhole',
+    'npm exec --prefix --package=zznone zzwhole',
+    'npm --prefix --package=zznone exec zzwhole',
+  ])('T3 %s is denied for the package it runs', async (command) => {
+    expectListed(await guard(command));
+  }, 30_000);
+
+  it('T4 a run of quoted nested runners is asked, not allowed', async () => {
+    expect((await guard(`npx ${'"npm" exec '.repeat(17)}npm install zzwhole`)).decision).not.toBe('allow');
+  }, 30_000);
+
+  it('T5 a quoted || inside a wrapped install is not allowed', async () => {
+    expect((await guard('"npx" npm install "zzsafe@1||2" zzwhole')).decision).not.toBe('allow');
+  }, 30_000);
+
+  it('T6 npx npm@10 ci beside a clean lockfile is allowed', async () => {
+    expect((await inHome(LOCK, 'npx npm@10 ci')).decision).toBe('allow');
+  }, 30_000);
+
+  it('T6 npx npm@10 ci with no lockfile still asks', async () => {
+    expect((await guard('npx npm@10 ci')).decision).toBe('ask');
+  }, 30_000);
+
+  it.each([
+    '/usr/local/bin/corepack pnpm@9 add zzwhole',
+    'C:\\nodejs\\corepack.cmd pnpm@9 add zzwhole',
+    'corepack.cmd pnpm add zzwhole',
+  ])('T7 %s is denied for the package it installs', async (command) => {
+    expectListed(await guard(command));
+  }, 30_000);
+
+  it.each(['npm lin zzwhole', 'npm exe zzwhole', 'npm upd zzwhole'])('T8 %s (a unique npm prefix) is denied', async (command) => {
+    expectListed(await guard(command));
+  }, 30_000);
+
+  it('T9 npm ci before a local-bin run drops the skip', async () => {
+    expectListed(await inHome({ ...BINS, ...LOCK }, 'npm ci && npx zzwhole'));
+  }, 30_000);
+
+  it('T9 a line continuation inside rm does not hide the removal', async () => {
+    expectListed(await inHome(BINS, 'r\\\nm -rf node_modules && npx zzwhole'));
+  }, 30_000);
+
+  it.each(['npx cross-env X=1 npm install zzsafe', 'npx some-tool -- npm install zzsafe', 'npx --yes tool pnpm add zzsafe'])(
+    'E2 %s: an install after a runner the guard cannot unwrap asks',
+    async (command) => {
+      expect((await guard(command)).decision).toBe('ask');
+    },
+    30_000,
+  );
+
+  it.each(['npx some-tool --help', 'npx prettier --write docs/guide.md'])('E2 control %s is not asked', async (command) => {
+    expect((await guard(command)).decision).toBe('allow');
+  }, 30_000);
+});
