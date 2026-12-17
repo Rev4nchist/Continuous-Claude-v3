@@ -39,6 +39,9 @@ export const isCarrierPath = (file) => typeof file === 'string' && CARRIER_RE.te
 const HEADING_RE = /^## Seat Disposition[ \t]*$/m;
 /** A Markdown table separator line: cells of dashes with optional colons, with or without the edge pipes. */
 const SEPARATOR_RE = /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/;
+/** A table separator has a pipe (step 2, item 6). A line of only dashes is a Markdown horizontal rule: it is no ruling, and it does not make the line above a header. */
+const isSeparator = (line) => typeof line === 'string' && line.includes('|') && SEPARATOR_RE.test(line);
+const isRule = (line) => /^(?:-{3,}|\*{3,}|_{3,}|(?:- ){2,}-|(?:\* ){2,}\*)$/.test(line);
 
 /**
  * 'empty' when nothing but white space follows the `## Seat Disposition` heading of a stub (the seat has not ruled yet), or when the heading is missing;
@@ -49,7 +52,7 @@ export function tableState(text) {
   if (!m) return 'empty';
   const lines = String(text).slice(m.index + m[0].length).split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '');
   // Table scaffolding is no ruling (CLI minor): a separator line, and the header line right above one. Any other line is the seat's text.
-  const ruled = lines.some((line, i) => !SEPARATOR_RE.test(line) && !(line.includes('|') && SEPARATOR_RE.test(lines[i + 1] ?? '')));
+  const ruled = lines.some((line, i) => !isRule(line) && !isSeparator(line) && !(line.includes('|') && isSeparator(lines[i + 1])));
   return ruled ? 'filled' : 'empty';
 }
 

@@ -231,7 +231,7 @@
       "sha256": "e75f807c902a4fc1a192412f184d346e6b55c05c7b3ac96f46f9a00d722bda15"
     },
     "scripts/github/lib/decisions.mjs": {
-      "sha256": "2d0132e09e523f12a70fc16e8dcabec917eb735c11b04c975f2e53789c334cff"
+      "sha256": "ec89664caefd93a4c3665d676d33dddf1cefcfcfe8367e1fe9a3d3d3c0f26815"
     },
     "scripts/github/lib/file-lock.mjs": {
       "sha256": "919e371d4b10bbfff7904a1e84933ccc02b34379a2072f827e297fffc5c30927"
