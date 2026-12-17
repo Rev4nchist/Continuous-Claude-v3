@@ -1470,9 +1470,9 @@ function installPattern(body, ecosystem, opts = {}) {
 var END = String.raw`(?=\s|$)`;
 var bin = (name) => String.raw`${DIR}${name}(?:\.cmd|\.exe|\.ps1)?["']?`;
 var NODE_OPTS = String.raw`(?:\s+(?:--(?:prefix|registry|cache|userconfig|globalconfig|loglevel|workspace|cwd|dir|filter|modules-folder|package)\s+(?!-)\S+|-C\s+(?!-)\S+|-\S+))*`;
-var NPM_INSTALL = "(?:install|i|in|ins|inst|insta|instal|isnt|isnta|isntal|isntall|add|install-test|it)";
+var NPM_INSTALL = "(?:install|i|in|ins|inst|insta|instal|isnt|isnta|isntal|isntall|add|ad|install-test|install-t|install-te|install-tes|it)";
 var NPM_CI = "(?:ci|clean-install|ic|install-clean|isntall-clean|install-ci-test|cit|clean-install-test|sit)";
-var NPM_UPDATE = "(?:update|up|upgrade|udpate)";
+var NPM_UPDATE = "(?:update|updat|upda|upd|up|upgrade|upgrad|upgra|upgr|upg|udpate)";
 var PIP_VERBS = "(?:install|download|wheel)";
 var INSTALL_PATTERNS = [
   // Python (Windows runs Python.exe and PIP the same as python and pip, so these ignore case)
@@ -1492,10 +1492,10 @@ var INSTALL_PATTERNS = [
   installPattern(String.raw`${bin("npm")}${NODE_OPTS}\s+${NPM_INSTALL}${END}`, "npm", { flags: "node" }),
   installPattern(String.raw`${bin("npm")}${NODE_OPTS}\s+${NPM_UPDATE}${END}`, "npm", { flags: "node" }),
   installPattern(String.raw`${bin("npm")}${NODE_OPTS}\s+${NPM_CI}${END}`, "npm", { kind: "lockfile", flags: "node" }),
-  installPattern(String.raw`${bin("npm")}${NODE_OPTS}\s+(?:exec|x)${END}`, "npm", { kind: "first", flags: "node", preferLocal: true, npmExec: true }),
+  installPattern(String.raw`${bin("npm")}${NODE_OPTS}\s+(?:exec|exe|x)${END}`, "npm", { kind: "first", flags: "node", preferLocal: true, npmExec: true }),
   // npm link <name> installs the name from the registry when it is not installed yet.
-  installPattern(String.raw`${bin("npm")}${NODE_OPTS}\s+(?:link|ln)${END}`, "npm", { flags: "node", localPaths: true }),
-  installPattern(String.raw`(?:${bin("npm")}${NODE_OPTS}\s+(?:create|init|innit)|${bin("(?:yarn|pnpm|bun)")}${NODE_OPTS}\s+create)${END}`, "npm", { kind: "create", flags: "node" }),
+  installPattern(String.raw`${bin("npm")}${NODE_OPTS}\s+(?:link|lin|ln)${END}`, "npm", { flags: "node", localPaths: true }),
+  installPattern(String.raw`(?:${bin("npm")}${NODE_OPTS}\s+(?:create|creat|crea|cre|cr|init|ini|innit)|${bin("(?:yarn|pnpm|bun)")}${NODE_OPTS}\s+create)${END}`, "npm", { kind: "create", flags: "node" }),
   installPattern(String.raw`${bin("yarn")}${NODE_OPTS}\s+(?:global\s+)?(?:add|up|upgrade)${END}`, "npm", { flags: "node" }),
   // A bare `yarn` / `yarn install` names no package. needsCheck counts it only when the command sets a registry (G2).
   // Its loose form never matches: `which yarn` and `echo yarn install` are not installs.
@@ -1668,6 +1668,7 @@ function unpinnedPipPackages(command) {
 function pipSpec(token) {
   return token.split(";")[0].replace(/\s+/g, "");
 }
+var COREPACK = String.raw`(?:[^\s"']*[\\/])?corepack(?:\.(?:cmd|exe|ps1))?`;
 var LEADER = new RegExp(String.raw`^(?:(?:${[
   String.raw`sudo(?:\s+(?:-[ugCDhpRrTt]\s+(?!-)\S+|-\S+))*`,
   String.raw`doas(?:\s+-u\s+\S+)?`,
@@ -1679,11 +1680,11 @@ var LEADER = new RegExp(String.raw`^(?:(?:${[
   "nohup",
   "command",
   "builtin",
-  "corepack"
+  COREPACK
 ].join("|")})\s+|[{(]\s*)+`);
 function stripLeaders(segment) {
   return segment.trim().replace(
-    /((?:^|\s)corepack(?:\.cmd|\.exe)?["']?\s+(?:-\S+\s+)?["']?)(npm|npx|pnpm|pnpx|yarnpkg|yarn)@[^\s"']+/i,
+    new RegExp(String.raw`((?:^|\s)${COREPACK}["']?\s+(?:-\S+\s+)?["']?)(npm|npx|pnpm|pnpx|yarnpkg|yarn)@[^\s"']+`, "i"),
     (_, head, name) => head + (name.toLowerCase() === "yarnpkg" ? "yarn" : name)
   ).replace(LEADER, "").replace(/\s*[})]\s*$/, "");
 }
@@ -1893,7 +1894,7 @@ function installPlans(command, tool = "Bash", cwd = null, depth = 0, configured)
       if (depth < 3 && !checkOverride(segment) && iexRunsUnreadText(segment, segments.slice(0, k))) unreadIex = true;
       if (inner.length === 0 && (needsCheck(segment, tool, config) || encodedCommands(segment).bad)) found.push({ segment, cwd, tool });
       const wrapped = depth < 16 && !checkOverride(segment) ? wrappedManager(segment) : null;
-      if (wrapped !== null) found.push(...installPlans(wrapped, tool, null, depth + 1, config));
+      if (wrapped !== null) found.push(...installPlans(wrapped, tool, cwd, depth + 1, config));
     }
     if (depth >= 3) return found;
     const nested = [...substitutions, ...wrapperPayloadsFromSegments(segments)];
@@ -1955,8 +1956,11 @@ function psMayMoveFolder(text) {
     return /[*?]/.test(first) || PS_SCRIPT_PATH.test(first) || PS_INVOKE_ITEM_ALIAS.test(first.replace(/[`'"]/g, ""));
   });
 }
-var MAY_REMOVE = /\b(?:uninstall|remove|unlink|prune|rm|rmdir|rimraf|del|erase|rd|ri|rni|mi|mv|move|ren|ln|Remove-Item|Move-Item|Rename-Item)\b|\bgit\s+clean\b|\s-delete\b|\b(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe|\.ps1)?\s+(?:un|r)\b/i;
-var mayRemove = (command) => MAY_REMOVE.test(command) || MAY_REMOVE.test(command.replace(/["'\\`^]/g, ""));
+var MAY_REMOVE = /\b(?:uninstall|remove|unlink|prune|rm|rmdir|rimraf|del|erase|rd|ri|rni|mi|mv|move|ren|ln|Remove-Item|Move-Item|Rename-Item)\b|\bgit\s+clean\b|\s-delete\b|\b(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe|\.ps1)?\s+(?:un|r)\b|\b(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe|\.ps1)?\s+(?:ci|clean-install|ic|install-clean|isntall-clean|install-ci-test|cit|clean-install-test|sit)\b/i;
+var mayRemove = (command) => {
+  const joined = command.replace(/\\\r?\n/g, "");
+  return MAY_REMOVE.test(joined) || MAY_REMOVE.test(joined.replace(/["'\\`^]/g, ""));
+};
 var localBinDistrusted = false;
 function localBinCwd(command, cwd, tool = "Bash") {
   if (cwd === null || mayMoveFolder(command) || GLOBAL_MODE.test(command)) return null;
@@ -1965,12 +1969,12 @@ function localBinCwd(command, cwd, tool = "Bash") {
 function needsCheck(segment, tool, configured = false) {
   const a = analyzeInstall(segment);
   if (!a) return hiddenInstall(segment, tool);
-  return configured || a.packages.length > 0 || a.unparsed.length > 0 || a.customIndex.length > 0 || a.ambiguous.length > 0 || a.pattern.kind === "lockfile";
+  return configured || a.packages.length > 0 || a.unparsed.length > 0 || a.customIndex.length > 0 || a.ambiguous.length > 0 || Boolean(a.runnerInstall) || a.pattern.kind === "lockfile";
 }
 var ANY_WORD = /./;
 var word = (alts) => new RegExp(`^${alts}$`);
 var MANAGER_VERBS = [
-  [/^npm$/, new RegExp(`^(?:${NPM_INSTALL.slice(3, -1)}|${NPM_CI.slice(3, -1)}|${NPM_UPDATE.slice(3, -1)}|exec|x|create|init|innit|link|ln)$`)],
+  [/^npm$/, new RegExp(`^(?:${NPM_INSTALL.slice(3, -1)}|${NPM_CI.slice(3, -1)}|${NPM_UPDATE.slice(3, -1)}|exec|exe|x|create|creat|crea|cre|cr|init|ini|innit|link|lin|ln)$`)],
   [/^pnpm$/, /^(?:add|install|i|dlx|create|update|up|upgrade)$/],
   [/^yarn$/, /^(?:add|dlx|create|up|upgrade)$/],
   [/^bun$/, /^(?:add|a|install|i|x|create|update)$/],
@@ -2180,19 +2184,23 @@ var NPM_EXEC_FLAGS = {
   pkg: /* @__PURE__ */ new Set(["--package"]),
   bare: /* @__PURE__ */ new Set([...FLAG_TABLES.node.bare, "-p", "--parseable"])
 };
-function packageFlagValues(words, table) {
+function packageFlagValues(words, table, npmStyle) {
   const values = [];
   for (let i = 0; i < words.length && words[i] !== "--"; i++) {
     if (!words[i].startsWith("-")) continue;
     const { name, inline } = splitFlag(words[i], table);
-    const value = table.pkg.has(name) ? inline ?? words[i + 1] : void 0;
-    if (value !== void 0) values.push(value);
+    if (table.pkg.has(name)) {
+      const value = inline ?? words[i + 1];
+      if (value !== void 0) values.push(value);
+    } else if (inline === void 0 && takesValue(table, name) && !(npmStyle && NPM_UNKNOWN_FLAGS.has(name))) {
+      i++;
+    }
   }
   return values;
 }
 var WRAPPED_NAME = /^(npm|pnpm|yarn|yarnpkg|bun|npx|pnpx|bunx|corepack)(?:@[^\s/]*)?$/;
-var NPM_UNKNOWN_FLAGS = /* @__PURE__ */ new Set(["--dir", "--filter", "--modules-folder", "--network-concurrency"]);
-var RUNNER_WORD = /(?:^|\s)(?:npm|npx|pnpm|pnpx|yarn|bunx|bun|corepack)(?=\s|$)/g;
+var NPM_UNKNOWN_FLAGS = /* @__PURE__ */ new Set(["--dir", "--cwd", "--filter", "--modules-folder", "--network-concurrency"]);
+var RUNNER_WORD = /(?:^|\s)(?:\S*[\\/])?(?:npm|npx|pnpm|pnpx|yarn|yarnpkg|bunx|bun|corepack)(?:\.(?:cmd|exe|ps1))?(?:@\S*)?(?=\s|$)/g;
 var MAX_NESTED = 8;
 function wrappedManager(segment) {
   const install = matchInstall(segment);
@@ -2211,6 +2219,7 @@ function wrappedManager(segment) {
     const manager = text.match(WRAPPED_NAME)?.[1];
     if (!manager) return null;
     const rest = install.args.slice((tokens[i].index ?? 0) + tokens[i][0].length).replace(/^\s+--(?=\s|$)/, "");
+    if (/[|&;<>]/.test(rest)) return null;
     return `${manager === "yarnpkg" ? "yarn" : manager}${rest}`;
   }
   return null;
@@ -2324,17 +2333,18 @@ function analyzeInstall(command) {
   const runner = pattern.kind === "first" || pattern.kind === "create";
   let pkgFlagSeen = false;
   let unknownFlag;
-  const execPackages = pattern.flags === "node" && pattern.kind === "first" ? packageFlagValues(pattern.npmExec ? [...headWords, ...words] : headWords, table) : [];
+  const execPackages = pattern.flags === "node" && pattern.kind === "first" ? packageFlagValues(pattern.npmExec ? [...headWords, ...words] : headWords, table, Boolean(pattern.preferLocal)) : [];
   if (execPackages.length > 0) {
     execPackages.forEach(add);
     pkgFlagSeen = true;
   }
-  if (runner && (install.args.match(RUNNER_WORD)?.length ?? 0) > MAX_NESTED) out.ambiguous.push("nested package runners");
+  if (runner && (install.args.replace(/["']/g, "").match(RUNNER_WORD)?.length ?? 0) > MAX_NESTED) out.ambiguous.push("nested package runners");
+  if (pattern.kind === "first" && pattern.ecosystem === "npm" && wrappedManager(command) === null && (hiddenInstall(install.args, "Bash") || hiddenInstall(install.args, "PowerShell"))) out.runnerInstall = true;
   for (let i = 0; i < words.length; i++) {
     const word2 = words[i];
     if (word2.startsWith("-")) {
       const { name, inline } = splitFlag(word2, table);
-      const value = inline ?? (takesValue(table, name) ? words[++i] : void 0);
+      const value = inline ?? (takesValue(table, name) && !(pattern.preferLocal && NPM_UNKNOWN_FLAGS.has(name)) ? words[++i] : void 0);
       unknownFlag = value === void 0 && !table.bare.has(name) ? word2 : void 0;
       if (isIndexFlag(table, name)) out.customIndex.push(`${name} ${value ?? ""}`.trim());
       else if (pattern.flags === "node" && (name === "-c" || name === "--call")) out.ambiguous.push(`${name} ${value ?? ""}`.trim());
@@ -2882,6 +2892,9 @@ function asksFor(segment, install, cwd, tool) {
   if (install.customIndex.length > 0) {
     asks.push(`Custom package index: ${install.customIndex.join(", ")}. The checks read the public PyPI or npm registry, not this index.`);
   }
+  if (install.runnerInstall) {
+    asks.push("A package runner runs more text after its package, and that text holds an install the guard cannot read (npx tool npm install x). The package it installs is not checked. Run the install as its own command, or confirm.");
+  }
   if (install.ambiguous.length > 0) {
     asks.push(`Runner flag the guard cannot read: ${install.ambiguous.join(", ")}. The flag may take the next word as its value, so the package that runs is not known.`);
   }
@@ -3010,6 +3023,7 @@ function localCheck(name, version, ecosystem, checks = {}) {
     return { unavailable: `local check failed for "${name}": ${errorText(err)}` };
   }
 }
+var NO_TYPOSQUAT = (() => ({ isTyposquat: false }));
 function checkLocal(segment, cwd, tool) {
   const install = analyzeInstall(segment);
   const asks = asksFor(segment, install, cwd, tool);
@@ -3017,19 +3031,22 @@ function checkLocal(segment, cwd, tool) {
   const ecosystem = install?.pattern.ecosystem;
   if (ecosystem !== "pypi" && ecosystem !== "npm") return { asks, advisories };
   const trailingAt = /\S@(?=\s|$)/.test(segment);
-  const packages = install.packages.filter((p) => p !== install.localBin || cwd === null || localBinDistrusted || trailingAt || !hasLocalBin(p.name, cwd));
+  const binRuns = (p) => p === install.localBin && cwd !== null && !trailingAt && hasLocalBin(p.name, cwd);
+  const packages = install.packages.filter((p) => !binRuns(p) || localBinDistrusted);
   const faults = [];
   const lookups = [];
   const unpinnedListed = [];
   for (const pkg of packages) {
     const raw = install.named.find((n) => n.pkg === pkg)?.raw ?? "";
     const exact = ecosystem !== "pypi" || EXACT_PIN.test(pipSpec(raw));
-    let local = localCheck(pkg.name, pkg.version, ecosystem);
+    const fromBin = binRuns(pkg);
+    let local = localCheck(pkg.name, pkg.version, ecosystem, fromBin ? { typo: NO_TYPOSQUAT } : {});
     if (!local.deny && !exact) local = localCheck(pkg.name, void 0, ecosystem);
     if (local.deny) return { asks, advisories, deny: local.deny };
     if (local.warning) advisories.push(local.warning);
     if (ecosystem === "npm" && local.pins) unpinnedListed.push({ name: pkg.name, pins: local.pins, reason: local.pinReason });
     if (local.unavailable) faults.push(local.unavailable);
+    if (fromBin) continue;
     lookups.push({
       name: pkg.name,
       ecosystem,
@@ -3131,7 +3148,7 @@ async function main() {
     return;
   }
   overrideLockedRun = overrideLocked(input);
-  localBinDistrusted = mayRemove(command);
+  localBinDistrusted = process.env.CCV3_GUARD_REMOVAL_DISTRUST !== "0" && mayRemove(command);
   if (overrideLockedRun) OVERRIDE = OVERRIDE_IGNORED_NOTE;
   const payloadCwd = mayRunUnderCmd(shell.tool) ? null : typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd();
   const rcMarkers = payloadCwd === null || !mayInstall(command) ? [] : rcFileMarkers(payloadCwd);

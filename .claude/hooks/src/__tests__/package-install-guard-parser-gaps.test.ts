@@ -359,10 +359,19 @@ describe('round 4: the counsel findings T1 to T9 and the runner scan (E2)', () =
       for (const rel of Object.keys(files)) rmSync(join(home, rel.split('/')[0]), { recursive: true, force: true });
     }
   };
-  const BINS = { 'node_modules/.bin/jest': '#!/bin/sh\n', 'node_modules/.bin/zzwhole': '#!/bin/sh\n' };
+  const BINS = {
+    'node_modules/.bin/jest': '#!/bin/sh\n',
+    'node_modules/.bin/playwright': '#!/bin/sh\n',
+    'node_modules/.bin/zzwhole': '#!/bin/sh\n',
+  };
   const LOCK = { 'package-lock.json': '{"lockfileVersion":3,"packages":{}}' };
 
-  it.each(['rm -rf coverage && npx jest', 'npx jest && rm -rf coverage', 'npx jest src/remove.test.ts'])(
+  it.each([
+    'rm -rf coverage && npx jest',
+    'rm -rf coverage && npx playwright test',
+    'npx jest && rm -rf coverage',
+    'npx jest src/remove.test.ts',
+  ])(
     'T1 %s: a local bin that is not on the blocklist is run',
     async (command) => {
       expect((await inHome(BINS, command)).decision).toBe('allow');
