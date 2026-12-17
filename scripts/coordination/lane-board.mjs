@@ -68,7 +68,7 @@ const registryFile = (opts, env) =>
  * An explicit local path wins. With an explicit registry file (a test, a probe) there is no local file unless one is named,
  * so such a run never reads the real one. Otherwise ~/.claude/state/project-registry.local.json.
  */
-export const localRegistryFile = (opts, env) => {
+const localRegistryFile = (opts, env) => {
   if (opts.localPath) return opts.localPath;
   if (env.LANE_REGISTRY_LOCAL) return env.LANE_REGISTRY_LOCAL;
   if (opts.registryPath || env.LANE_REGISTRY_PATH) return '';

@@ -13,7 +13,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { loadRegistry, registryConflicts } from './lane-board.mjs';
+import { loadRegistry, normalizeRoot, registryConflicts } from './lane-board.mjs';
 
 /** The registry file lane-board.mjs reads when no registryPath is passed. Keep the chain in step with its registryFile(). */
 export function mirrorRegistryPath(env = process.env) {
@@ -71,6 +71,33 @@ function mapFieldsByKey(file) {
     byKey.set(p.key, list);
   }
   return byKey;
+}
+
+/**
+ * The fields that decide the stamp of a claim on one board, repo copy against mirror, from two entry lists that are already read
+ * (counsel T3: the caller compares the snapshot its map was built from). One line per difference: the entry count, the root, the status,
+ * the board, the program rules file and the date range. Empty when they agree, or when neither file holds the board.
+ * @returns {string[]}
+ */
+export function mapDriftFor(board, repoProjects, mirrorProjects) {
+  const pick = (list) => list.filter((p) => p?.key === board).map((p) => ({
+    root: normalizeRoot(p.path ?? ''),
+    status: String(p.status ?? 'active').toLowerCase(),
+    laneBoard: p.laneBoard ?? '',
+    programRules: p.programRules ?? '',
+    since: p.since ?? '',
+    until: p.until ?? '',
+  }));
+  const repo = pick(repoProjects);
+  const mirror = pick(mirrorProjects);
+  const diffs = [];
+  if (repo.length !== mirror.length) diffs.push(`${board}: ${repo.length} entries in the repo copy, ${mirror.length} in the mirror`);
+  repo.forEach((e, i) => {
+    for (const field of Object.keys(e)) {
+      if (mirror[i] && e[field] !== mirror[i][field]) diffs.push(`${board}: ${field} repo=${e[field] || '(none)'} mirror=${mirror[i][field] || '(none)'}`);
+    }
+  });
+  return diffs;
 }
 
 /** One line for each map field that differs for a key that both files hold. */

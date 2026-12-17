@@ -170,7 +170,7 @@ test('WP16 (critic P1): a local entry replaces an inactive tracked entry of the 
 test('WP17 (critic P1): a mirror that lags the repo map for the board stamps unassigned and warns, not the board key', async () => {
   const m = await load();
   const repo = fixture();
-  const stale = fixture({ entries: [{ key: 'main', path: `${repo.dir}/main` }, { key: 'app', path: '/app' }] });
+  const stale = fixture({ entries: [{ key: 'main', path: `${repo.dir}/main` }, { key: 'app', path: `${repo.dir}/app` }] });
   const warns = [];
   const stamp = (board) => m.stampForClaim({ id: 'land-x' }, board, { registryPath: stale.registryPath, repoRegistryPath: repo.registryPath, warn: (w) => warns.push(w) });
   assert.deepEqual(stamp('main'), { work_project: 'unassigned', work_project_reason: 'mirror-lag' });
@@ -252,7 +252,7 @@ test('WP24 (seat E2): each unassigned stamp names its reason', async () => {
 test('WP25 (counsel T7): the committed rules give a seat-history lane its program', async () => {
   const m = await load();
   const committed = join(import.meta.dirname, '..', '..', '.claude', 'project-registry.json');
-  const map = m.loadProjectMap({ registryPath: committed });
+  const map = m.loadProjectMap({ registryPath: committed, rulesRoot: join(import.meta.dirname, '..', '..') });
   for (const id of ['si-project-map', 'si-keep-and-time', 'seat-ledger-core', 'seat-asks-page', 'runs-row-identity']) {
     assert.equal(m.workProjectOf({ lane: { id }, board: 'continuous-claude', at: AT }, map), 'seat-history', id);
   }

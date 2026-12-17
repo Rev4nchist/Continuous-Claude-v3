@@ -2090,7 +2090,7 @@ const commands = {
         laneId: id, kind: 'claimed', sessionId: myId,
         body: typeof flags.note === 'string' ? flags.note : null,
         // Card si-project-map: the work project at claim time, so a later rule edit changes no old answer.
-        detail: { fence: l.fence, state: l.state, work_project: stampForClaim(l, board.key) },
+        detail: { fence: l.fence, state: l.state, ...stampForClaim(l, board.key, { at: l.claimed_at }) },
       });
       return JSON_OUT ? l
         : `CLAIMED ${id} (fence ${l.fence}, lease ${LEASE_MINUTES}m)\n  ${l.title}\n  scope: ${l.scope || '(undeclared -- set one)'}`;

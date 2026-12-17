@@ -200,15 +200,15 @@ describe('dated rules in the one loader (counsel T2, card si-project-map)', () =
   const dated = [
     { key: 'p', idRe: '^land-', until: '2026-06-01T00:00:00-05:00' },
     { key: 'p', idRe: '^land-', since: '2026-06-01T00:00:00-05:00' },
-    { key: 'q', idRe: '^other-', since: '2026-12-01T00:00:00-06:00', until: '2026-12-31T00:00:00-06:00' },
+    { key: 'q', idRe: '^other-', since: '2026-03-01T00:00:00-06:00', until: '2026-04-01T00:00:00-06:00' },
   ];
 
   it('one key with two non-overlapping ranges compiles, and projectOf takes the time of the claim', () => {
     // Breaks if compileRules throws duplicate key for dated rules, or ignores since and until.
     const rules = compile(dated);
     assert.equal(projectOf({ id: 'land-x' }, rules, Date.parse('2026-05-01T00:00:00-05:00')), 'p');
-    assert.equal(projectOf({ id: 'other-1' }, rules, Date.parse('2026-12-16T00:00:00-06:00')), 'q');
-    assert.equal(projectOf({ id: 'other-1' }, rules, Date.parse('2027-01-02T00:00:00-06:00')), UNASSIGNED);
+    assert.equal(projectOf({ id: 'other-1' }, rules, Date.parse('2026-03-15T00:00:00-06:00')), 'q');
+    assert.equal(projectOf({ id: 'other-1' }, rules, Date.parse('2026-04-02T00:00:00-06:00')), UNASSIGNED);
   });
 
   it('overlapping ranges of one key, and a date with no offset, are refused', () => {
