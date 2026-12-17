@@ -63,3 +63,13 @@ test('each of the five keys has a description in the _doc notes of the config (b
     assert.ok(DOC.includes(key), `_doc has no line for ${key}`);
   }
 });
+
+// Card combined-check-all-surfaces, change A. With no land.combined_check key the land script runs the merged-tree check in warn mode,
+// so a failed check only prints a warning and the land goes on. Setting it back to warn or off needs Dave's tap.
+test('land.combined_check is the string enforce (breaks if the key is missing, warn or off: a failed merged-tree check would not stop a land)', () => {
+  assert.equal(CONFIG.land?.combined_check, 'enforce');
+});
+
+test('the config documents land.combined_check in _doc (breaks if the key has no line that says what its values do)', () => {
+  assert.ok(CONFIG._doc.some((line) => line.startsWith('land.combined_check:')), 'a _doc line that starts with land.combined_check:');
+});
