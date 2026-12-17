@@ -9,7 +9,7 @@
  */
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { closeSync, openSync, readFileSync, readSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { POOLS, readState, stateFile, summarize, consoleProblem, periodStartChicago } from '../lib/api-ledger.mjs';
 
 const M = 1_000_000;
@@ -122,49 +122,11 @@ export const stat = (xs) => {
 };
 
 // ---- transcripts and ledger -----------------------------------------------------------------------------------------
-// A transcript can pass the V8 string limit (about 512 MiB), so the file is never read as one string. The file is read in
-// chunks and only a line that holds the record type is turned into text. A line over MAX_LINE_BYTES is skipped, not read.
-const CHUNK_BYTES = 8 * 1024 * 1024;
-const MAX_LINE_BYTES = 128 * 1024 * 1024;
-
-const needleLines = (file, needle) => {
-  const want = Buffer.from(needle);
-  const hits = [];
-  const fd = openSync(file, 'r');
-  try {
-    const buf = Buffer.allocUnsafe(CHUNK_BYTES);
-    let parts = [];
-    let partBytes = 0;
-    let skipping = false;
-    const finish = (tail) => {
-      if (skipping) { skipping = false; return; }
-      const line = parts.length === 0 ? tail : Buffer.concat([...parts, tail]);
-      if (line.includes(want)) hits.push(line.toString('utf8'));
-    };
-    for (;;) {
-      const n = readSync(fd, buf, 0, buf.length, null);
-      if (n === 0) break;
-      const view = buf.subarray(0, n);
-      let start = 0;
-      for (let nl = view.indexOf(10, start); nl !== -1; nl = view.indexOf(10, start)) {
-        finish(view.subarray(start, nl));
-        parts = [];
-        partBytes = 0;
-        start = nl + 1;
-      }
-      if (start < n && !skipping) {
-        partBytes += n - start;
-        if (partBytes > MAX_LINE_BYTES) { parts = []; partBytes = 0; skipping = true; } else parts.push(Buffer.from(view.subarray(start, n)));
-      }
-    }
-    if (partBytes > 0) finish(Buffer.alloc(0));
-  } finally { closeSync(fd); }
-  return hits;
-};
-
 const recordsOf = (file, type) => {
+  const needle = `"type":"${type}"`;
   const out = [];
-  for (const line of needleLines(file, `"type":"${type}"`)) {
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    if (!line.includes(needle)) continue;
     try {
       const r = JSON.parse(line);
       if (r.type === type) out.push(r);
