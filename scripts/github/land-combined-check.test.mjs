@@ -21,7 +21,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -369,4 +369,57 @@ test('C24: a changed opc test that fails and is not in the baseline is refused; 
   const good = run(files('def test_new():\n    assert True\n'));
   assert.equal(good.ok, true, good.message);
   assert.ok(good.checksRun >= 1);
+});
+
+// Slice 3: apps/agentic-os. It has no vitest; its tests are Playwright specs that need a browser-free node_modules the temp tree lacks. Seat ruling 12-17 (option 2):
+// tsc only, with a temp tsconfig that maps bare packages to the PRIMARY checkout's node_modules (types folder first), and no junction into the throwaway tree.
+// The Playwright pure specs are a later-list item.
+const PRIMARY = join(HERE, '..', '..', '..', '..', '..');
+/** A stand-in primary checkout holding apps/agentic-os/node_modules/typescript/bin/tsc, so the planning rows need no real install. */
+function fakePrimary(withTsc) {
+  const root = mkdtempSync(join(tmpdir(), 'land-combined-primary-'));
+  if (withTsc) { const tsc = join(root, 'apps', 'agentic-os', 'node_modules', 'typescript', 'bin', 'tsc'); mkdirSync(dirname(tsc), { recursive: true }); writeFileSync(tsc, '// stub\n'); }
+  return root;
+}
+
+test('C25: a changed agentic-os .ts gets one tsc check on a temp tsconfig that maps packages to the primary node_modules, types first (breaks if the app is a silent pass or resolves packages from the bare tree)', () => {
+  const root = fakePrimary(true);
+  const tree = treeWith({ 'apps/agentic-os/tsconfig.json': '{}', 'apps/agentic-os/src/x.ts': 'export const x = 1;\n' });
+  const checks = defaultChecks(['apps/agentic-os/src/x.ts'], tree, { repoRoot: root });
+  const tsc = checks.find((c) => /tsc/.test(c.name));
+  assert.ok(tsc, 'a tsc check is planned');
+  const nm = join(root, 'apps', 'agentic-os', 'node_modules').replace(/\\/g, '/');
+  assert.ok(tsc.argv[1].replace(/\\/g, '/').startsWith(nm), 'the compiler is the primary one');
+  assert.equal(tsc.cwd, join(tree, 'apps', 'agentic-os'));
+  const cfg = JSON.parse(readFileSync(join(tree, 'apps', 'agentic-os', 'tsconfig.land.json'), 'utf8'));
+  assert.equal(cfg.extends, './tsconfig.json');
+  assert.equal(cfg.compilerOptions.incremental, false);
+  assert.deepEqual(cfg.compilerOptions.paths['*'], [`${nm}/@types/*`, `${nm}/*`], 'the types folder comes first, or a package resolves to its untyped js');
+  assert.deepEqual(cfg.compilerOptions.typeRoots, [`${nm}/@types`]);
+  assert.deepEqual(cfg.compilerOptions.paths['@/*'], ['./src/*'], 'the app alias is kept');
+});
+
+test('C26: no primary node_modules for agentic-os is one loud ENV error, never a check that fails for a missing file', () => {
+  const tree = treeWith({ 'apps/agentic-os/tsconfig.json': '{}', 'apps/agentic-os/src/x.ts': 'export const x = 1;\n' });
+  assert.throws(() => defaultChecks(['apps/agentic-os/src/x.ts'], tree, { repoRoot: fakePrimary(false) }), /node_modules for agentic-os not found/);
+});
+
+test('C27: agentic-os json, css and doc files are not code, and a changed agentic-os .mjs gets a node --check (breaks if package.json needs a check, or a script is left unchecked)', () => {
+  const tree = treeWith({ 'apps/agentic-os/package.json': '{}', 'apps/agentic-os/src/app.css': 'a{}', 'apps/agentic-os/README.md': 'x', 'apps/agentic-os/scripts/s.mjs': 'export const s = 1;\n' });
+  const checks = defaultChecks(['apps/agentic-os/package.json', 'apps/agentic-os/src/app.css', 'apps/agentic-os/README.md', 'apps/agentic-os/scripts/s.mjs'], tree, { repoRoot: fakePrimary(true) });
+  assert.deepEqual(checks.map((c) => c.name), ['node --check apps/agentic-os/scripts/s.mjs']);
+});
+
+test('C28: a type error in a changed agentic-os .ts is refused and a clean one passes, with the real compiler of the primary checkout (skipped when it is not installed)', (t) => {
+  const tsc = join(PRIMARY, 'apps', 'agentic-os', 'node_modules', 'typescript', 'bin', 'tsc');
+  if (!existsSync(tsc)) { t.skip('the primary agentic-os node_modules is not installed'); return; }
+  const tsconfig = JSON.stringify({ compilerOptions: { target: 'ES2022', lib: ['dom', 'ES2022'], strict: true, noEmit: true, module: 'esnext', moduleResolution: 'bundler', skipLibCheck: true, paths: { '@/*': ['./src/*'] } }, include: ['src/**/*.ts'] });
+  const run = (src) => runCombinedCheck(opts(behindWith({ 'apps/agentic-os/tsconfig.json': tsconfig, 'apps/agentic-os/src/x.ts': src }), { checkCmd: '', checks: undefined, repoRoot: PRIMARY }));
+  const bad = run("export const n: number = 'no';\n");
+  assert.equal(bad.ok, false, bad.message);
+  assert.match(bad.message, /tsc/);
+  assert.match(bad.message, /TS2322/);
+  const good = run('export const n: number = 1;\n');
+  assert.equal(good.ok, true, good.message);
+  assert.equal(good.checksRun, 1);
 });
