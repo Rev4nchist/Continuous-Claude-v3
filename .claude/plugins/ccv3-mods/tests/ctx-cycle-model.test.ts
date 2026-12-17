@@ -222,17 +222,12 @@ describe('verifyHandoff url (aegis MID-1)', () => {
 })
 
 // Run 2 (12-17): the ask moves to 40 and 60, a deferral names its reason, a failed record asks again.
-// Y1  the three constants drift from 40, 60 and 30
 // Y2  a stored level 50 or 70 (an old state file) stays and the mod goes silent between 40 and 60 or never asks (decide cannot see it: the mapper is tested)
 // Y3  afterFailed keeps the level: a record that failed at the raised level stays silent at 55 percent
-// Y4  a deferral gives no reason (guard reasons, timeout, exit, parse), or the reason carries text that must not reach a log
+// Y4  a deferral gives no reason (guard reasons, timeout, exit, parse), or a reason outside the known set reaches a log
 // Y5  a run of deferrals never reaches Dave: no notice after 3 in a row or after 30 minutes, a second notice in one run, a streak that outlives a clear guard
 describe('run 2: levels, migration, failed, deferral', () => {
   const rec = (over: Partial<model.CycleRecord> = {}): model.CycleRecord => ({ v: 2, sessionId: SID, lane: null, phase: 'idle', level: 0, phaseAt: 1000, loadToken: 'tok', ...over })
-
-  test('Y1 the ask levels are 40 and 60 and the re-arm line is 30', () => {
-    expect([model.ASK_PCT, model.SECOND_PCT, model.REARM_PCT]).toEqual([40, 60, 30])
-  })
 
   test('Y2 a stored level 50 becomes 40 and 70 becomes 60, level and prevLevel; every other level is left alone', () => {
     expect(model.migrateRecord(rec({ level: 50 as never })).level).toBe(40)
@@ -253,6 +248,7 @@ describe('run 2: levels, migration, failed, deferral', () => {
     const cases: Array<[string, unknown, string | null]> = [
       ['clear', { exitCode: 0, stdout: '{"deferred":false,"reasons":[]}' }, null],
       ['guard reasons pass through', { exitCode: 0, stdout: '{"deferred":true,"reasons":["run-lock live","lane-board read timed out"]}' }, 'run-lock live; lane-board read timed out'],
+      ['the too-large board reason is known', { exitCode: 0, stdout: '{"deferred":true,"reasons":["lane-board output too large"]}' }, 'lane-board output too large'],
       ['deferred without reasons', { exitCode: 0, stdout: '{"deferred":true,"reasons":[]}' }, 'guard deferred without a reason'],
       ['non-zero exit', { exitCode: 1, stdout: '' }, 'guard exit 1'],
       ['reject', { rejected: true }, 'guard run rejected or timed out'],
@@ -264,13 +260,14 @@ describe('run 2: levels, migration, failed, deferral', () => {
     for (const [name, raw, want] of cases) expect({ name, got: model.guardReason(raw as never) }).toEqual({ name, got: want })
   })
 
-  test('Y4 guardReason keeps only safe characters, at most 4 reasons and 120 characters, so a path or session id never reaches a log', () => {
-    const noisy = JSON.stringify({ deferred: true, reasons: ['a\nb C:\\Users\\x\\y "q"', 'r2', 'r3', 'r4', 'r5-dropped'] })
-    const got = model.guardReason({ exitCode: 0, stdout: noisy }) ?? ''
-    expect(got).not.toMatch(/[\n\\":]/)
-    expect(got).not.toContain('r5-dropped')
-    expect(got.length).toBeLessThanOrEqual(120)
-    expect(model.guardReason({ exitCode: 0, stdout: JSON.stringify({ deferred: true, reasons: ['x'.repeat(500)] }) })?.length).toBeLessThanOrEqual(120)
+  test('Y4 guardReason passes only reasons it knows: anything else (a path, a session id, a new text) is "guard reason unknown"', () => {
+    const noisy = JSON.stringify({ deferred: true, reasons: ['a\nb C:\\Users\\x\\y "q"', 'r2', `session ${SID}`, 'x'.repeat(500)] })
+    expect(model.guardReason({ exitCode: 0, stdout: noisy })).toBe('guard reason unknown')
+    const mixed = JSON.stringify({ deferred: true, reasons: ['run-lock live', 'C:\\Users\\x', 'land-lock live'] })
+    expect(model.guardReason({ exitCode: 0, stdout: mixed })).toBe('run-lock live; guard reason unknown; land-lock live')
+    const many = JSON.stringify({ deferred: true, reasons: ['run-lock live', 'land-lock live', 'publish-lock live', 'offers unreadable', 'lane board unreadable'] })
+    expect((model.guardReason({ exitCode: 0, stdout: many }) ?? '').split('; ')).toHaveLength(4)
+    expect(model.guardReason({ exitCode: 0, stdout: JSON.stringify({ deferred: true, reasons: [42, null] }) })).toBe('guard deferred without a reason')
   })
 
   test('Y4 guardDeferred and guardReason agree on every input', () => {

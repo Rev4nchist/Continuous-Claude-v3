@@ -23,7 +23,7 @@ const YES = 'Yes, run the cycle (Recommended)'
 type Opts = {
   tokens?: number | null
   env?: Record<string, string>
-  guard?: 'clear' | 'deferred' | 'exit1' | 'junk' | 'throw'
+  guard?: 'clear' | 'deferred' | 'exit1' | 'junk' | 'throw' | 'timeout'
   answer?: string | 'dismiss'
   drop?: boolean
   // Card ctx-cycle-repo-root: the session folder after a Set-Location, what `git rev-parse --show-toplevel` answers ('' = it fails) and the session root.
@@ -168,6 +168,8 @@ const world = (on: On, o: Opts = {}) => {
     o.onGuard?.()
     const reply = live.guard
     if (reply === 'throw') throw new Error('spawn failed')
+    // A run that the engine ends at its limit rejects after the time has passed: the mod measures the time to name it.
+    if (reply === 'timeout') return clock.advance(20_000).then(() => { throw new Error('still running') })
     const out = (exitCode: number, stdout: string) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (reply === 'exit1') return out(1, '')
     if (reply === 'junk') return out(0, 'not json')
@@ -1312,7 +1314,7 @@ describe('ctx-cycle run 2: levels at 40, a deferral that is never silent (engine
     expect(logOf(w).map(l => l.outcome)).toEqual(['deferred', 'deferred', 'deferred', 'deferred'])
   })
 
-  test('V3 a second deferral 30 minutes after the first shows the notice', async ($, on) => {
+  test('V3 a second deferral 29 minutes after the first shows no notice', async ($, on) => {
     const w = world(on, { tokens: 550_000, guard: 'deferred' })
     await start($)
     await turn($, { turnId: 't1' })
@@ -1320,11 +1322,46 @@ describe('ctx-cycle run 2: levels at 40, a deferral that is never silent (engine
     await w.clock.advance(29 * 60_000)
     await turn($, { turnId: 't2' })
     await settle(w)
+    expect(streakOf(w)?.deferCount).toBe(2)
     expect(notices(w)).toEqual([])
-    await w.clock.advance(2 * 60_000)
+  })
+
+  test('V3b defer once, wait 31 minutes, defer again: the notice comes on the second deferral, not the third', async ($, on) => {
+    const w = world(on, { tokens: 550_000, guard: 'deferred' })
+    await start($)
+    await turn($, { turnId: 't1' })
+    await settle(w)
+    expect(notices(w)).toEqual([])
+    await w.clock.advance(31 * 60_000)
+    await turn($, { turnId: 't2' })
+    await settle(w)
+    expect(streakOf(w)?.deferCount).toBe(2)
+    expect(w.seen.toasts.filter(t => /held back 2 times/.test(t))).toHaveLength(1)
+  })
+
+  test('V5 a timeout of the guard run is logged as "guard timed out"', async ($, on) => {
+    const w = world(on, { tokens: 550_000, guard: 'timeout' })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(logOf(w)[0]).toMatchObject({ outcome: 'deferred', reason: 'guard timed out' })
+  })
+
+  test('V6 a stale streak on the record is dropped at session start: no instant notice, a fresh notice after three new deferrals', async ($, on) => {
+    const stale = { ...OLD, deferCount: 9, deferSince: NOW - 5 * 3_600_000, deferNoticed: true }
+    const w = world(on, { tokens: 550_000, guard: 'deferred', store: { [`ctx-cycle:${SID}`]: stale } })
+    await start($)
+    expect(streakOf(w)?.deferCount).toBeUndefined()
+    expect(streakOf(w)?.deferSince).toBeUndefined()
+    expect(streakOf(w)?.deferNoticed).toBeUndefined()
+    for (const id of ['t1', 't2']) {
+      await turn($, { turnId: id })
+      await settle(w)
+    }
+    expect(notices(w)).toEqual([])
     await turn($, { turnId: 't3' })
     await settle(w)
-    expect(notices(w).length).toBeGreaterThan(0)
+    expect(w.seen.toasts.filter(t => /held back 3 times/.test(t))).toHaveLength(1)
   })
 
   test('V4 a clear guard ends the streak: the question comes and no count is kept', async ($, on) => {
@@ -1354,5 +1391,58 @@ describe('ctx-cycle run 2: levels at 40, a deferral that is never silent (engine
     await turn($, { turnId: 't2' })
     await settle(w)
     expect(streakOf(w)?.deferCount).toBeUndefined()
+  })
+})
+
+// Run 2 review (12-17): the guard that holds the compact in ready. R6-R7 the reason is lost: the log shows nothing and the deadline blames the session.
+// H1r  a guard hold in ready logs one deferred line per reason change, not one per 2 s poll
+// H2r  the ready deadline names the last guard reason
+// H3r  a clear guard drops the hold and the compact runs
+describe('ctx-cycle run 2: the guard holds the compact in ready (engine)', () => {
+  const deferredLog = (w: ReturnType<typeof world>): Array<Record<string, unknown>> =>
+    (w.disk.get(`C:/home/.claude/state/ctx-cycle/${SID}.log.jsonl`)?.text ?? '').split('\n').filter(l => l.trim() !== '').map(l => JSON.parse(l) as Record<string, unknown>).filter(l => l.outcome === 'deferred')
+  const holdOf = (w: ReturnType<typeof world>) => (w.kv.get(`ctx-cycle:${SID}`)?.value as { guardHold?: string } | undefined)?.guardHold
+
+  test('H1r a held compact logs one deferred line for a reason however many polls run, and a new line when the reason changes', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    w.live.guard = 'deferred'
+    for (let i = 0; i < 3; i++) await pollOnce(w)
+    expect(deferredLog(w).map(l => l.reason)).toEqual(['run-lock live'])
+    expect(w.seen.events).toEqual([])
+    w.live.guard = 'exit1'
+    await pollOnce(w)
+    await pollOnce(w)
+    expect(deferredLog(w).map(l => l.reason)).toEqual(['run-lock live', 'guard exit 1'])
+    expect(phaseOf(w)).toBe('ready')
+  })
+
+  test('H2r the ready deadline names the last guard reason, not only the session state', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    w.live.guard = 'exit1'
+    await pollOnce(w)
+    await w.clock.advance(10 * 60_000 + 1000)
+    expect(phaseOf(w)).toBe('failed')
+    expect(recOf(w)?.failReason).toContain('guard exit 1')
+  })
+
+  test('H2r a ready deadline with no guard hold keeps its old text', async ($, on) => {
+    const w = world(on, { status: 'busy' })
+    await toReady($, w)
+    await w.clock.advance(10 * 60_000 + 1000)
+    expect(recOf(w)?.failReason).toContain('did not go idle')
+  })
+
+  test('H3r a guard that clears drops the hold and the compact runs', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    w.live.guard = 'deferred'
+    await pollOnce(w)
+    expect(holdOf(w)).toBe('run-lock live')
+    w.live.guard = 'clear'
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'resume'])
+    expect(holdOf(w)).toBeUndefined()
   })
 })
