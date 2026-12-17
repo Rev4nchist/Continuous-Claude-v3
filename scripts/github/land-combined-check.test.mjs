@@ -596,13 +596,12 @@ function dumpScript() {
 
 test('C43: the dead database env reaches pytest, and HOME and USERPROFILE are an empty temp folder (breaks if the land check can read ~/.claude/.env or a live database url)', () => {
   const out = join(mkdtempSync(join(tmpdir(), 'land-combined-envout-')), 'env.json');
-  process.env.FAKE_ENV_OUT = out;
   process.env.LAND_TEST_SECRET = 'a-value-the-child-must-not-see';
   const tree = treeWith({ 'opc/tests/test_x.py': 'def test_x():\n    pass\n', '.env': 'FROM_THE_PR=1\n' });
   const [check] = defaultChecks(['opc/tests/test_x.py'], tree, { python: 'PY', baselineAt: () => '{"failing":[]}' });
   check.argv = [process.execPath, dumpScript(), ...check.argv.slice(1)];
+  check.env = { ...check.env, FAKE_ENV_OUT: out }; // the allowlist env drops the caller's variables, so the test hands its own path in through the check
   const one = helper.runOne(check, 60);
-  delete process.env.FAKE_ENV_OUT;
   delete process.env.LAND_TEST_SECRET;
   assert.equal(one.ok, true, one.tail);
   const seen = JSON.parse(readFileSync(out, 'utf8'));
