@@ -80,7 +80,7 @@ function render(cards, choice, ctx, { riskOnly }) {
     `# Counsel packet: ${cards.map((c) => c.id).join(', ')}`,
     `Made by the Program Seat on ${ctx.label}. Input file: do not edit it.`,
     '',
-    `Lens: ${lens}. Return kind: ${kind}. Bench: the full bench (Neon chair, Grok 4.7, ClaudeMax Opus 5.5, Fable 5.2 when you add it). Depth: ${choice.depth}.`,
+    `Lens: ${lens}. Return kind: ${kind}. Bench: the four-model counsel bench (Gemini 4 Neon high as chair, codex_2 gpt-6.3-astra xhigh, ClaudeMax Opus 5.5 xhigh, ClaudeMax Fable 5.2 xhigh). Depth: ${choice.depth}.`,
     '',
     '## What changed',
     ...sections.map((s) => s.prose),
@@ -98,8 +98,8 @@ function render(cards, choice, ctx, { riskOnly }) {
     '- Verdict: GO, GO with follow-up, or HOLD.',
     '- Each finding is a TIGER (real risk), a PAPER TIGER (looks scary, is fine) or an ELEPHANT (nobody says it), with file and line.',
     '- Add one end-to-end check design for the riskiest change.',
-    `- Write the result brief to \`${base}-result.md\` and a one-paragraph summary to \`${base}-summary.md\` in the same folder. Line 1 of the result brief follows the T3 header rule and ends with \`Dave-Reviewed: pending\`.`,
-    `- Return it with \`node C:/Users/dkhay/continuous-claude/scripts/coordination/t3-to-seat.mjs --kind ${kind} --file <result file> --summary-file <summary file>${kind === 'redteam' ? ' --sha <head>' : ''}\`.`,
+    `- Write the result brief to \`${base}-result.md\` in the same folder. It starts with a header block, one field per line (Kind, Target, Reviewed-At-SHA, Summary), with \`Dave-Reviewed: pending\` on its own line, then a blank line. The Summary line is one plain line of at most 400 characters: it is the DM line, and Dave's approval covers it.`,
+    `- Return it with \`node scripts/coordination/t3-to-seat.mjs --kind ${kind} --file .claudedocs/adversarial/${base}-result.md\`. Stop before you run it: Dave sends it. When Dave says "send to seat", ask him the approval question with AskUserQuestion (the first try to change the line to yes names the exact question), change the line to yes only after his tap, then run the command.`,
     '- Standing rules: one pass, read-only, no listed ids, no credentials, no delegate loops.',
   ].join('\n');
   const diff = sections.map((s) => s.diff).filter(Boolean).join('\n\n');
