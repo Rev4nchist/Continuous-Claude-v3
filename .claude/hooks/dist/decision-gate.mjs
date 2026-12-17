@@ -2993,7 +2993,9 @@ function parseApi(words, shell, d) {
         else if (typed && v.startsWith("@") && v.length > 1 && word?.subst !== true && word?.pos !== true) d.bodyFiles.push(v.slice(1));
         else d.bodyOther = d.bodyOther ?? (v.startsWith("@") && !typed ? "a raw -f body is literal text: gh reads a body file only through -F" : "the body is inline text, not a file the stamp checked");
       } else if (k === "base") d.base = v;
-      else if (k === "draft") d.draft = v === "true";
+      else if (k === "title") {
+      } else if (k === "draft") d.draft = v === "true";
+      else d.problems.push(new Unread("command", `the api call sets a field the reader does not know (${k.slice(0, 40)})`));
     };
     if (t === "--input" || t.startsWith("--input=")) {
       sawInput = true;
@@ -3044,7 +3046,7 @@ function parseApi(words, shell, d) {
       method = t.slice(2).toUpperCase();
       continue;
     }
-    if (t === "-H" || t === "--header" || t === "--hostname" || t === "-q" || t === "--jq" || t === "-t" || t === "--template" || t === "--cache" || t === "-p" || t === "--preview") {
+    if (t === "-H" || t === "--header" || t === "-q" || t === "--jq" || t === "-t" || t === "--template" || t === "--cache" || t === "-p" || t === "--preview") {
       if (next === void 0) {
         d.problems.push(new Unread("command", `${t} has no value`));
         continue;
@@ -3052,8 +3054,9 @@ function parseApi(words, shell, d) {
       i++;
       continue;
     }
-    if (/^--(?:header|hostname|jq|template|cache|preview)=/.test(t) || ["--paginate", "--slurp", "--silent", "--verbose", "-i", "--include"].includes(t)) continue;
+    if (/^--(?:header|jq|template|cache|preview)=/.test(t) || ["--paginate", "--slurp", "--silent", "--verbose", "-i", "--include"].includes(t)) continue;
     if (!t.startsWith("-") && endpoint === "") {
+      if (w.subst || w.pos) d.problems.push(new Unread("repo", "the api path holds a variable or a positional parameter"));
       endpoint = t;
       continue;
     }
@@ -3082,6 +3085,7 @@ var PR_CREATE = /(?:^|[^\w.-])gh(?:\.exe)?(?:\s+-\S*(?:\s+(?!pr\b)[^-\s]\S*)?)*\
 var GH_API = /(?:^|[^\w.-])gh(?:\.exe)?(?:\s+\S+)?\s+api(?![\w-])/i;
 var GH_API_ANY = /(?:^|[^\w.-])gh(?:\.exe)?\s[^;&|\n]{0,200}?\bapi(?![\w-])/i;
 var PULLS = /repos\/[^\s/]+\/[^\s/]+\/pulls(?![\w-]|\/\d)/i;
+var EXPANDED_PATH = /(?:repos|repositories)\/\S*[$%`]/i;
 var METHOD = /(?:^|\s)(?:-[A-Za-z]*X|--method)[ \t=]*(\S*)/g;
 var FIELD = /(?:^|\s)(?:-[A-Za-z]*[fF]|--field|--raw-field|--input)/;
 var EXPANDS = /(?:^|\s)[$@][A-Za-z_{]/;
@@ -3094,7 +3098,7 @@ function writes(segment) {
 function mayOpenPr(command) {
   try {
     const raw = String(command ?? "");
-    for (const joined of [raw.replace(/[\\`^]\r?\n/g, " "), raw.replace(/[\\`^]\r?\n/g, "")]) {
+    for (const joined of /* @__PURE__ */ new Set([raw.replace(/[\\`^]\r?\n/g, " "), raw.replace(/[\\`^]\r?\n/g, "")])) {
       const plain = squash(joined);
       const views = [.../* @__PURE__ */ new Set([plain, plain.replace(/[\\`^]/g, "")])];
       if (views.some((v) => /createPullRequest/i.test(v) && GH_API_ANY.test(v))) return true;
@@ -3104,6 +3108,7 @@ function mayOpenPr(command) {
           for (const v of [text, text.replace(/[\\`^]/g, "")]) {
             if (PR_CREATE.test(v) || ALIAS.test(v)) return true;
             if (PULLS.test(v) && (GH_API.test(v) || GH_API_ANY.test(v)) && writes(v)) return true;
+            if (EXPANDED_PATH.test(v) && (GH_API.test(v) || GH_API_ANY.test(v)) && writes(v)) return true;
           }
         }
       }

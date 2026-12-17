@@ -180,10 +180,10 @@ export const EXTRA: [string, Want, Want][] = [
   [`${API} -f head=feat/p1 -F body=@/c/work/b.md`, R('feat/p1'), R('feat/p1')],
   [`${API} -f head=feat/p2 -F body=@C:\\work\\body.md`, U('command'), R('feat/p2')], // a backslash is a bash escape the reader does not model; PowerShell keeps it
   [`gh api repos/parcadei/other/pulls -X POST -f base=main -f head=feat/r1 ${BF}`, R('feat/r1'), R('feat/r1')],
-  [`${API} -f head=feat/n1 -f title=t -f body_extra=x ${BF}`, R('feat/n1'), R('feat/n1')],
+  [`${API} -f head=feat/n1 -f title=t -f body_extra=x ${BF}`, U('command'), U('command')], // CLI round 2 (aegis P2, seat ruling 12-17): a field other than head, base, title, body, draft is unread
   [`${API} -F draft=true -f head=feat/n2 ${BF}`, R('feat/n2'), R('feat/n2')],
   [`${API} -f head=feat/n3 -f title="docs: gh pr create forms" ${BF}`, R('feat/n3'), R('feat/n3')],
   [`${API} -f head=feat/n4 -f title='fix -f head=feat/z' ${BF}`, R('feat/n4'), R('feat/n4')],
-  [`${API} -f head=feat/n5 -f maintainer_can_modify=true ${BF}`, R('feat/n5'), R('feat/n5')],
+  [`${API} -f head=feat/n5 -f maintainer_can_modify=true ${BF}`, U('command'), U('command')], // CLI round 2 (aegis P2, seat ruling 12-17): a field other than head, base, title, body, draft is unread
   [`${API} -f head=feat/n6 -f title=t -F draft=true ${BF}`, R('feat/n6'), R('feat/n6')],
 ];

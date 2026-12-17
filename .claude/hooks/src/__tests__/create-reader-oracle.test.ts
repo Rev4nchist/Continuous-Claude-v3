@@ -155,8 +155,9 @@ describe('ORC: the fake gh argv oracle, real shells, a native shim', { timeout: 
       const r = compareAll(tool, shell, readCreates, (row) => row[idx]);
       expect(r.mismatches).toEqual([]);
       expect(r.compared, `${tool}: commands compared`).toBe(r.expected);
-      // narrow design: only the gh api forms read now. The lists hold 41 Bash reads and 40 PowerShell reads today (was 38 and 34); a floor guards against a list that lost its read rows.
-      expect(r.expected, `${tool}: reads in the lists`).toBeGreaterThanOrEqual(tool === 'Bash' ? 41 : 40);
+      // narrow design: only the gh api forms read now. The lists hold 39 Bash reads and 38 PowerShell reads today (was 41 and 40 before CLI round 2 made two
+      // unknown-field rows unread); a floor guards against a list that lost its read rows.
+      expect(r.expected, `${tool}: reads in the lists`).toBeGreaterThanOrEqual(tool === 'Bash' ? 39 : 38);
     });
   }
 
@@ -164,8 +165,8 @@ describe('ORC: the fake gh argv oracle, real shells, a native shim', { timeout: 
     // Breaks when: the reader treats a single quote, a caret, a percent sign or a line end as the bash or PowerShell rules do (cmd.exe passes the quote on as a character).
     const r = compareAll(DC, 'cmd', readCreates, () => null);
     expect(r.mismatches).toEqual([]);
-    // narrow design: the lists hold 38 commands the reader reads under Desktop Commander today (only the gh api forms read).
-    expect(r.compared, 'commands compared under cmd.exe').toBeGreaterThanOrEqual(38);
+    // narrow design: the lists hold 36 commands the reader reads under Desktop Commander today (only the gh api forms read; 38 before CLI round 2 refused two unknown-field rows).
+    expect(r.compared, 'commands compared under cmd.exe').toBeGreaterThanOrEqual(36);
   });
 
   it.skipIf(!GIT_BASH)('ORC3: a planted misread turns the comparison red', () => {

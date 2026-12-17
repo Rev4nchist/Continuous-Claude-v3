@@ -117,6 +117,16 @@ describe('CLI round 1: raw and typed fields, expansion, host, stdin, word joins'
     ['7 a --hostname moves the repo', `${API} --hostname ghe.example.com ${F}`],
     ['7 a --hostname=value', `${API} --hostname=ghe.example.com ${F}`],
     ['8 body from stdin', OK.replace(FILE, '-F body=@-')],
+    // Round 2 (aegis and critic at 9bd40fec4, seat ruling 12-17)
+    ['a2 a command substitution inside the endpoint word', `gh api repos/${R}/pul$(echo l)s -X POST -f head=feat/y -f base=main -f title=t -F draft=true ${FILE}`],
+    ['a2 a parameter expansion inside the endpoint word', `gh api repos/${R}/pul\${X:-l}s -X POST -f head=feat/y -f base=main -f title=t -F draft=true ${FILE}`],
+    ['a2 a percent code inside the endpoint word', `gh api repos/${R}/pul%6cs -X POST -f head=feat/y -f base=main -f title=t -F draft=true ${FILE}`],
+    ['a2 a percent code in the repositories path', `gh api repositories/12345/pul%6cs -X POST -f head=feat/y -f base=main -f title=t -F draft=true ${FILE}`],
+    ['b an unknown field (issue) can swap the PR body', `${OK} -F issue=7`],
+    ['b an unknown field (head_repo)', `${OK} -f head_repo=other/repo`],
+    ['b an unknown field (maintainer_can_modify)', `${OK} -F maintainer_can_modify=true`],
+    ['d $1 inside a body value', OK.replace(FILE, '-F "body=@C:/work/b$1.md"')],
+    ['d $1 inside the endpoint word', `gh api "repos/Rev4nchist$1/Continuous-Claude-v3/pulls" -X POST ${F}`],
   ])('refused: %s', (_n, command) => {
     // Breaks when: the reader names a stamped file for a body gh posts as literal text, a head from a positional parameter, another host or stdin.
     expect(verdict(command)).toMatch(/^unread /);
@@ -127,6 +137,19 @@ describe('CLI round 1: raw and typed fields, expansion, host, stdin, word joins'
     ['5 typed --field=body=@file', OK.replace(FILE, `--field=body=@${B}`)],
   ])('still read: %s', (_n, command) => {
     expect(verdict(command)).toBe('read feat/x');
+  });
+  it.each([
+    ['a2 a quote split inside the endpoint word', `gh api repos/${R}/pul''ls -X POST -f head=feat/y -f base=main -f title=t -F draft=true ${FILE}`],
+    ['a2 a double-quote split inside the endpoint word', `gh api repos/${R}/pu""lls -X POST -f head=feat/y -f base=main -f title=t -F draft=true ${FILE}`],
+    ['a2 a command substitution inside the endpoint word', `gh api repos/${R}/pul$(echo l)s -X POST -f head=feat/y -f base=main -f title=t -F draft=true ${FILE}`],
+    ['a2 a percent code inside the endpoint word', `gh api repos/${R}/pul%6cs -X POST -f head=feat/y -f base=main -f title=t -F draft=true ${FILE}`],
+  ])('trigger fires: %s', (_n, command) => {
+    // Breaks when: the broad trigger needs the literal word pulls, so an encoded or quote-split path hides a create for another branch from both hooks.
+    expect(mayOpenPr(command)).toBe(true);
+    expect(verdict(command)).not.toBe('none');
+  });
+  it('a2 an ordinary gh api GET with a percent code in its path is left alone', () => {
+    expect(mayOpenPr(`gh api repos/${R}/contents/a%20b.md`)).toBe(false);
   });
   it('6 a positional $1 in a title is text and stays read', () => {
     // Breaks when: the digit rule refuses a title such as "costs $5" (pre-pr-gate.test.ts B10 holds that row).

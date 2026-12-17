@@ -169,7 +169,10 @@ function parseApi(words: Word[], shell: ShellName, d: Draft): { isCreate: boolea
         else d.bodyOther = d.bodyOther ?? (v.startsWith('@') && !typed ? 'a raw -f body is literal text: gh reads a body file only through -F' : 'the body is inline text, not a file the stamp checked');
       }
       else if (k === 'base') d.base = v;
+      else if (k === 'title') { /* the title is text: the stamp does not bind it */ }
       else if (k === 'draft') d.draft = v === 'true';
+      // Any other key can change what the PR is (`issue` turns an issue into the PR, with that issue's title and body): the accepted form sets only these five.
+      else d.problems.push(new Unread('command', `the api call sets a field the reader does not know (${k.slice(0, 40)})`));
     };
     if (t === '--input' || t.startsWith('--input=')) {
       sawInput = true;
@@ -185,9 +188,14 @@ function parseApi(words: Word[], shell: ShellName, d: Draft): { isCreate: boolea
     if (t === '-X' || t === '--method') { if (next === undefined) { d.problems.push(new Unread('command', `${t} has no value`)); continue; } method = next.text.toUpperCase(); i++; continue; }
     if (/^--method=/.test(t)) { method = t.slice(9).toUpperCase(); continue; }
     if (/^-X./.test(t)) { method = t.slice(2).toUpperCase(); continue; }
-    if (t === '-H' || t === '--header' || t === '--hostname' || t === '-q' || t === '--jq' || t === '-t' || t === '--template' || t === '--cache' || t === '-p' || t === '--preview') { if (next === undefined) { d.problems.push(new Unread('command', `${t} has no value`)); continue; } i++; continue; }
-    if (/^--(?:header|hostname|jq|template|cache|preview)=/.test(t) || ['--paginate', '--slurp', '--silent', '--verbose', '-i', '--include'].includes(t)) continue;
-    if (!t.startsWith('-') && endpoint === '') { endpoint = t; continue; }
+    if (t === '-H' || t === '--header' || t === '-q' || t === '--jq' || t === '-t' || t === '--template' || t === '--cache' || t === '-p' || t === '--preview') { if (next === undefined) { d.problems.push(new Unread('command', `${t} has no value`)); continue; } i++; continue; }
+    if (/^--(?:header|jq|template|cache|preview)=/.test(t) || ['--paginate', '--slurp', '--silent', '--verbose', '-i', '--include'].includes(t)) continue;
+    if (!t.startsWith('-') && endpoint === '') {
+      // A variable or a positional parameter in the path could change the repo the shell hands to gh.
+      if (w.subst || w.pos) d.problems.push(new Unread('repo', 'the api path holds a variable or a positional parameter'));
+      endpoint = t;
+      continue;
+    }
     d.problems.push(new Unread('command', `a word the reader does not know on the api call (${t})`));
   }
   const m = /^\/?repos\/([^/]+)\/([^/]+)\/pulls$/.exec(endpoint);
@@ -218,7 +226,9 @@ const GH_API = /(?:^|[^\w.-])gh(?:\.exe)?(?:\s+\S+)?\s+api(?![\w-])/i;
 const GH_API_ANY = /(?:^|[^\w.-])gh(?:\.exe)?\s[^;&|\n]{0,200}?\bapi(?![\w-])/i;
 // The pull list of a repo, also with a query, a fragment, a trailing slash or a full URL. `pulls/<number>` is another call.
 const PULLS = /repos\/[^\s/]+\/[^\s/]+\/pulls(?![\w-]|\/\d)/i;
-const METHOD = /(?:^|\s)(?:-[A-Za-z]*X|--method)[ \t=]*(\S*)/g;
+// A repos/ or repositories/ path with an expansion or a percent code in it. The whole word is read up to a space, so `pul$(echo` matches.
+const EXPANDED_PATH = /(?:repos|repositories)\/\S*[$%`]/i;
+const METHOD =/(?:^|\s)(?:-[A-Za-z]*X|--method)[ \t=]*(\S*)/g;
 const FIELD = /(?:^|\s)(?:-[A-Za-z]*[fF]|--field|--raw-field|--input)/;
 // A word the shell expands could carry the flags of a POST.
 const EXPANDS = /(?:^|\s)[$@][A-Za-z_{]/;
@@ -236,7 +246,7 @@ export function mayOpenPr(command: string): boolean {
   try {
     const raw = String(command ?? '');
     // Two joins of a line continuation: with a space (a gap between two words) and with none (Bash glues `cre\<newline>ate` into one word).
-    for (const joined of [raw.replace(/[\\`^]\r?\n/g, ' '), raw.replace(/[\\`^]\r?\n/g, '')]) {
+    for (const joined of new Set([raw.replace(/[\\`^]\r?\n/g, ' '), raw.replace(/[\\`^]\r?\n/g, '')])) {
       // Two views: quotes deleted, and also the escape characters (a Windows path keeps its backslashes in the first).
       const plain = squash(joined);
       const views = [...new Set([plain, plain.replace(/[\\`^]/g, '')])];
@@ -247,6 +257,8 @@ export function mayOpenPr(command: string): boolean {
           for (const v of [text, text.replace(/[\\`^]/g, '')]) {
             if (PR_CREATE.test(v) || ALIAS.test(v)) return true;
             if (PULLS.test(v) && (GH_API.test(v) || GH_API_ANY.test(v)) && writes(v)) return true;
+            // An expansion, a percent code or a backtick inside the repo path (`pul$(echo l)s`, `pul%6cs`) can spell pulls after the shell or gh decodes it.
+            if (EXPANDED_PATH.test(v) && (GH_API.test(v) || GH_API_ANY.test(v)) && writes(v)) return true;
           }
         }
       }

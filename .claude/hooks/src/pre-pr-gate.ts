@@ -939,6 +939,16 @@ function answerAtDeadline(raw: string): void {
   console.log('{}');
 }
 
+/** True when any folder the command may run in (the cwd and every cd target) is a CCv3 checkout. A read that cannot be done counts as yes: fail closed. */
+function anyCcv3Candidate(command: string, input: HookInput, deps: Deps): boolean {
+  try {
+    const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
+    return candidateDirs(command, cwd, shellOf(input)).some((d) => isCcv3Dir(deps, d));
+  } catch {
+    return true;
+  }
+}
+
 /** The whole hook: raw stdin text in, stdout text out. Never throws. */
 export function handle(raw: string, deps: Deps): string {
   let input: HookInput = {};
@@ -991,7 +1001,8 @@ export function handle(raw: string, deps: Deps): string {
     const found = readCreates(command, input.tool_name || input.tool || 'Bash');
     const opens = found.length > 0 || isPrOpenCommand(command);
     // A folder with no repo is no CCv3 checkout: the reader's create refusal does not apply there (as at the ccv3() check in decideAs), so the override lifts as before.
-    const noRepo = (err as { code?: string } | null)?.code === NOT_A_REPO;
+    // That holds only when no other folder the command may run in is a CCv3 checkout (a subshell cd does not last, so the cwd may be the real one).
+    const noRepo = (err as { code?: string } | null)?.code === NOT_A_REPO && !anyCcv3Candidate(command, input, deps);
     if (hasOverride(joinContinuations(command, shellOf(input)), deps.env, input) && (!opens || noRepo || createRefusal(found) === null)) {
       logGuardDecision(HOOK, input, 'override', 'SKIP_PRE_PR_GATE', { command });
       return '{}';
