@@ -17,6 +17,9 @@
  * The default checks look at the files the PR changes in the merged tree:
  *   .claude/hooks/**   hooks build, then vitest on the changed hook test files
  *   any *.test.mjs     node --test on the changed test files
+ *   opc/**: a changed opc test file (tests/ or scripts/core/) runs under pytest with CI's dead database urls, judged by scripts/ratchets/opc-pytest-baseline.json:
+ *     only a failure that is NOT in the baseline fails. Another opc .py gets py_compile. opc toml, lock and sql files are not code. The python is the opc venv
+ *     of the repo or the primary checkout; a miss is one ENV error (no install).
  *   any other changed code file: one parse-only check each, never a run: node --check (.mjs .cjs .js), the PowerShell parser (.ps1),
  *     bash -n (.sh, extensionless .githooks files), py_compile (.py), JSON.parse (.json). See parseChecks.
  *   no file under .claude/hooks, scripts or .githooks (docs, opc, data), or only a doc file there (.md .txt .yml .yaml .csv): "no code", it passes with nothing to run
@@ -29,15 +32,25 @@
  * It is removed with git worktree remove. A link inside it keeps it (a link must never be followed by a remove).
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseJunit } from '../ratchets/opc-pytest-ratchet.mjs';
 
 const CODE_PREFIXES = ['.claude/hooks/', 'scripts/', '.githooks/'];
 // A doc or data file under a code folder is not code: a README in scripts/ needs no check (named pass rule, card combined-check-all-surfaces).
 const DOC_EXT = /\.(md|txt|ya?ml|csv)$/i;
-const isCode = (file) => CODE_PREFIXES.some((p) => file.startsWith(p)) && !DOC_EXT.test(file);
+// opc is code only for its .py files: its toml, lock and sql files are config and data (named pass rule), as CI scopes the opc job by folder.
+const isCode = (file) => (CODE_PREFIXES.some((p) => file.startsWith(p)) && !DOC_EXT.test(file)) || /^opc\/.+\.py$/.test(file);
+// The opc test files CI collects (opc/pyproject.toml testpaths: tests and scripts/core).
+const OPC_TEST = /^opc\/(tests|scripts\/core)\/(.*\/)?(test_[^/]*|[^/]*_test)\.py$/;
+// CI runs opc pytest with these dead database urls so every database test skips (ccv3-checks.yml, opc pytest step). The land check must never reach a live database.
+const DEAD_DB = 'postgresql://127.0.0.1:1/none';
+const OPC_ENV = {
+  OPC_POSTGRES_URL: DEAD_DB, CONTINUOUS_CLAUDE_DB_URL: DEAD_DB, DATABASE_URL: DEAD_DB, POSTGRES_URL: DEAD_DB, AGENTIC_OS_DATABASE_URL: DEAD_DB, AGENTICA_POSTGRES_URL: DEAD_DB,
+  PGHOST: '127.0.0.1', PGPORT: '1', HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1',
+};
 const GITQ = ['-c', 'user.name=land-combined-check', '-c', 'user.email=land-combined-check@localhost', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=NUL'];
 
 const git = (cwd, args, opts = {}) => execFileSync('git', [...GITQ, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim();
@@ -68,7 +81,7 @@ export function findVitest(tree) {
 }
 
 /** The checks that apply to the changed files. Each is { name, argv, cwd }. No shell is ever used (see runOne). Throws when vitest is needed and not found. */
-export function defaultChecks(changed, tree) {
+export function defaultChecks(changed, tree, deps = {}) {
   const checks = [];
   const hookFiles = changed.filter((f) => f.startsWith('.claude/hooks/'));
   if (hookFiles.length) {
@@ -82,8 +95,54 @@ export function defaultChecks(changed, tree) {
   }
   const nodeTests = changed.filter((f) => /\.test\.mjs$/.test(f) && existsSync(join(tree, f)));
   if (nodeTests.length) checks.push({ name: 'node --test on changed tests', argv: [process.execPath, '--test', ...nodeTests], cwd: tree });
+  checks.push(...opcChecks(changed, tree, deps));
   checks.push(...parseChecks(changed, tree));
   return checks;
+}
+
+/** The python of the opc venv: the repo's own, then the primary checkout's (a worktree has no venv). A miss throws ONE ENV-style error, never a check that fails for a missing file. */
+export function findOpcPython(repoRoot) {
+  const tried = [join(repoRoot, 'opc', '.venv', 'Scripts', 'python.exe'), join(repoRoot, 'opc', '.venv', 'bin', 'python')];
+  const found = tried.find((p) => existsSync(p));
+  if (!found) throw new Error(`ENV: python for opc not found (tried ${tried.join(', ')}). Fix: run uv sync --frozen --extra dev in opc of the primary checkout.`);
+  return found;
+}
+
+/** The verdict on a pytest junit report, as CI judges it: a failing test that is NOT in the baseline fails; a baseline failure is known. { ok, tail }. */
+export function judgeOpcPytest(xml, baseline) {
+  const cases = parseJunit(xml);
+  if (!cases.length) return { ok: false, tail: 'pytest wrote no test case: not checked' };
+  const known = new Set((baseline?.failing ?? []).map((e) => e.id));
+  const fresh = cases.filter((c) => c.bad && !known.has(c.id)).map((c) => c.id);
+  return fresh.length ? { ok: false, tail: `new failure(s) not in the opc baseline: ${fresh.slice(0, 5).join(', ')}` } : { ok: true, tail: '' };
+}
+
+/** After the run: exit 0 or 1 means pytest ran (a failure is judged by the baseline); any other exit means it did not run the tests. */
+function judgeOpcRun(res, report, baselineFile) {
+  if (res.status !== 0 && res.status !== 1) return { ok: false, tail: `pytest did not run the tests (exit ${res.status}) ${`${res.stdout ?? ''}${res.stderr ?? ''}`.trim().split('\n').slice(-3).join(' | ').slice(0, 200)}` };
+  let baseline;
+  try { baseline = JSON.parse(readFileSync(baselineFile, 'utf8')); } catch (err) { return { ok: false, tail: `the opc baseline ${baselineFile} cannot be read (${String(err.message).split('\n')[0]})` }; }
+  let xml;
+  try { xml = readFileSync(report, 'utf8'); } catch { return { ok: false, tail: 'pytest wrote no junit report: not checked' }; }
+  return judgeOpcPytest(xml, baseline);
+}
+
+/** pytest on the changed opc test files, with CI's dead database urls. Other changed opc .py files get a py_compile in parseChecks. */
+function opcChecks(changed, tree, deps) {
+  const tests = changed.filter((f) => OPC_TEST.test(f) && existsSync(join(tree, f)));
+  if (!tests.length) return [];
+  const python = deps.python ?? findOpcPython(deps.repoRoot ?? resolve(tree, '..', '..', '..'));
+  const reportDir = mkdtempSync(join(tmpdir(), 'land-combined-junit-'));
+  const report = join(reportDir, 'opc-junit.xml');
+  const baselineFile = join(tree, 'scripts', 'ratchets', 'opc-pytest-baseline.json');
+  return [{
+    name: 'pytest on changed opc tests',
+    argv: [python, '-m', 'pytest', '-o', 'addopts=', '--maxfail=0', '-p', 'no:cacheprovider', `--junitxml=${report}`, ...tests.map((f) => f.replace(/^opc\//, ''))],
+    cwd: join(tree, 'opc'),
+    env: OPC_ENV,
+    judge: (res) => judgeOpcRun(res, report, baselineFile),
+    cleanup: () => rmSync(reportDir, { recursive: true, force: true }),
+  }];
 }
 
 /** Git Bash for `bash -n`: the env path, the usual install folders, then bash on PATH (on this machine that is WSL, which cannot read a C: tree). */
@@ -103,7 +162,7 @@ const psParse = (file) => `$e=$null;$t=$null;[void][System.Management.Automation
  * bash -n (.sh and the extensionless .githooks files), py_compile (.py) and JSON.parse (.json). A code file of another kind gets no check and is named in the refusal.
  */
 export function parseChecks(changed, tree) {
-  const code = changed.filter((f) => isCode(f) && existsSync(join(tree, f)));
+  const code = changed.filter((f) => isCode(f) && existsSync(join(tree, f)) && !OPC_TEST.test(f)); // an opc test file is parsed by pytest itself
   const checks = [];
   const add = (name, argv) => checks.push({ name, argv, cwd: tree });
   for (const f of code) {
@@ -159,9 +218,17 @@ function removeTempTree(repoPath, tree) {
 
 function runOne(check, timeoutSec) {
   const [cmd, ...args] = check.argv;
-  const res = spawnSync(cmd, args, { cwd: check.cwd, encoding: 'utf8', timeout: timeoutSec * 1000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
+  const res = spawnSync(cmd, args, { cwd: check.cwd, env: check.env ? { ...process.env, ...check.env } : process.env, encoding: 'utf8', timeout: timeoutSec * 1000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
   const timedOut = res.error?.code === 'ETIMEDOUT' || (res.signal === 'SIGKILL' && res.status === null);
   const tail = `${res.stdout ?? ''}${res.stderr ?? ''}`.trim().split('\n').slice(-6).join(' | ').slice(0, 400);
+  if (check.judge && !timedOut && !res.error) {
+    // A check with its own verdict (pytest against the opc baseline): exit 1 is "some test failed", and the judge decides if that failure is new.
+    let verdict;
+    try { verdict = check.judge(res); } catch (err) { verdict = { ok: false, tail: `the verdict could not be read: ${String(err.message).split('\n')[0]}` }; }
+    try { check.cleanup?.(); } catch { /* a temp report folder left behind is harmless */ }
+    return { ok: verdict.ok, timedOut: false, status: res.status, tail: verdict.tail || tail, error: '' };
+  }
+  try { check.cleanup?.(); } catch { /* as above */ }
   return { ok: !timedOut && res.status === 0 && !res.error, timedOut, status: res.status, tail, error: res.error && !timedOut ? res.error.message : '' };
 }
 
@@ -216,7 +283,7 @@ export function runCombinedCheck(opts, deps = {}) {
     if (Array.isArray(opts.checks)) checks = opts.checks;
     else if (opts.checkCmd) checks = [{ name: opts.checkCmd, argv: tokenize(opts.checkCmd).map((w, i) => (i === 0 && w === 'node' ? process.execPath : w)), cwd: tree }];
     else if (!changed.some(isCode)) return (result = finish({ ok: true, code: 0, skipped: true, message: `combined check: skipped (no code in the PR: ${changed.length} file(s) outside .claude/hooks, scripts and .githooks)` }));
-    else checks = defaultChecks(changed, tree);
+    else checks = defaultChecks(changed, tree, { python: opts.python, repoRoot: repoPath });
     if (!checks.length) return (result = refuse(`checks_run 0: the PR changes code and no check applies, so no check ran (code files: ${changed.filter(isCode).slice(0, 5).join(', ')}). A pass with nothing run is not a pass`, { checksRun: 0 }));
     let run = 0;
     for (const check of checks) {
