@@ -365,11 +365,14 @@ export function decisionRead({ step, key, head }) {
 /** The label, the row time, the tap time and the entry stamp of a stored row. A missing or non-text tapAt or entry is null (never defaulted). */
 const stampedRow = (d) => ({ label: d.label, at: d.at, tapAt: isText(d.tapAt) ? d.tapAt : null, entry: isText(d.entry) ? d.entry : null });
 
-/** decisionRowRead({ step, key, head }) -> { label, at, tapAt, entry } | null. Like decisionRead, with the stamp. No lock; any read error is null. */
+/**
+ * decisionRowRead({ step, key, head }) -> { label, at, tapAt, entry, sessionId } | null. Like decisionRead, with the stamp and the recording session.
+ * `sessionId` is the full id that decisionRecord stored, or null (never defaulted). No lock; any read error is null.
+ */
 export function decisionRowRead({ step, key, head }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return null;
   const d = readStore(decisionsPath()).decisions[idOf({ step, key, head })];
-  return d && typeof d.label === 'string' ? stampedRow(d) : null;
+  return d && typeof d.label === 'string' ? { ...stampedRow(d), sessionId: isText(d.sessionId) && d.sessionId !== '' ? d.sessionId : null } : null;
 }
 
 /** The cap in whole cents that a label names with "up to $X" (up to 2 decimals), or null: a label with no price is no paid yes. Only a positive price counts. */

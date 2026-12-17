@@ -17,10 +17,10 @@ import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireDep } from '../lib/resolve-deps.mjs';
-import { decisionRead, offerRead, offerWrite } from '../github/lib/decisions.mjs';
+import { decisionRead, decisionRowRead, offerRead, offerWrite } from '../github/lib/decisions.mjs';
 import { repoPath } from './canon-home.mjs';
 import { DEFAULT_BOARD, resolveBoard } from './lane-board.mjs';
-import { APPROVE_LABEL, BriefStop, KINDS, NOT_YET_LABEL, SHA256_RE, STEP, isCarrierPath, readDisposition } from './t3-brief-lib.mjs';
+import { APPROVE_LABEL, BriefStop, KINDS, NOT_YET_LABEL, SHA256_RE, STEP, TERMINAL_ENTRIES, isCarrierPath, readDisposition } from './t3-brief-lib.mjs';
 
 export { APPROVE_LABEL, NOT_YET_LABEL };
 export const OWN_CHECKOUT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -85,8 +85,17 @@ export function askSpec(brief) {
   };
 }
 
-/** Writes the offer for the brief (step t3-brief, key = the carrier path, head = the sha256). A new sha256 of the same file closes the older offer. */
-export function writeBriefOffer(brief) {
+/**
+ * Writes the offer for the brief (step t3-brief, key = the carrier path, head = the sha256). A new sha256 of the same file closes the older offer.
+ * Step 2, item 1 (the lost tap): offerWrite deletes the tap row of the same bytes. So when Dave's Approve tap stands for this seat session with the terminal entry
+ * (the same test that the accept run makes), a second ask is refused with `already-approved` and the tap stays for the accept run.
+ * Any other tap (Not yet, another session, an entry that is not terminal) is replaced as before.
+ */
+export function writeBriefOffer(brief, { seatSessionId } = {}) {
+  const tap = decisionRowRead({ step: STEP, key: brief.file, head: brief.sha256 });
+  if (tap !== null && tap.label === APPROVE_LABEL && typeof seatSessionId === 'string' && seatSessionId !== '' && tap.sessionId === seatSessionId && TERMINAL_ENTRIES.includes(tap.entry)) {
+    return { ok: false, reason: 'already-approved' };
+  }
   return offerWrite({ step: STEP, key: brief.file, head: brief.sha256, spec: askSpec(brief), tree: null, cwd: process.cwd() });
 }
 
@@ -197,7 +206,8 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`)) {
     if (readDisposition(primary, brief.file, brief.sha256) !== null) {
       throw new BriefStop(1, 'REFUSED: this brief has a disposition file already (see --list: state rule means run the accept script, which reprints it); no offer written');
     }
-    const w = writeBriefOffer(brief);
+    const w = writeBriefOffer(brief, { seatSessionId: owner });
+    if (w.reason === 'already-approved') throw new BriefStop(1, 'REFUSED: Dave already approved these bytes. Run t3-brief-accept.mjs. No offer written');
     if (!w.ok) throw new BriefStop(1, `REFUSED: the offer was not written (${w.reason}). Do not ask.`);
     out(JSON.stringify(askSpec(brief)));
   });
