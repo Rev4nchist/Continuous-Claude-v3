@@ -29,6 +29,13 @@ malicious-packages.json` (the blocklist), `scripts/update-blocklist.mjs` (the up
 - pip global options before `install` (`-q`, `--proxy URL`), interpreter flags before `-m`
   (`-I`, `-X utf8`), any letter case (`Python`, `PIP`) and `sudo` / `time` leaders are matched.
   A literal heredoc or here-string that only writes text is not an install.
+- npm version blocks (deny): when the blocklist names bad versions of an npm package (`blocked_versions`
+  without `blocked_all`), an npm, npx, pnpm, yarn or bun command that names it needs an exact version that
+  is not listed. A bare name, a tag or a range is denied, with no network request. The deny names the listed
+  versions and the record's reason, and asks for `install --save-exact <pkg>@<version>`. The guard counts
+  a version as exact with at most one leading `=` and a small `v`: `=1.2.5` and `v1.2.5` pin 1.2.5. It
+  does not count `V1.2.5` (npm reads a tag) or `==1.2.5` (npm accepts it, the guard does not). A bare
+  `npm install` from a manifest is not covered by this rule.
 - Order: typosquat, blocklist, pin, then the network checks (OSV, age).
 
 ---
@@ -118,6 +125,9 @@ A late verdict is therefore an allow. The guard handles this in three ways:
 
 Known limit: a fast network error still reads as clean, so offline gives no verdict from OSV or the registry for a
 package that is not on the local list.
+
+Known limit: the age check gets the version as typed. For `pkg@1.2.5+x` or `pkg@01.2.5` it reads the date of
+`latest`, so a release under 24 hours old that is not `latest` can pass the age deny.
 
 ## Override
 
