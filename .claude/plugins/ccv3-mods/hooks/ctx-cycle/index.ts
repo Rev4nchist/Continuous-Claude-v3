@@ -8,6 +8,7 @@ import type { EngineInterface, On } from 'claude-code'
 import { summaryWithin } from './summary'
 import {
   DEADLINE_MS,
+  GUARD_RUN_TIMEOUT_MS,
   HANDOFF_MARK,
   RESUME_MARK,
   STALE_MS,
@@ -109,11 +110,21 @@ const logOutcome = async ($: EngineInterface, sessionId: string, outcome: Outcom
   }
 }
 
+/** The clock, or a default when the call throws (the reason of a failed guard run must never hide behind a clock fault). */
+const clockOr = async ($: EngineInterface, fallback: number): Promise<number> => {
+  try {
+    return await $.clock.now()
+  } catch {
+    return fallback
+  }
+}
+
 /**
  * The guard CLI: a reject, a non-zero exit, a timeout, a missing script or unparsable output all mean deferred (fail closed).
  * Returns why it deferred, or null when it cleared. The reason is a fixed word or the guard's own reason (model.ts guardReason), never raw output.
  */
 const runGuard = async ($: EngineInterface, sessionId: string): Promise<string | null> => {
+  const started = await clockOr($, 0)
   try {
     const home = await homeOf($)
     // The variable may name a copy of the guard (the proof runs the branch copy), never another script.
@@ -121,10 +132,12 @@ const runGuard = async ($: EngineInterface, sessionId: string): Promise<string |
     const script = /(^|[\\/])ctx-cycle-guard\.mjs$/.test(named) ? named : `${home}/.claude/hooks/dist/ctx-cycle-guard.mjs`
     const cwd = await $.session.cwd()
     // The guard reads the lane board for up to 10 s (ctx-cycle-guard.ts): this limit stays well above it, so the guard names its own timeout.
-    const run = await $.process.run(['node', script, '--session', sessionId, '--cwd', cwd, '--home', home], { timeoutMs: 20_000 })
+    const run = await $.process.run(['node', script, '--session', sessionId, '--cwd', cwd, '--home', home], { timeoutMs: GUARD_RUN_TIMEOUT_MS })
     return guardReason({ exitCode: run.exitCode, stdout: run.stdout })
   } catch {
-    return guardReason(null)
+    // The engine rejects a run that is still going at the limit, with no flag: a reject after the whole limit has passed is a timeout.
+    const waited = (await clockOr($, started)) - started
+    return guardReason(waited >= GUARD_RUN_TIMEOUT_MS - 1000 ? { timedOut: true } : null)
   }
 }
 
@@ -240,7 +253,7 @@ const onDeadlineFire = async ($: EngineInterface, sessionId: string, loadToken: 
   if (onDeadline(phase) === 'idle') {
     // An unanswered question gives its level back, so the question comes again at the next answer turn (card ctx-cycle-failed-unmute).
     if ((await save($, afterNoAnswer(rec, now), at.version)) !== null) await logOutcome($, sessionId, 'no-answer', rec.level, null, now)
-  } else await failCycle($, at, phase === 'handoff' && rec.handoffTurnId === undefined ? NOT_STARTED_REASON : DEADLINE_REASON[phase], now)
+  } else await failCycle($, at, phase === 'handoff' && rec.handoffTurnId === undefined ? NOT_STARTED_REASON : phase === 'ready' && rec.guardHold !== undefined ? `the guard held the compact for 10 minutes (${rec.guardHold}); nothing was compacted, run /compact yourself when ready` : DEADLINE_REASON[phase], now)
 }
 
 const NOT_STARTED_REASON = 'the handoff turn did not start within 30 minutes of the tap; run /create_handoff yourself'
@@ -343,15 +356,21 @@ const startPoll = ($: EngineInterface, sessionId: string, loadToken: string, fai
   })
 }
 
-/** Everything the compact needs, checked in order, the guard last so a lock that appears late still holds it back (C16). */
-const canCompactNow = async ($: EngineInterface, rec: CycleRecord): Promise<boolean> => {
-  if ((await sessionInfo($)).state?.status !== 'idle') return false
+type CompactCheck = { clear: boolean; guard: string | null | undefined }
+
+/**
+ * Everything the compact needs, checked in order, the guard last so a lock that appears late still holds it back (C16).
+ * `guard` is the guard's answer when it ran (null: clear, text: why it held the compact) and undefined when an earlier check ended it first.
+ */
+const canCompactNow = async ($: EngineInterface, rec: CycleRecord): Promise<CompactCheck> => {
+  if ((await sessionInfo($)).state?.status !== 'idle') return { clear: false, guard: undefined }
   const { found } = await findHandoff($, rec.sessionId)
   // The resume text names the file recorded at ready: a newer or other file found now would clear the compact for text it never checked.
-  if (found === null || (rec.handoff !== undefined && found.path !== rec.handoff.path) || !verifyHandoff(found.text, found.mtimeMs, { sessionId: rec.sessionId, tapAt: rec.tapAt ?? rec.phaseAt }).ok) return false
-  if ((await runGuard($, rec.sessionId)) !== null) return false
+  if (found === null || (rec.handoff !== undefined && found.path !== rec.handoff.path) || !verifyHandoff(found.text, found.mtimeMs, { sessionId: rec.sessionId, tapAt: rec.tapAt ?? rec.phaseAt }).ok) return { clear: false, guard: undefined }
+  const guard = await runGuard($, rec.sessionId)
+  if (guard !== null) return { clear: false, guard }
   // The guard can take seconds: read the state once more, so a prompt typed meanwhile is not compacted over.
-  return (await sessionInfo($)).state?.status === 'idle'
+  return { clear: (await sessionInfo($)).state?.status === 'idle', guard: null }
 }
 
 const pollReady = async ($: EngineInterface, sessionId: string, loadToken: string): Promise<void> => {
@@ -365,7 +384,22 @@ const pollReady = async ($: EngineInterface, sessionId: string, loadToken: strin
     await failCycle($, at, 'the tap is older than 30 minutes; nothing was compacted', now)
     return
   }
-  if (await canCompactNow($, rec)) await runCompact($, at, rec, loadToken)
+  const check = await canCompactNow($, rec)
+  let cur = at
+  let curRec = rec
+  // The guard's answer is kept on the record, and a changed one is logged: one line per reason, not one per 2 s poll (run 2 review).
+  if (check.guard !== undefined && check.guard !== (rec.guardHold ?? null)) {
+    const held: CycleRecord = { ...rec, guardHold: check.guard ?? undefined }
+    const version = await save($, held, at.version)
+    if (version === null) {
+      startPoll($, sessionId, loadToken)
+      return
+    }
+    if (check.guard !== null) await logOutcome($, sessionId, 'deferred', rec.level, null, now, check.guard)
+    cur = { rec: held, version }
+    curRec = held
+  }
+  if (check.clear) await runCompact($, cur, curRec, loadToken)
   else startPoll($, sessionId, loadToken)
 }
 
@@ -463,7 +497,7 @@ const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, 
     return
   }
   await logOutcome($, sessionId, 'yes', level, pct, now)
-  const moved = await save($, { ...at.rec, phase: 'handoff', phaseAt: now, tapAt: now, handoffTurns: 0, handoff: undefined, compactTries: undefined, compactAt: undefined, resumeSentAt: undefined, failReason: undefined, handoffTurnId: undefined, handoffRetried: undefined, resumeTurnId: undefined }, at.version)
+  const moved = await save($, { ...at.rec, phase: 'handoff', phaseAt: now, tapAt: now, handoffTurns: 0, handoff: undefined, compactTries: undefined, compactAt: undefined, resumeSentAt: undefined, failReason: undefined, guardHold: undefined, handoffTurnId: undefined, handoffRetried: undefined, resumeTurnId: undefined }, at.version)
   if (moved === null) return
   armDeadline($, sessionId, loadToken, 'handoff', now, now, STALE_MS)
   const dropped = await trySubmit($, handoffText({ sessionId, hhmm: hhmm(now) }))
@@ -496,7 +530,7 @@ const onAnswerTurn = async ($: EngineInterface, loadToken: string, failedBefore:
     return
   }
   if (cur.phase === 'failed' && failedBefore) {
-    // A failed cycle of an earlier turn ends here: idle, the level kept, so this turn can ask (card ctx-cycle-failed-unmute: it used to mute the mod
+    // A failed cycle of an earlier turn ends here: idle, the level reset to 0 (afterFailed), so this turn can ask (card ctx-cycle-failed-unmute: it used to mute the mod
     // until the next session start). A cycle that failed on THIS turn is not reset: its failure stays shown until a later turn.
     const next = { ...afterFailed(cur, now), loadToken }
     const saved = await save($, next, at.version)
@@ -547,7 +581,8 @@ export const ctxCycle = (on: On) => {
         const recovered = recover(at.rec, now)
         // A failed cycle of an earlier run ends here: idle again with the level reset, so the mod asks again.
         const out = recovered.phase === 'failed' && at.rec.phase === 'failed' ? { ...recovered, phase: 'idle' as const, level: 0 as const, failReason: undefined } : recovered
-        const next2 = { ...out, loadToken }
+        // A deferral streak of the last run is over: the new run counts from none, so a stale count never gives an instant notice or hides a fresh one.
+        const next2 = { ...clearDefer(out), loadToken }
         const saved = await save($, next2, at.version)
         // The timers die with the old copy; this copy counts the rest of the phase from phaseAt.
         if (saved !== null && (out.phase === 'handoff' || out.phase === 'ready')) armDeadline($, sessionId, loadToken, out.phase, out.phaseAt, now, out.phase === 'handoff' ? handoffEnd(out) - out.phaseAt : DEADLINE_MS.ready)

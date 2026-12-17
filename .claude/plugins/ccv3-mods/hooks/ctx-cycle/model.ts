@@ -62,6 +62,8 @@ export type CycleRecord = {
   compactAt?: number
   resumeSentAt?: number
   failReason?: string
+  /** The last reason the guard held the compact in ready (run 2). Cleared when the guard clears and at a new tap. The ready deadline names it. */
+  guardHold?: string
   /** A run of guard deferrals (run 2): how many in a row, when the first came, and whether Dave was told. All three clear when the guard clears. */
   deferCount?: number
   deferSince?: number
@@ -284,15 +286,38 @@ export const askQuestion = (base: string, lines: string[]): string => {
 
 export type GuardRaw = { rejected?: boolean; timedOut?: boolean; exitCode?: number; stdout?: string } | null
 
-const REASON_MAX = 120
-const REASONS_MAX = 4
+/** The mod waits this long for the guard CLI. The guard's own lane-board read (ctx-cycle-guard.ts LANE_BOARD_TIMEOUT_MS, 10 s) must end well before it; a hooks test reads this line. */
+export const GUARD_RUN_TIMEOUT_MS = 20_000
 
-/** A reason goes into a log line and a notice: fixed words only. Anything outside letters, digits, space, dot, dash, underscore and slash becomes a space. */
-const cleanReason = (s: string): string => s.replace(/[^A-Za-z0-9 ._/-]+/g, ' ').replace(/\s+/g, ' ').trim()
+const REASONS_MAX = 4
+const REASON_UNKNOWN = 'guard reason unknown'
+
+/**
+ * The reasons ctx-cycle-guard.ts can give. A reason goes into a log line and a notice, so anything outside this set (a path, a session id, a new text)
+ * becomes REASON_UNKNOWN. A hooks test checks that every reason the guard can give is in this set.
+ */
+const KNOWN_GUARD_REASONS: readonly string[] = [
+  'run-lock live',
+  'run-lock unreadable',
+  'land-lock live',
+  'land-lock unreadable',
+  'publish-lock live',
+  'publish-lock unreadable',
+  'ship-ask offer pending',
+  'offers unreadable',
+  'start word without an end',
+  'lane board unreadable',
+  'lane-board read timed out',
+  'lane-board read failed',
+  'lane-board output unparsable',
+  'lane-board output too large',
+  'guard-error',
+  'no session id',
+]
 
 /**
  * Why the guard did not clear, or null when it did. Fail closed: only a clean exit with {"deferred":false} is clear. A reject, a timeout, a non-zero
- * exit or any other output is deferred, and each one names itself. The guard's own reasons pass through, cleaned and capped. Never raw stdout or an error text.
+ * exit or any other output is deferred, and each one names itself. The guard's own reasons pass through when they are in the known set; any other text is "guard reason unknown". Never raw stdout or an error text.
  */
 export const guardReason = (raw: GuardRaw): string | null => {
   if (raw === null || raw.rejected === true) return 'guard run rejected or timed out'
@@ -307,8 +332,9 @@ export const guardReason = (raw: GuardRaw): string | null => {
   if (j === null || typeof j !== 'object') return 'guard output unparsable'
   if (j.deferred === false) return null
   if (j.deferred !== true) return 'guard output unexpected'
-  const reasons = Array.isArray(j.reasons) ? j.reasons.filter((x): x is string => typeof x === 'string').map(cleanReason).filter(x => x !== '').slice(0, REASONS_MAX) : []
-  return reasons.length === 0 ? 'guard deferred without a reason' : reasons.join('; ').slice(0, REASON_MAX)
+  const given = Array.isArray(j.reasons) ? j.reasons.filter((x): x is string => typeof x === 'string' && x !== '') : []
+  const reasons = [...new Set(given.map(x => (KNOWN_GUARD_REASONS.includes(x) ? x : REASON_UNKNOWN)))].slice(0, REASONS_MAX)
+  return reasons.length === 0 ? 'guard deferred without a reason' : reasons.join('; ')
 }
 
 export const guardDeferred = (raw: GuardRaw): boolean => guardReason(raw) !== null
