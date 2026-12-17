@@ -39,6 +39,8 @@
  *
  * Test seams, read ONLY when SEAT_FACTS_ALLOW_ENV is exactly "1" (the send-word.mjs pattern; a stray variable in a real shell does nothing):
  *   SEAT_FACTS_DIR (the row store), SEAT_FACTS_LANE_CLI (a script that stands in for lane.mjs), SEAT_FACTS_SESSION_ID (the writer's session id).
+ *   SEAT_FACTS_LSREMOTE (MATCH, ERROR or a 40-hex sha): stands in for git ls-remote on the remote main, which check-go compares with
+ *   refs/remotes/fork/main before it writes a go-kept row (a session can move the local ref). Without the seam it asks the network and fails closed.
  *   SEAT_FACTS_LANE_CLI and SEAT_FACTS_SESSION_ID count only when SEAT_FACTS_DIR is set outside ~/.claude/state/seat-facts: a stand-in never
  *   decides who writes into the real store. A UNC folder (\\host\share, //host/share) is never scratch, and writeRow checks the folder again
  *   just before it writes (a stand-in lane CLI that links the folder to the real store after the first check writes nothing).
@@ -54,7 +56,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { v710Check } from './v710-check.mjs';
-import { matchGlob } from '../github/review-router.mjs';
+import { DEFAULT_REPO, matchGlob } from '../github/review-router.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT_NAME = 'seat-facts.mjs';
@@ -370,6 +372,39 @@ function nextCommitProblems(git, step, goRow) {
 
 const newestFirst = (a, b) => b.name.localeCompare(a.name);
 
+// ---------- the remote main: refs/remotes/fork/main is a local ref, so any session can move it (card prflow-one-tap, seat ruling 12-17) ----------
+
+const OWN_ROOT = path.resolve(HERE, '..', '..');
+const gitLine = (cwd, args) => {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 30_000 });
+  return r.status === 0 ? String(r.stdout).trim() : '';
+};
+const commonDirOf = (cwd) => {
+  const d = gitLine(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  try { return d ? realpathSync(d).toLowerCase() : null; } catch { return null; }
+};
+const oneLineText = (s, n) => String(s ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, n);
+
+/**
+ * The sha of main on the real remote: { ok, sha } or { ok: false, why }. A CCv3 checkout or worktree (the same git common dir as this script)
+ * always asks the fixed CCv3 URL: the fork remote URL is a setting a session can change. Another repo (a factory app repo) asks its fork
+ * remote, which must be an https github.com URL. A local path, a missing remote, a failed ls-remote or an unreadable answer is not a proof.
+ * Seam SEAT_FACTS_LSREMOTE (read only with SEAT_FACTS_ALLOW_ENV=1): MATCH (equal to the local ref), ERROR, or a 40-hex sha. `run` is for tests.
+ */
+export function remoteMainTruth(top, env = process.env, run = spawnSync) {
+  const s = seam(env, 'SEAT_FACTS_LSREMOTE');
+  if (s === 'MATCH') return { ok: true, sha: 'MATCH' };
+  if (s === 'ERROR') return { ok: false, why: 'the test seam says the remote is unreachable' };
+  if (HEAD40.test(s)) return { ok: true, sha: s };
+  const own = commonDirOf(top) !== null && commonDirOf(top) === commonDirOf(OWN_ROOT);
+  const url = own ? `https://github.com/${DEFAULT_REPO}.git` : gitLine(top, ['remote', 'get-url', 'fork']);
+  if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(url)) return { ok: false, why: `the fork remote is not an https github.com URL${url ? '' : ' (there is no fork remote)'}` };
+  const r = run('git', ['ls-remote', url, 'refs/heads/main'], { cwd: top, encoding: 'utf8', windowsHide: true, timeout: 30_000 });
+  if (r.status !== 0) return { ok: false, why: `git ls-remote failed: ${oneLineText(r.stderr, 80) || 'no answer'}` };
+  const m = /^([0-9a-f]{40})\trefs\/heads\/main$/m.exec(String(r.stdout));
+  return m ? { ok: true, sha: m[1] } : { ok: false, why: 'git ls-remote gave no main' };
+}
+
 /**
  * The check of one head. Returns { exitCode, lines }. Reads and writes rows only (env: the store seam). cwd: the checkout with the heads.
  * The walk follows the first-parent line from the head and starts at the first commit that holds a row (a go row over a go-kept row, the newest
@@ -404,6 +439,11 @@ export function checkGo({ lane, head: headIn, cwd = process.cwd(), env = process
   let used = mine.find((e) => e.row.kind === 'go-kept' && e.row.facts.via === 'next-commit' && e.row.facts.anchor === anchor.name && onLine.has(e.row.head)) ?? null;
   const mergeFiles = [...new Set([...anchor.row.files, ...(anchor.row.facts.nextFiles ?? [])])];
   const forkMain = git(['rev-parse', '--verify', '--quiet', 'refs/remotes/fork/main'], [0, 1]).stdout.trim();
+  // A row is written below, and the local fork/main is a ref any session can move: it must be the remote's main first. Fail closed.
+  // A missing local ref stays the v710Check git error (exit 2, test C4b): it writes no row either.
+  const truth = forkMain ? remoteMainTruth(top, env) : { ok: true, sha: 'MATCH' };
+  if (!truth.ok) return noGo(`refs/remotes/fork/main could not be checked against the remote: ${truth.why}`);
+  if (truth.sha !== 'MATCH' && truth.sha !== forkMain) return noGo(`refs/remotes/fork/main (${forkMain.slice(0, 8)}) is not the remote main (${truth.sha.slice(0, 8)}): run git fetch fork`);
   const lines = [];
   let prev = pick.row.head;
   for (const c of line.slice(0, at).reverse()) {

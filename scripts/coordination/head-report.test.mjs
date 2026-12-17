@@ -142,7 +142,7 @@ function makeEnv(repo, { bigList = false } = {}) {
     "console.log('RESULT diff-outside-owns 1');",
     'process.exit(1);',
   ].join('\n'));
-  const env = (extra = {}) => ({ ...process.env, HEAD_REPORT_ALLOW_ENV: '1', SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: store, HEAD_REPORT_PREPR_CLI: prepr, HEAD_REPORT_PROGRAM_CLI: program, STUB_LOG: log, ...extra });
+  const env = (extra = {}) => ({ ...process.env, HEAD_REPORT_ALLOW_ENV: '1', SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: store, SEAT_FACTS_LSREMOTE: 'MATCH', HEAD_REPORT_PREPR_CLI: prepr, HEAD_REPORT_PROGRAM_CLI: program, STUB_LOG: log, ...extra });
   const body = path.join(root, 'body.md');
   writeFileSync(body, 'GREEN: stub\n');
   const list = listRoot(bigList);
