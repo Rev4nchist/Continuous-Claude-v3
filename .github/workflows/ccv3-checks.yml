@@ -482,6 +482,8 @@ jobs:
           scripts/coordination/counsel-candidates.test.mjs
           scripts/coordination/counsel-packet.test.mjs
           scripts/coordination/t3-to-seat.test.mjs
+          scripts/coordination/t3-brief-ask.test.mjs
+          scripts/coordination/t3-brief-accept.test.mjs
           scripts/coordination/t3-verify-sub2-settings.test.mjs
       # The privacy test of the --counts mode of failure-audit and ask-rate (card coord-seat-counts). The other tests of that folder run in no gate yet.
       - name: self-improvement tests (counts-mode, append-digest, ask-rate, failure-audit, triage assemble)

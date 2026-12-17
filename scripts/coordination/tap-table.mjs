@@ -34,7 +34,7 @@ const STEPS_SRC = 'scripts/github/lib/decisions.mjs STEPS';
 /** Decision steps that no ship-ask word asks: pr_checkpoint asks them. */
 const CHECKPOINT_STEPS = Object.freeze(['review']);
 /** Decision steps that only app-ask.mjs asks (an app repo, not ship-ask): step -> asker text. Lane app-pr-ready-land. */
-const APP_ASK_STEPS = Object.freeze({ ready: 'app-ask ready' });
+const APP_ASK_STEPS = Object.freeze({ ready: 'app-ask ready', 't3-brief': 't3-brief-ask' });
 
 const SEAT_STANDING = '.claudedocs/coordination/seat-standing-rules.md';
 /** Taps that have no code step. Each row: id (the row key), tap (what Dave taps or says), source (file:line that holds the rule). */
