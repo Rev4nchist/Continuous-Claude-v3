@@ -8,6 +8,8 @@
  * lane board and any thrown error all give deferred true.
  * There is no background-agent scan: the mod already requires session status idle, which covers background agents.
  * The caller treats a reject, a non-zero exit, a timeout and unparsable output as deferred too.
+ * Run 2 (12-17): the lane-board read took 3.9 to 4.8 s and was killed at 4000 ms, so the mod deferred 99 times against 11 questions and gave no reason.
+ * The read now has 10 s, and a failed read names itself (GuardReasonError) instead of collapsing into guard-error.
  */
 import * as fs from 'node:fs';
 import { execFile } from 'node:child_process';
@@ -26,7 +28,18 @@ export interface GuardDeps {
 
 export interface GuardResult { deferred: boolean; reasons: string[] }
 
-/** Every check runs; every reason is reported. A thrown dependency gives only the guard-error reason. */
+/** The lane-board read gets 10 s: it takes 3.9 to 4.8 s on this machine and more under load. The mod's own limit on this CLI is 20 s. */
+export const LANE_BOARD_TIMEOUT_MS = 10_000;
+
+/** A failure with a name of its own. The message is a fixed phrase and goes into the reasons as it is. */
+export class GuardReasonError extends Error {
+  constructor(public readonly reason: string) { super(reason); this.name = 'GuardReasonError'; }
+}
+
+/**
+ * Every cheap check runs and every reason is reported. The lane-board read costs seconds, so it runs only when no lock check has deferred already.
+ * A thrown dependency gives only the guard-error reason.
+ */
 export async function evaluateGuard(deps: GuardDeps, args: { sessionId: string; cwd?: string }, now: number): Promise<GuardResult> {
   try {
     const sid8 = args.sessionId.slice(0, 8);
@@ -43,7 +56,17 @@ export async function evaluateGuard(deps: GuardDeps, args: { sessionId: string; 
     const offers = deps.offers(args.cwd ?? '', now);
     if (offers === 'pending') reasons.push('ship-ask offer pending');
     else if (offers === 'error') reasons.push('offers unreadable');
-    const start = await deps.startWithoutEnd(args.sessionId);
+    // A lock already deferred: the answer is deferred whatever the board says, so the slow read is skipped.
+    if (reasons.length > 0) return { deferred: true, reasons };
+    let start: boolean | null;
+    try {
+      start = await deps.startWithoutEnd(args.sessionId);
+    } catch (e) {
+      // A named failure keeps the reasons found before it. Any other throw is guard-error (G6).
+      if (!(e instanceof GuardReasonError)) throw e;
+      reasons.push(e.reason);
+      return { deferred: true, reasons };
+    }
     if (start === true) reasons.push('start word without an end');
     else if (start === null) reasons.push('lane board unreadable');
     return { deferred: reasons.length > 0, reasons };
@@ -55,7 +78,7 @@ export async function evaluateGuard(deps: GuardDeps, args: { sessionId: string; 
 const PUBLISH_LOCK_MAX_AGE_MS = 20 * 60 * 1000;
 const isMissing = (e: unknown): boolean => (e as NodeJS.ErrnoException)?.code === 'ENOENT';
 
-export function realGuardDeps(home: string, env: NodeJS.ProcessEnv = process.env): GuardDeps {
+export function realGuardDeps(home: string, env: NodeJS.ProcessEnv = process.env, laneTimeoutMs: number = LANE_BOARD_TIMEOUT_MS, laneMaxBuffer: number = 32 * 1024 * 1024): GuardDeps {
   const state = (...p: string[]): string => path.join(home, '.claude', 'state', ...p);
   const laneCli = path.join(home, '.claude', 'scripts', 'lane.mjs');
   return {
@@ -83,9 +106,17 @@ export function realGuardDeps(home: string, env: NodeJS.ProcessEnv = process.env
       } catch { return 'error'; }
     },
     startWithoutEnd: (sessionId) => new Promise((resolve, reject) => {
-      execFile('node', [laneCli, 'board', '--json'], { timeout: 4000, windowsHide: true, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, CLAUDE_CODE_SESSION_ID: sessionId } }, (err, stdout) => {
-        if (err) { reject(err); return; }
-        try { resolve(startWithoutEnd(JSON.parse(stdout), sessionId)); } catch (e) { reject(e); }
+      execFile('node', [laneCli, 'board', '--json'], { timeout: laneTimeoutMs, windowsHide: true, maxBuffer: laneMaxBuffer, env: { ...process.env, CLAUDE_CODE_SESSION_ID: sessionId } }, (err, stdout) => {
+        // A buffer overflow also kills the child, so its code is checked before `killed`. execFile sets killed when its timeout stopped the child.
+        if (err) {
+          const e = err as { killed?: boolean; code?: unknown };
+          const reason = e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'lane-board output too large' : e.killed === true ? 'lane-board read timed out' : 'lane-board read failed';
+          reject(new GuardReasonError(reason));
+          return;
+        }
+        let board: unknown;
+        try { board = JSON.parse(stdout); } catch { reject(new GuardReasonError('lane-board output unparsable')); return; }
+        try { resolve(startWithoutEnd(board, sessionId)); } catch (e) { reject(e); }
       });
     }),
   };
