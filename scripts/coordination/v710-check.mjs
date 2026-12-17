@@ -164,7 +164,9 @@ export function v710Check({ cwd, go, head, files, forkMain }) {
   if (!Array.isArray(files) || files.length === 0) return { exitCode: 2, lines: ['v710-check: --files is required: pass the card files (a,b)'] };
   const git = makeGit(cwd);
   // forkMain (optional, 40 hex): the main a caller already proved. The merge is judged against that sha, not against the ref, which a session can move.
-  const base = /^[0-9a-f]{40}$/.test(forkMain ?? '') ? forkMain : FORK_MAIN;
+  // A pin that is not a full lowercase sha is a caller bug: exit 2, never a silent fall back to the ref (that would drop the pin). Empty or absent means no pin.
+  if (forkMain !== undefined && forkMain !== '' && !/^[0-9a-f]{40}$/.test(forkMain)) return { exitCode: 2, lines: ['v710-check: forkMain must be a full 40-character lowercase sha'] };
+  const base = forkMain ? forkMain : FORK_MAIN;
   try {
     const goSha = commitOf(git, go);
     const headSha = commitOf(git, head);

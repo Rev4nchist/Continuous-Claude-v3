@@ -520,9 +520,13 @@ test('T6u: a second clone of CCv3 is a CCv3 checkout: the fixed API is asked, ne
   assert.equal(m.remoteMainTruth(c2, {}, f, origin.dir).ok, true);
   assert.ok(f.calls.some((c) => c.includes(CCV3_API)), 'same root commit as the CCv3 checkout: the fixed API');
   assert.ok(!f.calls.some((c) => c.some((w) => String(w).includes('parcadei'))), 'the fork URL is never asked');
-  const stranger = withForkUrl('https://github.com/acme/app.git');
+  const stranger = makeTempDir('seat-facts-stranger-');
+  git(stranger, 'init', '-q', '-b', 'main');
+  write(stranger, 'u.txt', `${Math.random()}\n`);
+  commit(stranger, 'unrelated root');
+  git(stranger, 'remote', 'add', 'fork', 'https://github.com/acme/app.git');
   const g = fakeRun(`${SHA_A}\trefs/heads/main\n`);
-  assert.equal(m.remoteMainTruth(stranger.dir, {}, g, origin.dir).ok, true);
+  assert.equal(m.remoteMainTruth(stranger, {}, g, origin.dir).ok, true);
   assert.ok(g.calls.some((c) => c.includes('https://github.com/acme/app.git')), 'an unrelated repo still asks its own fork URL');
 });
 

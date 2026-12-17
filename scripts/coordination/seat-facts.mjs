@@ -405,24 +405,33 @@ export function remoteMainTruth(top, env = process.env, run = spawnSync, ownRoot
   if (s === 'MATCH') return { ok: true, sha: 'MATCH' };
   if (s === 'ERROR') return { ok: false, why: 'the test seam says the remote is unreachable' };
   if (HEAD40.test(s)) return { ok: true, sha: s };
+  // A CCv3 checkout is the same repo as this script's: the same git common dir (a worktree) or the same root commit (a clone). A clone of CCv3 is CCv3
+  // whatever its fork URL says, because that URL is a setting a session can change. Only an unrelated repo (a factory app repo) asks its own fork remote.
   const topDir = commonDirOf(top);
-  const own = topDir !== null && topDir === commonDirOf(ownRoot);
-  const fresh = mkdtempSync(path.join(os.tmpdir(), 'seat-remote-'));
-  try {
-    // A CCv3 checkout: the GitHub API of the fixed repo (public), asked by this same node, by absolute path, in a fresh folder with a bare
-    // environment. No git runs, so no repo config (url.insteadOf), no git.exe in the cwd, no NODE_OPTIONS, proxy or CA variable can change the answer.
-    if (own) {
-      const bare = Object.fromEntries(Object.entries(env).filter(([k]) => /^(SystemRoot|windir)$/i.test(k)));
+  const topRoots = rootsOf(top);
+  const own = (topDir !== null && topDir === commonDirOf(ownRoot)) || (topRoots !== '' && topRoots === rootsOf(ownRoot));
+  // A fresh empty folder as cwd, made just before the one spawn and removed after it.
+  const inFresh = (fn) => {
+    const fresh = mkdtempSync(path.join(os.tmpdir(), 'seat-remote-'));
+    try { return fn(fresh); } finally { try { rmSync(fresh, { recursive: true, force: true }); } catch { /* an empty folder left in TEMP is harmless */ } }
+  };
+  // CCv3: the GitHub API of the fixed repo (public), asked by this same node by absolute path, in a fresh folder with a bare environment.
+  // No git runs, so no repo config (url.insteadOf), no git.exe in the cwd, no NODE_OPTIONS, proxy or CA variable can change the answer.
+  if (own) {
+    const bare = Object.fromEntries(Object.entries(env).filter(([k]) => /^(SystemRoot|windir)$/i.test(k)));
+    return inFresh((fresh) => {
       const r = run(process.execPath, ['-e', FETCH_MAIN_JS, `https://api.github.com/repos/${DEFAULT_REPO}/git/ref/heads/main`], { cwd: fresh, encoding: 'utf8', windowsHide: true, timeout: 30_000, env: bare });
-      if (r.status !== 0) return { ok: false, why: `the GitHub API did not answer${r.error?.code ? ` (${r.error.code})` : ''}` };
+      if (r.status !== 0) return { ok: false, why: `the GitHub API did not answer: ${oneLineText(r.stderr, 60) || (r.error?.code ? String(r.error.code) : 'no reply')}` };
       const m = /^([0-9a-f]{40})\s*$/m.exec(String(r.stdout));
       return m ? { ok: true, sha: m[1] } : { ok: false, why: 'the GitHub API gave no main sha' };
-    }
-    // Another repo (a factory app repo): its fork remote, an https github.com URL, asked by git with the config out of reach of the session: the cwd is
-    // a fresh folder and git may not look above it (GIT_CEILING_DIRECTORIES), no system or global config, no other GIT_* variable, no credential prompt.
-    const url = httpsOf(gitLine(top, ['remote', 'get-url', 'fork']));
-    if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(url)) return { ok: false, why: `the fork remote is not a github.com URL${url ? '' : ' (there is no fork remote)'}` };
-    const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !/^GIT_/i.test(k)));
+    });
+  }
+  // Another repo: its fork remote, an https github.com URL, asked by git with the config out of reach of the session: the cwd is a fresh folder and
+  // git may not look above it (GIT_CEILING_DIRECTORIES), no system or global config, no GIT_*, proxy or CA variable, no credential prompt.
+  const url = httpsOf(gitLine(top, ['remote', 'get-url', 'fork']));
+  if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(url)) return { ok: false, why: `the fork remote is not a github.com URL${url ? '' : ' (there is no fork remote)'}` };
+  const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(GIT_|ALL_PROXY$|HTTPS?_PROXY$|NO_PROXY$|SSL_CERT_|CURL_CA_BUNDLE$)/i.test(k)));
+  return inFresh((fresh) => {
     const r = run('git', ['ls-remote', url, 'refs/heads/main'], {
       cwd: fresh, encoding: 'utf8', windowsHide: true, timeout: 30_000,
       env: { ...clean, GIT_CEILING_DIRECTORIES: path.dirname(fresh), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: os.devNull, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
@@ -430,12 +439,12 @@ export function remoteMainTruth(top, env = process.env, run = spawnSync, ownRoot
     if (r.status !== 0) return { ok: false, why: `git ls-remote failed: ${oneLineText(r.stderr, 120) || (r.error?.code ? String(r.error.code) : 'no answer')}` };
     const m = /^([0-9a-f]{40})\trefs\/heads\/main$/m.exec(String(r.stdout));
     return m ? { ok: true, sha: m[1] } : { ok: false, why: 'git ls-remote gave no main' };
-  } finally {
-    try { rmSync(fresh, { recursive: true, force: true }); } catch { /* a leftover empty folder in TEMP is harmless */ }
-  }
+  });
 }
-/** The child of the CCv3 proof: one GET of the ref API, prints the sha, exit 1 on any error or any status but 200. One line: it goes to node -e. */
-const FETCH_MAIN_JS = "const https=require('node:https');const q=https.get(process.argv[1],{headers:{'User-Agent':'seat-facts','Accept':'application/vnd.github+json'},timeout:20000},(s)=>{let b='';s.on('data',(d)=>{b+=d});s.on('end',()=>{if(s.statusCode!==200)process.exit(1);try{console.log(JSON.parse(b).object.sha)}catch{process.exit(1)}})});q.on('timeout',()=>{q.destroy();process.exit(1)});q.on('error',()=>process.exit(1));";
+/** The root commit(s) of a checkout, sorted: the identity of a repo that a clone keeps whatever its remotes say. '' when git cannot say. */
+const rootsOf = (cwd) => gitLine(cwd, ['rev-list', '--max-parents=0', 'HEAD']).split(/\r?\n/).filter(Boolean).sort().join(',');
+/** The child of the CCv3 proof: one GET of the ref API, prints the sha, exit 1 on any error (stderr says "HTTP <status>" for a status but 200). One line: it goes to node -e. */
+export const FETCH_MAIN_JS = "const https=require('node:https');const q=https.get(process.argv[1],{headers:{'User-Agent':'seat-facts','Accept':'application/vnd.github+json'},timeout:20000},(s)=>{let b='';s.on('data',(d)=>{b+=d});s.on('end',()=>{if(s.statusCode!==200){console.error('HTTP '+s.statusCode);process.exit(1)}try{console.log(JSON.parse(b).object.sha)}catch{process.exit(1)}})});q.on('timeout',()=>{q.destroy();process.exit(1)});q.on('error',()=>process.exit(1));";
 /** An scp-like ssh URL (git@github.com:o/r.git) as https, and a slash at the end cut. Any other text stays as it is. */
 const httpsOf = (u) => String(u).replace(/^git@github\.com:/, 'https://github.com/').replace(/\/+$/, '');
 
@@ -445,7 +454,7 @@ const httpsOf = (u) => String(u).replace(/^git@github\.com:/, 'https://github.co
  * row of that kind), so a late row at an older head never overrides a re-GO and a row at a lost head or on a side branch is never asked about.
  * A git error inside v710Check throws (exit 2): it is no answer about the head.
  */
-export function checkGo({ lane, head: headIn, cwd = process.cwd(), env = process.env }) {
+export function checkGo({ lane, head: headIn, cwd = process.cwd(), env = process.env, v710 = v710Check }) {
   if (!lane) throw new UsageError('check-go needs --lane');
   if (typeof headIn !== 'string' || !HEAD40.test(headIn)) throw new UsageError('--head must be a full 40-character sha');
   // One working folder for every git call: the top of the checkout, so a diff.relative setting or a subfolder cannot hide a changed path.
@@ -474,9 +483,9 @@ export function checkGo({ lane, head: headIn, cwd = process.cwd(), env = process
   const mergeFiles = [...new Set([...anchor.row.files, ...(anchor.row.facts.nextFiles ?? [])])];
   const forkMain = git(['rev-parse', '--verify', '--quiet', 'refs/remotes/fork/main'], [0, 1]).stdout.trim();
   // A merge is judged against refs/remotes/fork/main, a local ref any session can move: before the first merge it must be the remote's main
-  // (one git ls-remote, once). A next commit never reads that ref, so a walk with no merge needs no network. Fail closed.
-  // A missing local ref stays the v710Check git error (exit 2, test C4b): it writes no row either.
-  let remoteChecked = !forkMain;
+  // (one remote proof, once: the GitHub API for CCv3). A next commit never reads that ref, so a walk with no merge needs no network. Fail closed.
+  // A missing local ref is a git error (exit 2, test C4b), thrown before v710Check can read a ref that came back meanwhile: it writes no row either.
+  let remoteChecked = false;
   const remoteProblem = () => {
     if (remoteChecked) return null;
     const truth = remoteMainTruth(top, env);
@@ -492,10 +501,11 @@ export function checkGo({ lane, head: headIn, cwd = process.cwd(), env = process
     const step = { commit: c, parents, prev };
     let facts;
     if (parents.length === 2) {
+      if (!forkMain) throw new Error('v710Check could not run: refs/remotes/fork/main is missing: run git fetch fork');
       const problem = remoteProblem();
       if (problem) return noGo(problem);
-      // forkMain is the sha the remote proof covered (no proof ran when the local ref is missing: v710Check then fails on the ref, exit 2).
-      const r = v710Check({ cwd: top, go: prev, head: c, files: mergeFiles, forkMain: forkMain || undefined });
+      // forkMain is the sha the remote proof covered: the merge is judged against it, never against the ref a session can move.
+      const r = v710({ cwd: top, go: prev, head: c, files: mergeFiles, forkMain });
       if (r.exitCode === 2) throw new Error(`v710Check could not run: ${r.lines.join(' ')}`);
       if (r.exitCode !== 0) return noGo(`${c.slice(0, 8)} is a merge that V7.10 does not keep`, ...r.lines);
       facts = { via: 'v7.10', previous: prev, anchor: anchor.name, forkMain };
