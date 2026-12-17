@@ -826,6 +826,26 @@ out="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.fork.url GIT_CONFIG_VALUE_0="$
 chk "(j) GIT_CONFIG_* cannot fake the fork remote (j1.md NOT live)" "$( [ ! -e "$ACT/rules/j1.md" ] && printf '%s' "$out" | grep -q 'not on GitHub main' && echo 1 || echo 0)"
 g push -q fork main
 sync --changed >/dev/null
+# (k) CLI round 1 (carried major): the copy reads the working tree, so a HEAD that moves during the copy is only detected, loudly.
+# A sha256sum shim (as in X4) moves main to an unpushed commit after the gate passed.
+g checkout -q -b side22 main; printf 'k1\n' > "$REPO/.claude/rules-src/k1.md"; commit t22-moves-during-copy; g checkout -q main
+printf 'k0\n' > "$REPO/.claude/rules-src/k0.md"; commit t22-gate-head; g push -q fork main
+K0="$(git -C "$REPO" rev-parse HEAD)"
+SHK="$FIX/shim-k"; mkdir -p "$SHK"; SHK_DONE="$FIX/shim-k-done"; SHK_REAL="$(command -v sha256sum)"
+cat > "$SHK/sha256sum" <<'SHIMEOF'
+#!/usr/bin/env bash
+if [ ! -e "$SHK_DONE" ]; then
+    : > "$SHK_DONE"
+    git -C "$SHK_REPO" update-ref refs/heads/main "$(git -C "$SHK_REPO" rev-parse side22)"
+fi
+exec "$SHK_REAL" "$@"
+SHIMEOF
+chmod +x "$SHK/sha256sum"
+out="$(PATH="$SHK:$PATH" SHK_REPO="$REPO" SHK_DONE="$SHK_DONE" SHK_REAL="$SHK_REAL" HOME="$HOMEDIR" bash "$REPO/scripts/sync-to-active.sh" --changed 2>&1)"
+chk "(k) fixture: the shim moved main during the copy" "$( [ -e "$SHK_DONE" ] && echo 1 || echo 0)"
+chk "(k) a HEAD that moved during the copy prints a loud warning (no claim of a fix)" "$(printf '%s' "$out" | grep -q 'HEAD moved during the copy' && echo 1 || echo 0)"
+g update-ref refs/heads/main "$K0"; g reset -q --hard; rm -f "$ACT/.sync.pending"
+sync --changed >/dev/null
 
 echo "=== T23: SYNC_ALLOW_BRANCH=1 syncs only into a temp HOME, never the live one (card main-sync-lock) ==="
 # The Windows gates run a real branch sync into a temp HOME (docs/ccv3-1/WINDOWS-GATES.md W2). A live HOME must refuse it.
@@ -841,6 +861,11 @@ chk "live HOME: a dry run with SYNC_ALLOW_BRANCH=1 still works" "$(printf '%s' "
 out="$(USERPROFILE="$HOMEDIR" TMPDIR="$HOMEDIR" TEMP="$HOMEDIR" TMP="$HOMEDIR" SYNC_ALLOW_BRANCH=1 sync --changed)"
 chk "live HOME: TMPDIR=\$HOME (HOME is the account profile) does not make it temp" "$(printf '%s' "$out" | grep -q 'dry-run only' && echo 1 || echo 0)"
 chk "live HOME: r.md still NOT live after the TMPDIR=\$HOME try" "$(not "$ACT/rules/r.md")"
+# POSIX: USERPROFILE is unset there. The account home comes from the passwd entry (a getent shim here), never from HOME (CLI round 1, minor).
+GT="$FIX/getent-shim"; mkdir -p "$GT"; printf '#!/bin/sh\necho "acct:x:1000:1000::%s:/bin/sh"\n' "$HOMEDIR" > "$GT/getent"; chmod +x "$GT/getent"
+out="$(PATH="$GT:$PATH" USERPROFILE="" TMPDIR="$HOMEDIR" TEMP="$HOMEDIR" TMP="$HOMEDIR" SYNC_ALLOW_BRANCH=1 sync --changed)"
+chk "live HOME: the passwd account home does not count as temp (USERPROFILE unset)" "$(printf '%s' "$out" | grep -q 'dry-run only' && echo 1 || echo 0)"
+chk "live HOME: r.md still NOT live after the passwd-home try" "$(not "$ACT/rules/r.md")"
 SYNC_ALLOW_BRANCH=1 sync --changed >/dev/null
 chk "temp HOME: SYNC_ALLOW_BRANCH=1 still copies (the W2 gate path)" "$(has "$ACT/rules/r.md")"
 g checkout -q main

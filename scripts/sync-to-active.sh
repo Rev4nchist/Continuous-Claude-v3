@@ -144,7 +144,10 @@ sync_home_temp_calc() {
     h="$(norm "$HOME")" || return 1
     # The account's own profile is never temp, whatever TMPDIR, TEMP or TMP say (TMPDIR=$HOME is a lie).
     # (`~user` is no help here: in Git Bash it follows the HOME variable, so it names the temp HOME.)
-    for t in "${USERPROFILE:-}"; do
+    # POSIX has no USERPROFILE: read the account home from the user database, never from HOME. No getent (Git Bash): skipped.
+    local acct=""
+    acct="$(getent passwd "$(id -u 2>/dev/null)" 2>/dev/null | cut -d: -f6)" || acct=""
+    for t in "${USERPROFILE:-}" "$acct"; do
         [[ -n "$t" && "$t" != "~"* ]] || continue
         command -v cygpath >/dev/null 2>&1 && t="$(cygpath -u "$t" 2>/dev/null || echo "$t")"
         t="$(norm "$t")" || continue
@@ -186,6 +189,7 @@ if $SYNC_ON_MAIN && ! $DRY_RUN && git -C "$REPO_ROOT" rev-parse --git-dir >/dev/
             echo "Sync skipped: HEAD ${gh_head:0:7} is not on GitHub main (fork/main). Merge the PR (land-pr.ps1), let local main follow fork/main, then run scripts/sync-to-active.sh --changed."
             exit 0
         fi
+        SYNC_GATE_HEAD="$gh_head"   # finish_sync compares it: the copy reads the working tree, not this commit (known limit)
     elif sync_home_is_temp; then
         echo "WARN: no fork remote; cannot check that HEAD is on GitHub main (temp HOME: the sync goes on)" >&2
     else
@@ -736,6 +740,15 @@ finish_sync() {
     check_state_links   # before the summary, so a blocked state/ is counted in it
     save_manifest
     print_guard_summary || guard_rc=$?
+    # Known limit (card main-sync-lock, CLI round 1): the copy reads the working tree, not the commit the gate approved.
+    # A HEAD that moved during the copy is only DETECTED here: warn loudly and queue a re-run (it checks the new HEAD).
+    if [[ -n "${SYNC_GATE_HEAD:-}" ]] && ! $DRY_RUN; then
+        gate_now="$(repo_head)"
+        if [[ -n "$gate_now" && "$gate_now" != "$SYNC_GATE_HEAD" ]]; then
+            echo "WARNING: HEAD moved during the copy (${SYNC_GATE_HEAD:0:7} -> ${gate_now:0:7}). Copied files may be newer than the commit the gate approved. A new run is queued and checks the new HEAD. This is a warning, not a fix."
+            : > "$PENDING_FILE" 2>/dev/null || true
+        fi
+    fi
     $MODS_COPIED && echo "ccv3-mods changed: running sessions keep the old mod code until /reload-plugins" || true
     [[ $guard_rc -eq 0 ]] && write_cursor "$target"
     release_lock
