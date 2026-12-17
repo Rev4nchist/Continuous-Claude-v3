@@ -146,9 +146,9 @@ test('WP14 (F8): the claim helper gives unassigned and one warning for a missing
   const m = await load();
   const warns = [];
   const warn = (w) => warns.push(w);
-  assert.equal(m.stampForClaim({ id: 'land-x' }, 'main', { registryPath: join(tmpdir(), 'no-such-registry.json'), warn }), 'unassigned');
+  assert.deepEqual(m.stampForClaim({ id: 'land-x' }, 'main', { registryPath: join(tmpdir(), 'no-such-registry.json'), warn }), { work_project: 'unassigned', work_project_reason: 'map-error' });
   const f = fixture();
-  assert.equal(m.stampForClaim({ id: 'land-x' }, 'main', { registryPath: f.registryPath, warn }), 'pr-flow');
+  assert.deepEqual(m.stampForClaim({ id: 'land-x' }, 'main', { registryPath: f.registryPath, warn }), { work_project: 'pr-flow' });
   assert.equal(warns.length, 1);
 });
 
@@ -173,9 +173,89 @@ test('WP17 (critic P1): a mirror that lags the repo map for the board stamps una
   const stale = fixture({ entries: [{ key: 'main', path: `${repo.dir}/main` }, { key: 'app', path: '/app' }] });
   const warns = [];
   const stamp = (board) => m.stampForClaim({ id: 'land-x' }, board, { registryPath: stale.registryPath, repoRegistryPath: repo.registryPath, warn: (w) => warns.push(w) });
-  assert.equal(stamp('main'), 'unassigned');
+  assert.deepEqual(stamp('main'), { work_project: 'unassigned', work_project_reason: 'mirror-lag' });
   assert.match(warns.join('\n'), /mirror/);
-  assert.equal(stamp('app'), 'app');
+  assert.deepEqual(stamp('app'), { work_project: 'app' });
+});
+
+test('WP18 (counsel T1): lane-board.mjs keeps localRegistryFile private, so its TypeScript twin stays in step', async () => {
+  const board = await import('./lane-board.mjs');
+  assert.equal('localRegistryFile' in board, false);
+});
+
+test('WP19 (counsel T3, T4): one mirror snapshot; a root change, an added dated entry and a missing entry count as lag', async () => {
+  const m = await load();
+  const repo = fixture();
+  const lag = (mirrorEntries) => {
+    const mirror = fixture({ entries: mirrorEntries });
+    const warns = [];
+    const out = m.stampForClaim({ id: 'land-x' }, 'main', { registryPath: mirror.registryPath, repoRegistryPath: repo.registryPath, warn: (w) => warns.push(w) });
+    return { out, warns };
+  };
+  const base = { key: 'main', path: `${repo.dir}/main`, repos: ['Owner/Main-Repo'], programRules: 'rules.json' };
+  assert.deepEqual(lag([base, { key: 'app', path: `${repo.dir}/app`, repos: ['owner/app'] }]).out, { work_project: 'pr-flow' });
+  assert.equal(lag([{ ...base, path: `${repo.dir}/elsewhere` }]).out.work_project_reason, 'mirror-lag');
+  assert.equal(lag([]).out.work_project_reason, 'mirror-lag');
+  assert.equal(lag([{ ...base, until: '2026-01-01T00:00:00-06:00' }]).out.work_project_reason, 'mirror-lag');
+  const map = m.loadProjectMap({ registryPath: repo.registryPath });
+  assert.ok(Array.isArray(map.trackedProjects) && map.trackedProjects.length >= 3, 'the map keeps the tracked entries it was built from');
+});
+
+test('WP20 (counsel T5): --board with --repo is refused', async () => {
+  const { m, map } = await mapOf();
+  assert.throws(() => m.filterClaims([], { board: 'app', repo: 'owner/app' }, map, AT), /cannot be combined/);
+});
+
+test('WP21 (counsel T8): the committed registry loads, and a bad date on an inactive entry is skipped', async () => {
+  const m = await load();
+  const committed = join(import.meta.dirname, '..', '..', '.claude', 'project-registry.json');
+  const map = m.loadProjectMap({ registryPath: committed });
+  assert.ok(map.entries.some((e) => e.key === 'continuous-claude'));
+  const f = fixture({ entries: [{ key: 'a', path: '/a' }, { key: 'dead', path: '/d', status: 'inactive', since: 'not a date' }] });
+  assert.equal(m.workProjectOf({ lane: { id: 'x' }, board: 'a', at: AT }, m.loadProjectMap({ registryPath: f.registryPath })), 'a');
+});
+
+test('WP22 (counsel T9, E3): one row per lane and fence; a late lower fence never overwrites a higher one', async () => {
+  const m = await load();
+  const rows = [
+    { lane_id: 'l1', board: 'b', detail: { fence: 2, work_project: 'beta' } },
+    { lane_id: 'l1', board: 'b', detail: { fence: 1, work_project: 'alpha' } },
+    { lane_id: 'l2', board: 'b', detail: { fence: 1 } },
+  ];
+  assert.deepEqual(m.filterClaims(rows, { workProject: 'alpha' }), { lanes: ['l1'], unassigned: 1, rowsRead: 3 });
+  assert.deepEqual(m.filterClaims(rows, { workProject: 'beta' }), { lanes: ['l1'], unassigned: 1, rowsRead: 3 });
+  assert.deepEqual(m.filterClaims(rows, {}), { lanes: ['l1', 'l2'], unassigned: 1, rowsRead: 3 });
+});
+
+test('WP23 (counsel T10): the claim time from the database picks the rule in force', async () => {
+  const m = await load();
+  const rules = { version: 1, projects: [
+    { key: 'old', idRe: '^land-', until: '2026-06-01T00:00:00Z' },
+    { key: 'new', idRe: '^land-', since: '2026-06-01T00:00:00Z' },
+  ] };
+  const f = fixture({ rules });
+  const at = (iso) => m.stampForClaim({ id: 'land-x' }, 'main', { registryPath: f.registryPath, at: new Date(iso) }).work_project;
+  assert.equal(at('2026-05-31T23:59:59Z'), 'old');
+  assert.equal(at('2026-06-01T00:00:00Z'), 'new');
+});
+
+test('WP24 (seat E2): each unassigned stamp names its reason', async () => {
+  const m = await load();
+  const f = fixture();
+  const why = (lane, board, opts = {}) => m.stampForClaim(lane, board, { registryPath: f.registryPath, warn: () => {}, ...opts }).work_project_reason;
+  assert.equal(why({ id: 'other' }, 'main'), 'no-rule-match');
+  assert.equal(why({ id: 'x' }, 'nope'), 'no-board');
+  const broken = fixture({ rules: { nope: true } });
+  assert.equal(why({ id: 'land-x' }, 'main', { registryPath: broken.registryPath }), 'rules-error');
+});
+
+test('WP25 (counsel T7): the committed rules give a seat-history lane its program', async () => {
+  const m = await load();
+  const committed = join(import.meta.dirname, '..', '..', '.claude', 'project-registry.json');
+  const map = m.loadProjectMap({ registryPath: committed });
+  for (const id of ['si-project-map', 'si-keep-and-time', 'seat-ledger-core', 'seat-asks-page', 'runs-row-identity']) {
+    assert.equal(m.workProjectOf({ lane: { id }, board: 'continuous-claude', at: AT }, map), 'seat-history', id);
+  }
 });
 
 test('WP10 (F14): the drift check names a new map field that differs in the mirror', async () => {
