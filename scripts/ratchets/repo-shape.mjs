@@ -20,6 +20,8 @@
  *     baseline's "retired" list with a reason and a date. The template may not register it, its source must exist, and it is not also
  *     on the unregistered list. With --base, a new retired name needs a registration removed in the same diff: the base template
  *     (--base-template <json>, or git show of BASE_SHA in CI) registered it and the template no longer does. Every run prints the names.
+ *     The registered check for a retired name is strict: any .mjs word of any hook entry, in any letter case, counts (no echo or --check
+ *     exemption). A source that can answer permissionDecision deny or ask may not be retired: a guard stays registered.
  *
  * Usage: node scripts/ratchets/repo-shape.mjs [--repo <dir>] [--baseline <json>] [--base <json>] [--base-template <json>]
  * Exit 0 = holds. Exit 1 = a rule is broken, or nothing could be checked.
@@ -142,14 +144,31 @@ function registeredNamesOf(tpl) {
           .find((word) => word.endsWith('.mjs'));
         // echo prints the name and node --check or -c only parses the file: neither runs the hook.
         const runs = !/^echo\b|\bnode(?:\.exe)?\s+(?:--check|-c)\b/.test(String(hook?.command ?? '').trim());
-        if (first && runs) names.add(first.slice(0, -4));
+        if (first && runs) names.add(first.slice(0, -4).toLowerCase());
+      }
+    }
+  }
+  return names;
+}
+// The retired check is stricter: ANY .mjs word of ANY hook entry (any type, after an echo, a first command, or in args) names the file.
+// A retired hook that a template mentions at all is a registration to remove (critic on eee32ca8). Names are lower case: Task-Router.mjs counts.
+function mentionedNamesOf(tpl) {
+  const names = new Set();
+  for (const groups of Object.values(tpl?.hooks ?? {})) {
+    for (const group of Array.isArray(groups) ? groups : []) {
+      for (const hook of Array.isArray(group?.hooks) ? group.hooks : []) {
+        for (const text of [hook?.command, ...(Array.isArray(hook?.args) ? hook.args : [])]) {
+          if (typeof text !== 'string') continue;
+          for (const word of text.split(/[\s"'\\/]+/)) if (word.toLowerCase().endsWith('.mjs')) names.add(word.slice(0, -4).toLowerCase());
+        }
       }
     }
   }
   return names;
 }
 const registeredNames = registeredNamesOf(template);
-const registered = (name) => registeredNames.has(name);
+const mentionedNames = mentionedNamesOf(template);
+const registered = (name) => registeredNames.has(name.toLowerCase());
 const bad = [];
 for (const file of git.stdout.split('\0').filter(Boolean)) {
   const lower = file.toLowerCase();
@@ -162,6 +181,8 @@ if (baseListed) for (const name of listed) if (!baseListed.includes(name)) bad.p
 // An entry needs a name, a reason and a date. The template may not register it, its source must exist (a deleted source leaves the list),
 // and it is not also on the unregistered list. The list may grow against the base branch only with a removal in the same diff:
 // the base template registered the name and the template now does not. Every run prints the retired names.
+// A value, not a type: `permissionDecision: 'allow' | 'deny'` (a type union) does not match; `permissionDecision: 'deny'` and `.permissionDecision = "ask"` do.
+const CAN_DENY_OR_ASK = /permissionDecision['"]?\s*[:=]\s*['"](?:deny|ask)['"]/;
 const RETIRED_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const retiredNames = new Set();
 for (const entry of retiredRaw) {
@@ -169,8 +190,11 @@ for (const entry of retiredRaw) {
     && typeof entry.reason === 'string' && entry.reason.trim() !== '' && typeof entry.date === 'string' && RETIRED_DATE.test(entry.date);
   if (!valid) { bad.push(`RETIRED INVALID: ${JSON.stringify(entry)}: an entry needs a name, a reason and a date (YYYY-MM-DD)`); continue; }
   retiredNames.add(entry.name);
-  if (registered(entry.name)) bad.push(`RETIRED BUT REGISTERED: ${entry.name}: the template registers it again; remove it from retired`);
-  if (!existsSync(path.join(repo, '.claude', 'hooks', 'src', `${entry.name}.ts`))) bad.push(`RETIRED STALE: ${entry.name}: its source is gone; remove it from retired`);
+  if (mentionedNames.has(entry.name.toLowerCase())) bad.push(`RETIRED BUT REGISTERED: ${entry.name}: the template registers it again; remove it from retired`);
+  const sourceFile = path.join(repo, '.claude', 'hooks', 'src', `${entry.name}.ts`);
+  if (!existsSync(sourceFile)) bad.push(`RETIRED STALE: ${entry.name}: its source is gone; remove it from retired`);
+  // A guard cannot be retired by this list: a source that can answer deny or ask protects a call (aegis on eee32ca8).
+  else if (CAN_DENY_OR_ASK.test(readFileSync(sourceFile, 'utf8'))) bad.push(`RETIRED GUARD: ${entry.name}: its source can answer permissionDecision deny or ask; a guard stays registered`);
   if (listed.includes(entry.name)) bad.push(`RETIRED AND UNREGISTERED: ${entry.name}: it is on both lists; keep it on one`);
 }
 if (baseListed) {
@@ -179,7 +203,7 @@ if (baseListed) {
   for (const name of retiredNames) {
     if (baseRetiredNames.has(name)) continue;
     if (!baseRegistered) bad.push(`GROWN: retired ${name}: a new retired name needs the base template to show the registration was removed in this diff (no base template: pass --base-template or set BASE_SHA)`);
-    else if (!baseRegistered.has(name)) bad.push(`GROWN: retired ${name}: the base branch did not register it, so this diff removes no registration`);
+    else if (!baseRegistered.has(name.toLowerCase())) bad.push(`GROWN: retired ${name}: the base branch did not register it, so this diff removes no registration`);
   }
 }
 for (const name of hooks) if (!registered(name) && !listed.includes(name) && !retiredNames.has(name)) bad.push(`NOT REGISTERED: ${name}: add it to .claude/settings.json.template`);
