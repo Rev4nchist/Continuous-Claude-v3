@@ -227,3 +227,70 @@ test('C11: no vitest anywhere near the tree is a loud error, never a check that 
   const { tree } = hookTree(false);
   assert.throws(() => defaultChecks(['.claude/hooks/src/__tests__/a.test.ts'], tree), /vitest not found/);
 });
+
+// Card combined-check-all-surfaces, change B, slice 1. The log of 112 land checks held 2 rows that changed code no check covers (a non-test .mjs under scripts/).
+// Under enforce each one is a refusal whose fix is a main join that voids the stamp. Every code surface gets a parse-only check or a named rule; no surface is a silent pass.
+/** A throwaway tree folder holding the given files, as the real tree does. */
+function treeWith(files) {
+  const tree = join(mkdtempSync(join(tmpdir(), 'land-combined-surf-')), '.claude', 'worktrees', '_land-combined-x');
+  for (const [file, text] of Object.entries(files)) { mkdirSync(dirname(join(tree, file)), { recursive: true }); writeFileSync(join(tree, file), text); }
+  return tree;
+}
+/** A PR cut from the old main that changes `files`, with main moved on after it. */
+function behindWith(files) {
+  const r = makeRepo();
+  const base = git(r.repo, 'rev-parse', 'HEAD');
+  const head = branch(r.repo, 'pr-b', base, files);
+  landOnMain(r.repo, { 'a.js': 'function foo() { return 2; }\n' });
+  return { ...r, head };
+}
+const defaults = (r) => opts(r, { checkCmd: '', checks: undefined });
+
+test('C12: each changed non-test .mjs under scripts gets its own node --check (breaks if a script change is left with no check)', () => {
+  const tree = treeWith({ 'scripts/tool.mjs': 'export const x = 1;\n', 'scripts/other.mjs': 'export const y = 2;\n' });
+  const checks = defaultChecks(['scripts/tool.mjs', 'scripts/other.mjs'], tree);
+  assert.equal(checks.length, 2);
+  for (const c of checks) { assert.equal(c.argv[0], process.execPath); assert.equal(c.argv[1], '--check'); assert.equal(c.cwd, tree); }
+  assert.deepEqual(checks.map((c) => c.argv[2]).sort(), ['scripts/other.mjs', 'scripts/tool.mjs']);
+});
+
+test('C13: a behind-main PR that only changes a valid non-test .mjs passes with one check run (was refused with checks_run 0)', () => {
+  const out = runCombinedCheck(defaults(behindWith({ 'scripts/tool.mjs': 'export const x = 1;\n' })));
+  assert.equal(out.ok, true, out.message);
+  assert.equal(out.checksRun, 1);
+  assert.match(out.message, /PASS/);
+});
+
+test('C14: a non-test .mjs with a syntax error is refused and the line names the check and the file', () => {
+  const out = runCombinedCheck(defaults(behindWith({ 'scripts/tool.mjs': 'export const = ;\n' })));
+  assert.equal(out.ok, false);
+  assert.equal(out.code, 1);
+  assert.match(out.message, /node --check scripts\/tool\.mjs/);
+});
+
+test('C15: .ps1, .sh, an extensionless .githooks file, .py and .json each get a parse-only check; doc files under scripts get none (breaks if a surface is left unchecked)', () => {
+  const files = { 'scripts/a.ps1': 'Get-Date\n', 'scripts/b.sh': 'echo hi\n', '.githooks/pre-commit': '#!/bin/sh\nexit 0\n', 'scripts/c.py': 'x = 1\n', 'scripts/d.json': '{}\n', 'scripts/README.md': 'notes\n' };
+  const tree = treeWith(files);
+  const checks = defaultChecks(Object.keys(files), tree);
+  const line = (c) => c.argv.join(' ');
+  const find = (re) => checks.find((c) => re.test(line(c)));
+  assert.ok(find(/ParseFile.*a\.ps1|a\.ps1.*ParseFile/s), 'a PowerShell parse check for a.ps1');
+  assert.ok(find(/-n .*b\.sh/), 'bash -n for b.sh');
+  assert.ok(find(/-n .*\.githooks\/pre-commit/), 'bash -n for the extensionless hook');
+  assert.ok(find(/py_compile.*c\.py/), 'py_compile for c.py');
+  assert.ok(find(/JSON\.parse.*d\.json|d\.json.*JSON\.parse/s), 'a JSON parse for d.json');
+  assert.equal(checks.some((c) => /README/.test(line(c))), false, 'no check for a doc file');
+});
+
+test('C16: a PR that only changes a doc file under scripts passes as "no code" (breaks if a README under scripts needs a check)', () => {
+  const out = runCombinedCheck(defaults(behindWith({ 'scripts/README.md': 'notes\n' })));
+  assert.equal(out.ok, true, out.message);
+  assert.match(out.message, /no code/i);
+});
+
+test('C17: code with no known check is still a refusal, and the line names the file (a pass with nothing run is not a pass)', () => {
+  const out = runCombinedCheck(defaults(behindWith({ 'scripts/x.ts': 'export const x: number = 1;\n' })));
+  assert.equal(out.ok, false);
+  assert.match(out.message, /checks_run 0/);
+  assert.match(out.message, /scripts\/x\.ts/);
+});
