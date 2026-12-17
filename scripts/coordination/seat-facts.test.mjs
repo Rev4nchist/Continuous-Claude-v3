@@ -101,7 +101,7 @@ function makeEnv(repo) {
   const cli = stubLaneCli(root);
   const env = (who = 'holder') => ({
     ...process.env, SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: store, SEAT_FACTS_LANE_CLI: cli,
-    SEAT_FACTS_SESSION_ID: who === 'holder' ? HOLDER : OTHER, STUB_HOLDER_ID: HOLDER, STUB_LOG: log,
+    SEAT_FACTS_SESSION_ID: who === 'holder' ? HOLDER : OTHER, STUB_HOLDER_ID: HOLDER, STUB_LOG: log, SEAT_FACTS_LSREMOTE: 'MATCH',
   });
   const run = (args, who = 'holder', extra = {}) => {
     const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: repo.dir, encoding: 'utf8', env: { ...env(who), ...extra }, timeout: 60_000 });
@@ -116,7 +116,7 @@ function makeEnv(repo) {
 
 const FILES = 'card.mjs,card.test.mjs';
 const go = (e, head, extra = []) => e.run(['go', '--lane', LANE, '--head', head, '--files', FILES, ...extra]);
-const checkGo = (e, head, lane = LANE) => e.run(['check-go', '--lane', lane, '--head', head]);
+const checkGo = (e, head, lane = LANE, extra = {}) => e.run(['check-go', '--lane', lane, '--head', head], 'holder', extra);
 
 // ---------- the stand-in seams never decide who writes into the real store ----------
 
@@ -298,6 +298,67 @@ test('T6a: GO, merge, merge: both heads are kept, also when only the last one is
   assert.equal(checkGo(e, H1).status, 0);
   const h2 = e.rowsOf('go-kept').find((x) => x.row.head === H2).row;
   assert.equal(h2.facts.previous, H1, 'the second merge is checked against the first kept head');
+});
+
+// ---------- T6g-T6j: the local fork/main is not trusted (card prflow-one-tap, seat ruling 12-17) ----------
+// Any session can move refs/remotes/fork/main, so V7.10 against it proves nothing. Before check-go writes a row it compares the ref with the
+// remote's main (git ls-remote). Seam SEAT_FACTS_LSREMOTE (read only with SEAT_FACTS_ALLOW_ENV=1): MATCH, ERROR or a 40-hex sha. makeEnv sets MATCH.
+
+test('T6g: a merge head is not kept when the remote main cannot be read, and no row is written', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  repo.mainStep();
+  const H1 = repo.mergeMain();
+  const r = checkGo(e, H1, LANE, { SEAT_FACTS_LSREMOTE: 'ERROR' });
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /NO GO/);
+  assert.match(r.out, /could not be checked against the remote/);
+  assert.deepEqual(e.rowsOf('go-kept'), [], 'a network error fails closed: nothing is kept');
+});
+
+test('T6h: a merge head is not kept when refs/remotes/fork/main is not the remote main, and no row is written', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  repo.mainStep();
+  const H1 = repo.mergeMain();
+  const r = checkGo(e, H1, LANE, { SEAT_FACTS_LSREMOTE: 'f'.repeat(40) });
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /is not the remote main/);
+  assert.match(r.out, /git fetch fork/);
+  assert.deepEqual(e.rowsOf('go-kept'), []);
+});
+
+test('T6i: a merge head is kept when the remote main equals the local fork/main', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  repo.mainStep();
+  const H1 = repo.mergeMain();
+  const local = git(repo.dir, 'rev-parse', 'refs/remotes/fork/main');
+  const r = checkGo(e, H1, LANE, { SEAT_FACTS_LSREMOTE: local });
+  assert.equal(r.status, 0, r.out);
+  assert.equal(e.rowsOf('go-kept').length, 1);
+});
+
+test('T6j: remoteMainTruth asks the fixed CCv3 URL for a CCv3 checkout, the fork URL (https github.com only) for another repo, and fails closed', async () => {
+  const m = await import(pathToFileURL(SCRIPT).href);
+  const sha = 'a'.repeat(40);
+  const fake = (out, status = 0) => { const calls = []; const fn = (cmd, args) => { calls.push([cmd, ...args]); return { status, stdout: out, stderr: '' }; }; fn.calls = calls; return fn; };
+  const ccv3 = fake(`${sha}\trefs/heads/main\n`);
+  const own = m.remoteMainTruth(path.resolve(HERE, '..', '..'), {}, ccv3);
+  assert.deepEqual({ ok: own.ok, sha: own.sha }, { ok: true, sha });
+  assert.ok(ccv3.calls.some((c) => c.includes('ls-remote') && c.includes('https://github.com/Rev4nchist/Continuous-Claude-v3.git')), 'a CCv3 checkout never uses the fork remote URL, which a session can set');
+  const other = makeRepo();
+  git(other.dir, 'remote', 'add', 'fork', 'https://github.com/acme/app.git');
+  const app = fake(`${sha}\trefs/heads/main\n`);
+  assert.equal(m.remoteMainTruth(other.dir, {}, app).ok, true);
+  assert.ok(app.calls.some((c) => c.includes('https://github.com/acme/app.git')));
+  git(other.dir, 'remote', 'set-url', 'fork', path.join(other.dir, 'elsewhere'));
+  const local = m.remoteMainTruth(other.dir, {}, fake(`${sha}\trefs/heads/main\n`));
+  assert.equal(local.ok, false, 'a local path as the fork remote is not a proof');
+  assert.match(local.why, /github\.com/);
+  git(other.dir, 'remote', 'set-url', 'fork', 'https://github.com/acme/app.git');
+  assert.equal(m.remoteMainTruth(other.dir, {}, fake('', 128)).ok, false, 'a failed ls-remote fails closed');
+  assert.equal(m.remoteMainTruth(other.dir, {}, fake('not a sha\n')).ok, false, 'an unreadable answer fails closed');
 });
 
 test('T6b: GO, merge, style commit: exit 1 with the cause, and nothing is kept', () => {
