@@ -248,6 +248,46 @@ test('LD14: when the recommendation is held, row 0 is "Keep as draft ($0) (Recom
   assert.deepEqual(openSpec.options.map((o) => o.label), ['Keep as draft ($0)', 'CodeRabbit now (free slot, $0)', 'CodeRabbit + Greptile (may cost up to $1.25 + 3 credits) (Recommended)', 'No review, land on CI ($0)'], 'Keep as draft leads, then the free-slot row, then the paid rows, then none');
 });
 
+test('LD14b: askSpecOf puts a given block above the question\'s own three lines (card land-tap-plain-description): seven lines, same options, same values', async () => {
+  const L = await import(pathToFileURL(path.join(HERE, 'lib', 'checkpoint-ledger.mjs')).href);
+  const option = (pathway, available) => ({ pathway, available, reason: `${pathway} reason` });
+  const result = {
+    recommended: 'none', why: ['Gate files changed.'], size: { files: 5, lines: 50 }, auto: { band: 'HIGH', eligible: false }, capacity: { state: 'free', checkedAt: iso(NOW_MS - 60_000) },
+    options: [option('coderabbit', true), option('wait', true), option('none', true)],
+  };
+  const block = ['Why: A.', 'What it does: B.', 'How you use it: C.', 'What it does not do: D.'];
+  const plain = L.askSpecOf(PR, result, 'unknown.', NOW_MS, undefined);
+  const withBlock = L.askSpecOf(PR, result, 'unknown.', NOW_MS, undefined, block);
+  const lines = withBlock.question.split('\n');
+  assert.equal(lines.length, 7);
+  assert.deepEqual(lines.slice(0, 4), block);
+  assert.deepEqual(lines.slice(4), plain.question.split('\n'), 'the own three lines are unchanged and last');
+  assert.deepEqual(withBlock.options, plain.options, 'the block changes no option');
+  assert.deepEqual(withBlock.values, plain.values, 'the block changes no value, so the decision-ledger match holds');
+  assert.equal(withBlock.header, plain.header);
+  assert.equal(L.askSpecOf(PR, result, 'unknown.', NOW_MS, undefined, []).question, plain.question, 'an empty block changes nothing');
+  assert.equal(L.askSpecOf(PR, result, 'unknown.', NOW_MS, undefined, undefined).question, plain.question);
+});
+
+test('LD14c: blockOf reads stamps only for a CCv3 PR, and a fixture run outside a git folder reads none (counsel T6)', async () => {
+  const { blockOf } = await import(pathToFileURL(path.join(HERE, 'pr-checkpoint.mjs')).href);
+  assert.equal(typeof blockOf, 'function', 'blockOf is exported so the scope can be tested');
+  const high = { auto: { band: 'CRITICAL' }, head: 'e'.repeat(40) };
+  const NO = ['What it does: no checked summary for this head. Read the PR body before you answer.'];
+  // Not a CCv3 PR: no block, whatever the live checkout holds.
+  assert.deepEqual(await blockOf(high, { repo: 'acme/app', branch: 'x' }), [], 'another repo');
+  assert.deepEqual(await blockOf({ ...high, auto: { band: 'LOW' } }, { repo: DEFAULT_REPO, branch: 'x' }), [], 'a LOW PR has no block');
+  // A CCv3 HIGH or CRITICAL PR with nothing that binds: the one NO_SUMMARY line, never silence.
+  assert.deepEqual(await blockOf(high, { repo: DEFAULT_REPO, branch: 'card/no-such-branch' }), NO);
+  // A fixture run (a --facts file) from a folder that is not a git checkout: no fallback to the live checkout's stamps.
+  const dir = makeTempDir('ledger-nogit-');
+  const before = process.cwd();
+  try {
+    process.chdir(dir);
+    assert.deepEqual(await blockOf(high, { repo: DEFAULT_REPO, branch: 'card/land-tap-plain-description', fixture: true }), [], 'no live ROOT fallback');
+  } finally { process.chdir(before); }
+});
+
 test('LD15: --ask-anyway opens the question for an auto-eligible PR whose auto-confirm failed; only with the flag, only with the ledger on, never for a stopped result', () => {
   const auto = () => setup({ paths: LOW, labels: [], config: { checkpoint: { ...LIVE.checkpoint, autoConfirm: 'low', ledger: true } } });
   const plain = auto();
