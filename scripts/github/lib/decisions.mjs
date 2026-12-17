@@ -44,8 +44,16 @@ export const accountHome = () => {
   try { return os.userInfo().homedir || os.homedir(); } catch { return os.homedir(); }
 };
 
-/** The store file: $CCV3_DECISIONS_FILE, else <account home>/.claude/state/ccv3-mods/decisions.json. */
-export const decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.join(accountHome(), '.claude', 'state', 'ccv3-mods', 'decisions.json');
+/**
+ * The store file: $CCV3_DECISIONS_FILE, else <account home>/.claude/state/ccv3-mods/decisions.json.
+ * Card decision-store-test-leak, part 2: a vitest run (VITEST set) with no store override must never name Dave's live file. It throws, so a test that forgot the
+ * override fails loud and writes nothing. The vitest setup file sets the override (part 1); this is the second lock behind it.
+ */
+export const decisionsPath = (env = process.env) => {
+  if (env[DECISIONS_ENV]) return env[DECISIONS_ENV];
+  if (env.VITEST) throw new Error(`decisions store: ${DECISIONS_ENV} is not set in a vitest run. Refusing to use the live store file.`);
+  return path.join(accountHome(), '.claude', 'state', 'ccv3-mods', 'decisions.json');
+};
 
 /**
  * One spelling of a repo for a key (card pick-ledger-key-repo, finding c of PR 1057): GitHub reads owner/name in any case as one repo. The CCv3 repo keeps its

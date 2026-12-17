@@ -515,3 +515,10 @@ test('PK3: the branch key of an app repo has one spelling too, and the branch ke
   assert.equal(d.decisionKey({ repo: 'Acme-Org/Shop-App', branch: 'Card/MyFeature' }), d.decisionKey({ repo: 'acme-org/shop-app', branch: 'Card/MyFeature' }));
   assert.notEqual(d.decisionKey({ repo: 'acme-org/shop-app', branch: 'Card/MyFeature' }), d.decisionKey({ repo: 'acme-org/shop-app', branch: 'card/myfeature' }), 'a branch name is case sensitive');
 });
+
+test('LK1: a vitest run with no store override refuses the live store path; an override and a plain run still resolve', async () => {
+  const d = await load();
+  assert.throws(() => d.decisionsPath({ VITEST: 'true' }), /CCV3_DECISIONS_FILE is not set in a vitest run/, 'VITEST and no override must throw, not name the live file');
+  assert.equal(d.decisionsPath({ VITEST: 'true', CCV3_DECISIONS_FILE: '/x/store.json' }), '/x/store.json', 'the override still wins in a vitest run');
+  assert.match(d.decisionsPath({}), /[\\/]\.claude[\\/]state[\\/]ccv3-mods[\\/]/, 'a plain run (the live hooks) still reads the live store folder');
+});
