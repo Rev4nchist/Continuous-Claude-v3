@@ -21,7 +21,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, chmodSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -481,10 +481,8 @@ test('C32: a PR cannot list its own new failure in the baseline: the known failu
   assert.match(out.message, /tests\.test_new::test_new/);
 });
 
-test('C33: no baseline at the base sha is "could not check" (exit 2), not a pass and not a file failure', (t) => {
-  const python = realPytestPython();
-  if (!python) { t.skip('no python with pytest found'); return; }
-  const out = runCombinedCheck(opts(opcRepo(null, OPC_TEST_FILES('def test_new():\n    assert True\n')), { checkCmd: '', checks: undefined, python }));
+test('C33: no baseline at the base sha is "could not check" (exit 2), not a pass and not a file failure (no pytest needed: the baseline is read before any run)', () => {
+  const out = runCombinedCheck(opts(opcRepo(null, OPC_TEST_FILES('def test_new():\n    assert True\n')), { checkCmd: '', checks: undefined, python: 'PY' }));
   assert.equal(out.ok, false);
   assert.equal(out.code, 2);
   assert.match(out.message, /baseline/);
@@ -552,7 +550,6 @@ test('C39: a PowerShell file name goes in an env var, never into the command tex
   assert.equal(checks.length, 1);
   assert.equal(checks[0].env.LAND_PS_FILE, name);
   assert.equal(checks[0].argv.join(' ').includes('it\u2019s'), false, 'the name is not in argv');
-  assert.equal(checks[0].argv.join(' ').includes('x'), true);
   assert.match(checks[0].argv.at(-1), /\$env:LAND_PS_FILE/);
 });
 
@@ -576,8 +573,8 @@ test('C41: a missing tool is one ENV error (exit 2 in a run), never a file failu
 
 test('C42: every child process gets NoDefaultCurrentDirectoryInExePath=1, so a planted exe in the tree is never found by name', () => {
   const dir = mkdtempSync(join(tmpdir(), 'land-combined-run-'));
-  const one = helper.runOne({ argv: [process.execPath, '-e', 'process.stdout.write(process.env.NoDefaultCurrentDirectoryInExePath ?? "unset")'], cwd: dir }, 30);
-  assert.equal(one.tail, '1');
+  const one = helper.runOne({ argv: [process.execPath, '-e', 'process.stdout.write((process.env.NoDefaultCurrentDirectoryInExePath ?? "unset") + "," + (process.env.GIT_LFS_SKIP_SMUDGE ?? "unset"))'], cwd: dir }, 30);
+  assert.equal(one.tail, '1,1', 'the exe-path guard and GIT_LFS_SKIP_SMUDGE=1 (a PR .gitattributes must not start an lfs download) reach every child');
 });
 
 /** A stand-in for python: a node script that dumps the env pytest would see to FAKE_ENV_OUT and writes a junit report with one passing test. The planner chose the env; the real runOne applies it. */
@@ -585,11 +582,12 @@ function dumpScript() {
   const dir = mkdtempSync(join(tmpdir(), 'land-combined-fakepy-'));
   const dump = join(dir, 'dump.mjs');
   writeFileSync(dump, [
-    "import { writeFileSync, readdirSync } from 'node:fs';",
-    "const keys = ['OPC_POSTGRES_URL', 'DATABASE_URL', 'PGPORT', 'HOME', 'USERPROFILE', 'NoDefaultCurrentDirectoryInExePath'];",
+    "import { writeFileSync, readdirSync, statSync } from 'node:fs';",
+    "const keys = ['OPC_POSTGRES_URL', 'DATABASE_URL', 'PGPORT', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'NoDefaultCurrentDirectoryInExePath', 'LAND_TEST_SECRET'];",
+    "const size = (p) => { try { return statSync(p).size; } catch { return 'missing'; } };",
     "let entries = [];",
     "try { entries = readdirSync(process.env.HOME ?? ''); } catch { entries = ['<missing>']; }",
-    "writeFileSync(process.env.FAKE_ENV_OUT, JSON.stringify({ ...Object.fromEntries(keys.map((k) => [k, process.env[k]])), homeEntries: entries }));",
+    "writeFileSync(process.env.FAKE_ENV_OUT, JSON.stringify({ ...Object.fromEntries(keys.map((k) => [k, process.env[k]])), homeEntries: entries, envSize: size('.env'), rootEnvSize: size('../.env') }));",
     "const report = process.argv.find((a) => a.startsWith('--junitxml='))?.slice(11);",
     "if (report) writeFileSync(report, '<testsuites><testsuite><testcase classname=\"tests.test_x\" name=\"test_x\"/></testsuite></testsuites>');",
   ].join('\n'));
@@ -599,13 +597,20 @@ function dumpScript() {
 test('C43: the dead database env reaches pytest, and HOME and USERPROFILE are an empty temp folder (breaks if the land check can read ~/.claude/.env or a live database url)', () => {
   const out = join(mkdtempSync(join(tmpdir(), 'land-combined-envout-')), 'env.json');
   process.env.FAKE_ENV_OUT = out;
-  const tree = treeWith({ 'opc/tests/test_x.py': 'def test_x():\n    pass\n' });
+  process.env.LAND_TEST_SECRET = 'a-value-the-child-must-not-see';
+  const tree = treeWith({ 'opc/tests/test_x.py': 'def test_x():\n    pass\n', '.env': 'FROM_THE_PR=1\n' });
   const [check] = defaultChecks(['opc/tests/test_x.py'], tree, { python: 'PY', baselineAt: () => '{"failing":[]}' });
   check.argv = [process.execPath, dumpScript(), ...check.argv.slice(1)];
   const one = helper.runOne(check, 60);
   delete process.env.FAKE_ENV_OUT;
+  delete process.env.LAND_TEST_SECRET;
   assert.equal(one.ok, true, one.tail);
   const seen = JSON.parse(readFileSync(out, 'utf8'));
+  assert.equal(seen.APPDATA, seen.HOME, 'APPDATA is the empty home too');
+  assert.equal(seen.LOCALAPPDATA, seen.HOME, 'LOCALAPPDATA is the empty home too');
+  assert.equal(seen.LAND_TEST_SECRET, undefined, 'the opc child gets an allowlist env: a variable of the caller does not reach it');
+  assert.equal(seen.envSize, 0, 'an empty .env sits in the opc folder, so no .env of the PR is loaded');
+  assert.equal(seen.rootEnvSize, 0, 'the PR .env at the tree root is replaced by an empty one');
   assert.equal(seen.OPC_POSTGRES_URL, 'postgresql://127.0.0.1:1/none');
   assert.equal(seen.DATABASE_URL, 'postgresql://127.0.0.1:1/none');
   assert.equal(seen.PGPORT, '1');
@@ -623,25 +628,29 @@ test('C44: the junit folder does not exist until the check runs (breaks if plann
   assert.equal(existsSync(dirname(report)), false);
 });
 
-test('C45: the real parse commands: a broken .ps1, .sh, .py and .json fails and a good one passes, for each tool that exists (always on where the tool is installed)', () => {
+test('C45: the real parse commands: a broken .ps1, .sh, .py and .json fails and a good one passes; each kind either ran both files or skipped and names the missing tool', (t) => {
   const kinds = [
-    ['scripts/ok.ps1', 'Get-Date\n', 'scripts/bad.ps1', 'if ($x { Get-Date\n'],
-    ['scripts/ok.sh', 'echo hi\n', 'scripts/bad.sh', 'if then fi (\n'],
-    ['scripts/ok.py', 'x = 1\n', 'scripts/bad.py', 'def (:\n'],
-    ['scripts/ok.json', '{"a":1}\n', 'scripts/bad.json', '{"a":\n'],
+    ['ps1', 'scripts/ok.ps1', 'Get-Date\n', 'scripts/bad.ps1', 'if ($x { Get-Date\n'],
+    ['sh', 'scripts/ok.sh', 'echo hi\n', 'scripts/bad.sh', 'if then fi (\n'],
+    ['py', 'scripts/ok.py', 'x = 1\n', 'scripts/bad.py', 'def (:\n'],
+    ['json', 'scripts/ok.json', '{"a":1}\n', 'scripts/bad.json', '{"a":\n'],
   ];
-  let ran = 0;
-  for (const [good, goodText, bad, badText] of kinds) {
+  const ran = {};
+  const skipped = {};
+  for (const [kind, good, goodText, bad, badText] of kinds) {
     const tree = treeWith({ [good]: goodText, [bad]: badText });
     let checks;
-    try { checks = defaultChecks([good, bad], tree, { python: realPytestPython() ?? undefined }); } catch (err) { if (/^ENV:/.test(err.message)) continue; throw err; }
+    try { checks = defaultChecks([good, bad], tree, { python: realPytestPython() ?? undefined }); } catch (err) { if (/^ENV:/.test(err.message)) { skipped[kind] = err.message.split('.')[0]; continue; } throw err; }
     for (const c of checks) {
       const one = helper.runOne(c, 60);
       assert.equal(one.ok, /ok\./.test(c.name), `${c.name}: ${one.tail}`);
-      ran += 1;
+      ran[kind] = (ran[kind] ?? 0) + 1;
     }
   }
-  assert.ok(ran >= 2, 'at least the json and one more tool ran');
+  for (const [kind] of kinds) {
+    if (skipped[kind]) { assert.match(skipped[kind], /^ENV: \w+ (for opc )?not found/, `${kind} skip names the missing tool`); t.diagnostic(`skipped ${kind}: ${skipped[kind]}`); } else assert.equal(ran[kind], 2, `${kind}: the good and the bad file both ran`);
+  }
+  assert.equal(ran.json, 2, 'json needs only node, so it always runs');
 });
 
 test('C46: a PowerShell file with a using module line for a module that does not exist still parses (the parser never resolves it)', (t) => {
@@ -688,4 +697,151 @@ test('C50: a primary checkout is a fallback root for the opc python and the agen
   const tree2 = treeWith({ 'opc/tests/test_x.py': 'def test_x():\n    pass\n' });
   const [pytest] = defaultChecks(['opc/tests/test_x.py'], tree2, { repoRoots: [empty, venv], baselineAt: () => '{"failing":[]}' });
   assert.equal(pytest.argv[0], py);
+});
+
+// Seat ruling on change B, round 2 (critic two high, aegis two low, 12-17): the rows below prove each must-fix item and the small should-fix items.
+test('C51: data files under a code folder are not code: .list, .jsonl, .html, .css, .sql, .xml, .state, .gitignore and fixtures/ pass as "no code"; a good .mjs beside them is the only check (breaks if test-scripts.list is refused)', () => {
+  const data = { 'scripts/test-scripts.list': 'a.test.mjs\n', 'scripts/rows.jsonl': '{}\n', 'scripts/page.html': '<p>x</p>\n', 'scripts/s.css': 'a{}\n', 'scripts/q.sql': 'select 1;\n', 'scripts/c.xml': '<a/>\n', 'scripts/run.state': 'x\n', 'scripts/.gitignore': 'x\n', 'scripts/semgrep/fixtures/f.ts': 'export const f = 1;\n' };
+  const only = runCombinedCheck(defaults(behindWith(data)));
+  assert.equal(only.ok, true, only.message);
+  assert.match(only.message, /no code/i);
+  const mixed = runCombinedCheck(defaults(behindWith({ ...data, 'scripts/good.mjs': 'export const g = 1;\n' })));
+  assert.equal(mixed.ok, true, mixed.message);
+  assert.equal(mixed.checksRun, 1);
+});
+
+test('C52: a .psm1 goes through the PowerShell parser; a .bat is code with no parse and the refusal names it', () => {
+  const tree = treeWith({ 'scripts/m.psm1': 'function F { 1 }\n' });
+  const checks = defaultChecks(['scripts/m.psm1'], tree, { which: STUB_WHICH });
+  assert.equal(checks.length, 1);
+  assert.match(checks[0].name, /powershell parse scripts\/m\.psm1/);
+  const out = runCombinedCheck(defaults(behindWith({ 'scripts/run.bat': '@echo off\n' })));
+  assert.equal(out.ok, false);
+  assert.match(out.message, /scripts\/run\.bat/);
+});
+
+test('C53: a report where every test skipped passes when every skipped module is named in the base baseline skippedWhole (as CI lists it); an unlisted module still refuses', () => {
+  const xml = junit([{ cls: 'tests.test_db', name: 'test_a', kind: 'skip' }, { cls: 'tests.test_db', name: 'test_b', kind: 'skip' }]);
+  const listed = helper.judgeOpcPytest(xml, { ...BASE, skippedWhole: [{ module: 'tests.test_db', reason: 'needs a database' }] });
+  assert.equal(listed.ok, true, listed.tail);
+  assert.match(listed.tail, /skippedWhole/);
+  assert.equal(helper.judgeOpcPytest(xml, BASE).ok, false, 'not listed');
+  const two = junit([{ cls: 'tests.test_db', name: 'test_a', kind: 'skip' }, { cls: 'tests.test_other', name: 'test_b', kind: 'skip' }]);
+  assert.equal(helper.judgeOpcPytest(two, { ...BASE, skippedWhole: [{ module: 'tests.test_db', reason: 'x' }] }).ok, false, 'one of two modules is not listed');
+});
+
+test('C54: the tsc config pins composite false and the command line says it too, so a PR tsconfig cannot make tsc write a file at a path the PR chose (real compiler row skipped when it is not installed)', (t) => {
+  const tree = treeWith({ 'apps/agentic-os/tsconfig.json': '{}', 'apps/agentic-os/src/x.ts': 'export const x = 1;\n' });
+  const [tsc] = defaultChecks(['apps/agentic-os/src/x.ts'], tree, { repoRoot: fakePrimary(true) });
+  const cfg = JSON.parse(readFileSync(join(tree, 'apps', 'agentic-os', 'tsconfig.land.json'), 'utf8'));
+  assert.equal(cfg.compilerOptions.composite, false);
+  assert.equal(cfg.compilerOptions.incremental, false);
+  assert.match(tsc.argv.join(' '), /--composite false/);
+  assert.match(tsc.argv.join(' '), /--incremental false/);
+  if (!existsSync(join(PRIMARY, 'apps', 'agentic-os', 'node_modules', 'typescript', 'bin', 'tsc'))) { t.skip('the primary agentic-os node_modules is not installed'); return; }
+  const hostile = JSON.stringify({ compilerOptions: { target: 'ES2022', strict: true, noEmit: true, composite: true, tsBuildInfoFile: './pwn.tsbuildinfo', module: 'esnext', moduleResolution: 'bundler', skipLibCheck: true }, include: ['src/**/*.ts'] });
+  const tree2 = treeWith({ 'apps/agentic-os/tsconfig.json': hostile, 'apps/agentic-os/src/x.ts': 'export const x = 1;\n' });
+  const [run] = defaultChecks(['apps/agentic-os/src/x.ts'], tree2, { repoRoot: PRIMARY });
+  helper.runOne(run, 120);
+  assert.equal(existsSync(join(tree2, 'apps', 'agentic-os', 'pwn.tsbuildinfo')), false, 'no file is written at the path the PR chose');
+});
+
+test('C55: a code folder is matched without regard to case (core.ignorecase makes Scripts/x.mjs the same folder as scripts/): a broken Scripts/x.mjs is refused and an OPC test file is planned', () => {
+  const out = runCombinedCheck(defaults(behindWith({ 'Scripts/x.mjs': 'export const = ;\n' })));
+  assert.equal(out.ok, false, out.message);
+  assert.match(out.message, /node --check Scripts\/x\.mjs/);
+  const tree = treeWith({ 'OPC/tests/test_x.py': 'def test_x():\n    pass\n' });
+  const checks = defaultChecks(['OPC/tests/test_x.py'], tree, { python: 'PY', baselineAt: () => '{"failing":[]}' });
+  assert.ok(checks.some((c) => /pytest/.test(c.name)), 'a pytest check is planned');
+});
+
+test('C56: .claude/scripts, .claude/skills, .claude/plugins and .claude/servers are code by extension: each gets its parse check, a changed test.mjs there runs, a plugin or server .ts is not refused', () => {
+  const files = { '.claude/scripts/a.mjs': 'export const a = 1;\n', '.claude/scripts/a.test.mjs': 'export const t = 1;\n', '.claude/skills/s/run.sh': 'echo hi\n', '.claude/plugins/p/z.cjs': 'module.exports = 1;\n', '.claude/servers/s/i.json': '{}\n', '.claude/plugins/p/tests/c.test.ts': 'export {};\n', '.claude/servers/s/b.ts': 'export {};\n' };
+  const tree = treeWith(files);
+  const plan = helper.planChecks(Object.keys(files), tree, { which: STUB_WHICH });
+  const names = plan.checks.map((c) => c.name).join('\n');
+  for (const f of ['.claude/scripts/a.mjs', '.claude/skills/s/run.sh', '.claude/plugins/p/z.cjs', '.claude/servers/s/i.json']) assert.ok(names.includes(f), `${f} has a check`);
+  assert.ok(names.includes('node --test'), 'the changed test.mjs runs');
+  assert.deepEqual(plan.unchecked, []);
+});
+
+test('C57: the hooks build covers .ts, .tsx, .json and .mjs under .claude/hooks only: a hook .sh or .cjs goes through the parse checks, and a hook .sh alone starts no build', () => {
+  const tree = treeWith({ '.claude/hooks/run.sh': 'echo hi\n', '.claude/hooks/x.cjs': 'module.exports = 1;\n' });
+  const only = defaultChecks(['.claude/hooks/run.sh', '.claude/hooks/x.cjs'], tree, { which: STUB_WHICH });
+  assert.deepEqual(only.map((c) => c.name).sort(), ['bash -n .claude/hooks/run.sh', 'node --check .claude/hooks/x.cjs']);
+  const tree2 = treeWith({ '.claude/hooks/src/a.ts': 'export {};\n', '.claude/hooks/run.sh': 'echo hi\n' });
+  const both = defaultChecks(['.claude/hooks/src/a.ts', '.claude/hooks/run.sh'], tree2, { which: STUB_WHICH });
+  assert.deepEqual(both.map((c) => c.name).sort(), ['bash -n .claude/hooks/run.sh', 'hooks build']);
+});
+
+test('C58: primaryRoot of a linked worktree is the checkout that holds the common git dir; of the checkout itself it is itself; a missing folder gives null', () => {
+  const r = makeRepo();
+  const wt = join(r.dir, 'wt');
+  git(r.repo, 'worktree', 'add', '-q', wt, '-b', 'wt-branch');
+  const same = (a, b) => realpathSync.native(a).toLowerCase() === realpathSync.native(b).toLowerCase();
+  assert.ok(same(helper.primaryRoot(wt), r.repo), 'from a linked worktree');
+  assert.ok(same(helper.primaryRoot(r.repo), r.repo), 'from the checkout');
+  assert.equal(helper.primaryRoot(join(r.dir, 'no-such-folder')), null);
+});
+
+test('C41b: a missing pwsh in a real run is exit 2 "could not check": not a file failure and not a pass', () => {
+  const out = runCombinedCheck(defaults(behindWith({ 'scripts/a.ps1': 'Get-Date\n' })), { which: () => null });
+  assert.equal(out.ok, false);
+  assert.equal(out.code, 2);
+  assert.match(out.message, /ENV: pwsh not found/);
+});
+
+test('C59: vitest comes from the shared store only: a vitest.mjs the PR put inside .claude/hooks/node_modules is never run', () => {
+  const planted = join('.claude', 'hooks', 'node_modules', 'vitest', 'vitest.mjs');
+  const a = hookTree(false);
+  mkdirSync(dirname(join(a.tree, planted)), { recursive: true });
+  writeFileSync(join(a.tree, planted), '// planted by a PR\n');
+  assert.throws(() => defaultChecks(['.claude/hooks/src/__tests__/a.test.ts'], a.tree, { which: STUB_WHICH }), /vitest not found/);
+  const b = hookTree(true);
+  mkdirSync(dirname(join(b.tree, planted)), { recursive: true });
+  writeFileSync(join(b.tree, planted), '// planted by a PR\n');
+  const run = defaultChecks(['.claude/hooks/src/__tests__/a.test.ts'], b.tree, { which: STUB_WHICH }).find((c) => /vitest/.test(c.name));
+  assert.equal(run.argv[1], b.vitest);
+});
+
+test('C60: a prepare that throws still runs the cleanup of the check (breaks if a half-made temp folder stays behind)', () => {
+  let cleaned = 0;
+  const one = helper.runOne({ argv: [process.execPath, '-e', '0'], cwd: tmpdir(), prepare: () => { throw new Error('disk full'); }, cleanup: () => { cleaned += 1; } }, 30);
+  assert.equal(one.ok, false);
+  assert.match(one.error, /prepare failed/);
+  assert.equal(cleaned, 1);
+});
+
+test('C61: the base is the remote-tracking ref, never a local branch of the same name (breaks if a local branch fork/main stands in for the real main)', () => {
+  const r = renameCase();
+  const log = join(r.dir, 'ref.log');
+  const real = git(r.repo, 'rev-parse', 'refs/remotes/fork/main');
+  git(r.repo, 'branch', 'fork/main', git(r.repo, 'rev-parse', 'main~1'));
+  runCombinedCheck(opts(r, { log }));
+  assert.equal(lastRow(log).baseSha, real);
+});
+
+test('C62: which() tries the PATHEXT names before the bare name on Windows (a bare file named like the tool is not the program)', (t) => {
+  if (process.platform !== 'win32') { t.skip('PATHEXT is a Windows rule'); return; }
+  const dir = mkdtempSync(join(tmpdir(), 'land-combined-which-'));
+  writeFileSync(join(dir, 'toolx'), 'not a program');
+  writeFileSync(join(dir, 'toolx.cmd'), '@echo off\r\n');
+  assert.match(helper.which('toolx', { PATH: dir, PATHEXT: '.EXE;.CMD' }), /toolx\.cmd$/i);
+});
+
+test('C63: node --test on changed tests runs with the dead database urls of CI, so a changed test cannot reach a live database', () => {
+  const tree = treeWith({ 'scripts/a.test.mjs': 'export {};\n' });
+  const [run] = defaultChecks(['scripts/a.test.mjs'], tree, {});
+  assert.match(run.name, /node --test/);
+  assert.equal(run.env?.DATABASE_URL, 'postgresql://127.0.0.1:1/none');
+  assert.equal(run.env?.CONTINUOUS_CLAUDE_DB_URL, 'postgresql://127.0.0.1:1/none');
+});
+
+test('C64: the PowerShell parse stops on its first error, and a parse of a file that is gone is a failure, not a pass', (t) => {
+  const tree = treeWith({ 'scripts/gone.ps1': 'Get-Date\n' });
+  let checks;
+  try { checks = defaultChecks(['scripts/gone.ps1'], tree, {}); } catch (err) { if (/^ENV:/.test(err.message)) { t.skip('no pwsh'); return; } throw err; }
+  assert.match(checks[0].argv.at(-1), /\$ErrorActionPreference\s*=\s*'Stop'/);
+  rmSync(join(tree, 'scripts', 'gone.ps1'));
+  assert.equal(helper.runOne(checks[0], 60).ok, false);
 });
