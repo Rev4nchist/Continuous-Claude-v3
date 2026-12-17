@@ -8,7 +8,7 @@
 // Not in lane-board.mjs on purpose: that file has a TypeScript twin, and the hooks do not need this map.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { normalizeRoot } from './lane-board.mjs';
+import { localRegistryFile, normalizeRoot } from './lane-board.mjs';
 import { compileRules, projectOf, UNASSIGNED } from './lane-dash-project.mjs';
 import { mirrorRegistryPath } from './registry-drift.mjs';
 
@@ -60,10 +60,28 @@ function checkEntries(entries) {
   });
 }
 
-/** The active entries of the registry file (default: the mirror lane.mjs reads). Throws on a map that is not usable. */
-export function loadProjectMap({ registryPath = mirrorRegistryPath() } = {}) {
-  const projects = readJson(registryPath).projects;
-  if (!Array.isArray(projects)) throw new Error(`${registryPath}: no projects array`);
+/** The projects of the local registry (app boards, outside the repo). Absent or unreadable gives none, as lane-board.mjs does. */
+function localProjects(file) {
+  if (!file) return [];
+  try {
+    const list = readJson(file).projects;
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The active entries of the registry file (default: the mirror lane.mjs reads), then the local keys it does not hold.
+ * With an explicit registry file there is no local file unless one is named. Throws on a map that is not usable.
+ */
+export function loadProjectMap({ registryPath, localPath, env = process.env } = {}) {
+  const file = registryPath ?? mirrorRegistryPath(env);
+  const tracked = readJson(file).projects;
+  if (!Array.isArray(tracked)) throw new Error(`${file}: no projects array`);
+  const held = new Set(tracked.map((p) => p?.key));
+  const local = localProjects(localRegistryFile({ registryPath, localPath }, env)).filter((p) => !held.has(p?.key));
+  const projects = [...tracked, ...local];
   const entries = projects.filter((p) => p && typeof p === 'object').map(entryOf).filter((e) => e.key && e.active);
   checkEntries(entries);
   return { entries, warned: new Set() };
@@ -92,6 +110,17 @@ export function workProjectOf({ lane, board, at }, map, { warn = (w) => process.
   } catch (err) {
     if (!map.warned.has(err.message)) warn(err.message);
     map.warned.add(err.message);
+    return UNASSIGNED;
+  }
+}
+
+/** The stamp lane.mjs puts on a claim. Never throws: a claim must not fail on the project map. */
+export function stampForClaim(lane, board, { warn, ...where } = {}) {
+  const say = warn ?? ((w) => process.stderr.write(`[work-project] warn: ${w}\n`));
+  try {
+    return workProjectOf({ lane, board }, loadProjectMap(where), { warn: say });
+  } catch (err) {
+    say(err.message);
     return UNASSIGNED;
   }
 }

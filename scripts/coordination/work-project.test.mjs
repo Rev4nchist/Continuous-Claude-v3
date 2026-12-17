@@ -133,6 +133,25 @@ test('WP12 (seat 2, E4): a program rule with a start time does not apply to a cl
   assert.equal(at('2026-06-01T00:00:00-05:00'), 'new');
 });
 
+test('WP13: an app board of the local registry file gives its key', async () => {
+  const m = await load();
+  const f = fixture();
+  const localPath = join(f.dir, 'local.json');
+  writeFileSync(localPath, JSON.stringify({ projects: [{ name: 'phone app', key: 'phone', path: `${f.dir}/phone` }] }));
+  const map = m.loadProjectMap({ registryPath: f.registryPath, localPath });
+  assert.equal(m.workProjectOf({ lane: { id: 'a' }, board: 'phone', at: AT }, map), 'phone');
+});
+
+test('WP14 (F8): the claim helper gives unassigned and one warning for a missing or broken registry, and never throws', async () => {
+  const m = await load();
+  const warns = [];
+  const warn = (w) => warns.push(w);
+  assert.equal(m.stampForClaim({ id: 'land-x' }, 'main', { registryPath: join(tmpdir(), 'no-such-registry.json'), warn }), 'unassigned');
+  const f = fixture();
+  assert.equal(m.stampForClaim({ id: 'land-x' }, 'main', { registryPath: f.registryPath, warn }), 'pr-flow');
+  assert.equal(warns.length, 1);
+});
+
 test('WP10 (F14): the drift check names a new map field that differs in the mirror', async () => {
   const { registryDrift } = await import('./registry-drift.mjs');
   const a = fixture({ entries: [{ key: 'a', path: '/a', repos: ['o/one'] }] });

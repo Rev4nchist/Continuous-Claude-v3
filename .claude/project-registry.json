@@ -4,6 +4,8 @@
     {
       "name": "continuous-claude",
       "key": "continuous-claude",
+      "repos": ["Rev4nchist/Continuous-Claude-v3"],
+      "programRules": "scripts/coordination/lane-projects.json",
       "path": "C:/Users/dkhay/continuous-claude",
       "stack": [
         "TypeScript",
@@ -84,6 +86,7 @@
     {
       "name": "vibe-trading",
       "key": "vibe-trading",
+      "repos": ["Rev4nchist/vibe-trading"],
       "path": "C:/Users/dkhay/Projects/vibe-trading",
       "stack": [
         "Python 3.12",

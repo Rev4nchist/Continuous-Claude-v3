@@ -139,6 +139,7 @@ import { bandTag, laneOrderSql } from './lane-sort.mjs';
 import { tickMarker } from './tick-marker.mjs';
 import { sayWarning } from './lane-say-warn.mjs';
 import { processMatchSummary } from './process-match.mjs';
+import { stampForClaim } from './work-project.mjs';
 import {
   assertFuture, fmtCT, isDbUnreachable, overdueLabel, parseAction, parseDue, parseFor, remindDetail, resolvePri,
 } from './reminder-core.mjs';
@@ -2088,7 +2089,8 @@ const commands = {
       await logEvent(c, {
         laneId: id, kind: 'claimed', sessionId: myId,
         body: typeof flags.note === 'string' ? flags.note : null,
-        detail: { fence: l.fence, state: l.state },
+        // Card si-project-map: the work project at claim time, so a later rule edit changes no old answer.
+        detail: { fence: l.fence, state: l.state, work_project: stampForClaim(l, board.key) },
       });
       return JSON_OUT ? l
         : `CLAIMED ${id} (fence ${l.fence}, lease ${LEASE_MINUTES}m)\n  ${l.title}\n  scope: ${l.scope || '(undeclared -- set one)'}`;
