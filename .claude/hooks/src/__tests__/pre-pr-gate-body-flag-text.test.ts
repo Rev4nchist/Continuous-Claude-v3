@@ -85,8 +85,9 @@ const unread = (input: object, label: string): void => {
 
 describe('G1 quoted flag words of an earlier command are text, not a body flag (the gap)', () => {
   it('a: the plain create with the stamped --body-file is allowed (control: passes today)', () => {
-    // narrow design: the plain stamped create is the accepted gh api form
-    allowed(bash(CREATE_OK), 'plain create');
+    // narrow design: the plain stamped create is the accepted gh api form. It runs as PowerShell: the Bash reader refuses a body path that starts with a slash
+    // (Git Bash rewrites it), and on Linux CI the fixture path /work/body.md is such a path (CodeRabbit CLI run 1, finding 2).
+    allowed(pwsh(CREATE_OK), 'plain create');
   });
   it("b: echo 'note --body here' ; create", () => {
     // narrow design: a second command before the create is a chain, refused (create-unread)

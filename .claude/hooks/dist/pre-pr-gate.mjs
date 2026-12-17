@@ -1401,7 +1401,7 @@ function tokenize(seg, shell) {
     if (pieces.length === 0) return;
     const quoted = pieces.filter((p) => p.kind !== "bare").length;
     const valueQuote = pieces.length === 2 && pieces[0].kind === "bare" && pieces[0].text.endsWith("=") && pieces[1].kind !== "bare";
-    words.push({ text: pieces.map((p) => p.text).join(""), pieces, glued: pieces.length > 1 && !valueQuote && quoted > 0, subst: pieces.some((p) => p.kind === "double" && /\$(?!\d)/.test(p.text)) });
+    words.push({ text: pieces.map((p) => p.text).join(""), pieces, glued: pieces.length > 1 && !valueQuote && quoted > 0, subst: pieces.some((p) => p.kind === "double" && /\$(?!\d)/.test(p.text)), pos: pieces.some((p) => p.kind === "double" && /\$\d/.test(p.text)) });
     pieces = [];
   };
   for (let i = 0; i < text.length; i++) {
@@ -1436,7 +1436,7 @@ function tokenize(seg, shell) {
 }
 var newDraft = () => ({ heads: [], headBad: null, bodyFiles: [], bodyOther: null, base: "", draft: false, repo: "", problems: [] });
 function takeHead(d, value, word) {
-  if (word !== null && word.subst) {
+  if (word !== null && (word.subst || word.pos)) {
     d.headBad = d.headBad ?? "the head holds a variable the hook cannot expand";
     return;
   }
@@ -1461,7 +1461,7 @@ function parseApi(words, shell, d) {
     const t = w.text;
     const next = words[i + 1];
     if (/^(?:-X|--method(?:=|$))/.test(t) && (++methods > 1 || t.startsWith("-X="))) d.problems.push(new Unread("command", "the api method is written twice or with an equals sign"));
-    const field = (kv, word) => {
+    const field = (kv, word, typed) => {
       hasField = true;
       const eq = kv.indexOf("=");
       if (eq < 0) {
@@ -1476,8 +1476,9 @@ function parseApi(words, shell, d) {
       }
       if (k === "head") takeHead(d, v, word);
       else if (k === "body") {
-        if (v.startsWith("@") && v.length > 1 && word?.subst !== true) d.bodyFiles.push(v.slice(1));
-        else d.bodyOther = d.bodyOther ?? "the body is inline text, not a file the stamp checked";
+        if (typed && v === "@-") d.bodyOther = d.bodyOther ?? "the body comes from stdin, not a file the stamp checked";
+        else if (typed && v.startsWith("@") && v.length > 1 && word?.subst !== true && word?.pos !== true) d.bodyFiles.push(v.slice(1));
+        else d.bodyOther = d.bodyOther ?? (v.startsWith("@") && !typed ? "a raw -f body is literal text: gh reads a body file only through -F" : "the body is inline text, not a file the stamp checked");
       } else if (k === "base") d.base = v;
       else if (k === "draft") d.draft = v === "true";
     };
@@ -1492,12 +1493,12 @@ function parseApi(words, shell, d) {
         d.problems.push(new Unread("command", `${t} has no value`));
         continue;
       }
-      field(next.text, next);
+      field(next.text, next, t === "-F" || t === "--field");
       i++;
       continue;
     }
     if (/^--(?:field|raw-field)=/.test(t)) {
-      field(t.slice(t.indexOf("=") + 1), w);
+      field(t.slice(t.indexOf("=") + 1), w, t.startsWith("--field="));
       continue;
     }
     if (/^-[fF][^=\s-]/.test(t)) {
@@ -1505,7 +1506,12 @@ function parseApi(words, shell, d) {
         d.headBad = d.headBad ?? "PowerShell splits a short flag value at a dot";
         continue;
       }
-      field(t.slice(2), w);
+      field(t.slice(2), w, t[1] === "F");
+      continue;
+    }
+    if (t === "--hostname" || t.startsWith("--hostname=")) {
+      d.problems.push(new Unread("repo", "the api call names a --hostname, so the repo is not the github.com one the path names"));
+      if (t === "--hostname") i++;
       continue;
     }
     if (t === "-X" || t === "--method") {
@@ -1574,16 +1580,18 @@ function writes(segment) {
 }
 function mayOpenPr(command) {
   try {
-    const joined = String(command ?? "").replace(/[\\`^]\r?\n/g, " ");
-    const plain = squash(joined);
-    const views = [.../* @__PURE__ */ new Set([plain, plain.replace(/[\\`^]/g, "")])];
-    if (views.some((v) => /createPullRequest/i.test(v) && GH_API_ANY.test(v))) return true;
-    for (const shell of ["bash", "cmd"]) {
-      for (const seg of splitSegments(joined, shell)) {
-        const text = squash(seg.text);
-        for (const v of [text, text.replace(/[\\`^]/g, "")]) {
-          if (PR_CREATE.test(v) || ALIAS.test(v)) return true;
-          if (PULLS.test(v) && (GH_API2.test(v) || GH_API_ANY.test(v)) && writes(v)) return true;
+    const raw = String(command ?? "");
+    for (const joined of [raw.replace(/[\\`^]\r?\n/g, " "), raw.replace(/[\\`^]\r?\n/g, "")]) {
+      const plain = squash(joined);
+      const views = [.../* @__PURE__ */ new Set([plain, plain.replace(/[\\`^]/g, "")])];
+      if (views.some((v) => /createPullRequest/i.test(v) && GH_API_ANY.test(v))) return true;
+      for (const shell of ["bash", "cmd"]) {
+        for (const seg of splitSegments(joined, shell)) {
+          const text = squash(seg.text);
+          for (const v of [text, text.replace(/[\\`^]/g, "")]) {
+            if (PR_CREATE.test(v) || ALIAS.test(v)) return true;
+            if (PULLS.test(v) && (GH_API2.test(v) || GH_API_ANY.test(v)) && writes(v)) return true;
+          }
         }
       }
     }
@@ -1808,6 +1816,7 @@ function hasUnexpandedPart(target) {
   return /[$`*?[]/.test(t) || /%[^%\s]+%/.test(t) || t.startsWith("~") || /^[(@]/.test(t);
 }
 var CD_UNEXPANDED = "CD_UNEXPANDED";
+var NOT_A_REPO = "NOT_A_REPO";
 var DIR_NOT_FOUND = "DIR_NOT_FOUND";
 function gatedStart(masked, raw) {
   let found = null;
@@ -1939,7 +1948,10 @@ Run this from the repo root, then open the PR again:
 }
 function isCcv3Checkout(deps, dir) {
   const r = deps.git(dir, ["remote", "-v"]);
-  if (r.status !== 0) throw new Error(`git remote -v failed in ${dir} (exit ${r.status})`);
+  if (r.status !== 0) {
+    const noRepo = r.status === 128 && /not a git repository/i.test(r.stderr ?? "");
+    throw Object.assign(new Error(`git remote -v failed in ${dir} (exit ${r.status})`), noRepo ? { code: NOT_A_REPO } : {});
+  }
   return r.stdout.split(/\r?\n/).some((line) => {
     const url = line.split(/\s+/)[1];
     return url !== void 0 && isCcv3Remote(url);
@@ -2330,7 +2342,8 @@ The stamp comes from: ${RUN}`;
     if (!gated) return "{}";
     const found = readCreates(command, input.tool_name || input.tool || "Bash");
     const opens = found.length > 0 || isPrOpenCommand(command);
-    if (hasOverride(joinContinuations(command, shellOf2(input)), deps.env, input) && (!opens || createRefusal(found) === null)) {
+    const noRepo = err?.code === NOT_A_REPO;
+    if (hasOverride(joinContinuations(command, shellOf2(input)), deps.env, input) && (!opens || noRepo || createRefusal(found) === null)) {
       logGuardDecision(HOOK, input, "override", "SKIP_PRE_PR_GATE", { command });
       return "{}";
     }
@@ -2417,7 +2430,7 @@ function makeGit2(spawn = spawnSync, env = process.env, gitPath, left) {
       }
       throw r.error;
     }
-    return { status: r.status ?? 1, stdout: r.stdout ?? "" };
+    return { status: r.status ?? 1, stdout: r.stdout ?? "", ...typeof r.stderr === "string" && r.stderr !== "" ? { stderr: r.stderr } : {} };
   };
 }
 function makeErrorLogger(env = process.env) {
@@ -2484,6 +2497,7 @@ export {
   GIT_NOT_FOUND,
   GIT_TIMEOUT_MS,
   MAX_STAMP_AGE_MS,
+  NOT_A_REPO,
   PATHWAY_REL,
   STAMP_REL,
   bodyFileOf,

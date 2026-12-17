@@ -127,7 +127,7 @@ const HOOK = 'pre-pr-gate';
 const RUN = 'node scripts/github/pre-pr.mjs --body <file>';
 const BODY_UNVERIFIABLE = 'the PR body is not a file, so it cannot be matched to the body pre-pr.mjs checked. Pass the body as a file: -F body=@<file> (gh api) or --body-file <file> (gh pr create). An inline body, a body from stdin, --fill and --fill-first are denied';
 
-export interface GitResult { status: number; stdout: string }
+export interface GitResult { status: number; stdout: string; stderr?: string }
 export interface Deps {
   git: (cwd: string, args: string[]) => GitResult;
   readFile: (path: string) => string | null;
@@ -261,6 +261,8 @@ export function hasUnexpandedPart(target: string): boolean {
 
 /** `code` of the error a git call on an unexpandable cd target throws. handle() reads it. */
 export const CD_UNEXPANDED = 'CD_UNEXPANDED';
+/** git said the folder holds no repository (exit 128 and "not a git repository"). The folder is then no CCv3 checkout, so the reader's create refusal does not apply there. */
+export const NOT_A_REPO = 'NOT_A_REPO';
 
 /** `code` of the error makeGit throws when the folder of a git call does not exist. A cd to such a folder fails in the shell, which stays where it was. */
 export const DIR_NOT_FOUND = 'DIR_NOT_FOUND';
@@ -498,7 +500,11 @@ function deny(pattern: string, why: string): Decision {
 /** True when a remote of the checkout is the CCv3 fork. Throws when git cannot list the remotes: the repo is then not known, and handle() denies. */
 function isCcv3Checkout(deps: Deps, dir: string): boolean {
   const r = deps.git(dir, ['remote', '-v']);
-  if (r.status !== 0) throw new Error(`git remote -v failed in ${dir} (exit ${r.status})`);
+  if (r.status !== 0) {
+    // Only exit 128 with git's own words "not a git repository" means the folder holds no repo. Any other git failure stays an unknown folder (fail closed).
+    const noRepo = r.status === 128 && /not a git repository/i.test(r.stderr ?? '');
+    throw Object.assign(new Error(`git remote -v failed in ${dir} (exit ${r.status})`), noRepo ? { code: NOT_A_REPO } : {});
+  }
   return r.stdout.split(/\r?\n/).some((line) => {
     const url = line.split(/\s+/)[1];
     return url !== undefined && isCcv3Remote(url);
@@ -984,7 +990,9 @@ export function handle(raw: string, deps: Deps): string {
     // This holds in both modes: warn mode excuses a rule hit, not a gate that could not decide.
     const found = readCreates(command, input.tool_name || input.tool || 'Bash');
     const opens = found.length > 0 || isPrOpenCommand(command);
-    if (hasOverride(joinContinuations(command, shellOf(input)), deps.env, input) && (!opens || createRefusal(found) === null)) {
+    // A folder with no repo is no CCv3 checkout: the reader's create refusal does not apply there (as at the ccv3() check in decideAs), so the override lifts as before.
+    const noRepo = (err as { code?: string } | null)?.code === NOT_A_REPO;
+    if (hasOverride(joinContinuations(command, shellOf(input)), deps.env, input) && (!opens || noRepo || createRefusal(found) === null)) {
       logGuardDecision(HOOK, input, 'override', 'SKIP_PRE_PR_GATE', { command });
       return '{}';
     }
@@ -1009,7 +1017,7 @@ export function handle(raw: string, deps: Deps): string {
   }
 }
 
-type SpawnFn = (cmd: string, args: string[], opts: Record<string, unknown>) => { status: number | null; stdout?: string | null; error?: Error };
+type SpawnFn = (cmd: string, args: string[], opts: Record<string, unknown>) => { status: number | null; stdout?: string | null; stderr?: string | null; error?: Error };
 
 /** `code` of the error makeGit throws when no git program can be run. handle() reads it. */
 export const GIT_NOT_FOUND = 'GIT_NOT_FOUND';
@@ -1095,7 +1103,7 @@ export function makeGit(
       }
       throw r.error;
     }
-    return { status: r.status ?? 1, stdout: r.stdout ?? '' };
+    return { status: r.status ?? 1, stdout: r.stdout ?? '', ...(typeof r.stderr === 'string' && r.stderr !== '' ? { stderr: r.stderr } : {}) };
   };
 }
 

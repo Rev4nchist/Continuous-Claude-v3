@@ -45,7 +45,8 @@ class Unread { constructor(public field: Field, public cause: string) {} }
 const unread = (field: Field, cause: string): CreateEntry => ({ verdict: 'unread', field, cause });
 
 interface Piece { kind: 'bare' | 'single' | 'double'; text: string }
-interface Word { text: string; pieces: Piece[]; glued: boolean; subst: boolean }
+/** `subst`: a variable or substitution in double quotes (the whole command is then unread). `pos`: a positional parameter ($1) in double quotes: text in a title, but a head or body value it could change. */
+interface Word { text: string; pieces: Piece[]; glued: boolean; subst: boolean; pos: boolean }
 interface Segment { text: string; before: string; after: string; sub: boolean; lone: boolean }
 
 const BARE_OK = /^[A-Za-z0-9 \t\-_./=:@{},+]$/;
@@ -102,7 +103,7 @@ function tokenize(seg: string, shell: ShellName): Word[] {
     const quoted = pieces.filter((p) => p.kind !== 'bare').length;
     // A value in quotes after = is one value (title="fix -f head=x"); any other mixing of bare and quoted text, or a second quote run, is glue.
     const valueQuote = pieces.length === 2 && pieces[0].kind === 'bare' && pieces[0].text.endsWith('=') && pieces[1].kind !== 'bare';
-    words.push({ text: pieces.map((p) => p.text).join(''), pieces, glued: pieces.length > 1 && !valueQuote && quoted > 0, subst: pieces.some((p) => p.kind === 'double' && /\$(?!\d)/.test(p.text)) });
+    words.push({ text: pieces.map((p) => p.text).join(''), pieces, glued: pieces.length > 1 && !valueQuote && quoted > 0, subst: pieces.some((p) => p.kind === 'double' && /\$(?!\d)/.test(p.text)), pos: pieces.some((p) => p.kind === 'double' && /\$\d/.test(p.text)) });
     pieces = [];
   };
   for (let i = 0; i < text.length; i++) {
@@ -135,7 +136,7 @@ const newDraft = (): Draft => ({ heads: [], headBad: null, bodyFiles: [], bodyOt
 
 function takeHead(d: Draft, value: string, word: Word | null): void {
   // A variable or a substitution in the head value is unread; in a title or a body text it is one word of text (a nested create is counted apart).
-  if (word !== null && word.subst) { d.headBad = d.headBad ?? 'the head holds a variable the hook cannot expand'; return; }
+  if (word !== null && (word.subst || word.pos)) { d.headBad = d.headBad ?? 'the head holds a variable the hook cannot expand'; return; }
   if (/\{branch\}|\{[a-z]+\}/i.test(value)) { d.headBad = d.headBad ?? 'the head is a {placeholder} that gh fills in'; return; }
   if (value === '' || value.startsWith('@')) { d.headBad = d.headBad ?? 'the head is empty or comes from a file'; return; }
   d.heads.push(value);
@@ -153,7 +154,8 @@ function parseApi(words: Word[], shell: ShellName, d: Draft): { isCreate: boolea
     const t = w.text;
     const next = words[i + 1];
     if (/^(?:-X|--method(?:=|$))/.test(t) && (++methods > 1 || t.startsWith('-X='))) d.problems.push(new Unread('command', 'the api method is written twice or with an equals sign'));
-    const field = (kv: string, word: Word | null): void => {
+    // `typed` is true for -F and --field (gh reads @file and true/false there) and false for -f and --raw-field (the value stays literal text).
+    const field = (kv: string, word: Word | null, typed: boolean): void => {
       hasField = true;
       const eq = kv.indexOf('=');
       if (eq < 0) { d.problems.push(new Unread('command', 'an api field with no key=value')); return; }
@@ -161,7 +163,11 @@ function parseApi(words: Word[], shell: ShellName, d: Draft): { isCreate: boolea
       const v = kv.slice(eq + 1);
       if (k.includes('$')) { d.headBad = d.headBad ?? 'an api field name holds a variable'; return; }
       if (k === 'head') takeHead(d, v, word);
-      else if (k === 'body') { if (v.startsWith('@') && v.length > 1 && word?.subst !== true) d.bodyFiles.push(v.slice(1)); else d.bodyOther = d.bodyOther ?? 'the body is inline text, not a file the stamp checked'; }
+      else if (k === 'body') {
+        if (typed && v === '@-') d.bodyOther = d.bodyOther ?? 'the body comes from stdin, not a file the stamp checked';
+        else if (typed && v.startsWith('@') && v.length > 1 && word?.subst !== true && word?.pos !== true) d.bodyFiles.push(v.slice(1));
+        else d.bodyOther = d.bodyOther ?? (v.startsWith('@') && !typed ? 'a raw -f body is literal text: gh reads a body file only through -F' : 'the body is inline text, not a file the stamp checked');
+      }
       else if (k === 'base') d.base = v;
       else if (k === 'draft') d.draft = v === 'true';
     };
@@ -171,9 +177,11 @@ function parseApi(words: Word[], shell: ShellName, d: Draft): { isCreate: boolea
       if (t === '--input') i++;
       continue;
     }
-    if (t === '-f' || t === '-F' || t === '--field' || t === '--raw-field') { if (next === undefined) { d.problems.push(new Unread('command', `${t} has no value`)); continue; } field(next.text, next); i++; continue; }
-    if (/^--(?:field|raw-field)=/.test(t)) { field(t.slice(t.indexOf('=') + 1), w); continue; }
-    if (/^-[fF][^=\s-]/.test(t)) { if (shell === 'powershell' && t.includes('.')) { d.headBad = d.headBad ?? 'PowerShell splits a short flag value at a dot'; continue; } field(t.slice(2), w); continue; }
+    if (t === '-f' || t === '-F' || t === '--field' || t === '--raw-field') { if (next === undefined) { d.problems.push(new Unread('command', `${t} has no value`)); continue; } field(next.text, next, t === '-F' || t === '--field'); i++; continue; }
+    if (/^--(?:field|raw-field)=/.test(t)) { field(t.slice(t.indexOf('=') + 1), w, t.startsWith('--field=')); continue; }
+    if (/^-[fF][^=\s-]/.test(t)) { if (shell === 'powershell' && t.includes('.')) { d.headBad = d.headBad ?? 'PowerShell splits a short flag value at a dot'; continue; } field(t.slice(2), w, t[1] === 'F'); continue; }
+    // --hostname moves the call to another API host: the repo is then not the one the path names.
+    if (t === '--hostname' || t.startsWith('--hostname=')) { d.problems.push(new Unread('repo', 'the api call names a --hostname, so the repo is not the github.com one the path names')); if (t === '--hostname') i++; continue; }
     if (t === '-X' || t === '--method') { if (next === undefined) { d.problems.push(new Unread('command', `${t} has no value`)); continue; } method = next.text.toUpperCase(); i++; continue; }
     if (/^--method=/.test(t)) { method = t.slice(9).toUpperCase(); continue; }
     if (/^-X./.test(t)) { method = t.slice(2).toUpperCase(); continue; }
@@ -226,17 +234,20 @@ function writes(segment: string): boolean {
 /** True when the text may open a PR. Broad on purpose: a true answer only means "it must be the accepted form". Linear, and never throws. */
 export function mayOpenPr(command: string): boolean {
   try {
-    const joined = String(command ?? '').replace(/[\\`^]\r?\n/g, ' ');
-    // Two views: quotes deleted, and also the escape characters (a Windows path keeps its backslashes in the first).
-    const plain = squash(joined);
-    const views = [...new Set([plain, plain.replace(/[\\`^]/g, '')])];
-    if (views.some((v) => /createPullRequest/i.test(v) && GH_API_ANY.test(v))) return true;
-    for (const shell of ['bash', 'cmd'] as const) {
-      for (const seg of splitSegments(joined, shell)) {
-        const text = squash(seg.text);
-        for (const v of [text, text.replace(/[\\`^]/g, '')]) {
-          if (PR_CREATE.test(v) || ALIAS.test(v)) return true;
-          if (PULLS.test(v) && (GH_API.test(v) || GH_API_ANY.test(v)) && writes(v)) return true;
+    const raw = String(command ?? '');
+    // Two joins of a line continuation: with a space (a gap between two words) and with none (Bash glues `cre\<newline>ate` into one word).
+    for (const joined of [raw.replace(/[\\`^]\r?\n/g, ' '), raw.replace(/[\\`^]\r?\n/g, '')]) {
+      // Two views: quotes deleted, and also the escape characters (a Windows path keeps its backslashes in the first).
+      const plain = squash(joined);
+      const views = [...new Set([plain, plain.replace(/[\\`^]/g, '')])];
+      if (views.some((v) => /createPullRequest/i.test(v) && GH_API_ANY.test(v))) return true;
+      for (const shell of ['bash', 'cmd'] as const) {
+        for (const seg of splitSegments(joined, shell)) {
+          const text = squash(seg.text);
+          for (const v of [text, text.replace(/[\\`^]/g, '')]) {
+            if (PR_CREATE.test(v) || ALIAS.test(v)) return true;
+            if (PULLS.test(v) && (GH_API.test(v) || GH_API_ANY.test(v)) && writes(v)) return true;
+          }
         }
       }
     }

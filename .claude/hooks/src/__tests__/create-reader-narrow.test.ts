@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { mayOpenPr, onePrCreate, readCreates } from '../shared/create-reader.js';
+import { fileFedGraphql } from '../shared/checkpoint-shapes.js';
 
 const R = 'Rev4nchist/Continuous-Claude-v3';
 const B = 'C:/work/body.md';
@@ -101,6 +102,57 @@ describe('onePrCreate: the one shape decision-gate leaves to its own parser', ()
   ])('%s', (command, want) => {
     // Breaks when: decision-gate lets a chain or a moved flag through to its old parser, which misses it.
     expect(onePrCreate(command, 'Bash')).toBe(want);
+  });
+});
+
+// CodeRabbit CLI run 1 at 7e77c3e4a, seat ruling 12-17: findings 5 to 9 are real. Each row names the source line that breaks it.
+describe('CLI round 1: raw and typed fields, expansion, host, stdin, word joins', () => {
+  const FILE = `-F body=@${B}`;
+  it.each([
+    ['5 raw -f body=@file is literal text', OK.replace(FILE, `-f body=@${B}`)],
+    ['5 raw attached -fbody=@file', OK.replace(FILE, `-fbody=@${B}`)],
+    ['5 raw --raw-field body=@file', OK.replace(FILE, `--raw-field body=@${B}`)],
+    ['5 raw --raw-field=body=@file', OK.replace(FILE, `--raw-field=body=@${B}`)],
+    ['6 positional $1 in a double-quoted head', OK.replace('head=feat/x', 'head="feat/$1"')],
+    ['7 a --hostname moves the repo', `${API} --hostname ghe.example.com ${F}`],
+    ['7 a --hostname=value', `${API} --hostname=ghe.example.com ${F}`],
+    ['8 body from stdin', OK.replace(FILE, '-F body=@-')],
+  ])('refused: %s', (_n, command) => {
+    // Breaks when: the reader names a stamped file for a body gh posts as literal text, a head from a positional parameter, another host or stdin.
+    expect(verdict(command)).toMatch(/^unread /);
+  });
+  it.each([
+    ['5 typed attached -Fbody=@file', OK.replace(FILE, `-Fbody=@${B}`)],
+    ['5 typed --field body=@file', OK.replace(FILE, `--field body=@${B}`)],
+    ['5 typed --field=body=@file', OK.replace(FILE, `--field=body=@${B}`)],
+  ])('still read: %s', (_n, command) => {
+    expect(verdict(command)).toBe('read feat/x');
+  });
+  it('6 a positional $1 in a title is text and stays read', () => {
+    // Breaks when: the digit rule refuses a title such as "costs $5" (pre-pr-gate.test.ts B10 holds that row).
+    expect(verdict(OK.replace('title=t', 'title="costs $5"'))).toBe('read feat/x');
+  });
+  it.each([
+    ['9 bash glues a word across backslash-newline', 'gh pr cre\\\nate --draft --head feat/x'],
+    ['9 the same with CRLF', 'gh pr cre\\\r\nate --draft --head feat/x'],
+    ['9 a path word glued across the line end', `gh api repos/${R}/pu\\\nlls -X POST -f head=feat/x`],
+    ['9 a gap across the line end still fires', 'gh pr \\\ncreate --draft --head feat/x'],
+  ])('trigger: %s', (_n, command) => {
+    // Breaks when: the trigger joins a continuation with a space only, so a bash-glued create word slips past it with no check.
+    expect(mayOpenPr(command)).toBe(true);
+    expect(verdict(command)).toMatch(/^unread /);
+  });
+});
+
+describe('CLI round 1, finding 10: a REST path named graphql-status is not a GraphQL call', () => {
+  it.each([
+    ['a file-fed /graphql call is still caught', 'gh api graphql -F query=@q.graphql', true],
+    ['a file-fed call to /graphql is still caught', 'gh api /graphql -F query=@q.graphql', true],
+    ['a REST /graphql-status path is not a GraphQL call', 'gh api /graphql-status -F query=@q.txt', false],
+    ['a REST graphql-v2 word is not a GraphQL call', 'gh api graphql-v2 -F query=@q.txt', false],
+  ])('%s', (_n, command, want) => {
+    // Breaks when: the endpoint match ends at a word boundary, which a hyphen satisfies.
+    expect(fileFedGraphql(command)).toBe(want);
   });
 });
 
