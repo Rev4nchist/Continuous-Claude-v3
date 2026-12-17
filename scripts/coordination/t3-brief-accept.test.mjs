@@ -264,6 +264,33 @@ describe('the brief text fence (step 2, item 2)', () => {
   });
 });
 
+describe('a stub write that fails (step 2, item 8: the stuck stub)', () => {
+  const label = 'Approve this brief (Recommended)';
+  const lib = () => import(pathToFileURL(join(HERE, 't3-brief-lib.mjs')).href);
+
+  it('C10 a writer that leaves a truncated stub and then throws: the stub is removed, so a new --event can offer again', async () => {
+    const brief = await offerAndTap({ label, session: SEAT, entry: 'cli' });
+    const r = await run({ writeStub: (path, text) => { writeFileSync(path, text.slice(0, 20)); throw new Error('disk full'); } });
+    assert.equal(r.ok, false);
+    assert.equal(r.reason, 'stub-write-failed');
+    assert.deepEqual(strayFiles(), [], 'no half stub is left');
+    assert.equal((await lib()).readDisposition(primary, REL, brief.sha256), null, 'the ask script sees no disposition file');
+    noLeak(r);
+  });
+
+  it('C11 a writer that leaves a complete matching stub and then throws: the stub is kept (the seat can still rule and the reprint works)', async () => {
+    const brief = await offerAndTap({ label, session: SEAT, entry: 'cli' });
+    const r = await run({ writeStub: (path, text) => { writeFileSync(path, text); throw new Error('late error'); } });
+    assert.equal(r.ok, false);
+    assert.equal(r.reason, 'stub-write-failed');
+    assert.equal(strayFiles().length, 1, 'a matching stub stays');
+    assert.equal((await lib()).readDisposition(primary, REL, brief.sha256), 'empty');
+    const again = await run();
+    assert.equal(again.ok, true);
+    assert.equal(again.reprint, true, 'the next run reprints from the kept stub');
+  });
+});
+
 describe('the shared names', () => {
   it('C6 the step, the labels and the terminal entry are one set in both scripts', async () => {
     const a = await ask();
