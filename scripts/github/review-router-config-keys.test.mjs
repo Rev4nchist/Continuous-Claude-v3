@@ -73,3 +73,10 @@ test('land.combined_check is the string enforce (breaks if the key is missing, w
 test('the config documents land.combined_check in _doc (breaks if the key has no line that says what its values do)', () => {
   assert.ok(CONFIG._doc.some((line) => line.startsWith('land.combined_check:')), 'a _doc line that starts with land.combined_check:');
 });
+
+test('the land.combined_check _doc line names the three facts a reader needs (breaks if a line drops -NoSync, the case rule or the no-key default)', () => {
+  const line = CONFIG._doc.find((l) => l.startsWith('land.combined_check:')) ?? '';
+  assert.match(line, /-NoSync/);
+  assert.match(line, /without case/);
+  assert.match(line, /No key in either root means warn/);
+});
