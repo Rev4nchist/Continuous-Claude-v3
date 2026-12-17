@@ -23,6 +23,7 @@ scripts/coordination/reminder-sync.test.mjs ci
 scripts/coordination/reminder-tick.test.mjs
 scripts/coordination/seat-facts.test.mjs
 scripts/coordination/standard-citations-check.test.mjs
+scripts/coordination/work-project.test.mjs
 scripts/factory/factory-init.test.mjs
 scripts/github/open-prs.test.mjs ci
 scripts/github/pr-spend.test.mjs ci
