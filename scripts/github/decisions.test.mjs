@@ -272,11 +272,12 @@ test('D18: decisionUse with keepOfferOnMiss and no tap returns no-decision and k
   assert.deepEqual(d.decisionUse({ ...o, label, keepOfferOnMiss: true }), { ok: false, reason: 'no-decision' });
   assert.equal(d.offerRead(o)?.open, true, 'the offer is still open, so Dave’s later tap records');
   assert.deepEqual(d.decisionUse({ ...o, label }), { ok: false, reason: 'no-decision' }, 'the default call keeps its old behaviour');
-  assert.notEqual(d.offerRead(o)?.open, true, 'the default call closes the offer even with no tap');
+  assert.equal(d.offerRead(o), null, 'the default call removes the offer even with no tap');
   assert.equal(d.offerWrite({ ...o, spec }).ok, true);
   assert.equal(d.decisionRecord({ ...o, label }).ok, true);
+  assert.notEqual(d.offerRead(o), null, 'the offer is still on record after the tap, so the next check can fail');
   assert.deepEqual(d.decisionUse({ ...o, label, keepOfferOnMiss: true }), { ok: true });
-  assert.notEqual(d.offerRead(o)?.open, true, 'a used tap closes its offer');
+  assert.equal(d.offerRead(o), null, 'a used tap removes its offer');
 });
 
 test('D11: an offer older than a week is dropped on the next write', async () => {

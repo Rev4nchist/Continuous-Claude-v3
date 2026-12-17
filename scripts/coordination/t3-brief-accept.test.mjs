@@ -291,6 +291,16 @@ describe('a stub write that fails (step 2, item 8: the stuck stub)', () => {
   });
 });
 
+describe('a stub cut before its heading (critic, step 2)', () => {
+  it('C12 a writer that leaves the File and SHA256 lines but no Seat Disposition heading and then throws: the stub is removed (a stub with no heading could never be ruled)', async () => {
+    const brief = await offerAndTap({ label: 'Approve this brief (Recommended)', session: SEAT, entry: 'cli' });
+    const r = await run({ writeStub: (path, text) => { writeFileSync(path, text.slice(0, text.indexOf('## Seat Disposition'))); throw new Error('cut'); } });
+    assert.equal(r.reason, 'stub-write-failed');
+    assert.deepEqual(strayFiles(), []);
+    assert.equal((await import(pathToFileURL(join(HERE, 't3-brief-lib.mjs')).href)).readDisposition(primary, REL, brief.sha256), null);
+  });
+});
+
 describe('the shared names', () => {
   it('C6 the step, the labels and the terminal entry are one set in both scripts', async () => {
     const a = await ask();

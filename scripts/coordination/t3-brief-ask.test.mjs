@@ -270,6 +270,7 @@ describe('the Seat Disposition table', () => {
     assert.equal(lib.tableState(`${head}| 1 | ACCEPT | Done. |\n---\n`), 'filled', 'a ruling row above a rule is a ruling');
     assert.equal(lib.tableState(`${head}Ruled: accept.\n---\n`), 'filled', 'a text line above a rule is a ruling');
     assert.equal(lib.tableState(`${head}---\n`), 'empty', 'a rule alone is no ruling');
+    for (const rule of ['----', '***', '___', '- - -', '* * *']) assert.equal(lib.tableState(`${head}${rule}\n`), 'empty', `a rule line is no ruling: ${rule}`);
     assert.equal(lib.tableState(`${head}| ID | Verdict |\n| --- | --- |\n---\n`), 'empty', 'scaffolding and a rule stay empty');
     assert.equal(lib.tableState(`${head}| ID | Verdict |\n| --- | --- |\n| 1 | ACCEPT |\n`), 'filled', 'a pipe separator still works');
   });
