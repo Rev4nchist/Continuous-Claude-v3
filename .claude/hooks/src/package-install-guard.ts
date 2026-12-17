@@ -61,6 +61,10 @@ interface MaliciousCheckResult {
   blocked: boolean;
   reason?: string;
   warning?: string;
+  /** The listed versions, set with the warning: the check was asked about no exact version. checkLocal denies on it for npm. */
+  pins?: string[];
+  /** The reason of the records that list those versions. */
+  pinReason?: string;
   /**
    * Why the blocklist, or the record for this package, could not be read. `blocked: false` here does NOT mean "not listed": the check did not run.
    * A caller must ask (deny where no person can answer), never allow. checkLocal and main() do; any new caller must read this field.
@@ -1302,7 +1306,8 @@ function isRemoteSource(token: string): boolean {
 
 // An npm spec that is not a registry name: a protocol (github:, git+, file:, npm: alias, https:),
 // a path, a tarball, or user/repo shorthand. Scoped names (@scope/name) are registry names.
-const NPM_NON_REGISTRY = /[:\\]|^[.~/]|\.(?:tgz|tar|tar\.gz)$|^[^@][^/]*\//i;
+// The unescaped dot in tar.gz is npm's own file rule (npm-package-arg isFilename): x.tar_gz is a local file too.
+const NPM_NON_REGISTRY = /[:\\]|^[.~/]|\.(?:tgz|tar|tar.gz)$|^[^@][^/]*\//i;
 const NPM_NAME = /^(?:@[\w.~-]+\/)?[\w.~-]+$/;
 
 // A built or downloaded archive: no check can read what is inside it (F12 repair).
@@ -1319,7 +1324,9 @@ function classifyToken(token: string, pattern: InstallPattern): { pkg?: PackageI
     if (NPM_NON_REGISTRY.test(token)) return { unparsed: true };
     const pkg = parsePackageToken(token, ecosystem);
     // F12 repair: the spec after the last @ can be a source too (@scope/name@user/repo, @scope/name@../dir).
-    if (pkg?.version && NPM_NON_REGISTRY.test(pkg.version)) return { unparsed: true };
+    // ~1.2.0 and ~>1.2 are semver ranges, not a home path: npm reads ~/ as a path, so only a ~ before a digit is cut.
+    const spec = pkg?.version?.replace(/^~>?(?=\s*[v=]?\d)/, '');
+    if (spec && NPM_NON_REGISTRY.test(spec)) return { unparsed: true };
     return pkg && NPM_NAME.test(pkg.name) ? { pkg } : { unparsed: true };
   }
   if (ecosystem === 'pypi') {
@@ -1387,7 +1394,11 @@ export function checkMaliciousPackage(
   const pinned = canonicalVersion(version, ecosystemKey);
   // Two keys that normalise to one name keep the stricter verdict: blocked, then unavailable, then warning.
   const results = records.map((record) => checkRecord(record, name, pinned, ecosystemKey));
-  return results.find((r) => r.blocked) ?? results.find((r) => r.unavailable) ?? results.find((r) => r.warning) ?? { blocked: false };
+  const found = results.find((r) => r.blocked) ?? results.find((r) => r.unavailable) ?? results.find((r) => r.warning) ?? { blocked: false };
+  // Every record of the name counts: a bad or a second record must not hide the listed versions of another.
+  const pins = [...new Set(results.flatMap((r) => r.pins ?? []))];
+  const pinReason = [...new Set(results.flatMap((r) => r.pinReason ?? []))].join('; ') || undefined;
+  return !found.blocked && pins.length ? { ...found, pins, pinReason } : found;
 }
 
 const RECORD_FAULT = 'blocklist record for';
@@ -1410,7 +1421,7 @@ function checkRecord(entry: unknown, name: string, version: string | undefined, 
 
   // No version specified but package has known-bad versions -> warn
   if (!version && pins.length > 0) {
-    return { blocked: false, warning: `Package "${name}" has known malicious versions: ${pins.join(', ')}. Ensure you are installing a safe version.` };
+    return { blocked: false, warning: `Package "${name}" has known malicious versions: ${pins.join(', ')}. Ensure you are installing a safe version.`, pins, pinReason: reason };
   }
   return { blocked: false };
 }
@@ -1570,6 +1581,9 @@ function pep440Key(v: string): string {
   return key;
 }
 
+/** One strict semver version, the build part aside. A numeric part, of the prerelease too, has no leading zero. */
+const NPM_ONE_VERSION = /^((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?)(?:\+[0-9A-Za-z.-]+)?$/;
+
 /**
  * The exact version a spec pins, in the form the blocklist compares, or undefined for a range or tag.
  * npm: =1.4.1, v1.4.1 and 1.4.1+build all pin 1.4.1 (semver ignores build metadata).
@@ -1577,8 +1591,11 @@ function pep440Key(v: string): string {
 function canonicalVersion(version: string | undefined, ecosystem: 'pypi' | 'npm'): string | undefined {
   if (!version) return undefined;
   if (ecosystem === 'pypi') return pep440Key(version);
-  const v = version.trim().replace(/^=+/, '').replace(/^v/i, '').replace(/\+.*$/, '');
-  return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(v) ? v : undefined;
+  // The whole text must be one version: a cut at the first + read "1.4.0+x || 1.4.1" as 1.4.0. A leading zero is not
+  // read as another version (npm cleans 01.4.1 to 1.4.1), so it stays unpinned.
+  // One = and a small v only, as npm reads them: it takes V1.2.5 as a tag name.
+  const v = version.trim().replace(/^=/, '').replace(/^v/, '');
+  return NPM_ONE_VERSION.exec(v)?.[1];
 }
 
 // ---------------------------------------------------------------------------
@@ -1586,7 +1603,7 @@ function canonicalVersion(version: string | undefined, ecosystem: 'pypi' | 'npm'
 // ---------------------------------------------------------------------------
 
 // An exact npm version. checkLocal passes a pypi version to OSV only for an exact == or === pin.
-const EXACT_SEMVER = /^\d+\.\d+\.\d+(?:[-+].*)?$/;
+const EXACT_SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 interface OsvResult {
   blocked: boolean;
@@ -2245,7 +2262,7 @@ export function localCheck(
   version: string | undefined,
   ecosystem: 'pypi' | 'npm',
   checks: { typo?: typeof checkTyposquat; malicious?: typeof checkMaliciousPackage } = {}
-): { deny?: string; warning?: string; unavailable?: string } {
+): { deny?: string; warning?: string; unavailable?: string; pins?: string[]; pinReason?: string } {
   try {
     const typo = (checks.typo ?? checkTyposquat)(name, ecosystem);
     if (typo.isTyposquat) {
@@ -2255,7 +2272,7 @@ export function localCheck(
     if (mal.blocked) {
       return { deny: `PACKAGE SECURITY: Known malicious package/version. ${mal.reason}. Package: ${name}${version ? '@' + version : ''}. ${OVERRIDE}` };
     }
-    return { warning: mal.warning, unavailable: mal.unavailable };
+    return { warning: mal.warning, unavailable: mal.unavailable, pins: mal.pins, pinReason: mal.pinReason };
   } catch (err) {
     return { unavailable: `local check failed for "${name}": ${errorText(err)}` };
   }
@@ -2289,15 +2306,21 @@ function checkLocal(segment: string, cwd: string | null, tool: string): InstallV
 
   const faults: string[] = [];
   const lookups: Lookup[] = [];
+  // npm names that list bad versions and are asked for by a bare name, a tag or a range.
+  const unpinnedListed: { name: string; pins: string[]; reason?: string }[] = [];
   for (const pkg of packages) {
     // A pypi version is exact only with == or ===: x>=1.0 may install any later version.
     const raw = install!.named.find((n) => n.pkg === pkg)?.raw ?? '';
     const exact = ecosystem !== 'pypi' || EXACT_PIN.test(pipSpec(raw));
     let local = localCheck(pkg.name, pkg.version, ecosystem);
-    // A range that names no listed version still gets the listed versions as a warning, like a bare name.
+    // PyPI only (npm is always `exact` here): a range that names no listed version still gets the listed versions as a
+    // warning, like a bare name. An npm range reads as unpinned in canonicalVersion and is denied below.
     if (!local.deny && !exact) local = localCheck(pkg.name, undefined, ecosystem);
     if (local.deny) return { asks, advisories, deny: local.deny };
     if (local.warning) advisories.push(local.warning);
+    // A bare name, a tag or a range may resolve to a listed version, and the OSV and age checks fail open. npm only: an
+    // unpinned pip install is denied below.
+    if (ecosystem === 'npm' && local.pins) unpinnedListed.push({ name: pkg.name, pins: local.pins, reason: local.pinReason });
     // The list or a record could not be read: main() asks once for the command and names every fault.
     if (local.unavailable) faults.push(local.unavailable);
     lookups.push({
@@ -2305,10 +2328,17 @@ function checkLocal(segment: string, cwd: string | null, tool: string): InstallV
       ecosystem,
       // A range is named as typed: litellm@1.0 would read as a pin.
       shown: exact ? `${pkg.name}${pkg.version ? '@' + pkg.version : ''}` : pipSpec(raw),
-      osvVersion: exact ? pkg.version : undefined,
+      // npm: =1.2.5 and v1.2.5 are asked about as 1.2.5, or OSV answers for every version of the name.
+      osvVersion: !exact ? undefined : ecosystem === 'npm' ? canonicalVersion(pkg.version, ecosystem) : pkg.version,
       // F15 repair: npm install --tag next x installs the next tag, so age that one.
       ageVersion: pkg.version ?? install!.tag,
     });
+  }
+
+  if (unpinnedListed.length > 0) {
+    const listed = unpinnedListed.map((p) => `${p.name} (${p.pins.join(', ')})${p.reason ? `: ${p.reason}` : ''}`).join('; ');
+    const first = unpinnedListed[0].name;
+    return { asks, advisories, deny: `PACKAGE SECURITY: Known malicious versions of ${listed}. A bare name, a tag or a range may install one. Check the package first. Pin an exact version that is not listed: install --save-exact ${first}@<version>. ${OVERRIDE}` };
   }
 
   const unpinned = unpinnedPipPackages(segment);
