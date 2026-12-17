@@ -423,3 +423,35 @@ test('C28: a type error in a changed agentic-os .ts is refused and a clean one p
   assert.equal(good.ok, true, good.message);
   assert.equal(good.checksRun, 1);
 });
+
+// Slice 4: --precheck. A builder runs the same check before pre-pr; the log row carries the FULL head and base sha so a later land can tell whether the row still fits.
+const lastRow = (log) => JSON.parse(readFileSync(log, 'utf8').trim().split('\n').at(-1));
+
+test('C29: every log row carries the full head and base sha and a precheck flag (breaks if a row names a head only by seven characters, or has no base)', () => {
+  const r = renameCase();
+  const log = join(r.dir, 'row.log');
+  runCombinedCheck(opts(r, { log, precheck: true }));
+  const row = lastRow(log);
+  assert.equal(row.precheck, true);
+  assert.equal(row.headSha, r.head);
+  assert.match(row.headSha, /^[0-9a-f]{40}$/);
+  assert.equal(row.baseSha, git(r.repo, 'rev-parse', 'fork/main'));
+  runCombinedCheck(opts(r, { log }));
+  assert.equal(lastRow(log).precheck, false, 'a land row is not a precheck');
+});
+
+test('C30: the command line takes --precheck, writes a precheck row, and keeps the exit code of the check', () => {
+  const r = renameCase();
+  const log = join(r.dir, 'cli.log');
+  const res = spawnSync(process.execPath, [SCRIPT, '--repo-path', r.repo, '--remote', 'fork', '--head', r.head, '--base', 'main', '--precheck', '--check-cmd', 'node check.mjs', '--log', log], { encoding: 'utf8' });
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.equal(lastRow(log).precheck, true);
+  assert.equal(lastRow(log).mode, 'enforce');
+});
+
+test('C31: --precheck with --mode warn is a usage error (exit 2): a precheck that cannot refuse tells the builder nothing', () => {
+  const r = renameCase();
+  const res = spawnSync(process.execPath, [SCRIPT, '--repo-path', r.repo, '--remote', 'fork', '--head', r.head, '--precheck', '--mode', 'warn'], { encoding: 'utf8' });
+  assert.equal(res.status, 2, res.stdout + res.stderr);
+  assert.match(res.stderr, /--precheck runs in enforce mode/);
+});

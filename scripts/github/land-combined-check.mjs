@@ -10,6 +10,8 @@
  * Usage: node scripts/github/land-combined-check.mjs --repo-path <dir> --remote <name> --head <sha> [--base main]
  *          [--mode enforce|warn] [--check-cmd "<command>"] [--timeout-sec N] [--log <file>]
  *   --mode        enforce (default): a failed check refuses (exit 1). warn: the same finding prints a WARNING and exits 0 (rollback).
+ *   --precheck    a builder runs the same check before pre-pr. The log row says precheck true and carries the full head (headSha) and base (baseSha) sha, so a later
+ *                 land can tell whether the row still fits. It runs in enforce mode only: with --mode warn it is a usage error (exit 2).
  *   --check-cmd   one command run in the merged tree instead of the default checks (tests, or a repo with its own check).
  *   --timeout-sec the limit for each check (default 600). A hung check is stopped and refused: the land lock is not held for ever.
  *   --log         one JSON row per run (default ~/.claude/logs/land-combined.log).
@@ -261,6 +263,7 @@ export function runCombinedCheck(opts, deps = {}) {
   const { repoPath, remote, head, base = 'main', mode = 'enforce', timeoutSec = 600 } = opts;
   const started = Date.now();
   const enforce = mode !== 'warn';
+  let baseShaFull = '';
   const finish = (r) => {
     const out = { checksRun: 0, ...r };
     if (!out.ok && !enforce) { out.ok = true; out.code = 0; out.message = out.message.replace('combined check: refused:', 'combined check: WARNING (warn mode, not refused):').replace('combined check: could not check:', 'combined check: WARNING (warn mode, could not check):'); }
@@ -268,7 +271,7 @@ export function runCombinedCheck(opts, deps = {}) {
     if (opts.log) {
       try {
         mkdirSync(dirname(opts.log), { recursive: true });
-        appendFileSync(opts.log, `${JSON.stringify({ at: new Date().toISOString(), head: short(head), base, mode, ok: out.ok, code: out.code, skipped: Boolean(out.skipped), checksRun: out.checksRun, seconds: out.seconds, message: out.message })}\n`);
+        appendFileSync(opts.log, `${JSON.stringify({ at: new Date().toISOString(), head: short(head), headSha: String(head), baseSha: baseShaFull, precheck: Boolean(opts.precheck), base, mode, ok: out.ok, code: out.code, skipped: Boolean(out.skipped), checksRun: out.checksRun, seconds: out.seconds, message: out.message })}\n`);
       } catch { /* a log that cannot be written never changes the verdict */ }
     }
     return out;
@@ -280,6 +283,7 @@ export function runCombinedCheck(opts, deps = {}) {
   if (fetchError) return cannot(`git fetch ${remote} ${base} failed (${String(fetchError.message).split('\n')[0]})`);
   let baseSha;
   try { baseSha = git(repoPath, ['rev-parse', `${remote}/${base}^{commit}`]); } catch (err) { return cannot(`no ${remote}/${base}: ${String(err.message).split('\n')[0]}`); }
+  baseShaFull = baseSha;
   try { git(repoPath, ['cat-file', '-e', `${head}^{commit}`]); } catch {
     if (fetchWithRetry(repoPath, remote, head)) return cannot(`the PR head ${short(head)} is not in this checkout and could not be fetched`);
   }
@@ -333,12 +337,14 @@ function parseArgs(argv) {
     else if (a === '--base') o.base = value();
     else if (a === '--mode') o.mode = value();
     else if (a === '--check-cmd') o.checkCmd = value();
+    else if (a === '--precheck') o.precheck = true;
     else if (a === '--timeout-sec') o.timeoutSec = Number(value());
     else if (a === '--log') o.log = value();
     else throw new Error(`unknown argument ${a}`);
   }
   for (const k of ['repoPath', 'remote', 'head']) if (!o[k]) throw new Error(`--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)} is required`);
   if (o.mode && !['enforce', 'warn'].includes(o.mode)) throw new Error('--mode is enforce or warn');
+  if (o.precheck && o.mode === 'warn') throw new Error('--precheck runs in enforce mode: drop --mode warn (a precheck that cannot refuse tells the builder nothing)');
   if (o.timeoutSec !== undefined && !(o.timeoutSec > 0)) throw new Error('--timeout-sec takes a positive number');
   return o;
 }
