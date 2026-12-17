@@ -248,4 +248,32 @@ describe('the Seat Disposition table', () => {
     assert.equal(lib.tableState(`${head}${header}\n`), 'filled', 'a header line with no separator is a line of text: the seat wrote something');
     assert.equal(lib.tableState(`${head}Ruled: accept.\n`), 'filled');
   });
+
+  it('A12 a bare line of dashes is a horizontal rule, not a table separator (step 2, item 6): it never turns the line above it into a header', async () => {
+    const lib = await import(pathToFileURL(join(HERE, 't3-brief-lib.mjs')).href);
+    const head = 'File: x\n\n## Seat Disposition\n\n';
+    assert.equal(lib.tableState(`${head}| 1 | ACCEPT | Done. |\n---\n`), 'filled', 'a ruling row above a rule is a ruling');
+    assert.equal(lib.tableState(`${head}Ruled: accept.\n---\n`), 'filled', 'a text line above a rule is a ruling');
+    assert.equal(lib.tableState(`${head}---\n`), 'empty', 'a rule alone is no ruling');
+    assert.equal(lib.tableState(`${head}| ID | Verdict |\n| --- | --- |\n---\n`), 'empty', 'scaffolding and a rule stay empty');
+    assert.equal(lib.tableState(`${head}| ID | Verdict |\n| --- | --- |\n| 1 | ACCEPT |\n`), 'filled', 'a pipe separator still works');
+  });
+});
+
+describe('listPending: legacy rows (step 2, item 7)', () => {
+  const legacyRow = (id, file) => row({ id }, { file, sha256: undefined });
+  const readers = () => ({ offerOpen: () => false, decisionLabel: () => null, dispositionOf: () => null });
+  const adv = (n) => `.claudedocs/adversarial/${n}.md`;
+
+  it('A13 one legacy row per file: the newest event of a file wins, and a legacy row older than a hashed row of the same file is dropped', async () => {
+    const a = await ask();
+    const events = [
+      legacyRow(1, adv('one')), legacyRow(2, adv('one')), legacyRow(3, adv('one')),
+      legacyRow(4, adv('two')), row({ id: 5 }, { file: adv('two'), sha256: 'ab12'.repeat(16) }),
+      legacyRow(6, adv('three')),
+      row({ id: 7 }, { file: adv('four'), sha256: 'cd34'.repeat(16) }), legacyRow(8, adv('four')),
+    ];
+    const out = a.listPending({ events, ...readers() });
+    assert.deepEqual(out.map((r) => [r.id, r.file, r.state]), [[3, adv('one'), 'legacy'], [5, adv('two'), 'ask'], [6, adv('three'), 'legacy'], [8, adv('four'), 'legacy']]);
+  });
 });
