@@ -7,7 +7,7 @@ import { DECIDE_CASES } from '../hooks/ctx-cycle/decide-cases'
 // Each test names the failure it catches. The mod's engine tests are in ctx-cycle.test.ts.
 // D1   the mod's decide drifts from the Stop rule decideHandoffAsk (both read DECIDE_CASES)
 // D2   windowOf ignores CCV3_CONTEXT_WINDOW (C14)
-// C13  an absent, null or stale token count re-arms or asks; a positive reading under 40 percent re-arms only after a response past the compact
+// C13  an absent, null or stale token count re-arms or asks; a positive reading under 30 percent re-arms only after a response past the compact
 // C5   verifyHandoff accepts a bad handoff file (table)
 // C20  a stale tap (older than 30 minutes) is still acted on
 // C19  recovery after a reload leaves resuming with no send, or compacting, in place
@@ -33,16 +33,16 @@ describe('decide', () => {
   })
 
   test('C13 an absent token count decides nothing and never re-arms; a stale count after a compact needs a later response', () => {
-    expect(model.decide({ tokens: undefined, level: 50, window: 1_000_000 })).toEqual({ action: 'none' })
-    expect(model.decide({ tokens: null, level: 50, window: 1_000_000 })).toEqual({ action: 'none' })
-    expect(model.decide({ tokens: 0, level: 70, window: 1_000_000 })).toEqual({ action: 'none' })
+    expect(model.decide({ tokens: undefined, level: 40, window: 1_000_000 })).toEqual({ action: 'none' })
+    expect(model.decide({ tokens: null, level: 40, window: 1_000_000 })).toEqual({ action: 'none' })
+    expect(model.decide({ tokens: 0, level: 60, window: 1_000_000 })).toEqual({ action: 'none' })
     // A reading from before the compact (stale) is not a re-arm reading.
     expect(model.canRearm({ tokens: 90_000, window: 1_000_000, readAt: 1000, compactAt: 2000 })).toBe(false)
-    // A positive reading under 40 percent, taken after a response that came after the compact, is.
+    // A positive reading under 30 percent, taken after a response that came after the compact, is.
     expect(model.canRearm({ tokens: 90_000, window: 1_000_000, readAt: 3000, compactAt: 2000 })).toBe(true)
-    // Over 40 percent never re-arms.
-    expect(model.canRearm({ tokens: 450_000, window: 1_000_000, readAt: 3000, compactAt: 2000 })).toBe(false)
-    // No compact yet: a positive reading under 40 percent re-arms.
+    // Over 30 percent never re-arms.
+    expect(model.canRearm({ tokens: 350_000, window: 1_000_000, readAt: 3000, compactAt: 2000 })).toBe(false)
+    // No compact yet: a positive reading under 30 percent re-arms.
     expect(model.canRearm({ tokens: 90_000, window: 1_000_000, readAt: 3000, compactAt: undefined })).toBe(true)
     expect(model.canRearm({ tokens: undefined, window: 1_000_000, readAt: 3000, compactAt: undefined })).toBe(false)
   })
@@ -133,7 +133,7 @@ describe('phases', () => {
   test('C19 recovery after a reload maps each phase as the plan says', () => {
     const now = 10_000_000
     const fresh = now - 60_000
-    expect(model.recover(rec({ phase: 'asking', level: 50, phaseAt: fresh }), now)).toMatchObject({ phase: 'idle', level: 50 })
+    expect(model.recover(rec({ phase: 'asking', level: 40, phaseAt: fresh }), now)).toMatchObject({ phase: 'idle', level: 40 })
     expect(model.recover(rec({ phase: 'resuming', phaseAt: fresh }), now)).toMatchObject({ phase: 'failed' })
     expect(model.recover(rec({ phase: 'resuming', phaseAt: fresh, resumeSentAt: fresh }), now)).toMatchObject({ phase: 'done' })
     expect(model.recover(rec({ phase: 'compacting', phaseAt: fresh }), now)).toMatchObject({ phase: 'failed' })
@@ -219,4 +219,100 @@ describe('verifyHandoff url (aegis MID-1)', () => {
       expect(r).toEqual({ ok: true, notionUrl: url.split(/[?#]/)[0], yamlPending: false })
     })
   }
+})
+
+// Run 2 (12-17): the ask moves to 40 and 60, a deferral names its reason, a failed record asks again.
+// Y1  the three constants drift from 40, 60 and 30
+// Y2  a stored level 50 or 70 (an old state file) stays and the mod goes silent between 40 and 60 or never asks (decide cannot see it: the mapper is tested)
+// Y3  afterFailed keeps the level: a record that failed at the raised level stays silent at 55 percent
+// Y4  a deferral gives no reason (guard reasons, timeout, exit, parse), or the reason carries text that must not reach a log
+// Y5  a run of deferrals never reaches Dave: no notice after 3 in a row or after 30 minutes, a second notice in one run, a streak that outlives a clear guard
+describe('run 2: levels, migration, failed, deferral', () => {
+  const rec = (over: Partial<model.CycleRecord> = {}): model.CycleRecord => ({ v: 2, sessionId: SID, lane: null, phase: 'idle', level: 0, phaseAt: 1000, loadToken: 'tok', ...over })
+
+  test('Y1 the ask levels are 40 and 60 and the re-arm line is 30', () => {
+    expect([model.ASK_PCT, model.SECOND_PCT, model.REARM_PCT]).toEqual([40, 60, 30])
+  })
+
+  test('Y2 a stored level 50 becomes 40 and 70 becomes 60, level and prevLevel; every other level is left alone', () => {
+    expect(model.migrateRecord(rec({ level: 50 })).level).toBe(40)
+    expect(model.migrateRecord(rec({ level: 70 })).level).toBe(60)
+    expect(model.migrateRecord(rec({ level: 70, prevLevel: 50 as never })).prevLevel).toBe(40)
+    expect(model.migrateRecord(rec({ level: 70, prevLevel: 70 as never })).prevLevel).toBe(60)
+    for (const level of [0, 40, 60] as const) expect(model.migrateRecord(rec({ level })).level).toBe(level)
+    expect(model.migrateRecord(rec({ level: 40 })).prevLevel).toBeUndefined()
+  })
+
+  test('Y3 afterFailed returns the record to idle with the level reset, the reason cleared and the other facts kept', () => {
+    const r = model.afterFailed(rec({ phase: 'failed', level: 60, failReason: 'x', compactAt: 5 }), 9000)
+    expect(r).toMatchObject({ phase: 'idle', phaseAt: 9000, level: 0, compactAt: 5 })
+    expect(r.failReason).toBeUndefined()
+  })
+
+  test('Y4 guardReason names why the guard deferred, and is null only for a clean clear', () => {
+    const cases: Array<[string, unknown, string | null]> = [
+      ['clear', { exitCode: 0, stdout: '{"deferred":false,"reasons":[]}' }, null],
+      ['guard reasons pass through', { exitCode: 0, stdout: '{"deferred":true,"reasons":["run-lock live","lane-board read timed out"]}' }, 'run-lock live; lane-board read timed out'],
+      ['deferred without reasons', { exitCode: 0, stdout: '{"deferred":true,"reasons":[]}' }, 'guard deferred without a reason'],
+      ['non-zero exit', { exitCode: 1, stdout: '' }, 'guard exit 1'],
+      ['reject', { rejected: true }, 'guard run rejected or timed out'],
+      ['null', null, 'guard run rejected or timed out'],
+      ['timeout', { timedOut: true, exitCode: 0, stdout: '' }, 'guard timed out'],
+      ['unparsable output', { exitCode: 0, stdout: 'not json' }, 'guard output unparsable'],
+      ['deferred missing', { exitCode: 0, stdout: '{"reasons":[]}' }, 'guard output unexpected'],
+    ]
+    for (const [name, raw, want] of cases) expect({ name, got: model.guardReason(raw as never) }).toEqual({ name, got: want })
+  })
+
+  test('Y4 guardReason keeps only safe characters, at most 4 reasons and 120 characters, so a path or session id never reaches a log', () => {
+    const noisy = JSON.stringify({ deferred: true, reasons: ['a\nb C:\\Users\\x\\y "q"', 'r2', 'r3', 'r4', 'r5-dropped'] })
+    const got = model.guardReason({ exitCode: 0, stdout: noisy }) ?? ''
+    expect(got).not.toMatch(/[\n\\":]/)
+    expect(got).not.toContain('r5-dropped')
+    expect(got.length).toBeLessThanOrEqual(120)
+    expect(model.guardReason({ exitCode: 0, stdout: JSON.stringify({ deferred: true, reasons: ['x'.repeat(500)] }) })?.length).toBeLessThanOrEqual(120)
+  })
+
+  test('Y4 guardDeferred and guardReason agree on every input', () => {
+    const raws = [null, { rejected: true }, { timedOut: true }, { exitCode: 2, stdout: '' }, { exitCode: 0, stdout: '{"deferred":false}' }, { exitCode: 0, stdout: '{"deferred":true,"reasons":["a"]}' }, { exitCode: 0, stdout: 'x' }]
+    for (const raw of raws) expect({ raw, same: model.guardDeferred(raw as never) === (model.guardReason(raw as never) !== null) }).toEqual({ raw, same: true })
+  })
+
+  test('Y5 a first and a second deferral give no notice; the third in a row does, naming the reason and the count', () => {
+    const a = model.deferStep(rec(), 'run-lock live', 1000)
+    expect(a.notice).toBeNull()
+    expect(a.rec).toMatchObject({ deferCount: 1, deferSince: 1000 })
+    const b = model.deferStep(a.rec, 'run-lock live', 2000)
+    expect(b.notice).toBeNull()
+    const c = model.deferStep(b.rec, 'run-lock live', 3000)
+    expect(c.notice).toContain('run-lock live')
+    expect(c.notice).toContain('3')
+    expect(c.rec).toMatchObject({ deferCount: 3, deferNoticed: true })
+  })
+
+  test('Y5 a second deferral 30 minutes after the first gives the notice; 29 minutes does not', () => {
+    const first = model.deferStep(rec(), 'land-lock live', 1_000_000).rec
+    expect(model.deferStep(first, 'land-lock live', 1_000_000 + 29 * 60_000).notice).toBeNull()
+    expect(model.deferStep(first, 'land-lock live', 1_000_000 + 30 * 60_000).notice).toContain('land-lock live')
+  })
+
+  test('Y5 one notice per run: the fourth deferral after a notice says nothing', () => {
+    let r = rec()
+    let notices = 0
+    for (let i = 0; i < 6; i++) {
+      const s = model.deferStep(r, 'x', 1000 * (i + 1))
+      r = s.rec
+      if (s.notice !== null) notices += 1
+    }
+    expect(notices).toBe(1)
+  })
+
+  test('Y5 clearDefer drops the streak, so the next run starts at one and can notify again', () => {
+    const noisy = model.deferStep(model.deferStep(model.deferStep(rec(), 'x', 1).rec, 'x', 2).rec, 'x', 3).rec
+    const cleared = model.clearDefer(noisy)
+    expect(cleared.deferCount).toBeUndefined()
+    expect(cleared.deferSince).toBeUndefined()
+    expect(cleared.deferNoticed).toBeUndefined()
+    expect(model.deferStep(cleared, 'x', 4).rec).toMatchObject({ deferCount: 1 })
+  })
 })

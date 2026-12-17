@@ -5,7 +5,7 @@ import type { Engine } from 'claude-code/testing'
 import * as model from '../hooks/ctx-cycle/model'
 
 // Card ctx-auto-cycle, plan v2 (.claudedocs/e2e-ctx-auto-cycle/08-plan-v2.md), stage 1: the ask and the tap. Each test names the failure it catches.
-// C1   an ask under 50 percent, or a second ask at one level
+// C1   an ask under 40 percent, or a second ask at one level
 // C2   an ask on a subagent turn.complete
 // C3   an ask while the guard is deferred, slow, non-zero, unparsable or throws
 // C4   "Not now", free text such as "Yes", or a dismiss starts the cycle
@@ -257,16 +257,16 @@ describe('ctx-cycle ask (engine)', () => {
     expect(w.seen.asks).toEqual([])
   })
 
-  test('C1 under 50 percent: no ask', async ($, on) => {
-    const w = world(on, { tokens: 499_000 })
+  test('C1 under 40 percent: no ask', async ($, on) => {
+    const w = world(on, { tokens: 399_000 })
     await start($)
     await turn($)
     await settle(w)
     expect(w.seen.asks).toEqual([])
   })
 
-  test('C1 at 50 percent: one ask; a second turn at the same level: no second ask', async ($, on) => {
-    const w = world(on, { tokens: 500_000, answer: 'Not now' })
+  test('C1 at 40 percent: one ask; a second turn at the same level: no second ask', async ($, on) => {
+    const w = world(on, { tokens: 400_000, answer: 'Not now' })
     await start($)
     await turn($)
     await settle(w)
@@ -276,8 +276,8 @@ describe('ctx-cycle ask (engine)', () => {
     expect(w.seen.asks.length).toBe(1)
   })
 
-  test('C14 CCV3_CONTEXT_WINDOW sets the window: 100k of 200k asks', async ($, on) => {
-    const w = world(on, { tokens: 100_000, env: { CCV3_CONTEXT_WINDOW: '200000' }, answer: 'Not now' })
+  test('C14 CCV3_CONTEXT_WINDOW sets the window: 80k of 200k asks', async ($, on) => {
+    const w = world(on, { tokens: 80_000, env: { CCV3_CONTEXT_WINDOW: '200000' }, answer: 'Not now' })
     await start($)
     await turn($)
     await settle(w)
@@ -594,7 +594,7 @@ describe('ctx-cycle compact and resume (engine)', () => {
   })
 
   test('C19 a reload while resuming with no resume sent fails the cycle and sends nothing', async ($, on) => {
-    const rec = { v: 2, sessionId: SID, lane: null, phase: 'resuming', level: 50, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffTurns: 0, compactAt: NOW }
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'resuming', level: 40, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffTurns: 0, compactAt: NOW }
     const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
     await start($)
     expect(phaseOf(w)).toBe('failed')
@@ -602,7 +602,7 @@ describe('ctx-cycle compact and resume (engine)', () => {
   })
 
   test('C20 a ready record older than 30 minutes at a reload fails and never compacts', async ($, on) => {
-    const rec = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 50, phaseAt: NOW - 40 * 60_000, loadToken: 'old', tapAt: NOW - 40 * 60_000, handoffTurns: 0, handoff: { path: FILE, notionUrl: null, yamlPending: false } }
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 40, phaseAt: NOW - 40 * 60_000, loadToken: 'old', tapAt: NOW - 40 * 60_000, handoffTurns: 0, handoff: { path: FILE, notionUrl: null, yamlPending: false } }
     const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
     await start($)
     await pollOnce(w)
@@ -611,7 +611,7 @@ describe('ctx-cycle compact and resume (engine)', () => {
   })
 
   test('C20 a ready record that is fresh at a reload resumes the poll and compacts', async ($, on) => {
-    const rec = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 50, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffTurns: 0, handoff: { path: FILE, notionUrl: 'https://app.notion.com/p/abc', yamlPending: false } }
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 40, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffTurns: 0, handoff: { path: FILE, notionUrl: 'https://app.notion.com/p/abc', yamlPending: false } }
     const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
     w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
     await start($)
@@ -652,7 +652,7 @@ describe('ctx-cycle review fixes (engine)', () => {
   })
 
   test('B a failed record at session.start goes back to idle with the level reset', async ($, on) => {
-    const w = world(on, { store: { [`ctx-cycle:${SID}`]: { ...OLD, phase: 'failed', level: 70, failReason: 'x' } } })
+    const w = world(on, { store: { [`ctx-cycle:${SID}`]: { ...OLD, phase: 'failed', level: 60, failReason: 'x' } } })
     await start($)
     expect(phaseOf(w)).toBe('idle')
     expect(levelOf(w)).toBe(0)
@@ -767,7 +767,7 @@ describe('ctx-cycle failures are shown to Dave (engine)', () => {
   })
 
   test('D5 ready: a stale record at a reload', async ($, on) => {
-    const rec = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 50, phaseAt: NOW - 40 * 60_000, loadToken: 'old', tapAt: NOW - 40 * 60_000, handoffTurns: 0, handoff: { path: FILE, notionUrl: null, yamlPending: false } }
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 40, phaseAt: NOW - 40 * 60_000, loadToken: 'old', tapAt: NOW - 40 * 60_000, handoffTurns: 0, handoff: { path: FILE, notionUrl: null, yamlPending: false } }
     const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
     await start($)
     await pollOnce(w)
@@ -816,7 +816,7 @@ describe('ctx-cycle failures are shown to Dave (engine)', () => {
   })
 
   test('D11 resuming: a reload with no resume sent', async ($, on) => {
-    const rec = { v: 2, sessionId: SID, lane: null, phase: 'resuming', level: 50, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffTurns: 0, compactAt: NOW }
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'resuming', level: 40, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffTurns: 0, compactAt: NOW }
     const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
     await start($)
     expect(phaseOf(w)).toBe('failed')
@@ -1015,7 +1015,7 @@ describe('ctx-cycle second request (engine)', () => {
   })
 
   test('B5 a reload after the retry was recorded sends nothing again', async ($, on) => {
-    const rec = { v: 2, sessionId: SID, lane: null, phase: 'handoff', level: 50, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffRetried: true }
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'handoff', level: 40, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffRetried: true }
     const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
     await start($)
     await turn($)
@@ -1089,14 +1089,14 @@ describe('ctx-cycle resume turn (engine)', () => {
 
 // Card ctx-cycle-failed-unmute (findings .claudedocs/coordination/ctx-ask-miss-2026-12-15.md). A failed cycle used to mute the mod until the next
 // session start, and an unanswered question used up its level. The rows below name the failure each one catches.
-// U1  a failed record at level 50 and a 71 percent turn: the question comes back at level 70 (the seat missed 71.9 and 70.1 percent for hours)
-// U2  a failed record is reset on the first later answer turn even when no ask follows: idle, reason cleared, level kept
+// U1  a failed record at level 40 and a 71 percent turn: the question comes back at level 60 (the seat missed 71.9 and 70.1 percent for hours)
+// U2  run 2: a failed record is reset on the first later answer turn and asks at the current level (a failed level 40 at 55 percent stayed silent for 5 hours, 12-17)
 // U3  a record that fails on THIS turn is not reset on the same turn (the failure stays shown until a later turn)
-// U4  an asking deadline at level 50 and a 55 percent turn: the question comes again
+// U4  an asking deadline at level 40 and a 55 percent turn: the question comes again
 // U5  "Not now" still keeps the level: no second question at the same level
 // L1-L5 one line per ask outcome in ~/.claude/state/ctx-cycle/<sid>.log.jsonl, with no question text
 describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () => {
-  const FAILED = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 50, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
+  const FAILED = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 40, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
   // The record fails during the session: set it after the start (a start of a later run resets it by design, test B).
   const failedWorld = async ($: Engine, w: ReturnType<typeof world>, rec: Record<string, unknown> = FAILED) => {
     await start($)
@@ -1105,23 +1105,41 @@ describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () =>
   const logOf = (w: ReturnType<typeof world>): Array<Record<string, unknown>> =>
     (w.disk.get(`C:/home/.claude/state/ctx-cycle/${SID}.log.jsonl`)?.text ?? '').split('\n').filter(l => l.trim() !== '').map(l => JSON.parse(l) as Record<string, unknown>)
 
-  test('U1 a failed record at level 50 and a 71 percent turn: the question comes at level 70', async ($, on) => {
+  test('U1 a failed record at level 40 and a 71 percent turn: the question comes at level 60', async ($, on) => {
     const w = world(on, { tokens: 710_000, answer: 'Not now' })
     await failedWorld($, w)
     await turn($)
     await settle(w)
     expect(w.seen.asks.length).toBe(1)
-    expect(levelOf(w)).toBe(70)
+    expect(levelOf(w)).toBe(60)
   })
 
-  test('U2 a failed record with no ask due goes to idle on the next answer turn: reason cleared, level kept', async ($, on) => {
+  test('U2 a failed record at level 40 and a 55 percent turn asks again: the kept level no longer mutes it', async ($, on) => {
     const w = world(on, { tokens: 550_000, answer: 'Not now' })
     await failedWorld($, w)
     await turn($)
     await settle(w)
-    expect(phaseOf(w)).toBe('idle')
-    expect(levelOf(w)).toBe(50)
+    expect(w.seen.asks.length).toBe(1)
+    expect(levelOf(w)).toBe(40)
     expect((recOf(w) as { failReason?: string }).failReason).toBeUndefined()
+  })
+
+  test('U2b a failed record that kept level 60 and a 45 percent turn asks at level 40, the current level', async ($, on) => {
+    const w = world(on, { tokens: 450_000, answer: 'Not now' })
+    await failedWorld($, w, { ...FAILED, level: 60 })
+    await turn($)
+    await settle(w)
+    expect(w.seen.asks.length).toBe(1)
+    expect(levelOf(w)).toBe(40)
+  })
+
+  test('U2c a failed record with no ask due goes to idle on the next answer turn with the level reset', async ($, on) => {
+    const w = world(on, { tokens: 350_000, answer: 'Not now' })
+    await failedWorld($, w, { ...FAILED, level: 60 })
+    await turn($)
+    await settle(w)
+    expect(phaseOf(w)).toBe('idle')
+    expect(levelOf(w)).toBe(0)
     expect(w.seen.asks).toEqual([])
   })
 
@@ -1159,7 +1177,7 @@ describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () =>
     await turn($, { turnId: 't2' })
     await settle(w)
     expect(w.seen.asks.length).toBe(1)
-    expect(levelOf(w)).toBe(50)
+    expect(levelOf(w)).toBe(40)
   })
 
   test('L1 a question shown and answered Not now leaves asked, then not-now', async ($, on) => {
@@ -1168,7 +1186,7 @@ describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () =>
     await turn($)
     await settle(w)
     expect(logOf(w).map(l => l.outcome)).toEqual(['asked', 'not-now'])
-    expect(logOf(w)[0]).toMatchObject({ level: 50 })
+    expect(logOf(w)[0]).toMatchObject({ level: 40 })
   })
 
   test('L2 a deferred guard leaves one deferred line and asks nothing', async ($, on) => {
@@ -1214,5 +1232,126 @@ describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () =>
     expect(text).not.toContain('Hand off')
     expect(text).not.toContain(SID)
     expect(text.length).toBeGreaterThan(0)
+  })
+})
+
+// Run 2 (12-17): 40 / 60 / 30, a stored level of the old table, and a deferral that never stays silent.
+// M1  a stored level 50 or 70 stays on the old table: a Not now at 50 is silent at 41 to 59 under the new one
+// V1  a deferral logs no reason: the guard's reasons, an exit, an unparsable answer and a failed run each name themselves
+// V2  three deferrals in a row reach Dave once, with the reason; a fourth says nothing more
+// V3  a deferral 30 minutes after the first reaches Dave
+// V4  the streak outlives a clear guard: the next run could never notify, or the notice repeats
+describe('ctx-cycle run 2: levels at 40, a deferral that is never silent (engine)', () => {
+  const logOf = (w: ReturnType<typeof world>): Array<Record<string, unknown>> =>
+    (w.disk.get(`C:/home/.claude/state/ctx-cycle/${SID}.log.jsonl`)?.text ?? '').split('\n').filter(l => l.trim() !== '').map(l => JSON.parse(l) as Record<string, unknown>)
+  const notices = (w: ReturnType<typeof world>): string[] => [...w.seen.toasts, ...w.seen.logs].filter(t => /held back/.test(t))
+  const streakOf = (w: ReturnType<typeof world>) => w.kv.get(`ctx-cycle:${SID}`)?.value as { deferCount?: number; deferSince?: number; deferNoticed?: boolean } | undefined
+
+  for (const [stored, want] of [[50, 40], [70, 60]] as const) {
+    test(`M1 a stored level ${stored} is level ${want} after the session starts`, async ($, on) => {
+      const w = world(on, { store: { [`ctx-cycle:${SID}`]: { ...OLD, level: stored } } })
+      await start($)
+      expect(levelOf(w)).toBe(want)
+    })
+  }
+
+  test('M1 an unanswered question restores the migrated level, not the old one', async ($, on) => {
+    const w = world(on, { tokens: 450_000, answer: 'hang', store: { [`ctx-cycle:${SID}`]: { ...OLD, level: 0 } } })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(levelOf(w)).toBe(40)
+    w.kv.set(`ctx-cycle:${SID}`, { value: { ...(w.kv.get(`ctx-cycle:${SID}`)?.value as object), prevLevel: 50 }, version: 20 })
+    await w.clock.advance(10 * 60_000 + 1000)
+    expect(levelOf(w)).toBe(40)
+  })
+
+  const reasons: Array<['deferred' | 'exit1' | 'junk' | 'throw', string]> = [
+    ['deferred', 'run-lock live'],
+    ['exit1', 'guard exit 1'],
+    ['junk', 'guard output unparsable'],
+    ['throw', 'guard run rejected or timed out'],
+  ]
+  for (const [guard, reason] of reasons) {
+    test(`V1 a ${guard} guard logs its reason: ${reason}`, async ($, on) => {
+      const w = world(on, { tokens: 550_000, guard })
+      await start($)
+      await turn($)
+      await settle(w)
+      expect(logOf(w)).toHaveLength(1)
+      expect(logOf(w)[0]).toMatchObject({ outcome: 'deferred', reason })
+    })
+  }
+
+  test('V1 the logged reason holds no session id', async ($, on) => {
+    const w = world(on, { tokens: 550_000, guard: 'deferred' })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(JSON.stringify(logOf(w))).not.toContain(SID)
+  })
+
+  test('V2 the third deferral in a row shows one notice naming the reason; the first two and the fourth show none', async ($, on) => {
+    const w = world(on, { tokens: 550_000, guard: 'deferred' })
+    await start($)
+    for (const id of ['t1', 't2']) {
+      await turn($, { turnId: id })
+      await settle(w)
+      expect(notices(w)).toEqual([])
+    }
+    await turn($, { turnId: 't3' })
+    await settle(w)
+    expect(w.seen.toasts.filter(t => /held back/.test(t))).toHaveLength(1)
+    expect(w.seen.logs.filter(t => /held back/.test(t))).toHaveLength(1)
+    expect(notices(w).every(t => t.includes('run-lock live'))).toBe(true)
+    await turn($, { turnId: 't4' })
+    await settle(w)
+    expect(notices(w)).toHaveLength(2)
+    expect(w.seen.asks).toEqual([])
+    expect(logOf(w).map(l => l.outcome)).toEqual(['deferred', 'deferred', 'deferred', 'deferred'])
+  })
+
+  test('V3 a second deferral 30 minutes after the first shows the notice', async ($, on) => {
+    const w = world(on, { tokens: 550_000, guard: 'deferred' })
+    await start($)
+    await turn($, { turnId: 't1' })
+    await settle(w)
+    await w.clock.advance(29 * 60_000)
+    await turn($, { turnId: 't2' })
+    await settle(w)
+    expect(notices(w)).toEqual([])
+    await w.clock.advance(2 * 60_000)
+    await turn($, { turnId: 't3' })
+    await settle(w)
+    expect(notices(w).length).toBeGreaterThan(0)
+  })
+
+  test('V4 a clear guard ends the streak: the question comes and no count is kept', async ($, on) => {
+    const w = world(on, { tokens: 550_000, guard: 'deferred', answer: 'Not now' })
+    await start($)
+    for (const id of ['t1', 't2']) {
+      await turn($, { turnId: id })
+      await settle(w)
+    }
+    expect(streakOf(w)?.deferCount).toBe(2)
+    w.live.guard = 'clear'
+    await turn($, { turnId: 't3' })
+    await settle(w)
+    expect(w.seen.asks.length).toBe(1)
+    expect(streakOf(w)?.deferCount).toBeUndefined()
+    expect(notices(w)).toEqual([])
+  })
+
+  test('V4 a reading that falls under the ask line ends the streak', async ($, on) => {
+    const w = world(on, { tokens: 550_000, guard: 'deferred' })
+    await start($)
+    await turn($, { turnId: 't1' })
+    await settle(w)
+    expect(streakOf(w)?.deferCount).toBe(1)
+    w.live.guard = 'deferred'
+    on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1_000_000, tokens: 200_000 }, rateLimits: [] } as never }))
+    await turn($, { turnId: 't2' })
+    await settle(w)
+    expect(streakOf(w)?.deferCount).toBeUndefined()
   })
 })
