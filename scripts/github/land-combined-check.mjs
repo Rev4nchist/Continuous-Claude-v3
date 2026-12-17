@@ -32,7 +32,7 @@
  * It is removed with git worktree remove. A link inside it keeps it (a link must never be followed by a remove).
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,7 +42,8 @@ const CODE_PREFIXES = ['.claude/hooks/', 'scripts/', '.githooks/'];
 // A doc or data file under a code folder is not code: a README in scripts/ needs no check (named pass rule, card combined-check-all-surfaces).
 const DOC_EXT = /\.(md|txt|ya?ml|csv)$/i;
 // opc is code only for its .py files: its toml, lock and sql files are config and data (named pass rule), as CI scopes the opc job by folder.
-const isCode = (file) => (CODE_PREFIXES.some((p) => file.startsWith(p)) && !DOC_EXT.test(file)) || /^opc\/.+\.py$/.test(file);
+// apps/agentic-os is code for its ts, tsx and script files only: its json, css and sql are config and data.
+const isCode = (file) => (CODE_PREFIXES.some((p) => file.startsWith(p)) && !DOC_EXT.test(file)) || /^opc\/.+\.py$/.test(file) || /^apps\/agentic-os\/.+\.(ts|tsx|mjs|cjs|js)$/.test(file);
 // The opc test files CI collects (opc/pyproject.toml testpaths: tests and scripts/core).
 const OPC_TEST = /^opc\/(tests|scripts\/core)\/(.*\/)?(test_[^/]*|[^/]*_test)\.py$/;
 // CI runs opc pytest with these dead database urls so every database test skips (ccv3-checks.yml, opc pytest step). The land check must never reach a live database.
@@ -96,8 +97,28 @@ export function defaultChecks(changed, tree, deps = {}) {
   const nodeTests = changed.filter((f) => /\.test\.mjs$/.test(f) && existsSync(join(tree, f)));
   if (nodeTests.length) checks.push({ name: 'node --test on changed tests', argv: [process.execPath, '--test', ...nodeTests], cwd: tree });
   checks.push(...opcChecks(changed, tree, deps));
+  checks.push(...agenticOsChecks(changed, tree, deps));
   checks.push(...parseChecks(changed, tree));
   return checks;
+}
+
+/**
+ * tsc on apps/agentic-os (seat ruling 12-17, option 2). The throwaway tree has no node_modules and gets no link into the primary's (a remove that follows
+ * a junction deletes the primary's packages). So the check writes tsconfig.land.json next to the app's tsconfig.json: it extends it and maps every bare package
+ * to the primary checkout's node_modules, the @types folder FIRST (a package listed first would resolve to its untyped js and fail with TS7016).
+ * The Playwright pure specs need a real node_modules and are a later-list item. A missing primary node_modules is one ENV error.
+ */
+function agenticOsChecks(changed, tree, deps) {
+  if (!changed.some((f) => /^apps\/agentic-os\/.+\.(ts|tsx)$/.test(f) && existsSync(join(tree, f)))) return [];
+  const root = deps.repoRoot ?? resolve(tree, '..', '..', '..');
+  const nm = join(root, 'apps', 'agentic-os', 'node_modules');
+  const tsc = join(nm, 'typescript', 'bin', 'tsc');
+  if (!existsSync(tsc)) throw new Error(`ENV: node_modules for agentic-os not found (no ${tsc}). Fix: run npm ci in apps/agentic-os of the primary checkout.`);
+  const dir = join(tree, 'apps', 'agentic-os');
+  const mod = nm.replace(/\\/g, '/');
+  const config = { extends: './tsconfig.json', compilerOptions: { baseUrl: '.', incremental: false, paths: { '@/*': ['./src/*'], '*': [`${mod}/@types/*`, `${mod}/*`] }, typeRoots: [`${mod}/@types`] } };
+  writeFileSync(join(dir, 'tsconfig.land.json'), `${JSON.stringify(config, null, 2)}\n`);
+  return [{ name: 'tsc --noEmit on apps/agentic-os', argv: [process.execPath, tsc, '--noEmit', '-p', join(dir, 'tsconfig.land.json')], cwd: dir }];
 }
 
 /** The python of the opc venv: the repo's own, then the primary checkout's (a worktree has no venv). A miss throws ONE ENV-style error, never a check that fails for a missing file. */
@@ -283,7 +304,7 @@ export function runCombinedCheck(opts, deps = {}) {
     if (Array.isArray(opts.checks)) checks = opts.checks;
     else if (opts.checkCmd) checks = [{ name: opts.checkCmd, argv: tokenize(opts.checkCmd).map((w, i) => (i === 0 && w === 'node' ? process.execPath : w)), cwd: tree }];
     else if (!changed.some(isCode)) return (result = finish({ ok: true, code: 0, skipped: true, message: `combined check: skipped (no code in the PR: ${changed.length} file(s) outside .claude/hooks, scripts and .githooks)` }));
-    else checks = defaultChecks(changed, tree, { python: opts.python, repoRoot: repoPath });
+    else checks = defaultChecks(changed, tree, { python: opts.python, repoRoot: opts.repoRoot ?? repoPath });
     if (!checks.length) return (result = refuse(`checks_run 0: the PR changes code and no check applies, so no check ran (code files: ${changed.filter(isCode).slice(0, 5).join(', ')}). A pass with nothing run is not a pass`, { checksRun: 0 }));
     let run = 0;
     for (const check of checks) {
