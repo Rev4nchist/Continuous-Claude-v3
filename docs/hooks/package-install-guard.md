@@ -36,6 +36,12 @@ malicious-packages.json` (the blocklist), `scripts/update-blocklist.mjs` (the up
   a version as exact with at most one leading `=` and a small `v`: `=1.2.5` and `v1.2.5` pin 1.2.5. It
   does not count `V1.2.5` (npm reads a tag) or `==1.2.5` (npm accepts it, the guard does not). A bare
   `npm install` from a manifest is not covered by this rule.
+- Forms that install through another word are read too: a manager run by a runner (`npx npm i x`,
+  `pnpm dlx yarn add x`, `corepack pnpm@9 add x`), `npm link x`, `--package` before the command word, and
+  an alias `name@npm:x`. A removal before a runner in the same command drops the local-bin skip.
+  Limits: a command run by another tool (`npx cross-env X=1 npm i x`) is not read. A bare `npm install` from a
+  manifest and transitive ranges are not scanned. `npm link <local-name>` asks when the name is not on the
+  public registry.
 - Order: typosquat, blocklist, pin, then the network checks (OSV, age).
 
 ---

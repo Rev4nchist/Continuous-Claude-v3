@@ -253,6 +253,63 @@ describe('F6 the age of a pin with a build part or a leading zero', () => {
   }, 30_000);
 });
 
+describe('review round: forms the first fix still missed', () => {
+  it.each([
+    'npm exec zzwhole -p zznone',
+    'npm exec zzwhole -pzznone',
+    'npm -p exec zzwhole',
+    'corepack pnpm@9.15.0 add zzwhole',
+    'corepack npm@10.9.2 install zzwhole',
+    'npx --loglevel warn npm install zzwhole',
+    'npm exec --loglevel warn -- npm install zzwhole',
+    'npx -p npm npx zzwhole',
+    'npx npm exec npm exec npm exec npm install zzwhole',
+    'pnpm --package=zzwhole dlx zzcmd',
+  ])('%s is denied', async (command) => {
+    expectListed(await guard(command));
+  }, 30_000);
+
+  it('npm -w ws link asks, as npm -w ws install does', async () => {
+    expect((await guard('npm -w ws link zzwhole')).decision).toBe('ask');
+  }, 30_000);
+
+  it('the override still works for a wrapped install', async () => {
+    expect((await guard('SKIP_PACKAGE_GUARD=1 npx npm install zzwhole')).decision).not.toBe('deny');
+  }, 30_000);
+
+  it.each(['zzage@v=1.2.5', 'zzage@vv1.2.5'])('%s is aged as 1.2.5 and denied', async (spec) => {
+    expect((await guard(`npm install ${spec}`)).decision).toBe('deny');
+  }, 30_000);
+
+  const withBin = async (command: string): Promise<Run> => {
+    mkdirSync(join(home, 'node_modules', '.bin'), { recursive: true });
+    writeFileSync(join(home, 'node_modules', '.bin', 'zzwhole'), '#!/bin/sh\n');
+    try {
+      return await guard(command);
+    } finally {
+      rmSync(join(home, 'node_modules'), { recursive: true, force: true });
+    }
+  };
+
+  it.each([
+    'r\\m -rf node_modules && npx zzwhole',
+    "r''m -rf node_modules && npx zzwhole",
+    'git clean -fdx && npx zzwhole',
+    'find node_modules -delete && npx zzwhole',
+  ])('%s is denied', async (command) => {
+    expectListed(await withBin(command));
+  }, 30_000);
+
+  it('C3 npm exec of a local bin keeps the skip when -p follows it', async () => {
+    expect((await withBin('npm exec zzwhole -p tsconfig.json')).decision).toBe('allow');
+  }, 30_000);
+
+  it('a removal before npm ci does not make the lockfile folder unknown', async () => {
+    const run = await guard('rm -rf dist && npm ci');
+    expect(run.text).not.toContain('folder the guard cannot vouch for');
+  }, 30_000);
+});
+
 describe('F7 more tilde spellings', () => {
   it.each(['zzwhole@~x', 'zzwhole@~*', 'zzwhole@~v=1.2.0'])('%s is denied by name', async (spec) => {
     expectListed(await guard(`npm install "${spec}"`));

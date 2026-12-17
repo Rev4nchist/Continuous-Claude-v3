@@ -132,12 +132,16 @@ interface InstallPattern {
   remoteOnly?: boolean;
   /** npx, npm exec, bunx: a bare name with a node_modules/.bin file runs that file and fetches nothing. */
   preferLocal?: boolean;
+  /** npm exec: npm reads --package anywhere before --, so the command word is then not a package. */
+  npmExec?: boolean;
+  /** npm link: a path argument is a local folder, not a registry package. */
+  localPaths?: boolean;
 }
 
 function installPattern(
   body: string,
   ecosystem: Exclude<Ecosystem, null>,
-  opts: { requirePin?: boolean; kind?: InstallKind; flags?: FlagDialect; ignoreCase?: boolean; remoteOnly?: boolean; preferLocal?: boolean } = {},
+  opts: { requirePin?: boolean; kind?: InstallKind; flags?: FlagDialect; ignoreCase?: boolean; remoteOnly?: boolean; preferLocal?: boolean; npmExec?: boolean; localPaths?: boolean } = {},
 ): InstallPattern {
   const f = opts.ignoreCase ? 'i' : '';
   return {
@@ -149,6 +153,8 @@ function installPattern(
     flags: opts.flags ?? 'other',
     remoteOnly: opts.remoteOnly,
     preferLocal: opts.preferLocal,
+    npmExec: opts.npmExec,
+    localPaths: opts.localPaths,
   };
 }
 
@@ -158,7 +164,7 @@ const END = String.raw`(?=\s|$)`;
 const bin = (name: string) => String.raw`${DIR}${name}(?:\.cmd|\.exe|\.ps1)?["']?`;
 // Node global options before the verb (F10): npm --prefix DIR install, npm -g install, yarn --cwd DIR add.
 // A value never starts with "-" (the -\S+ arm reads it), so "--prefix --prefix" parses one way only.
-const NODE_OPTS = String.raw`(?:\s+(?:--(?:prefix|registry|cache|userconfig|globalconfig|loglevel|workspace|cwd|dir|filter|modules-folder)\s+(?!-)\S+|-C\s+(?!-)\S+|-\S+))*`;
+const NODE_OPTS = String.raw`(?:\s+(?:--(?:prefix|registry|cache|userconfig|globalconfig|loglevel|workspace|cwd|dir|filter|modules-folder|package)\s+(?!-)\S+|-C\s+(?!-)\S+|-\S+))*`;
 // npm's own aliases (npm help install / ci / exec).
 const NPM_INSTALL = '(?:install|i|in|ins|inst|insta|instal|isnt|isnta|isntal|isntall|add|install-test|it)';
 const NPM_CI = '(?:ci|clean-install|ic|install-clean|isntall-clean|install-ci-test|cit|clean-install-test|sit)';
@@ -186,7 +192,9 @@ const INSTALL_PATTERNS: InstallPattern[] = [
   installPattern(String.raw`${bin('npm')}${NODE_OPTS}\s+${NPM_INSTALL}${END}`, 'npm', { flags: 'node' }),
   installPattern(String.raw`${bin('npm')}${NODE_OPTS}\s+${NPM_UPDATE}${END}`, 'npm', { flags: 'node' }),
   installPattern(String.raw`${bin('npm')}${NODE_OPTS}\s+${NPM_CI}${END}`, 'npm', { kind: 'lockfile', flags: 'node' }),
-  installPattern(String.raw`${bin('npm')}${NODE_OPTS}\s+(?:exec|x)${END}`, 'npm', { kind: 'first', flags: 'node', preferLocal: true }),
+  installPattern(String.raw`${bin('npm')}${NODE_OPTS}\s+(?:exec|x)${END}`, 'npm', { kind: 'first', flags: 'node', preferLocal: true, npmExec: true }),
+  // npm link <name> installs the name from the registry when it is not installed yet.
+  installPattern(String.raw`${bin('npm')}${NODE_OPTS}\s+(?:link|ln)${END}`, 'npm', { flags: 'node', localPaths: true }),
   installPattern(String.raw`(?:${bin('npm')}${NODE_OPTS}\s+(?:create|init|innit)|${bin('(?:yarn|pnpm|bun)')}${NODE_OPTS}\s+create)${END}`, 'npm', { kind: 'create', flags: 'node' }),
   installPattern(String.raw`${bin('yarn')}${NODE_OPTS}\s+(?:global\s+)?(?:add|up|upgrade)${END}`, 'npm', { flags: 'node' }),
   // A bare `yarn` / `yarn install` names no package. needsCheck counts it only when the command sets a registry (G2).
@@ -339,12 +347,14 @@ const LEADER = new RegExp(String.raw`^(?:(?:${[
   String.raw`timeout(?:\s+(?:-[sk]\s+(?!-)\S+|-\S+))*\s+\d+(?:\.\d+)?[smhd]?`,
   String.raw`nice(?:\s+-n\s+-?\d+|\s+-\d+)?`,
   String.raw`exec(?:\s+-a\s+\S+|\s+-[cl]+)*`,
-  'time', 'nohup', 'command', 'builtin',
+  'time', 'nohup', 'command', 'builtin', 'corepack',
 ].join('|')})\s+|[{(]\s*)+`);
 
 /** Drop what runs a command without being it: sudo, env, timeout, exec, time, nohup, a brace or parenthesis. */
 function stripLeaders(segment: string): string {
-  return segment.trim().replace(LEADER, '').replace(/\s*[})]\s*$/, '');
+  return segment.trim()
+    .replace(/(\bcorepack(?:\.cmd|\.exe)?["']?\s+(?:-\S+\s+)*["']?)(npm|pnpm|yarn|pnpx)@[^\s"']+/i, '$1$2')
+    .replace(LEADER, '').replace(/\s*[})]\s*$/, '');
 }
 
 /** Strip leaders and VAR=value prefixes in any order: FOO=1 sudo env BAR=2 timeout 60 npm install x. */
@@ -640,6 +650,9 @@ export function installPlans(command: string, tool = 'Bash', cwd: string | null 
       viaIex.push(...inner);
       if (depth < 3 && !checkOverride(segment) && iexRunsUnreadText(segment, segments.slice(0, k))) unreadIex = true;
       if (inner.length === 0 && (needsCheck(segment, tool, config) || encodedCommands(segment).bad)) found.push({ segment, cwd, tool });
+      // Each unwrap is shorter than the last, so the bound is only a backstop.
+      const wrapped = depth < 16 && !checkOverride(segment) ? wrappedManager(segment) : null;
+      if (wrapped !== null) found.push(...installPlans(wrapped, tool, null, depth + 1, config));
     }
     if (depth >= 3) return found;
     const nested = [...substitutions, ...wrapperPayloadsFromSegments(segments)];
@@ -741,6 +754,14 @@ function psMayMoveFolder(text: string): boolean {
   });
 }
 
+// Words that can take a local bin away before a later runner: package removals, file removals or moves, git clean.
+// Read on the text and on the text without quotes and escapes (r''m, r\m). A false hit only means the checks run.
+const MAY_REMOVE = /\b(?:uninstall|remove|unlink|prune|rm|rmdir|rimraf|del|erase|rd|ri|rni|mi|mv|move|ren|ln|Remove-Item|Move-Item|Rename-Item)\b|\bgit\s+clean\b|\s-delete\b|\b(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe|\.ps1)?\s+(?:un|r)\b/i;
+const mayRemove = (command: string): boolean => MAY_REMOVE.test(command) || MAY_REMOVE.test(command.replace(/["'\\`^]/g, ''));
+
+// Set once by main() when the command may remove a file: then no local bin is trusted for this run.
+let localBinDistrusted = false;
+
 /**
  * The folder the local-bin skip and the lockfile read may trust: the payload cwd, or null (every check runs)
  * when the text may move it. `tool` is the dialect the text is read in: PowerShell has extra rules (psMayMoveFolder).
@@ -769,7 +790,7 @@ function needsCheck(segment: string, tool: string, configured = false): boolean 
 const ANY_WORD = /./;
 const word = (alts: string) => new RegExp(`^${alts}$`);
 const MANAGER_VERBS: [RegExp, RegExp][] = [
-  [/^npm$/, new RegExp(`^(?:${NPM_INSTALL.slice(3, -1)}|${NPM_CI.slice(3, -1)}|${NPM_UPDATE.slice(3, -1)}|exec|x|create|init|innit)$`)],
+  [/^npm$/, new RegExp(`^(?:${NPM_INSTALL.slice(3, -1)}|${NPM_CI.slice(3, -1)}|${NPM_UPDATE.slice(3, -1)}|exec|x|create|init|innit|link|ln)$`)],
   [/^pnpm$/, /^(?:add|install|i|dlx|create|update|up|upgrade)$/],
   [/^yarn$/, /^(?:add|dlx|create|up|upgrade)$/],
   [/^bun$/, /^(?:add|a|install|i|x|create|update)$/],
@@ -1086,6 +1107,53 @@ function matchInstall(command: string): { pattern: InstallPattern; head: string;
   return null;
 }
 
+const NPM_EXEC_FLAGS: FlagTable = {
+  ...FLAG_TABLES.node,
+  pkg: new Set(['--package']),
+  bare: new Set([...FLAG_TABLES.node.bare, '-p', '--parseable']),
+};
+
+/** The values of the table's package flags before the first --. */
+function packageFlagValues(words: string[], table: FlagTable): string[] {
+  const values: string[] = [];
+  for (let i = 0; i < words.length && words[i] !== '--'; i++) {
+    if (!words[i].startsWith('-')) continue;
+    const { name, inline } = splitFlag(words[i], table);
+    const value = table.pkg.has(name) ? (inline ?? words[i + 1]) : undefined;
+    if (value !== undefined) values.push(value);
+  }
+  return values;
+}
+
+// What a runner can run that installs: a manager or another runner, with or without a version.
+const WRAPPED_NAME = /^(npm|pnpm|yarn|yarnpkg|bun|npx|pnpx|bunx|corepack)(?:@[^\s/]*)?$/;
+
+/**
+ * The manager command a runner segment runs (npx npm i x, pnpm dlx yarn add x, npm exec -- npm i x), or null.
+ * The runner's own flags are read with its flag table, so --loglevel warn does not hide the command word.
+ * The runner's own package is still checked by its segment.
+ */
+function wrappedManager(segment: string): string | null {
+  const install = matchInstall(segment);
+  if (install?.pattern.kind !== 'first' || install.pattern.ecosystem !== 'npm') return null;
+  const table = FLAG_TABLES[install.pattern.flags];
+  const tokens = [...install.args.matchAll(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g)];
+  for (let i = 0; i < tokens.length; i++) {
+    const text = tokens[i][0].replace(/["']/g, '');
+    if (text === '--') continue;
+    if (text.startsWith('-')) {
+      const { name, inline } = splitFlag(text, table);
+      if (inline === undefined && takesValue(table, name)) i++;
+      continue;
+    }
+    const manager = text.match(WRAPPED_NAME)?.[1];
+    if (!manager) return null;
+    const rest = install.args.slice((tokens[i].index ?? 0) + tokens[i][0].length).replace(/^\s+--(?=\s|$)/, '');
+    return `${manager === 'yarnpkg' ? 'yarn' : manager}${rest}`;
+  }
+  return null;
+}
+
 interface InstallAnalysis {
   pattern: InstallPattern;
   /** Registry packages the checks can read, with the token each came from. */
@@ -1244,7 +1312,7 @@ function analyzeInstall(command: string): InstallAnalysis | null {
   const install = matchInstall(command);
   if (!install) return null;
   const { pattern } = install;
-  const table = FLAG_TABLES[pattern.flags];
+  const table = pattern.npmExec ? NPM_EXEC_FLAGS : FLAG_TABLES[pattern.flags];
   const out: InstallAnalysis = { pattern, named: [], packages: [], unparsed: [], customIndex: [], ambiguous: [] };
   const add = (raw: string) => {
     const t = classifyToken(raw, pattern);
@@ -1262,6 +1330,13 @@ function analyzeInstall(command: string): InstallAnalysis | null {
   const runner = pattern.kind === 'first' || pattern.kind === 'create';
   let pkgFlagSeen = false;
   let unknownFlag: string | undefined;
+  // --package before the command word (npm, pnpm dlx), and for npm exec also anywhere before --.
+  const execPackages = pattern.flags === 'node' && pattern.kind === 'first'
+    ? packageFlagValues(pattern.npmExec ? [...headWords, ...words] : headWords, table) : [];
+  if (execPackages.length > 0) {
+    execPackages.forEach(add);
+    pkgFlagSeen = true;
+  }
   for (let i = 0; i < words.length; i++) {
     const word = words[i];
     if (word.startsWith('-')) {
@@ -1271,7 +1346,7 @@ function analyzeInstall(command: string): InstallAnalysis | null {
       if (isIndexFlag(table, name)) out.customIndex.push(`${name} ${value ?? ''}`.trim());
       // npx -c / npm exec --call: npm runs the value as a shell command. The checks cannot read it.
       else if (pattern.flags === 'node' && (name === '-c' || name === '--call')) out.ambiguous.push(`${name} ${value ?? ''}`.trim());
-      else if (table.pkg.has(name) && value !== undefined) { pkgFlagSeen = true; add(value); }
+      else if (table.pkg.has(name) && value !== undefined) { pkgFlagSeen = true; if (execPackages.length === 0) add(value); }
       else if (table.extra.has(name) && value !== undefined) add(value);
       else if (table.source.has(name) && value !== undefined && isRemoteSource(value)) out.unparsed.push(value);
       // F11 repair: a URL the flag tables did not place (pip -qiURL, --proxy URL, npm --reg=URL) asks.
@@ -1290,7 +1365,7 @@ function analyzeInstall(command: string): InstallAnalysis | null {
         const pkg = out.packages[before];
         // Only a bare, unscoped name with no tag: npm looks for node_modules/.bin/<word> as typed,
         // so @scope/x never runs a local bin, and x@1.0 fetches that version.
-        if (pattern.preferLocal && pkg && !pkg.version && !out.tag && !pkg.name.startsWith('@')) out.localBin = pkg;
+        if (pattern.preferLocal && pkg && !pkg.version && !out.tag && !pkg.name.startsWith('@') && word === pkg.name) out.localBin = pkg;
       }
       break;
     }
@@ -1321,11 +1396,15 @@ const ARCHIVE = /\.(?:whl|zip|tgz|tar|tar\.gz|tar\.bz2|tar\.xz)$/i;
 function classifyToken(token: string, pattern: InstallPattern): { pkg?: PackageInfo; unparsed?: boolean } {
   const { ecosystem } = pattern;
   if (ecosystem === 'npm') {
+    // name@npm:target@spec installs target, so target is what the checks read.
+    const alias = token.match(/^(?:@[\w.~-]+\/)?[\w.~-]+@npm:(.+)$/i);
+    if (alias) return /@npm:/i.test(alias[1]) ? { unparsed: true } : classifyToken(alias[1], pattern);
+    if (pattern.localPaths && !/^[\\/]{2}/.test(token) && /^(?:\.{1,2}(?:[\\/]|$)|[\\/]|~[\\/]|[A-Za-z]:[\\/])/.test(token)) return {};
     if (NPM_NON_REGISTRY.test(token)) return { unparsed: true };
     const pkg = parsePackageToken(token, ecosystem);
     // F12 repair: the spec after the last @ can be a source too (@scope/name@user/repo, @scope/name@../dir).
     // ~1.2.0 and ~>1.2 are semver ranges, not a home path: npm reads ~/ as a path, so only a ~ before a digit is cut.
-    const spec = pkg?.version?.replace(/^~>?(?=\s*[v=]?\d)/, '');
+    const spec = pkg?.version?.replace(/^~>?(?=[\sv=xX*\d])/, '');
     if (spec && NPM_NON_REGISTRY.test(spec)) return { unparsed: true };
     return pkg && NPM_NAME.test(pkg.name) ? { pkg } : { unparsed: true };
   }
@@ -1588,6 +1667,15 @@ const NPM_ONE_VERSION = /^((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:
  * The exact version a spec pins, in the form the blocklist compares, or undefined for a range or tag.
  * npm: =1.4.1, v1.4.1 and 1.4.1+build all pin 1.4.1 (semver ignores build metadata).
  */
+/** The release npm installs for a loosely spelled exact version; any other text is returned as typed. */
+function npmCleanVersion(version: string | undefined): string | undefined {
+  // [=v\s]* cannot overlap \d, so the match stays linear on a long run of zeros.
+  const m = version?.trim().match(/^[=v\s]*(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+  if (!m) return version;
+  const pre = m[4]?.split('.').map((part) => (/^\d+$/.test(part) ? String(Number(part)) : part)).join('.');
+  return `${Number(m[1])}.${Number(m[2])}.${Number(m[3])}${pre ? `-${pre}` : ''}`;
+}
+
 function canonicalVersion(version: string | undefined, ecosystem: 'pypi' | 'npm'): string | undefined {
   if (!version) return undefined;
   if (ecosystem === 'pypi') return pep440Key(version);
@@ -2302,7 +2390,7 @@ function checkLocal(segment: string, cwd: string | null, tool: string): InstallV
   // cwd comes from localBinCwd; null (not known) never skips.
   // A trailing @ (npx name@) asks for name@*, which npx fetches even when the bin exists.
   const trailingAt = /\S@(?=\s|$)/.test(segment);
-  const packages = install!.packages.filter((p) => p !== install!.localBin || cwd === null || trailingAt || !hasLocalBin(p.name, cwd));
+  const packages = install!.packages.filter((p) => p !== install!.localBin || cwd === null || localBinDistrusted || trailingAt || !hasLocalBin(p.name, cwd));
 
   const faults: string[] = [];
   const lookups: Lookup[] = [];
@@ -2331,7 +2419,8 @@ function checkLocal(segment: string, cwd: string | null, tool: string): InstallV
       // npm: =1.2.5 and v1.2.5 are asked about as 1.2.5, or OSV answers for every version of the name.
       osvVersion: !exact ? undefined : ecosystem === 'npm' ? canonicalVersion(pkg.version, ecosystem) : pkg.version,
       // F15 repair: npm install --tag next x installs the next tag, so age that one.
-      ageVersion: pkg.version ?? install!.tag,
+      // npm installs 1.2.5 for 1.2.5+x and 01.2.5, so that is the release to age.
+      ageVersion: (ecosystem === 'npm' ? npmCleanVersion(pkg.version) : pkg.version) ?? install!.tag,
     });
   }
 
@@ -2432,6 +2521,7 @@ async function main() {
 
   // A typed SKIP_PACKAGE_GUARD override is ignored where no person answers for it (unattended, bypass, headless).
   overrideLockedRun = overrideLocked(input);
+  localBinDistrusted = mayRemove(command);
   if (overrideLockedRun) OVERRIDE = OVERRIDE_IGNORED_NOTE;
 
   // Fast path: no segment installs a package -> passthrough immediately.
