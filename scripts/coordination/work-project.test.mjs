@@ -152,6 +152,12 @@ test('WP14 (F8): the claim helper gives unassigned and one warning for a missing
   assert.equal(warns.length, 1);
 });
 
+test('WP15 (F11, F16): the read verb answer prints the unassigned count and the rows read, also when both are 0', async () => {
+  const m = await load();
+  assert.match(m.renderAnswer({ lanes: [], unassigned: 0, rowsRead: 0 }), /^lanes: none\nunassigned: 0\nclaim events read: 0$/);
+  assert.match(m.renderAnswer({ lanes: ['a', 'b'], unassigned: 1, rowsRead: 5 }), /^lanes: a, b\nunassigned: 1\nclaim events read: 5$/);
+});
+
 test('WP10 (F14): the drift check names a new map field that differs in the mirror', async () => {
   const { registryDrift } = await import('./registry-drift.mjs');
   const a = fixture({ entries: [{ key: 'a', path: '/a', repos: ['o/one'] }] });

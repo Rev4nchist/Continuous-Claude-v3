@@ -8,6 +8,8 @@
 // Not in lane-board.mjs on purpose: that file has a TypeScript twin, and the hooks do not need this map.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { requireDep } from '../lib/resolve-deps.mjs';
 import { localRegistryFile, normalizeRoot } from './lane-board.mjs';
 import { compileRules, projectOf, UNASSIGNED } from './lane-dash-project.mjs';
 import { mirrorRegistryPath } from './registry-drift.mjs';
@@ -167,3 +169,46 @@ export function filterClaims(rows, { workProject, board, repo } = {}, map = null
 }
 
 export const summarizeClaims = (rows, workProject) => ({ workProject, ...filterClaims(rows, { workProject }) });
+
+/** The read verb's text. The unassigned count and the rows read print always, so an empty answer is never a silent "none". */
+export const renderAnswer = ({ lanes, unassigned, rowsRead }) =>
+  [`lanes: ${lanes.length ? lanes.join(', ') : 'none'}`, `unassigned: ${unassigned}`, `claim events read: ${rowsRead}`].join('\n');
+
+const USAGE = 'usage: node work-project.mjs claims [--work-project <key>] [--board <key>] [--repo <owner/name>] [--json]';
+const FILTERS = { '--work-project': 'workProject', '--board': 'board', '--repo': 'repo' };
+
+function parseFilters(argv) {
+  const out = { filters: {}, json: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--json') out.json = true;
+    else if (FILTERS[argv[i]] && argv[i + 1]) out.filters[FILTERS[argv[i]]] = argv[(i += 1)];
+    else return null;
+  }
+  return out;
+}
+
+/** Every claim event, oldest first. The database URL chain is lane.mjs's. */
+async function claimRows(env = process.env) {
+  const { Client } = requireDep('pg', { from: import.meta.url });
+  const connectionString = env.CONTINUOUS_CLAUDE_DB_URL || env.DATABASE_URL || env.OPC_POSTGRES_URL
+    || 'postgresql://claude:claude_dev@localhost:5432/continuous_claude';
+  const db = new Client({ connectionString });
+  await db.connect();
+  try {
+    return (await db.query("SELECT lane_id, project_key AS board, detail FROM agentic_os.lane_event WHERE kind = 'claimed' ORDER BY id")).rows;
+  } finally {
+    await db.end();
+  }
+}
+
+async function main(argv) {
+  const parsed = argv[0] === 'claims' ? parseFilters(argv.slice(1)) : null;
+  if (!parsed) { console.error(USAGE); return 2; }
+  const answer = filterClaims(await claimRows(), parsed.filters, parsed.filters.repo === undefined ? null : loadProjectMap());
+  console.log(parsed.json ? JSON.stringify(answer) : renderAnswer(answer));
+  return 0;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+  main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => { console.error(`work-project: ${err.message}`); process.exitCode = 1; });
+}
