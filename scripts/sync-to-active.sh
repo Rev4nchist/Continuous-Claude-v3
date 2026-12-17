@@ -7,6 +7,8 @@ set -e
 # Git exports GIT_DIR / GIT_INDEX_FILE / GIT_WORK_TREE into hooks. Every git call below
 # names its repo with -C, so inherited values could only point it at the wrong one.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX GIT_NAMESPACE
+# The GitHub-main gate below reads the fork remote: env config (GIT_CONFIG_COUNT/KEY_n/VALUE_n) must not fake its url.
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM
 
 SCRIPT_DIR="$( cd "$( dirname "$0" )" && pwd )"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
@@ -120,8 +122,81 @@ if git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
     fi
 fi
 if ! $SYNC_ON_MAIN && [[ "${SYNC_ALLOW_BRANCH:-0}" != "1" ]] && ! $DRY_RUN; then
-    echo "Sync skipped: '$sync_branch' is not main in the primary checkout. Merge to main, then run scripts/sync-to-active.sh --changed (override: SYNC_ALLOW_BRANCH=1)."
+    echo "Sync skipped: '$sync_branch' is not main in the primary checkout. Merge to main, then run scripts/sync-to-active.sh --changed (override into a temp HOME only: SYNC_ALLOW_BRANCH=1)."
     exit 0
+fi
+
+# -----------------------------------------------------------------------------
+# Card main-sync-lock: only code that is on GitHub main goes live.
+# Two holes stayed open after the branch guard: a LOCAL commit on primary main synced live
+# (post-commit-hook.sh), and SYNC_ALLOW_BRANCH=1 synced any branch into the real ~/.claude.
+#  1. SYNC_ALLOW_BRANCH=1 is dry-run only on a live HOME. A temp HOME (under TMPDIR, TEMP or TMP;
+#     the Windows gates W2 sync into one) still accepts it. Refused with exit 1: someone asked for it.
+#  2. A real run on main needs HEAD on the fork remote's main: an ancestor of refs/remotes/fork/main
+#     (no network; also the catch-up case, local main behind), or equal to `git ls-remote fork main`
+#     (the tracking ref is stale). Anything else prints "Sync skipped" and exits 0, like the branch
+#     guard: a local-only commit on main is a normal state, not an error. No fork remote (a fixture,
+#     a clone that never added it) warns and goes on. A dry run changes nothing and skips the check.
+# -----------------------------------------------------------------------------
+sync_home_is_temp() {
+    local h t norm roots=()
+    norm() { local d; d="$(cd "$1" 2>/dev/null && { pwd -W 2>/dev/null || pwd -P; })" || return 1; printf '%s' "${d,,}" | tr '\\' '/'; }
+    h="$(norm "$HOME")" || return 1
+    # The account's own profile is never temp, whatever TMPDIR, TEMP or TMP say (TMPDIR=$HOME is a lie).
+    local u acct=""
+    u="$(id -un 2>/dev/null || true)"
+    [[ "$u" =~ ^[A-Za-z0-9._-]+$ ]] && acct="$(eval "echo ~$u" 2>/dev/null)"
+    for t in "${USERPROFILE:-}" "$acct"; do
+        [[ -n "$t" && "$t" != "~"* ]] || continue
+        command -v cygpath >/dev/null 2>&1 && t="$(cygpath -u "$t" 2>/dev/null || echo "$t")"
+        t="$(norm "$t")" || continue
+        [[ "$h" == "$t" ]] && return 1
+    done
+    for t in "${TMPDIR:-}" "${TEMP:-}" "${TMP:-}"; do [[ -n "$t" ]] && roots+=("$t"); done
+    [[ ${#roots[@]} -eq 0 ]] && roots=(/tmp)
+    for t in "${roots[@]}"; do
+        command -v cygpath >/dev/null 2>&1 && t="$(cygpath -u "$t" 2>/dev/null || echo "$t")"
+        t="$(norm "$t")" || continue
+        [[ -n "$t" && ( "$h" == "$t" || "$h" == "$t"/* ) ]] && return 0
+    done
+    return 1
+}
+if ! $SYNC_ON_MAIN && [[ "${SYNC_ALLOW_BRANCH:-0}" == "1" ]] && ! $DRY_RUN && ! sync_home_is_temp; then
+    echo "Sync refused: SYNC_ALLOW_BRANCH=1 is dry-run only on a live HOME ($HOME). Merge to main, then run scripts/sync-to-active.sh --changed. A temp HOME under TMPDIR, TEMP or TMP still accepts it." >&2
+    exit 1
+fi
+if $SYNC_ON_MAIN && ! $DRY_RUN && git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+    if git -C "$REPO_ROOT" remote get-url fork >/dev/null 2>&1; then
+        gh_head="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo '')"
+        gh_ok=false
+        if [[ -n "$gh_head" ]]; then
+            git -C "$REPO_ROOT" merge-base --is-ancestor "$gh_head" refs/remotes/fork/main 2>/dev/null && gh_ok=true
+            if ! $gh_ok; then
+                gh_remote="$(GIT_TERMINAL_PROMPT=0 timeout 20 git -C "$REPO_ROOT" ls-remote fork refs/heads/main 2>/dev/null | cut -f1)"
+                [[ -n "$gh_remote" && "$gh_remote" == "$gh_head" ]] && gh_ok=true
+            fi
+        fi
+        if ! $gh_ok; then
+            echo "Sync skipped: HEAD ${gh_head:0:7} is not on GitHub main (fork/main). Merge the PR (land-pr.ps1), let local main follow fork/main, then run scripts/sync-to-active.sh --changed."
+            exit 0
+        fi
+    elif sync_home_is_temp; then
+        echo "WARN: no fork remote; cannot check that HEAD is on GitHub main (temp HOME: the sync goes on)" >&2
+    else
+        echo "Sync skipped: no fork remote, so HEAD cannot be checked against GitHub main. Add it (git remote add fork <url>; git fetch fork), then run scripts/sync-to-active.sh --changed."
+        exit 0
+    fi
+    # The copy reads files from the working tree, not from HEAD. On a live HOME, uncommitted or untracked files
+    # under the synced dirs would go live with a clean-looking HEAD (critic and aegis round). land-pr.ps1 syncs
+    # from a clean temp worktree, so it never sees this. A temp HOME is harmless and skips the check.
+    if ! sync_home_is_temp; then
+        gh_dirty="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all -- .claude scripts docs 2>/dev/null | head -5)"
+        if [[ -n "$gh_dirty" ]]; then
+            echo "Sync skipped: uncommitted changes under .claude, scripts or docs would go live with HEAD. Commit or remove them, or sync from a clean worktree of main. First lines:"
+            printf '%s\n' "$gh_dirty"
+            exit 0
+        fi
+    fi
 fi
 
 # Last commit this script synced successfully. --changed diffs from here to HEAD,
