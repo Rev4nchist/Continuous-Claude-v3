@@ -330,3 +330,51 @@ test('RS28: growth of the retired list passes only with a template removal in th
   const oldBase = runRetired(RETIRED_FILES, { retired: [RET('old')], base: { unregistered: [] }, baseTemplate: registeredBefore });
   assert.equal(oldBase.code, 0, `a base baseline with no retired list counts as empty: ${oldBase.out}`);
 });
+
+// Critic and aegis on eee32ca8 (seat ruling 12-17): the retired check reads the template more strictly than the registration check.
+//   RS28b a removal of another name, or a move from the unregistered list, does not license a new retired name
+//   RS29 a retired name registered in another letter case (Old.mjs) fails
+//   RS30 a retired name in any .mjs word of any hook entry fails, after an echo or a first command
+//   RS31 a retired source that can answer permissionDecision deny or ask fails: a guard cannot be retired by this list
+test('RS28b: a removal of another name or a move from the unregistered list is not growth that passes', () => {
+  const base = templateWith({}, [NODE_A, { type: 'command', command: 'node other.mjs' }]);
+  const other = runRetired(RETIRED_FILES, { retired: [RET('old')], base: { unregistered: [], retired: [] }, baseTemplate: base });
+  assert.equal(other.code, 1, other.out);
+  assert.match(other.out, /GROWN: retired old/);
+  const moved = runRetired(RETIRED_FILES, { retired: [RET('old')], base: { unregistered: ['old'], retired: [] }, baseTemplate: TEMPLATE });
+  assert.equal(moved.code, 1, moved.out);
+  assert.match(moved.out, /GROWN: retired old/);
+});
+
+test('RS29: a retired name registered in another letter case fails', () => {
+  for (const command of ['node Old.mjs', 'node C:\\hooks\\OLD.MJS']) {
+    const template = templateWith({}, [NODE_A, { type: 'command', command }]);
+    const r = runRetired({ ...RETIRED_FILES, '.claude/settings.json.template': template }, { retired: [RET('old')] });
+    assert.equal(r.code, 1, `${command}: ${r.out}`);
+    assert.match(r.out, /RETIRED BUT REGISTERED: old/);
+  }
+});
+
+test('RS30: a retired name in any .mjs word of a hook entry fails, also after echo or a first command', () => {
+  const commands = ['echo x && node old.mjs', 'node a.mjs && node old.mjs', 'echo old.mjs', 'node --check old.mjs'];
+  for (const command of commands) {
+    const template = templateWith({}, [NODE_A, { type: 'command', command }]);
+    const r = runRetired({ ...RETIRED_FILES, '.claude/settings.json.template': template }, { retired: [RET('old')] });
+    assert.equal(r.code, 1, `${command}: ${r.out}`);
+    assert.match(r.out, /RETIRED BUT REGISTERED: old/);
+  }
+  const inArgs = templateWith({}, [NODE_A, { type: 'command', command: 'node', args: ['a.mjs', 'old.mjs'] }]);
+  const viaArgs = runRetired({ ...RETIRED_FILES, '.claude/settings.json.template': inArgs }, { retired: [RET('old')] });
+  assert.equal(viaArgs.code, 1, viaArgs.out);
+  assert.match(viaArgs.out, /RETIRED BUT REGISTERED: old/);
+});
+
+test('RS31: a retired source that answers deny or ask fails, one that only allows passes', () => {
+  for (const body of ["console.log(JSON.stringify({ permissionDecision: 'deny' }));", 'out.permissionDecision = "ask";', "const d = { hookSpecificOutput: { permissionDecision: 'deny' } };"]) {
+    const r = runRetired({ ...CLEAN, '.claude/hooks/src/old.ts': `${HOOK}${body}\n` }, { retired: [RET('old')] });
+    assert.equal(r.code, 1, `${body}: ${r.out}`);
+    assert.match(r.out, /RETIRED GUARD: old/);
+  }
+  const allow = runRetired({ ...CLEAN, '.claude/hooks/src/old.ts': `${HOOK}console.log(JSON.stringify({ permissionDecision: 'allow' }));\n` }, { retired: [RET('old')] });
+  assert.equal(allow.code, 0, allow.out);
+});
