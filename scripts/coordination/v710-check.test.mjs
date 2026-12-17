@@ -161,6 +161,37 @@ test('V14 (prflow-one-tap): the base can be a sha: the merge is judged against t
   } finally { r.done(); }
 });
 
+test('V15 (prflow-one-tap): check 2 reads the pinned base too: an extra file in the merge fails even when the ref was moved onto the head', () => {
+  const r = makeRepo();
+  try {
+    r.edit('a.mjs', 2, 'own change at line 2');
+    const go = r.commit('card change');
+    const m1 = r.moveMain(() => { r.edit('a.mjs', 18, 'main change at line 18'); });
+    r.git('merge', '-q', '--no-commit', '--no-ff', 'fork/main');
+    r.put('x.mjs', ['not a card file']);
+    r.git('add', '-A');
+    r.git('commit', '-q', '-m', 'merge main plus an extra file');
+    const head = r.git('rev-parse', 'HEAD');
+    r.git('update-ref', 'refs/remotes/fork/main', head);
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'], forkMain: m1 });
+    assert.equal(res.exitCode, 1, res.lines.join('\n'));
+    assert.match(res.lines.join('\n'), /x\.mjs/);
+  } finally { r.done(); }
+});
+
+test('V16 (prflow-one-tap): a forkMain that is not a full lowercase sha is a usage error, never a silent fall back to the ref; an empty one means no pin', () => {
+  const r = makeRepo();
+  try {
+    r.edit('a.mjs', 2, 'own change at line 2');
+    const go = r.commit('card change');
+    r.moveMain(() => { r.edit('a.mjs', 18, 'main change at line 18'); });
+    r.git('merge', '-q', '--no-edit', 'fork/main');
+    const head = r.git('rev-parse', 'HEAD');
+    for (const bad of ['abc1234', 'A'.repeat(40), 'MATCH', 'f'.repeat(64)]) assert.equal(v710Check({ cwd: r.dir, go, head, files: ['a.mjs'], forkMain: bad }).exitCode, 2, bad);
+    assert.equal(v710Check({ cwd: r.dir, go, head, files: ['a.mjs'], forkMain: '' }).exitCode, 0, 'an empty pin is the ref');
+  } finally { r.done(); }
+});
+
 test('V6: a file that is not a card file in the merge fails check 2 and is named', () => {
   const r = makeRepo();
   try {
