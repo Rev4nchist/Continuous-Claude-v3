@@ -27,7 +27,7 @@ import { carryPrepare, localForkMain, seamsOf, STAMP_MAX_AGE_MS, voidMarkerOf, w
 
 /** The env var that moves the store (tests). */
 export const DECISIONS_ENV = 'CCV3_DECISIONS_FILE';
-export const STEPS = Object.freeze(['ship', 'open-pr', 'review', 'land', 'paid-round', 'cli-skip', 'ready']);
+export const STEPS = Object.freeze(['ship', 'open-pr', 'review', 'land', 'paid-round', 'cli-skip', 'ready', 't3-brief']);
 /** Dave may be asked again this many times after a miss. Miss 1 and 2 re-ask; miss 3 stops (missBump returns 3). */
 export const MAX_REASKS = 2;
 const REPO = 'Rev4nchist/Continuous-Claude-v3';
@@ -322,11 +322,11 @@ export function offerWrite({ step, key, head, spec, tree, cwd }) {
 }
 
 /**
- * decisionRecord({ step, key, head, label }) -> { ok: true } | { ok: false, reason }.
+ * decisionRecord({ step, key, head, label, entry?, audit?, session? }) -> { ok: true } | { ok: false, reason }. `session` is the full id of the recording session (stored as sessionId).
  * Records only an EXACT label of the open offer for the triple, then closes the offer. Reasons: no-open-offer, no-match, lock.
  * A label that ends the question (such as "Keep open") is still a decision: the reader decides what a label means.
  */
-export function decisionRecord({ step, key, head, label, entry, audit }) {
+export function decisionRecord({ step, key, head, label, entry, audit, session }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: 'no-open-offer' };
   let logged = { ok: true };
   const result = update((store) => {
@@ -344,7 +344,9 @@ export function decisionRecord({ step, key, head, label, entry, audit }) {
       v: LOG_VERSION, kind: 'tap', id: randomUUID(), at, step, key, ...parseKey(key), head: headLower, label,
       entry: isText(entry) ? entry : null, ...cleanAudit(audit), tree: isText(offer.tree) ? offer.tree : null,
     });
-    store.decisions[id] = { label, at, tapAt: at, entry: isText(entry) ? entry : null, tree: offer.tree, nonce: offer.nonce };
+    // sessionId (design note E3, design counsel T1): the FULL id of the session whose hook recorded the tap, kept only when it is a non-empty text.
+    // A row with none has no sessionId key, so an old call shape is unchanged and a seat check (t3-brief-accept) fails closed on it.
+    store.decisions[id] = { label, at, tapAt: at, entry: isText(entry) ? entry : null, tree: offer.tree, nonce: offer.nonce, ...(isText(session) && session !== '' ? { sessionId: session } : {}) };
     offer.open = false;
     delete store.misses[id];
     return { ok: true };

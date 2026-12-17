@@ -16,8 +16,8 @@
     "coordination-release.ts": "67367601f55b6df348588447f3a55fc6f76c94bb70e990318a55c0175c89e609",
     "ctx-cycle-guard.ts": "70604395d229137870c10a0bc974474a157050c94596929cc2bef9a93a278110",
     "dc-config-guard.ts": "20486ff691a6ba7340eedecd464b8b367dd3157d9f1ce9f2c52d49091b69ec0a",
-    "decision-gate.ts": "3b8ba240139675a2f1942f21a131a5c7e22e6105d963f0c6cab660879f420661",
-    "decision-ledger.ts": "0fe08f4b5def25b8e1fc5b41c7fbdb1b848987df04d3248641b6a19bf06b360d",
+    "decision-gate.ts": "baa36b11fa13fb256a37a8fbc8b3c75c7b69c2a0320c8e13b056f7627e3edd95",
+    "decision-ledger.ts": "88b626713c5476c7c0c4a0af1a3c6a9a80b5ec356150a6c7159a49cdfe756d5c",
     "destructive-command-guard.ts": "d50dc17a3bf97e1bf2c8de5cb16c8314446df4a46f032d47842060255aa17f0c",
     "epistemic-reminder.ts": "8f17424db2cfebe548bcca4400512f2565947f2b090fab337495de0ffb4aa311",
     "explore-to-scout.ts": "54d199d3d0d4e069ce4b22fa11d007ba4e955543e186148105b83ed22db3f343",
@@ -46,7 +46,7 @@
     "msys-crash-capture.ts": "b465bbe4929fdcd3680e4e5860690720b502dc6012586fac872e4f69447f463d",
     "navigator-validate.ts": "838f8a918d6784d3e5d7dc5dbd9cb7d91f1b4b58e212b828bef464fa8b56d728",
     "no-haiku-enforcer.ts": "ce43e3c5a2f29b4384b5e39450eef35303c9bef465230e38ad68ead1f20ce7fa",
-    "package-install-guard.ts": "41a56c09e2c42a89a4a0dac08d1dc05aa966ab4835071f7919304cd6e49cda3f",
+    "package-install-guard.ts": "e56b6b43920f5a8b3a5df7c30aa955c0f1be1cbbdfdcaec6a4ce1458caf91be1",
     "pageindex-watch.ts": "22c2ea3aae22a6600c06ce4041c3733864bc694b062bb9278f05a31290fb0196",
     "patterns/adversarial.ts": "603ed1c809091d0b3f3e31af5c1c3b4fe81b8b1f36d90bdc1b847feceeacb770",
     "patterns/blackboard.ts": "a272b110664d69d176753e69200070e20adf7de599fb5381b3a5ed5c480c5a3a",
@@ -74,7 +74,7 @@
     "pre-compact-extract.ts": "9fab98493b62f439d622285a6ecdb1b37ba69279b2183a063d71c75016f1bee1",
     "pre-compact-lane-note.ts": "ddf03acf9e14381ed283c686e7e479273318ba6240eadc0a7d3ea6191a242574",
     "pre-plan-memory.ts": "70ef045af4710a7fdc2e23d507b3a61f1c97cbc46b8f475b59c70706a48f6e4a",
-    "pre-pr-gate.ts": "78d119721f7fda626cbda3747fac785de0f6b8b4aa2b38fa7a32d72788ee5f0a",
+    "pre-pr-gate.ts": "29982432b67b60ee68896684e1f579c3773717c0a20de4b5ebf12f598f79adaf",
     "pre-tool-knowledge.ts": "a350de11ca8b57fbc01a9bd5f9f5bcc7d7e3f92406deddb8b5288d51949cbded",
     "prompt-submit.ts": "f394447978a1cb1ca607d517a932c37af7690c30149b14c9003587a06f988a0d",
     "release-claim.ts": "72838b212ea4078c62c7a968f6be55af0763024b45e465dd0bd39d3e5b62d5ab",
@@ -100,7 +100,7 @@
     "shared/atomic-write.ts": "ea9163e2793b5ee58c263259fc6322afcc5491c7069c6c891908a2e9b56e84fc",
     "shared/breakpoint.ts": "888377601b99f4155765e116da64f8368cfe85b7d21fd5bcd5a22654617eee17",
     "shared/bus-focus.ts": "581dc4b7968c1ff805cfbe468dac42366b2c8acda4c7138c8c806f0db4f86509",
-    "shared/checkpoint-shapes.ts": "a8034175d9ccd47b657980609c77b9d31bfd8d2851035ef53926084bac395de4",
+    "shared/checkpoint-shapes.ts": "a2f7aeca10fcf2722a4794fcfc84908ec19534e6a2ddfc2255d7310cb2d5cf11",
     "shared/claim-release.ts": "5efb586eef5c1583275b63cdac6550e71a471055840fc0aad1af9c9f46c1821e",
     "shared/claim-target.ts": "a77dc08a1695fca36d68d1e783b0dba41d71122f45772c76f6ff7ed58719bf03",
     "shared/claim-warned.ts": "c2117474d3e6aa57c92a93503ffc063fbbf7e6d4a2f81dc3aa8eb07bbecafcf9",
@@ -108,11 +108,10 @@
     "shared/config-stricter.ts": "4feef58c3eca9e233f8311f66d5d3045daf58a96e4bf4dbbe12ad40a16f0068c",
     "shared/context-bus.ts": "17333af58766a867e8312b68098706203ed81f17fceff616f62dd5a85dfcdde8",
     "shared/coordination-events.ts": "6947b42589253cdc6437e1bb70048c536564ce50721dfe0de14a916eddd3aff0",
-    "shared/create-reader.ts": "bb8e69568392df37b2fad061dcc2750928b834986ec251aae4f92c2e53b7e737",
     "shared/data-spans.ts": "1b34245b2ab95c9043dc0cd63b0aa6365afa8a0fe8b38ead20ed12113e2a045d",
     "shared/db-utils-pg.ts": "0fcf1b7ca2a369cbb6f4234e6d2c129b701cc7b606a35afe4d550977a9f2627d",
     "shared/db-utils.ts": "84cc10b397f44fd3ab2782463de896ea2f2ce0b232995be7b0c6a2a0ebb10a48",
-    "shared/decisions-store.ts": "77b79db10ddf0bfc43c9a4c932d73b108e17176d9205cedc10edd77724315481",
+    "shared/decisions-store.ts": "7337aa805a8be59423ee1ca8a0957c8cf0c0e1ad534b06424ad009d75fe46525",
     "shared/destructive-classifier.ts": "f4f0e0909d1b7e3df67cbf1142677137f38da7a57c62eec999e08223092a46a3",
     "shared/dist-freshness.ts": "81266efb6d6878c4297fe7c8c5c3c3e71cf9f62fbd183ef5772f60a30dd9dc73",
     "shared/doc-heredoc.ts": "8b21641c587f76b60828bca241f7fdeefbdb988fb5513f15c1114a5ece48c655",
@@ -232,7 +231,7 @@
       "sha256": "e75f807c902a4fc1a192412f184d346e6b55c05c7b3ac96f46f9a00d722bda15"
     },
     "scripts/github/lib/decisions.mjs": {
-      "sha256": "61d8fdcfe2a1ab8645173ab494f670657ad959598dfc05ad02c38855de65bb19"
+      "sha256": "2d0132e09e523f12a70fc16e8dcabec917eb735c11b04c975f2e53789c334cff"
     },
     "scripts/github/lib/file-lock.mjs": {
       "sha256": "919e371d4b10bbfff7904a1e84933ccc02b34379a2072f827e297fffc5c30927"

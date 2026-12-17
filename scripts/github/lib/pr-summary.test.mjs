@@ -284,16 +284,25 @@ test('PS15: changeOf returns the Change sentence, or null', () => {
   assert.equal(changeOf('Change:   \n'), null);
 });
 
-test('PS19: summaryFieldsOf returns Problem, Change and You will see, each the first value of its label, or null', () => {
+test('PS19: summaryFieldsOf returns Problem, Change, You will see, Impact and Not included, each the first value of its label, or null', () => {
   assert.deepEqual(summaryFieldsOf(textOf(FIELDS('abc1234'))), {
     problem: 'Dave cannot see what a pull request does before it opens.',
     change: 'Pre-pr now reads a short plain summary and prints it first.',
     youWillSee: 'A new summary line at the top of the pre-pr output.',
     impact: 'You read one line less.',
+    notIncluded: 'The fail mode and the model-written summary.',
   });
-  assert.deepEqual(summaryFieldsOf('- **Problem:** p1\n* You will see: y1\nProblem: p2\nChange:   \n'), { problem: 'p1', change: null, youWillSee: 'y1', impact: null });
-  for (const bad of [null, undefined, 7, '']) assert.deepEqual(summaryFieldsOf(bad), { problem: null, change: null, youWillSee: null, impact: null });
+  assert.deepEqual(summaryFieldsOf('- **Problem:** p1\n* You will see: y1\nProblem: p2\nChange:   \n'), { problem: 'p1', change: null, youWillSee: 'y1', impact: null, notIncluded: null });
+  for (const bad of [null, undefined, 7, '']) assert.deepEqual(summaryFieldsOf(bad), { problem: null, change: null, youWillSee: null, impact: null, notIncluded: null });
   assert.equal(summaryFieldsOf(textOf(FIELDS('abc1234'))).change, changeOf(textOf(FIELDS('abc1234'))), 'one parser: the Change equals changeOf');
+});
+
+test('PS20: summaryFieldsOf returns the first Not included value as notIncluded, or null (card land-tap-plain-description)', () => {
+  assert.equal(summaryFieldsOf('Problem: p\nNot included: The review-pick question.\nNot included: later\n').notIncluded, 'The review-pick question.');
+  assert.equal(summaryFieldsOf('- **Not included:** x1\n').notIncluded, 'x1');
+  assert.equal(summaryFieldsOf('Problem: p\nNot included:   \n').notIncluded, null);
+  assert.equal(summaryFieldsOf('Problem: p\n').notIncluded, null);
+  for (const bad of [null, undefined, 7, '']) assert.equal(summaryFieldsOf(bad).notIncluded, null);
 });
 
 test('PS5b: files that a merge of the base brought in do not count as changed since Head', () => {
