@@ -26,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runCombinedCheck, defaultChecks } from './land-combined-check.mjs';
+import * as helper from './land-combined-check.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, 'land-combined-check.mjs');
@@ -293,4 +294,79 @@ test('C17: code with no known check is still a refusal, and the line names the f
   assert.equal(out.ok, false);
   assert.match(out.message, /checks_run 0/);
   assert.match(out.message, /scripts\/x\.ts/);
+});
+
+// Slice 2: the opc surface. CI runs opc pytest against a baseline of known failures (scripts/ratchets/opc-pytest-baseline.json): only a failure that is
+// NOT in the baseline fails. The land check runs the changed opc test files with CI's dead database urls and judges them the same way.
+const junit = (cases) => `<?xml version="1.0"?><testsuites><testsuite>${cases.map((c) => `<testcase classname="${c.cls}" name="${c.name}">${c.kind === 'fail' ? '<failure message="x"/>' : c.kind === 'error' ? '<error message="x"/>' : c.kind === 'skip' ? '<skipped/>' : ''}</testcase>`).join('')}</testsuite></testsuites>`;
+const BASE = { failing: [{ id: 'tests.test_old::test_known', reason: 'known' }] };
+
+test('C18: the opc judge passes a failure that is in the baseline and refuses one that is not (breaks if a known failure blocks a land, or a new one passes)', () => {
+  const known = junit([{ cls: 'tests.test_old', name: 'test_known', kind: 'fail' }, { cls: 'tests.test_new', name: 'test_ok' }]);
+  assert.equal(helper.judgeOpcPytest(known, BASE).ok, true);
+  const fresh = junit([{ cls: 'tests.test_new', name: 'test_breaks', kind: 'fail' }]);
+  const r = helper.judgeOpcPytest(fresh, BASE);
+  assert.equal(r.ok, false);
+  assert.match(r.tail, /tests\.test_new::test_breaks/);
+  assert.equal(helper.judgeOpcPytest(junit([{ cls: 'tests.test_new', name: 'test_err', kind: 'error' }]), BASE).ok, false, 'an error counts as a failure');
+});
+
+test('C19: the opc judge treats an empty report as not checked, and a skipped test as no failure (breaks if a run that ran nothing passes)', () => {
+  assert.equal(helper.judgeOpcPytest(junit([]), BASE).ok, false);
+  assert.equal(helper.judgeOpcPytest(junit([{ cls: 'tests.test_new', name: 'test_s', kind: 'skip' }]), BASE).ok, true);
+});
+
+test('C20: a changed opc test file gets a pytest check with the dead database urls of CI and a junit report (breaks if a land check could reach a live database)', () => {
+  const tree = treeWith({ 'opc/tests/test_x.py': 'def test_x():\n    pass\n' });
+  const checks = defaultChecks(['opc/tests/test_x.py'], tree, { python: 'PY' });
+  const run = checks.find((c) => /pytest/.test(c.name));
+  assert.ok(run, 'a pytest check is planned');
+  assert.equal(run.argv[0], 'PY');
+  for (const w of ['-m', 'pytest', '-o', 'addopts=', 'tests/test_x.py']) assert.ok(run.argv.includes(w), `argv has ${w}`);
+  assert.ok(run.argv.some((a) => a.startsWith('--junitxml=')), 'a junit report is written');
+  assert.equal(run.cwd, join(tree, 'opc'));
+  for (const k of ['OPC_POSTGRES_URL', 'CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'POSTGRES_URL', 'AGENTIC_OS_DATABASE_URL', 'AGENTICA_POSTGRES_URL']) assert.equal(run.env[k], 'postgresql://127.0.0.1:1/none', k);
+  assert.equal(run.env.PGPORT, '1');
+  assert.equal(run.env.PGHOST, '127.0.0.1');
+});
+
+test('C21: a changed opc .py that is not a test gets a py_compile only; opc config and lock files are not code (breaks if opc/pyproject.toml needs a check)', () => {
+  const tree = treeWith({ 'opc/scripts/core/foo.py': 'x = 1\n', 'opc/pyproject.toml': '[project]\n', 'opc/uv.lock': 'v\n' });
+  const checks = defaultChecks(['opc/scripts/core/foo.py', 'opc/pyproject.toml', 'opc/uv.lock'], tree, { python: 'PY' });
+  assert.equal(checks.some((c) => /pytest/.test(c.name)), false);
+  assert.ok(checks.some((c) => /py_compile opc\/scripts\/core\/foo\.py/.test(c.name)));
+  assert.equal(checks.length, 1);
+});
+
+test('C22: a PR that only changes opc/pyproject.toml passes as no code (breaks if an opc config change is refused with checks_run 0)', () => {
+  const out = runCombinedCheck(defaults(behindWith({ 'opc/pyproject.toml': '[project]\nname = "x"\n' })));
+  assert.equal(out.ok, true, out.message);
+  assert.match(out.message, /no code/i);
+});
+
+test('C23: no python for opc anywhere is a loud error, never a check that fails for a missing file', () => {
+  const tree = treeWith({ 'opc/tests/test_x.py': 'def test_x():\n    pass\n' });
+  assert.throws(() => defaultChecks(['opc/tests/test_x.py'], tree, { python: null, repoRoot: join(tree, 'no-such-root') }), /python for opc not found/);
+});
+
+/** A python with pytest, for the one row that really runs it. OPC_TEST_PYTHON wins; else the venv of this checkout or of the primary one. Null in CI, where the row skips. */
+function realPytestPython() {
+  const roots = [join(HERE, '..', '..'), join(HERE, '..', '..', '..', '..', '..')];
+  const found = [process.env.OPC_TEST_PYTHON, ...roots.flatMap((r) => [join(r, 'opc', '.venv', 'Scripts', 'python.exe'), join(r, 'opc', '.venv', 'bin', 'python')])].filter(Boolean);
+  return found.find((p) => existsSync(p) && spawnSync(p, ['-m', 'pytest', '--version'], { encoding: 'utf8' }).status === 0) ?? null;
+}
+
+test('C24: a changed opc test that fails and is not in the baseline is refused; listed in the baseline it passes; a passing one passes (real pytest, skipped when none)', (t) => {
+  const python = realPytestPython();
+  if (!python) { t.skip('no python with pytest found'); return; }
+  const files = (body, failing = []) => ({ 'opc/tests/__init__.py': '', 'opc/tests/test_new.py': body, 'scripts/ratchets/opc-pytest-baseline.json': JSON.stringify({ failing }) });
+  const run = (f) => runCombinedCheck(opts(behindWith(f), { checkCmd: '', checks: undefined, python }));
+  const bad = run(files('def test_new():\n    assert False\n'));
+  assert.equal(bad.ok, false, bad.message);
+  assert.match(bad.message, /tests\.test_new::test_new/);
+  const known = run(files('def test_new():\n    assert False\n', [{ id: 'tests.test_new::test_new', reason: 'known' }]));
+  assert.equal(known.ok, true, known.message);
+  const good = run(files('def test_new():\n    assert True\n'));
+  assert.equal(good.ok, true, good.message);
+  assert.ok(good.checksRun >= 1);
 });
