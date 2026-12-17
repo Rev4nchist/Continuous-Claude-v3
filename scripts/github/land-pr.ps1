@@ -523,7 +523,7 @@ function Test-DecisionsEnforced {
 }
 
 # land.combined_check of review-router.config.json (card land-combined-check): 'enforce' refuses a PR whose merged tree fails the fast checks
-# and holds the sync until main CI is green; 'warn' (the default while the pilot runs) prints the same findings and never stops the land;
+# and holds the sync until main CI is green; 'warn' (the default only when no root has the key; the repo config pins enforce) prints the same findings and never stops the land;
 # 'off' skips both. Of the two roots (-RepoPath and the checkout this script runs from) the stricter value wins; a value that is not one of
 # the three counts as 'enforce' (a typo must not switch a gate off). A missing or unreadable file gives the default 'warn'.
 function Get-CombinedCheckMode {
@@ -538,8 +538,9 @@ function Get-CombinedCheckMode {
       $word = "$value".ToLowerInvariant()
       $found += $(if ($rank.ContainsKey($word)) { $word } else { 'enforce' })
     } catch {
-      # A config that exists and cannot be read must not look like a quiet default. The other root, then the default 'warn', still decide.
-      Write-Host "  WARNING: land.combined_check: $cfg cannot be read ($("$($_.Exception.Message)".Split("`n")[0])). That root is ignored." -ForegroundColor Yellow
+      # A config that exists and cannot be read (a broken file, or keys that differ only in case) counts as enforce: it must never look like a quiet warn default.
+      $found += 'enforce'
+      Write-Host "  WARNING: land.combined_check: $cfg cannot be read ($("$($_.Exception.Message)".Split("`n")[0])). That root counts as enforce." -ForegroundColor Yellow
     }
   }
   if (-not $found.Count) { return 'warn' }
@@ -716,7 +717,7 @@ if (-not $pull.merged -and -not $CleanupOnly) {
     $combinedOut | Out-Host
     # Only enforce stops the land. In warn mode the helper itself exits 0 on a finding; a helper that did not run at all (node missing,
     # a crash) is a warning too, so the pilot cannot strand a land.
-    if ($combinedCode -and $combinedMode -eq 'enforce') { Fail "combined check stopped #$Pr (exit $combinedCode). Nothing was merged. Read the line above: fix main or the PR, then re-run. land.combined_check = warn in review-router.config.json turns the stop into a warning." }
+    if ($combinedCode -and $combinedMode -eq 'enforce') { Fail "combined check stopped #$Pr (exit $combinedCode). Nothing was merged. Read the line above: fix main or the PR, then re-run. Setting land.combined_check back to warn or off in review-router.config.json needs Dave's tap." }
     if ($combinedCode) { Write-Host "  WARNING (warn mode): the combined check did not run cleanly (exit $combinedCode). The land goes on." -ForegroundColor Yellow }
     $done.Add("combined check ($combinedMode)")
   }
@@ -793,7 +794,9 @@ if (-not $NoSync -and -not $syncWanted) { Write-Host "  sync skipped: not the CC
 # after the LANDED line, as for any unconfirmed sync. In warn mode the same finding is only a warning. It runs inside the held section,
 # so no second lander starts while it waits; the limit is 20 minutes (land-main-ci.mjs).
 $ciHold = ''
-$ciMode = Get-CombinedCheckMode
+# The mode was read before the merge (the check above). Read it here only when this run did not merge (an already-merged PR, -CleanupOnly):
+# after the fast-forward the checkout holds the landed PR's own config, which must not decide its own CI hold.
+$ciMode = if ($combinedMode) { $combinedMode } else { Get-CombinedCheckMode }
 if ($syncWanted -and $ciMode -ne 'off') {
   $ciSha = if ($pull.merge_commit_sha) { "$($pull.merge_commit_sha)" } else { "$(git -C $RepoPath rev-parse main)".Trim() }
   Step "wait for main CI on $($ciSha.Substring(0, [Math]::Min(7, $ciSha.Length))) before the sync ($ciMode)"

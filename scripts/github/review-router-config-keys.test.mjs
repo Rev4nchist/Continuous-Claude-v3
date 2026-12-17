@@ -79,4 +79,6 @@ test('the land.combined_check _doc line names the three facts a reader needs (br
   assert.match(line, /-NoSync/);
   assert.match(line, /without case/);
   assert.match(line, /No key in either root means warn/);
+  assert.match(line, /cannot be read counts as enforce/);
+  assert.match(line, /read once, before the merge/);
 });
