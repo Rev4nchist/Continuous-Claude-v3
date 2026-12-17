@@ -260,6 +260,26 @@ test('D17: decisionUse with a seat check refuses a tap of another session or ent
   assert.deepEqual(d.decisionUse({ ...o, label, check: seatCheck }), { ok: false, reason: 'no-decision' }, 'a second use finds no row');
 });
 
+// Step 2, item 5 (atomic use): the accept run read the tap first and used it second, so a tap that landed between the two calls was not covered. keepOfferOnMiss does both in one lock.
+// Change that breaks D18: drop the option, or let it also keep the offer when a row exists (a used tap must still close its offer).
+test('D18: decisionUse with keepOfferOnMiss and no tap returns no-decision and keeps the open offer; the default still closes it; a tap is used and closes the offer', async () => {
+  fresh();
+  const d = await load();
+  const o = { step: 't3-brief', key: '.claudedocs/adversarial/c.md', head: 'e'.repeat(64) };
+  const label = 'Approve this brief (Recommended)';
+  const spec = { header: 'T3 brief', question: 'Approve?', options: [{ label }, { label: 'Not yet' }] };
+  assert.equal(d.offerWrite({ ...o, spec }).ok, true);
+  assert.deepEqual(d.decisionUse({ ...o, label, keepOfferOnMiss: true }), { ok: false, reason: 'no-decision' });
+  assert.equal(d.offerRead(o)?.open, true, 'the offer is still open, so Dave’s later tap records');
+  assert.deepEqual(d.decisionUse({ ...o, label }), { ok: false, reason: 'no-decision' }, 'the default call keeps its old behaviour');
+  assert.equal(d.offerRead(o), null, 'the default call removes the offer even with no tap');
+  assert.equal(d.offerWrite({ ...o, spec }).ok, true);
+  assert.equal(d.decisionRecord({ ...o, label }).ok, true);
+  assert.notEqual(d.offerRead(o), null, 'the offer is still on record after the tap, so the next check can fail');
+  assert.deepEqual(d.decisionUse({ ...o, label, keepOfferOnMiss: true }), { ok: true });
+  assert.equal(d.offerRead(o), null, 'a used tap removes its offer');
+});
+
 test('D11: an offer older than a week is dropped on the next write', async () => {
   const file = fresh();
   const d = await load();

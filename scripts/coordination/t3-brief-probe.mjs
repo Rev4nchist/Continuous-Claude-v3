@@ -45,6 +45,15 @@ const MARK = 'ZQX-PROBE-BODY-MARK';
 const APPROVE = 'Approve this brief (Recommended)';
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 
+/**
+ * The environment of the child that runs the BUILT decision-ledger hook for one tap (step 2, item 3). The store and the tap LOG both name files of the fixture:
+ * a CCV3_DECISION_LOG_FILE that the parent session carries must never reach the hook, or the probe writes a row into the live tap log. The audit is off and the
+ * entry is the terminal one, as before.
+ */
+export function tapEnv({ store, logFile }) {
+  return { ...process.env, CCV3_DECISIONS_FILE: store, CCV3_DECISION_LOG_FILE: logFile, CCV3_DECISION_AUDIT: 'off', CLAUDE_CODE_ENTRYPOINT: 'cli' };
+}
+
 let failed = 0;
 let total = 0;
 const check = (name, ok, detail = '') => {
@@ -78,22 +87,29 @@ function makeFixture() {
   return { tmp, home, primary, registry, identityDir, store: path.join(tmp, 'decisions.json'), cleanup: () => fs.rmSync(tmp, { recursive: true, force: true }) };
 }
 
-async function main() {
-  if (!fs.existsSync(HOOK)) { process.stderr.write(`t3-brief-probe: no built hook at ${HOOK}; build .claude/hooks first\n`); process.exit(2); }
-  const made = await child(SCRATCH, ['create', '--through', '6'], { cwd: REPO });
+/**
+ * runProbe({ child?, makeFixture?, hookPath?, write? }) -> exit code (0 pass, 1 a check or the run failed, 2 cannot start). The options are test seams (step 2, item 4):
+ * `child` runs the scratch-db create and drop, `makeFixture` builds the fixture folder, `hookPath` is the built hook that must exist, `write` prints the summary lines.
+ * The scratch database is dropped on EVERY path after it was made: a fixture that throws, a cleanup that throws and a failed connection all end in the drop.
+ */
+export async function runProbe({ child: sc = child, makeFixture: mk = makeFixture, hookPath = HOOK, write = (s) => process.stdout.write(s) } = {}) {
+  failed = 0;
+  total = 0;
+  if (!fs.existsSync(hookPath)) { process.stderr.write(`t3-brief-probe: no built hook at ${hookPath}; build .claude/hooks first\n`); return 2; }
+  const made = await sc(SCRATCH, ['create', '--through', '6'], { cwd: REPO });
   let url;
   let name;
   try { ({ url, name } = JSON.parse(made.out.trim().split('\n').pop())); } catch { /* handled below */ }
   if (made.code !== 0 || !url) {
     process.stderr.write(`t3-brief-probe: cannot make a scratch database (exit ${made.code}). Is Postgres up?\n${made.err}\n`);
-    process.exit(2);
+    return 2;
   }
   assertScratchUrl(url);
-  const fx = makeFixture();
-  const { Client } = requireDep('pg', { repoRoot: REPO });
-  const db = new Client({ connectionString: url, connectionTimeoutMillis: 5000 });
+  let fx = null; // made inside the try below, so that a throwing fixture still reaches the drop
+  let db = null; // the same for the client: a missing pg module must still reach the drop (aegis nit)
 
-  const env = (session, extra = {}) => laneEnv(url, fx, { CCV3_USER_HOME: fx.home, CCV3_DECISIONS_FILE: fx.store, CLAUDE_CODE_SESSION_ID: session, ...extra });
+  const logFile = () => path.join(fx.tmp, 'decision-log.jsonl');
+  const env = (session, extra = {}) => laneEnv(url, fx, { CCV3_USER_HOME: fx.home, CCV3_DECISIONS_FILE: fx.store, CCV3_DECISION_LOG_FILE: logFile(), CLAUDE_CODE_SESSION_ID: session, ...extra });
   const ask = (args, session, extra) => child(ASK, args, { cwd: fx.primary, env: env(session, extra) });
   const accept = (file, session) => child(ACCEPT, ['--file', file], { cwd: fx.primary, env: env(session) });
   const adv = (rel) => path.join(fx.primary, '.claudedocs', 'adversarial', rel);
@@ -116,11 +132,14 @@ async function main() {
     if (spec === null) return 'NO QUESTION (the ask run printed no JSON)';
     const questions = [{ question: spec.question, header: spec.header, multiSelect: false, options: spec.options }];
     const payload = JSON.stringify({ session_id: session, cwd: REPO, hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', tool_input: { questions }, tool_response: { questions, answers: { [spec.question]: label } } });
-    return spawnSync(process.execPath, [HOOK], { input: payload, env: { ...process.env, CCV3_DECISIONS_FILE: fx.store, CCV3_DECISION_AUDIT: 'off', CLAUDE_CODE_ENTRYPOINT: 'cli' }, encoding: 'utf8' }).stdout.trim();
+    return spawnSync(process.execPath, [HOOK], { input: payload, env: tapEnv({ store: fx.store, logFile: logFile() }), encoding: 'utf8' }).stdout.trim();
   };
   const specOf = (r) => { try { return JSON.parse(r.out.trim().split('\n').pop()); } catch { return null; } };
 
   try {
+    fx = mk();
+    const { Client } = requireDep('pg', { repoRoot: REPO });
+    db = new Client({ connectionString: url, connectionTimeoutMillis: 5000 });
     await db.connect();
     await db.query(`SELECT set_config('lane.client_version', '2', false)`);
     await db.query(
@@ -161,6 +180,9 @@ async function main() {
     const hook2 = tap(spec2, APPROVE, S2);
     r = await ask(['--list'], S2);
     check('4a an Approve tap of the holder lists as accept', /Recorded/.test(hook2) && new RegExp(`^accept\\tevent ${evA}\\t`, 'm').test(r.out), `list: ${r.out}`);
+    // Step 2, item 1: a second ask after the tap is refused, and the tap stays for the accept run (the wiring of main, not only of writeBriefOffer).
+    r = await ask(['--event', String(evA)], S2);
+    check('4a2 a second --event after the Approve tap: exit 1, "Dave already approved", the tap and no new offer stay', r.code === 1 && /already approved/i.test(r.err) && Object.keys(store().decisions).length === 1, `exit ${r.code} counts ${JSON.stringify(await counts())}: ${r.err}`);
     r = await accept(REL('probe-a.md'), S2);
     check('4b accept as the holder: exit 0, ACCEPTED, the body printed, one stub, the tap used up',
       r.code === 0 && /^ACCEPTED /m.test(r.out) && r.out.includes(MARK) && stubs() === 1 && Object.keys(store().decisions).length === 0, `exit ${r.code} counts ${JSON.stringify(await counts())}: ${r.err}`);
@@ -206,15 +228,28 @@ async function main() {
     check('7c a file with two hashes lists once, with the newest event', ids.includes(evRevNew) && !ids.includes(evRevOld), `ids ${ids.join(',')}`);
     check('7d a legacy DM is listed and marked legacy', new RegExp(`^legacy\\tevent ${evLegacy}\\t`, 'm').test(r.out), `list: ${r.out}`);
     check('7e the accepted-and-finished first brief stays hidden', !ids.includes(evA), `ids ${ids.join(',')}`);
+  } catch (e) {
+    process.stderr.write(`t3-brief-probe: ${e.stack || e.message}\n`);
+    failed += 1;
   } finally {
-    await db.end().catch(() => {});
-    fx.cleanup();
-    const dropped = await child(SCRATCH, ['drop', url], { cwd: REPO });
-    process.stdout.write(dropped.code === 0 ? `dropped scratch database ${name}\n` : `WARNING: scratch database ${name} was NOT dropped: ${dropped.err}\n`);
+    await db?.end().catch(() => {});
+    // The fixture cleanup has its own try: a throw there must never skip the drop of the scratch database.
+    try { fx?.cleanup(); } catch (e) { process.stderr.write(`t3-brief-probe: fixture cleanup failed: ${e.message}\n`); failed += 1; }
+    const dropped = await sc(SCRATCH, ['drop', url], { cwd: REPO });
+    write(dropped.code === 0 ? `dropped scratch database ${name}\n` : `WARNING: scratch database ${name} was NOT dropped: ${dropped.err}\n`);
     if (dropped.code !== 0) failed += 1;
   }
-  process.stdout.write(`${failed === 0 ? 'PASS' : 'FAIL'}  t3-brief-probe  ${total - Math.min(failed, total)}/${total} checks passed\n`);
-  process.exit(failed === 0 ? 0 : 1);
+  write(`${failed === 0 ? 'PASS' : 'FAIL'}  t3-brief-probe  ${total - Math.min(failed, total)}/${total} checks passed\n`);
+  return failed === 0 ? 0 : 1;
 }
 
-main().catch((e) => { process.stderr.write(`t3-brief-probe: ${e.stack || e.message}\n`); process.exit(1); });
+function isDirectRun() {
+  if (!process.argv[1] || !fs.existsSync(process.argv[1])) return false;
+  const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  return fold(fs.realpathSync(process.argv[1])) === fold(fs.realpathSync(fileURLToPath(import.meta.url)));
+}
+
+// A direct run starts the probe; an import (the test of the seams) does not.
+if (isDirectRun()) {
+  runProbe().then((code) => process.exit(code), (e) => { process.stderr.write(`t3-brief-probe: ${e.stack || e.message}\n`); process.exit(1); });
+}
