@@ -99,7 +99,7 @@ test('F3: the copied mask has the same pattern lines as guard-log.ts, and names 
   const copy = readFileSync(path.join(HERE, '..', 'lib', 'secret-mask.mjs'), 'utf8');
   for (const l of lines) assert.ok(copy.includes(l), `a guard-log.ts pattern line is missing in secret-mask.mjs: ${l.slice(0, 60)}`);
   assert.match(copy, /guard-log\.ts:95/, 'the copy must name its source line (guard-log.ts:95)');
-  assert.equal(maskSecrets('Authorization: Bearer abcDEF123456xyz789'), 'Authorization: Bearer ***');
+  assert.equal(maskSecrets('sent Bearer abcDEF123456xyz789 ok'), 'sent Bearer *** ok');
 });
 
 test('F4: a session that is not the seat cannot write, and can still read', () => {
@@ -286,8 +286,11 @@ test('F18: a store seam without the allow flag is ignored, and a seam into the l
   assert.equal(run(s, ['ruling', '--text', 'in the scratch store']).status, 0);
   // Control: with the allow flag the scratch row is read back.
   assert.ok(run(s, ['read', '--json']).stdout.includes('in the scratch store'), 'the scratch row must read back with the allow flag');
-  const noFlag = run(s, ['read', '--json'], {}, ['SEAT_LEDGER_ALLOW_ENV']);
-  assert.ok(!noFlag.stdout.includes('in the scratch store'), 'the seam folder was used without the allow flag');
+  const norm = (t) => t.replace(/\\/g, '/');
+  assert.ok(norm(run(s, ['verify']).stdout).includes(norm(s.rows)), 'verify must name the scratch store while the allow flag is on');
+  const noFlag = run(s, ['verify'], {}, ['SEAT_LEDGER_ALLOW_ENV']);
+  assert.ok(!norm(noFlag.stdout).includes(norm(s.rows)), 'the seam folder was used without the allow flag');
+  assert.ok(norm(noFlag.stdout).includes('.claude/state/seat-ledger/rows'), 'without the allow flag the live default store is named');
   const live = path.join(os.homedir(), '.claude', 'state', 'seat-ledger', 'rows');
   const countLive = () => (existsSync(live) ? readdirSync(live).length : 0);
   const before = countLive();
