@@ -36,6 +36,19 @@ malicious-packages.json` (the blocklist), `scripts/update-blocklist.mjs` (the up
   a version as exact with at most one leading `=` and a small `v`: `=1.2.5` and `v1.2.5` pin 1.2.5. It
   does not count `V1.2.5` (npm reads a tag) or `==1.2.5` (npm accepts it, the guard does not). A bare
   `npm install` from a manifest is not covered by this rule.
+- Forms that install through another word are read too: a manager run by a runner (`npx npm i x`,
+  `pnpm dlx yarn add x`, `corepack pnpm@9 add x`), `npm link x`, `--package` before the command word, and
+  an alias `name@npm:x`. A removal before a runner in the same command (`npm uninstall x && npx x`) drops
+  the local-bin skip. The bin is then read against the blocklist only, with no typosquat or age check, so
+  `rm -rf coverage && npx jest` still runs. `CCV3_GUARD_REMOVAL_DISTRUST=0` turns this rule off and trusts the
+  local bin again.
+- After a runner word (`npx`, `npm exec`, `pnpm dlx`, `yarn dlx`, `bunx`, `corepack`, with a path, `.cmd`, `.exe`
+  or `@version`), the guard scans the rest of the text for an install. A hit that it cannot read gives an ask.
+  It does not copy each manager's flag parser.
+  Limits: a command run by another tool (`npx cross-env X=1 npm i x`) now asks, because the scan finds the
+  install in the text. A bare `npm install` from a manifest and transitive ranges are not scanned.
+  `npm link <local-name>` asks when the name is not on the public registry. `npm_config_package=x npx cmd` and
+  a removal by a script (`node -e`, `git stash -a`) are not read.
 - Order: typosquat, blocklist, pin, then the network checks (OSV, age).
 
 ---
@@ -126,8 +139,8 @@ A late verdict is therefore an allow. The guard handles this in three ways:
 Known limit: a fast network error still reads as clean, so offline gives no verdict from OSV or the registry for a
 package that is not on the local list.
 
-Known limit: the age check gets the version as typed. For `pkg@1.2.5+x` or `pkg@01.2.5` it reads the date of
-`latest`, so a release under 24 hours old that is not `latest` can pass the age deny.
+The age check reads the version npm installs: `pkg@1.2.5+x` and `pkg@01.2.5` are aged as 1.2.5 (rows in
+`package-install-guard-parser-gaps.test.ts`).
 
 ## Override
 
