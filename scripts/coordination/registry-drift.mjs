@@ -74,7 +74,7 @@ function mapFieldsByKey(file) {
 }
 
 /** One line for each map field that differs for a key that both files hold. */
-function mapDiffs(repoFile, mirrorFile) {
+export function mapDiffs(repoFile, mirrorFile) {
   const repo = mapFieldsByKey(repoFile);
   const mirror = mapFieldsByKey(mirrorFile);
   const diffs = [];

@@ -6,13 +6,13 @@
 // An unknown board, repo, folder or path is 'unassigned', never the default board.
 //
 // Not in lane-board.mjs on purpose: that file has a TypeScript twin, and the hooks do not need this map.
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireDep } from '../lib/resolve-deps.mjs';
 import { localRegistryFile, normalizeRoot } from './lane-board.mjs';
 import { compileRules, projectOf, UNASSIGNED } from './lane-dash-project.mjs';
-import { mirrorRegistryPath } from './registry-drift.mjs';
+import { mapDiffs, mirrorRegistryPath } from './registry-drift.mjs';
 
 const OFFSET_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, ''));
@@ -81,9 +81,11 @@ export function loadProjectMap({ registryPath, localPath, env = process.env } = 
   const file = registryPath ?? mirrorRegistryPath(env);
   const tracked = readJson(file).projects;
   if (!Array.isArray(tracked)) throw new Error(`${file}: no projects array`);
-  const held = new Set(tracked.map((p) => p?.key));
+  // As loadRegistry: an inactive tracked entry is a tombstone, so a local entry of the same key replaces it.
+  const held = new Set(tracked.filter((p) => String(p?.status ?? '').toLowerCase() !== 'inactive').map((p) => p?.key));
   const local = localProjects(localRegistryFile({ registryPath, localPath }, env)).filter((p) => !held.has(p?.key));
-  const projects = [...tracked, ...local];
+  const localKeys = new Set(local.map((p) => p?.key));
+  const projects = [...tracked.filter((p) => held.has(p?.key) || !localKeys.has(p?.key)), ...local];
   const entries = projects.filter((p) => p && typeof p === 'object').map(entryOf).filter((e) => e.key && e.active);
   checkEntries(entries);
   return { entries, warned: new Set() };
@@ -116,11 +118,31 @@ export function workProjectOf({ lane, board, at }, map, { warn = (w) => process.
   }
 }
 
+/** The registry copy in this checkout. lane.mjs runs from the primary, so this is the canonical file there. */
+const REPO_REGISTRY = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '.claude', 'project-registry.json');
+
+/**
+ * True when the mirror the claim reads lags the repo copy in a field that decides this board's stamp (after a merge, before the sync).
+ * A stamp is never corrected later, so such a claim is stamped unassigned, not the board key.
+ * With an explicit registry file (a test, a probe) there is no repo copy unless one is named.
+ */
+function mirrorLags(board, { registryPath, repoRegistryPath, env = process.env }) {
+  const repo = repoRegistryPath ?? (registryPath || env.LANE_REGISTRY_PATH ? null : REPO_REGISTRY);
+  if (!repo || !existsSync(repo)) return false;
+  const decides = ['programRules', 'since', 'until'].map((field) => `${board}: ${field} `);
+  return mapDiffs(repo, registryPath ?? mirrorRegistryPath(env)).some((line) => decides.some((start) => line.startsWith(start)));
+}
+
 /** The stamp lane.mjs puts on a claim. Never throws: a claim must not fail on the project map. */
-export function stampForClaim(lane, board, { warn, ...where } = {}) {
+export function stampForClaim(lane, board, { warn, repoRegistryPath, ...where } = {}) {
   const say = warn ?? ((w) => process.stderr.write(`[work-project] warn: ${w}\n`));
   try {
-    return workProjectOf({ lane, board }, loadProjectMap(where), { warn: say });
+    const map = loadProjectMap(where);
+    if (mirrorLags(board, { ...where, repoRegistryPath })) {
+      say(`the registry mirror differs from the repo copy for '${board}'; run the sync. Stamped unassigned.`);
+      return UNASSIGNED;
+    }
+    return workProjectOf({ lane, board }, map, { warn: say });
   } catch (err) {
     say(err.message);
     return UNASSIGNED;
