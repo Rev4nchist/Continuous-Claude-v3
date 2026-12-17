@@ -2,7 +2,7 @@
 /**
  * Nightly state backup (card ops-state-backup-nightly). Design: .claudedocs/e2e-ops-state-backup-nightly/00-design-note.md.
  *
- *   node scripts/scheduled/backup-state.mjs --dry-run --out <dir>   make the four files, the manifest, the row and the drill result in <dir>;
+ *   node scripts/scheduled/backup-state.mjs --dry-run --out <dir>   make the five files, the manifest, the row and the drill result in <dir>;
  *                                                                   no Notion call. The drill runs on a scratch database.
  *   node scripts/scheduled/backup-state.mjs                         the real night: files in ~/.claude/state/backups/<date>/run-<time>-<pid>, upload, one row.
  *                                                                   The upload needs the credential and the database id. With either one missing the night
@@ -11,7 +11,7 @@
  *   --allow-trash                                                let the retention step move old rows to the Notion trash (Dave's yes).
  *
  * The dump file is gzip (ccv3-lanedb-<date>.dump.gz): gunzip it before pg_restore.
- * Order of a night: read the live lane ids, dump, read the live counts, zip the three sets, manifest, restore drill, upload,
+ * Order of a night: read the live lane ids, dump, read the live counts, zip the four sets, manifest, restore drill, upload,
  * one row (a failed night gets a row too, with a named Status), retention, local prune. Exit 0 only when Status is ok.
  * The task runs with llm=false: no model reads the dump. A module too: the exports below are what the tests call.
  */
@@ -50,7 +50,35 @@ function walk(dir, prefix = '') {
   return out;
 }
 
-/** The three zip sets of a night: state (decisions and the decision log), coordination (the seat notes), seat (re-execution). */
+/** A plain file or folder, never a link. false when it does not exist; any other error is thrown. */
+function plain(path) {
+  let st;
+  try { st = lstatSync(path); } catch (e) { if (e?.code === 'ENOENT') return false; throw e; }
+  if (st.isSymbolicLink()) throw new Error(`backup source is a link: ${path}`);
+  return true;
+}
+
+/**
+ * The logs under ~/.claude/state that had no backup (card si-keep-and-time), each by its exact path: local-review-shadow holds a
+ * second runs.jsonl. A source that does not exist is named in MISSING.txt, so a zip without it does not look whole.
+ */
+function collectLedgers(home) {
+  const state = join(home, '.claude', 'state');
+  const out = [];
+  const missing = [];
+  for (const name of ['land-outcomes.jsonl', 'run-locks/runs.jsonl', 'lane-dash/pr-spend.json']) {
+    const file = join(state, name);
+    if (plain(file)) out.push({ name, data: readFileSync(file) });
+    else missing.push(name);
+  }
+  const rows = join(state, 'seat-facts', 'rows');
+  if (plain(rows)) out.push(...walk(rows).map((e) => ({ name: `seat-facts/rows/${e.name}`, data: e.data })));
+  else missing.push('seat-facts/rows');
+  if (missing.length) out.push({ name: 'MISSING.txt', data: Buffer.from(`${missing.sort().join('\n')}\n`) });
+  return out;
+}
+
+/** The four zip sets of a night: state (decisions and the decision log), coordination (the seat notes), seat (re-execution), ledgers. */
 export async function collectSets({ home, repo, only = null }) {
   const want = (n) => only === null || only === n; // runBackup asks for one set at a time: one bad folder fails only its own zip
   const mods = join(home, '.claude', 'state', 'ccv3-mods');
@@ -62,6 +90,7 @@ export async function collectSets({ home, repo, only = null }) {
     state,
     coordination: want('coordination') ? walk(join(repo, '.claudedocs', 'coordination')) : [],
     seat: want('seat') ? walk(join(repo, '.claudedocs', 're-execution')) : [],
+    ledgers: want('ledgers') ? collectLedgers(home) : [], // last in the upload order: its fault stops no other file
   };
 }
 
@@ -226,7 +255,7 @@ export async function runBackup(opts, deps) {
   let collectFail = null; // a zip that cannot be made never stops the dump or the other zips: it becomes the Status after the upload
   if (status === 'ok') {
     const files = [{ name: dumpName, path: dumpPath, type: 'application/gzip' }];
-    for (const label of ['state', 'coordination', 'seat']) {
+    for (const label of ['state', 'coordination', 'seat', 'ledgers']) {
       const name = `ccv3-${label}-${date}.zip`;
       try {
         const entries = (await collectSets({ home, repo, only: label }))[label];
