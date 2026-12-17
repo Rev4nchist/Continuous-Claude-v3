@@ -143,10 +143,8 @@ sync_home_temp_calc() {
     norm() { local d; d="$(cd "$1" 2>/dev/null && { pwd -W 2>/dev/null || pwd -P; })" || return 1; printf '%s' "${d,,}" | tr '\\' '/'; }
     h="$(norm "$HOME")" || return 1
     # The account's own profile is never temp, whatever TMPDIR, TEMP or TMP say (TMPDIR=$HOME is a lie).
-    local u acct=""
-    u="$(id -un 2>/dev/null || true)"
-    [[ "$u" =~ ^[A-Za-z0-9._-]+$ ]] && acct="$(eval "echo ~$u" 2>/dev/null)"
-    for t in "${USERPROFILE:-}" "$acct"; do
+    # (`~user` is no help here: in Git Bash it follows the HOME variable, so it names the temp HOME.)
+    for t in "${USERPROFILE:-}"; do
         [[ -n "$t" && "$t" != "~"* ]] || continue
         command -v cygpath >/dev/null 2>&1 && t="$(cygpath -u "$t" 2>/dev/null || echo "$t")"
         t="$(norm "$t")" || continue
