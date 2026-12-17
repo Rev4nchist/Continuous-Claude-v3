@@ -107,7 +107,7 @@ test('S1d one zip that cannot be made is a named collect-failed night; the dump 
     assert.equal(r.exitCode, 1);
     assert.match(r.row['Drill detail'].rich_text[0].text.content, /ENOTDIR/, 'the row names the listing error, not a side effect such as an empty zip');
     const up = client.calls.filter((c) => c.p === '/v1/file_uploads').map((c) => c.opts.json.filename);
-    assert.deepEqual(up, ['ccv3-lanedb-2026-11-25.dump.gz', 'ccv3-state-2026-11-25.zip', 'ccv3-coordination-2026-11-25.zip']);
+    assert.deepEqual(up, ['ccv3-lanedb-2026-11-25.dump.gz', 'ccv3-state-2026-11-25.zip', 'ccv3-coordination-2026-11-25.zip', 'ccv3-ledgers-2026-11-25.zip']);
     assert.equal(client.rows.length, 1, 'a failed night still gets its row');
   } finally { t.clean(); }
 });
@@ -204,7 +204,7 @@ test('S2c a command that cannot start rejects with "dump could not start" and le
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('S3 a dry run writes the four files, the manifest and the row, and makes no Notion call', async () => {
+test('S3 a dry run writes the five files, the manifest and the row, and makes no Notion call', async () => {
   const t = tree();
   try {
     const trap = new Proxy({}, { get() { throw new Error('Notion must not be touched in a dry run'); } });
@@ -212,10 +212,10 @@ test('S3 a dry run writes the four files, the manifest and the row, and makes no
     assert.equal(r.status, 'ok');
     assert.equal(r.exitCode, 0);
     const files = fs.readdirSync(t.out).sort();
-    assert.deepEqual(files, ['ccv3-coordination-2026-11-25.zip', 'ccv3-lanedb-2026-11-25.dump.gz', 'ccv3-seat-2026-11-25.zip', 'ccv3-state-2026-11-25.zip', 'drill.json', 'manifest.json', 'row.json']);
+    assert.deepEqual(files, ['ccv3-coordination-2026-11-25.zip', 'ccv3-lanedb-2026-11-25.dump.gz', 'ccv3-ledgers-2026-11-25.zip', 'ccv3-seat-2026-11-25.zip', 'ccv3-state-2026-11-25.zip', 'drill.json', 'manifest.json', 'row.json']);
     const manifest = JSON.parse(fs.readFileSync(path.join(t.out, 'manifest.json'), 'utf8'));
-    assert.equal(manifest.files.length, 4);
-    assert.deepEqual(manifest.files.map((f) => [f.name, f.type]), [['ccv3-lanedb-2026-11-25.dump.gz', 'application/gzip'], ['ccv3-state-2026-11-25.zip', 'application/zip'], ['ccv3-coordination-2026-11-25.zip', 'application/zip'], ['ccv3-seat-2026-11-25.zip', 'application/zip']]);
+    assert.equal(manifest.files.length, 5);
+    assert.deepEqual(manifest.files.map((f) => [f.name, f.type]), [['ccv3-lanedb-2026-11-25.dump.gz', 'application/gzip'], ['ccv3-state-2026-11-25.zip', 'application/zip'], ['ccv3-coordination-2026-11-25.zip', 'application/zip'], ['ccv3-seat-2026-11-25.zip', 'application/zip'], ['ccv3-ledgers-2026-11-25.zip', 'application/zip']]);
     for (const f of manifest.files) {
       const bytes = fs.readFileSync(path.join(t.out, f.name));
       assert.equal(f.bytes, bytes.length);
@@ -255,7 +255,7 @@ test('S6 a failed drill still uploads the files, and the row says drill-failed w
     const r = await runBackup({ ...base(t), notion: client }, deps({ drill: async () => ({ drill: 'fail', detail: 'counts outside the rule: lane' }) }));
     assert.equal(r.status, 'drill-failed');
     assert.equal(r.exitCode, 1);
-    assert.equal(client.rows[0].Files.files.length, 4);
+    assert.equal(client.rows[0].Files.files.length, 5);
     assert.equal(client.rows[0].Drill.select.name, 'fail');
   } finally { t.clean(); }
 });
@@ -292,7 +292,7 @@ test('S9 a good night: files in order, one ok row, a weekly kind on Sunday, rete
     assert.equal(r.status, 'ok');
     assert.equal(r.exitCode, 0);
     const up = client.calls.filter((c) => c.p === '/v1/file_uploads').map((c) => c.opts.json.filename);
-    assert.deepEqual(up, ['ccv3-lanedb-2026-11-29.dump.gz', 'ccv3-state-2026-11-29.zip', 'ccv3-coordination-2026-11-29.zip', 'ccv3-seat-2026-11-29.zip']);
+    assert.deepEqual(up, ['ccv3-lanedb-2026-11-29.dump.gz', 'ccv3-state-2026-11-29.zip', 'ccv3-coordination-2026-11-29.zip', 'ccv3-seat-2026-11-29.zip', 'ccv3-ledgers-2026-11-29.zip']);
     assert.equal(client.rows[0].Kind.select.name, 'weekly');
     assert.equal(client.rows[0].Drill.select.name, 'pass');
     assert.ok(!client.calls.some((c) => c.method === 'PATCH'), 'no trash without allowTrash');
@@ -512,7 +512,7 @@ test('L1 a run with no credential still makes the dump, the zips, the manifest a
     const r = await runBackup({ ...base(t), localOnly: LOCAL_ONLY }, deps());
     assert.equal(r.status, 'no-credential');
     assert.equal(r.exitCode, 2);
-    for (const n of ['ccv3-lanedb-2026-11-25.dump.gz', 'ccv3-state-2026-11-25.zip', 'ccv3-coordination-2026-11-25.zip', 'ccv3-seat-2026-11-25.zip', 'manifest.json', 'drill.json']) {
+    for (const n of ['ccv3-lanedb-2026-11-25.dump.gz', 'ccv3-state-2026-11-25.zip', 'ccv3-coordination-2026-11-25.zip', 'ccv3-seat-2026-11-25.zip', 'ccv3-ledgers-2026-11-25.zip', 'manifest.json', 'drill.json']) {
       assert.ok(fs.existsSync(path.join(t.out, n)), n);
     }
     const failed = JSON.parse(fs.readFileSync(path.join(t.out, 'FAILED-2026-11-25.json'), 'utf8'));
@@ -609,5 +609,88 @@ test('L4 an old dated folder that still holds a drill-pending record is kept; ot
     pruneLocal(path.join(t.root, 'backups'), { now: '2026-11-25', repo: t.repo });
     assert.ok(fs.existsSync(path.join(t.root, 'backups/2026-10-01/run-031000-1/drill-pending.json')), 'the record stays');
     assert.ok(!fs.existsSync(path.join(t.root, 'backups/2026-10-02')), 'a folder with no record is still removed');
+  } finally { t.clean(); }
+});
+
+// ---- card si-keep-and-time: the four logs that had no backup (rows B1 to B9 of its failure list) ----
+const LEDGERS = {
+  'seat-facts/rows/01795910088666-go-a.json': '.claude/state/seat-facts/rows/01795910088666-go-a.json',
+  'land-outcomes.jsonl': '.claude/state/land-outcomes.jsonl',
+  'run-locks/runs.jsonl': '.claude/state/run-locks/runs.jsonl',
+  'lane-dash/pr-spend.json': '.claude/state/lane-dash/pr-spend.json',
+};
+function ledgerTree() {
+  const t = tree();
+  for (const [name, rel] of Object.entries(LEDGERS)) t.put(`home/${rel}`, `bytes of ${name}\n`);
+  return t;
+}
+const ledgersOf = async (t) => (await collectSets({ home: t.home, repo: t.repo, only: 'ledgers' })).ledgers;
+
+test('B1 B2 B6 B9 the ledgers set holds the four sources byte for byte, and no other file', async () => {
+  const t = ledgerTree();
+  try {
+    t.put('home/.claude/state/local-review-shadow/runs.jsonl', 'the wrong runs file');
+    t.put('home/.claude/state/seat-facts/rows/01795910088667-go-b.json.123.tmp', 'half a row');
+    const set = await ledgersOf(t);
+    assert.deepEqual(names(set), Object.keys(LEDGERS).sort());
+    for (const e of set) assert.equal(String(e.data), `bytes of ${e.name}\n`, e.name);
+  } finally { t.clean(); }
+});
+
+test('B3 a source that does not exist is named in MISSING.txt and the night stays ok', async () => {
+  const t = tree();
+  try {
+    t.put('home/.claude/state/land-outcomes.jsonl', 'one');
+    const set = await ledgersOf(t);
+    assert.deepEqual(names(set), ['MISSING.txt', 'land-outcomes.jsonl']);
+    assert.deepEqual(String(set.find((e) => e.name === 'MISSING.txt').data).trim().split('\n'),
+      ['lane-dash/pr-spend.json', 'run-locks/runs.jsonl', 'seat-facts/rows']);
+    const r = await runBackup({ ...base(t), dryRun: true }, deps());
+    assert.equal(r.status, 'ok');
+  } finally { t.clean(); }
+});
+
+test('B4 a source that cannot be read fails the ledgers zip by name', async () => {
+  const t = ledgerTree();
+  try {
+    const f = path.join(t.home, '.claude/state/land-outcomes.jsonl');
+    fs.rmSync(f); // made by ledgerTree() above
+    fs.mkdirSync(f);
+    const r = await runBackup({ ...base(t), dryRun: true }, deps());
+    assert.equal(r.status, 'collect-failed:ccv3-ledgers-2026-11-25.zip');
+  } finally { t.clean(); }
+});
+
+test('B5 a linked seat-facts folder is refused, nothing behind it is read', async () => {
+  const t = ledgerTree();
+  try {
+    t.put('outside/private.json', 'private');
+    const rows = path.join(t.home, '.claude/state/seat-facts/rows');
+    fs.rmSync(rows, { recursive: true, force: true }); // made by ledgerTree() above
+    try { fs.symlinkSync(path.join(t.root, 'outside'), rows, 'junction'); } catch { return; } // no link rights: nothing to prove
+    await assert.rejects(ledgersOf(t), /is a link/);
+  } finally { t.clean(); }
+});
+
+test('B7 a failed ledgers zip leaves the dump and the other zips to go up', async () => {
+  const t = ledgerTree();
+  try {
+    const f = path.join(t.home, '.claude/state/run-locks/runs.jsonl');
+    fs.rmSync(f); // made by ledgerTree() above
+    fs.mkdirSync(f);
+    const client = fakeClient();
+    const r = await runBackup({ ...base(t), notion: client }, deps());
+    assert.equal(r.status, 'collect-failed:ccv3-ledgers-2026-11-25.zip');
+    assert.equal(client.rows[0].Files.files.length, 4);
+  } finally { t.clean(); }
+});
+
+test('B8 a failed ledgers upload keeps the other four files on the row', async () => {
+  const t = ledgerTree();
+  try {
+    const client = fakeClient({ failUpload: 'ccv3-ledgers-2026-11-25.zip' });
+    const r = await runBackup({ ...base(t), notion: client }, deps());
+    assert.equal(r.status, 'upload-failed:ccv3-ledgers-2026-11-25.zip');
+    assert.equal(client.rows[0].Files.files.length, 4);
   } finally { t.clean(); }
 });

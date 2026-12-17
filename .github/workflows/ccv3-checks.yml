@@ -180,6 +180,10 @@ jobs:
       - name: harness-doctor unit tests
         timeout-minutes: 5
         run: node --test scripts/harness-doctor.test.mjs
+      # The daily guard-list updater: each row runs the real script in a temp tree with a stub gh (a sh stub on Linux). Card blocklist-npm-feed, counsel E3.
+      - name: blocklist updater unit tests
+        timeout-minutes: 5
+        run: node --test scripts/update-blocklist.test.mjs
       # Worktree dependency fallback (PR1): one resolver for pg and friends, the pre-pr env step, and a ratchet against new copies.
       - name: shared lib, dependency resolver and pre-pr env step unit tests
         timeout-minutes: 5
@@ -478,6 +482,9 @@ jobs:
           scripts/coordination/counsel-candidates.test.mjs
           scripts/coordination/counsel-packet.test.mjs
           scripts/coordination/t3-to-seat.test.mjs
+          scripts/coordination/t3-brief-ask.test.mjs
+          scripts/coordination/t3-brief-accept.test.mjs
+          scripts/coordination/t3-brief-probe.test.mjs
           scripts/coordination/t3-verify-sub2-settings.test.mjs
       # The privacy test of the --counts mode of failure-audit and ask-rate (card coord-seat-counts). The other tests of that folder run in no gate yet.
       - name: self-improvement tests (counts-mode, append-digest, ask-rate, failure-audit, triage assemble)

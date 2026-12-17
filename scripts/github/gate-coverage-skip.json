@@ -315,7 +315,7 @@
     },
     {
       "path": "opc/**/test_*.py",
-      "reason": "opc pytest: the pre-pr gate opc-pytest runs only the opc test files a change touches (appendTouched, pre-pr.mjs), never the whole folder; CI has no pytest step"
+      "reason": "opc pytest: the pre-pr gate opc-pytest runs only the opc test files a change touches (appendTouched, pre-pr.mjs), never the whole folder; the CI job coordination-db runs the whole opc suite under the ratchet (card ci-opc-pytest, opc-pytest-core-collect)"
     },
     {
       "path": "scripts/start-embedding-daemon-pipe.test.mjs",
@@ -391,10 +391,6 @@
     }
   ],
   "ciGaps": [
-    {
-      "path": "scripts/update-blocklist.test.mjs",
-      "reason": "pre-pr gate test-scripts only; CI has no step, and its Linux result is not known (card blocklist-pypi-gap)"
-    },
     {
       "path": ".claude/plugins/ccv3-mods/tests/**",
       "reason": "plugin tests: pre-pr runs them through scripts/mods/validate-mods.mjs (claude plugin test); CI has no claude binary and no step. Open item: plugin tests in CI."
@@ -749,6 +745,10 @@
     },
     {
       "path": "scripts/coordination/standard-citations-check.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
+      "path": "scripts/coordination/work-project.test.mjs",
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
     },
     {

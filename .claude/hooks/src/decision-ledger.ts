@@ -72,6 +72,7 @@ const STOP_TAIL: Record<string, string> = {
   'paid-round': 'Nothing paid runs.',
   'cli-skip': 'The CLI review skip stays refused.',
   ready: 'The PR stays a draft.',
+  't3-brief': 'The brief gets no disposition.',
 };
 
 function missText(o: Offer): string {
@@ -125,7 +126,7 @@ export function auditFacts(env: NodeJS.ProcessEnv = process.env, cwd?: string, s
 }
 
 /** The note for one asked question, or null when it is not an offer question. */
-function noteFor(q: Question, answers: Record<string, string>, offers: Offer[], getAudit: () => TapAudit): string | null {
+function noteFor(q: Question, answers: Record<string, string>, offers: Offer[], getAudit: () => TapAudit, sessionId: string): string | null {
   if (!isText(q.question) || !isText(q.header)) return null;
   const sameHeader = offers.filter((o) => o.spec?.header === q.header);
   if (sameHeader.length === 0) return null;
@@ -136,7 +137,9 @@ function noteFor(q: Question, answers: Record<string, string>, offers: Offer[], 
   const answer = answers[q.question];
   if (!isText(answer) || !o.labels.includes(answer)) return missText(o);
   // The entry point is the hook's own environment: the model cannot change it. The store stamps it with the tap time (a paid post reads both).
-  const r = decisionRecord({ step: o.step, key: o.key, head: o.head, label: answer, entry: process.env.CLAUDE_CODE_ENTRYPOINT ?? null, audit: getAudit() });
+  // `session` is the full id of THIS hook run (the payload id, else the environment id; '' when neither is an id): the row keeps it as sessionId, so the
+  // accept script of a T3 brief can prove the tap came from the holder of re-program (design counsel T1). No id: no key on the row.
+  const r = decisionRecord({ step: o.step, key: o.key, head: o.head, label: answer, entry: process.env.CLAUDE_CODE_ENTRYPOINT ?? null, audit: getAudit(), session: sessionId === '' ? null : sessionId });
   // The tap is recorded even when the decision log could not be written (fail open): say so, so Dave and the seat know the audit line is missing.
   if (r.ok) return `Recorded "${answer}" for the ${o.step} question (${o.key}).${r.log?.ok === false ? ` The decision log was NOT written (${r.log.reason}): the tap is recorded, the audit line is missing. Tell Dave.` : ''}`;
   return r.reason === 'lock' ? `Not recorded: the decision store was busy. Ask the same question again.` : null;
@@ -153,7 +156,7 @@ export function handle(raw: string, getAuditFor: (sessionId: string) => TapAudit
     const questions = (Array.isArray(asked) ? asked : []) as Question[];
     const answers = parseAnswers(input.tool_response, questions);
     const offers = offerList();
-    const notes = questions.map((q) => noteFor(q, answers, offers, getAudit)).filter(isText);
+    const notes = questions.map((q) => noteFor(q, answers, offers, getAudit, sessionId)).filter(isText);
     if (notes.length === 0) return '{}';
     return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: notes.join('\n') } });
   } catch {
