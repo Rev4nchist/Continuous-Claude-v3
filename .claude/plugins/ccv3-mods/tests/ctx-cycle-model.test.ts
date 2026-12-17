@@ -235,10 +235,10 @@ describe('run 2: levels, migration, failed, deferral', () => {
   })
 
   test('Y2 a stored level 50 becomes 40 and 70 becomes 60, level and prevLevel; every other level is left alone', () => {
-    expect(model.migrateRecord(rec({ level: 50 })).level).toBe(40)
-    expect(model.migrateRecord(rec({ level: 70 })).level).toBe(60)
-    expect(model.migrateRecord(rec({ level: 70, prevLevel: 50 as never })).prevLevel).toBe(40)
-    expect(model.migrateRecord(rec({ level: 70, prevLevel: 70 as never })).prevLevel).toBe(60)
+    expect(model.migrateRecord(rec({ level: 50 as never })).level).toBe(40)
+    expect(model.migrateRecord(rec({ level: 70 as never })).level).toBe(60)
+    expect(model.migrateRecord(rec({ level: 70 as never, prevLevel: 50 as never })).prevLevel).toBe(40)
+    expect(model.migrateRecord(rec({ level: 70 as never, prevLevel: 70 as never })).prevLevel).toBe(60)
     for (const level of [0, 40, 60] as const) expect(model.migrateRecord(rec({ level })).level).toBe(level)
     expect(model.migrateRecord(rec({ level: 40 })).prevLevel).toBeUndefined()
   })

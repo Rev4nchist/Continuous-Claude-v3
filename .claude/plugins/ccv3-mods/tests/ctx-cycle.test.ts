@@ -1143,16 +1143,17 @@ describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () =>
     expect(w.seen.asks).toEqual([])
   })
 
-  test('U3 a cycle that fails on this very turn stays failed until a later turn', async ($, on) => {
+  test('U3 a cycle that fails on this very turn stays failed until a later turn, which asks again', async ($, on) => {
     const w = world(on, { tokens: 710_000, answer: YES, drop: true })
     await start($)
     await turn($)
     await settle(w)
     expect(phaseOf(w)).toBe('failed')
     expect(w.seen.asks.length).toBe(1)
+    // Run 2: the later turn resets the failed record and asks again at the current percent (here the mock drops the handoff text again, so it fails again).
     await turn($, { turnId: 't2' })
     await settle(w)
-    expect(phaseOf(w)).not.toBe('failed')
+    expect(w.seen.asks.length).toBe(2)
   })
 
   test('U4 a question that nobody answers for 10 minutes comes again at the next answer turn', async ($, on) => {
@@ -1343,13 +1344,13 @@ describe('ctx-cycle run 2: levels at 40, a deferral that is never silent (engine
   })
 
   test('V4 a reading that falls under the ask line ends the streak', async ($, on) => {
-    const w = world(on, { tokens: 550_000, guard: 'deferred' })
+    const opts = { tokens: 550_000, guard: 'deferred' as const }
+    const w = world(on, opts)
     await start($)
     await turn($, { turnId: 't1' })
     await settle(w)
     expect(streakOf(w)?.deferCount).toBe(1)
-    w.live.guard = 'deferred'
-    on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1_000_000, tokens: 200_000 }, rateLimits: [] } as never }))
+    opts.tokens = 200_000
     await turn($, { turnId: 't2' })
     await settle(w)
     expect(streakOf(w)?.deferCount).toBeUndefined()
