@@ -1220,7 +1220,26 @@ function runApply(o) {
   console.log(`pr-checkpoint: PR #${o['--apply']} labelled ${record.label} and marked ready.`);
 }
 
-function runRecommend(o) {
+/** True when the current folder is inside a git work tree. */
+function inGitTree() {
+  const r = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { encoding: 'utf8', windowsHide: true });
+  return r.status === 0 && r.stdout.trim() === 'true';
+}
+
+/**
+ * The plain block above the review question (card land-tap-plain-description): HIGH and CRITICAL PRs of CCv3 only, read for this branch.
+ * It reads the stamps of the checkouts of this repo, so it is scoped (counsel T6): another repo gets no block, and a fixture run (--facts) from a folder
+ * that is not a git checkout reads none, instead of falling back to the live checkout. With nothing that binds, the one NO_SUMMARY line (counsel T3).
+ * A dynamic import: ship-ask.mjs reaches this file through cr-paid.mjs.
+ */
+export async function blockOf(result, { repo, branch, fixture = false } = {}) {
+  if (!['HIGH', 'CRITICAL'].includes(result.auto?.band) || typeof result.head !== 'string') return [];
+  if (repo !== undefined && String(repo).toLowerCase() !== DEFAULT_REPO.toLowerCase()) return [];
+  if (fixture && !inGitTree()) return [];
+  try { return (await import('./ship-ask.mjs')).reviewBlockFor(result.head, branch); } catch { return []; }
+}
+
+async function runRecommend(o) {
   const pr = o['--pr'] === undefined ? null : Number(o['--pr']);
   // The ledger step (an offer, a miss, a use of a tap) is refused for a fixture run outside test mode, even with the ledger flag off in the fixture config.
   // It comes BEFORE the facts are read: the probe inside inputsOf can post a comment, and a refused run must post nothing.
@@ -1229,7 +1248,9 @@ function runRecommend(o) {
   const { facts, policy } = inputsOf(o, defaultStateDir(), o['--probe'] === true && o['--json'] === true);
   const result = recommend(facts, policy);
   const asks = o['--json'] && pr !== null && !o['--no-ledger'] && ledgerOn(policy);
-  const ledger = asks ? ledgerStep({ pr, repo: o['--repo'], result, slotLine: slotText(result.capacity, clockMs(facts)), askAnyway: o['--ask-anyway'] === true, now: clockMs(facts), repickSince: o['--repick-since'] ?? null }) : null;
+  const branch = asks ? (spawnSync('git', ['branch', '--show-current'], { encoding: 'utf8', windowsHide: true }).stdout ?? '').trim() : '';
+  const block = asks ? await blockOf(result, { repo: o['--repo'], branch, fixture: o['--facts'] !== undefined }) : [];
+  const ledger = asks ? ledgerStep({ pr, repo: o['--repo'], result, slotLine: slotText(result.capacity, clockMs(facts)), askAnyway: o['--ask-anyway'] === true, now: clockMs(facts), repickSince: o['--repick-since'] ?? null, block }) : null;
   console.log(o['--json'] ? JSON.stringify(ledger ? { ...result, ledger } : result) : renderText(result));
 }
 
@@ -1245,7 +1266,7 @@ function main() {
     if (o['--drop-taps'] === true) runDrop(o);
     else if (o['--apply'] !== undefined) runApply(o);
     else if (o['--confirm'] !== undefined) runConfirm(o);
-    else runRecommend(o);
+    else runRecommend(o).catch((e) => { console.error(`pr-checkpoint: could not determine (${String(e?.message ?? e).split('\n')[0].slice(0, 160)})`); process.exitCode = 3; });
   } catch (err) {
     console.error(`pr-checkpoint: could not determine (${String(err.message).split('\n')[0]})`);
     process.exit(3);
