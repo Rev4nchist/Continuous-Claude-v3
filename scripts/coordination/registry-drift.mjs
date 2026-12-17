@@ -58,8 +58,39 @@ function fieldsByKey(file) {
   return byKey;
 }
 
+// The project map fields (work-project.mjs). loadRegistry drops them, so they are read from the raw file.
+const MAP_FIELDS = ['repos', 'handoffFolders', 'programRules', 'since', 'until'];
+
+/** key -> the map fields of the entries with that key, as text. */
+function mapFieldsByKey(file) {
+  const byKey = new Map();
+  for (const p of JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')).projects) {
+    if (!p?.key) continue;
+    const list = byKey.get(p.key) ?? [];
+    list.push(Object.fromEntries(MAP_FIELDS.map((f) => [f, p[f] === undefined ? '' : JSON.stringify(p[f])])));
+    byKey.set(p.key, list);
+  }
+  return byKey;
+}
+
+/** One line for each map field that differs for a key that both files hold. */
+function mapDiffs(repoFile, mirrorFile) {
+  const repo = mapFieldsByKey(repoFile);
+  const mirror = mapFieldsByKey(mirrorFile);
+  const diffs = [];
+  for (const [key, list] of [...repo].sort()) {
+    list.forEach((re, i) => {
+      const me = mirror.get(key)?.[i];
+      for (const field of MAP_FIELDS) {
+        if (me && re[field] !== me[field]) diffs.push(`${key}: ${field} repo=${re[field] || '(none)'} mirror=${me[field] || '(none)'}`);
+      }
+    });
+  }
+  return diffs;
+}
+
 /**
- * Compare the board-relevant fields of two registry files.
+ * Compare the board-relevant and project-map fields of two registry files.
  * @returns {{ state: 'same'|'differ'|'repo-absent'|'mirror-absent'|'unreadable', diffs: string[] }}
  *   `diffs` names each key and field, for example `agentic-os: board repo=continuous-claude mirror=agentic-os`.
  *   Only 'differ' has diffs. A file that cannot be judged is never 'same'.
@@ -85,5 +116,6 @@ export function registryDrift(repoFile, mirrorFile) {
       }
     });
   }
+  diffs.push(...mapDiffs(repoFile, mirrorFile));
   return { state: diffs.length ? 'differ' : 'same', diffs };
 }

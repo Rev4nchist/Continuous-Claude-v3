@@ -118,7 +118,8 @@ test('WP11 (seat 1): the read filter takes a board or a repo, with no program ru
   assert.deepEqual(m.filterClaims(rows, { board: 'app' }, map, AT), { lanes: ['x', 'y'], unassigned: 1, rowsRead: 3 });
   assert.deepEqual(m.filterClaims(rows, { repo: 'OWNER/APP' }, map, AT), { lanes: ['x', 'y'], unassigned: 1, rowsRead: 3 });
   assert.deepEqual(m.filterClaims(rows, { repo: 'owner/nope' }, map, AT), { lanes: [], unassigned: 0, rowsRead: 3 });
-  assert.deepEqual(m.filterClaims(rows, { workProject: 'pr-flow' }, map, AT), { lanes: ['land-a'], unassigned: 0, rowsRead: 3 });
+  // The unstamped lane 'y' could belong to any work project, so the count stays in the answer (E4).
+  assert.deepEqual(m.filterClaims(rows, { workProject: 'pr-flow' }, map, AT), { lanes: ['land-a'], unassigned: 1, rowsRead: 3 });
 });
 
 test('WP12 (seat 2, E4): a program rule with a start time does not apply to a claim before it', async () => {
