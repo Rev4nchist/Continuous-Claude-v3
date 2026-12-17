@@ -530,3 +530,115 @@ test('P32: a hit only in a diff the depth never emits does not drop the card', a
     assert.ok(!readFileSync(res.files[0], 'utf8').includes('LISTED-MARK'));
   } finally { r.cleanup(); }
 });
+
+// ---- Card counsel-packet-newest-go (seat ruling 12-16): the packet takes the head from the newest GO row of the lane, not from fork/card/<lane id>.
+// On 12-16 the packet of t3-guard-send-flow was built on 30ecc5e6 (the old tip of fork/card/t3-guard-send-flow) while the newest GO head, 49d004b2, sat on
+// card/t3-brief-receiver. How it can fail, one row each:
+//   G1  the head is the tip of the lane's own branch while a newer GO row names a head on another fork branch
+//   G2  the newest row is chosen by its position in the list, not by its time
+//   G3  a newest head that differs from the lane's branch tip gets no NOTE line naming both heads and the branch it was found on
+//   G4  a newest GO head that is on no fork branch still builds a packet (or stops with more than one line)
+//   G5  a lane with no GO row no longer builds from its branch tip
+//   G6  buildPacket drops the stop line or the NOTE line (the builder never sees it)
+import { execFileSync as execGit } from 'node:child_process';
+
+/** A scratch repo with fork/main, fork/card/zed (the old tip), fork/card/other (newer work, another branch) and a commit on no fork branch. */
+function goRepo() {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'counsel-go-'));
+  const git = (...a) => execGit('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  writeFileSync(path.join(dir, 'base.txt'), 'base\n');
+  git('add', '.'); git('commit', '-q', '-m', 'base');
+  git('update-ref', 'refs/remotes/fork/main', 'main');
+  git('checkout', '-q', '-b', 'card/zed');
+  writeFileSync(path.join(dir, 'zed.mjs'), 'export const zed = 1;\n');
+  git('add', '.'); git('commit', '-q', '-m', 'zed old work');
+  const zedTip = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/fork/card/zed', zedTip);
+  git('checkout', '-q', '-b', 'card/other', 'main');
+  writeFileSync(path.join(dir, 'other.mjs'), 'export const other = 2;\n');
+  git('add', '.'); git('commit', '-q', '-m', 'other newer work');
+  const otherTip = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/fork/card/other', otherTip);
+  git('checkout', '-q', '-b', 'card/lost', 'main');
+  writeFileSync(path.join(dir, 'lost.mjs'), 'export const lost = 3;\n');
+  git('add', '.'); git('commit', '-q', '-m', 'lost work, never pushed');
+  const lostTip = git('rev-parse', 'HEAD');
+  return { dir, zedTip, otherTip, lostTip, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('G1 and G2: the newest GO row of the lane wins, by its time and not by its place in the list', async () => {
+  const { resolveCardIn } = await import('./counsel-packet.mjs');
+  const g = goRepo();
+  try {
+    const goRows = [
+      { lane: 'zed', head: g.otherTip, at: '2026-12-16T13:00:00.000Z' }, // the newest row stands FIRST in the list
+      { lane: 'zed', head: g.zedTip, at: '2026-12-16T09:00:00.000Z' },
+    ];
+    const card = resolveCardIn(g.dir, 'zed', { goRows });
+    assert.ok(card && !card.stop, JSON.stringify(card));
+    assert.equal(card.head, g.otherTip, 'the head is the newest GO head, not the tip of fork/card/zed');
+    assert.deepEqual(card.files, ['other.mjs'], 'the files come from fork/main...newest head');
+    assert.match(card.diff, /export const other = 2;/);
+  } finally { g.cleanup(); }
+});
+
+test('G3: a newest GO head that differs from the lane branch tip builds, with one NOTE line naming both heads and the branch', async () => {
+  const { resolveCardIn } = await import('./counsel-packet.mjs');
+  const g = goRepo();
+  try {
+    const card = resolveCardIn(g.dir, 'zed', { goRows: [{ lane: 'zed', head: g.otherTip, at: '2026-12-16T13:00:00.000Z' }] });
+    assert.ok(card && !card.stop, JSON.stringify(card));
+    assert.match(card.note, /^NOTE: /);
+    assert.doesNotMatch(card.note, /\n/, 'one line');
+    assert.ok(card.note.includes(g.otherTip) && card.note.includes(g.zedTip), 'both heads are named in full');
+    assert.ok(card.note.includes('fork/card/other'), 'the branch the head was found on is named');
+    const same = resolveCardIn(g.dir, 'zed', { goRows: [{ lane: 'zed', head: g.zedTip, at: '2026-12-16T13:00:00.000Z' }] });
+    assert.equal(same.head, g.zedTip);
+    assert.equal(same.note, undefined, 'no NOTE when the newest GO head is the branch tip');
+  } finally { g.cleanup(); }
+});
+
+test('G4: a newest GO head that is on no fork branch stops with one line that names it', async () => {
+  const { resolveCardIn } = await import('./counsel-packet.mjs');
+  const g = goRepo();
+  try {
+    const card = resolveCardIn(g.dir, 'zed', { goRows: [{ lane: 'zed', head: g.lostTip, at: '2026-12-16T13:00:00.000Z' }, { lane: 'zed', head: g.zedTip, at: '2026-12-16T09:00:00.000Z' }] });
+    assert.ok(card?.stop, 'a stop, not a packet on an older head');
+    assert.doesNotMatch(card.stop, /\n/, 'one line');
+    assert.ok(card.stop.includes(g.lostTip));
+    assert.match(card.stop, /no fork branch/);
+    const unknown = resolveCardIn(g.dir, 'zed', { goRows: [{ lane: 'zed', head: 'f'.repeat(40), at: '2026-12-16T13:00:00.000Z' }] });
+    assert.ok(unknown?.stop && /no fork branch|not in this repo/.test(unknown.stop), 'a head the repo does not hold stops too');
+  } finally { g.cleanup(); }
+});
+
+test('G5: a lane with no GO row still builds from the tip of its own branch', async () => {
+  const { resolveCardIn } = await import('./counsel-packet.mjs');
+  const g = goRepo();
+  try {
+    const card = resolveCardIn(g.dir, 'zed', { goRows: [] });
+    assert.equal(card.head, g.zedTip);
+    assert.equal(card.note, undefined);
+    const otherLane = resolveCardIn(g.dir, 'zed', { goRows: [{ lane: 'other', head: g.otherTip, at: '2026-12-16T13:00:00.000Z' }] });
+    assert.equal(otherLane.head, g.zedTip, 'a GO row of another lane is not this lane\'s head');
+  } finally { g.cleanup(); }
+});
+
+test('G6: buildPacket shows the NOTE line, and returns the stop line as its error with no packet file', async () => {
+  const r = rig();
+  try {
+    r.cards.alpha.note = `NOTE: the newest GO head of alpha is ${H('a')}, the tip of fork/card/alpha is ${H('c')}; built on fork/card/other`;
+    const ok = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(ok.ok, true, ok.error);
+    assert.ok(ok.pasteLines.includes(r.cards.alpha.note), 'the NOTE line is in the output');
+    const r2 = rig({ resolveCard: () => ({ stop: `the newest GO head ${H('d')} of beta is on no fork branch: push it first` }) });
+    try {
+      const stopped = await buildPacket(choice(['beta']), r2.deps);
+      assert.equal(stopped.ok, false);
+      assert.equal(stopped.error, `the newest GO head ${H('d')} of beta is on no fork branch: push it first`);
+      assert.deepEqual(packets(r2), []);
+      assert.deepEqual(sendRows(r2), []);
+    } finally { r2.cleanup(); }
+  } finally { r.cleanup(); }
+});

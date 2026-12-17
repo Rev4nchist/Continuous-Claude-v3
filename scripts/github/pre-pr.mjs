@@ -251,6 +251,8 @@ const COORDINATION_TESTS = [
   'seat-exceptions',
   'desktop-commander-use-log',
   'land-cascade',
+  't3-brief-accept',
+  't3-brief-ask',
   'run-probes',
   'tracker-page',
   'counsel-candidates',
