@@ -245,3 +245,88 @@ test('RS22: a command that only checks syntax (node --check, node -c) does not r
     assert.match(r.out, new RegExp(`NOT REGISTERED: ${name}`));
   }
 });
+
+// Card unhobble-w0-agent-hooks (seat ruling 12-17, option b): a "retired" list for a hook whose registration was removed on purpose and whose
+// source stays. The unregistered list keeps "may only shrink".
+//   RS23 a retired name with its source and no registration does not fail, and the run prints it
+//   RS24 a retired name that the template registers again fails
+//   RS25 a retired name whose source is gone fails, so the list shrinks by deletion
+//   RS26 a retired entry with no reason or no date fails
+//   RS27 a name in both lists fails
+//   RS28 a name added to retired against the base branch passes only when the base template registered it (a removal in the same diff)
+function runRetired(files, { unregistered = [], retired = [], base, baseTemplate } = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'repo-shape-ret-'));
+  try {
+    const put = (rel, text) => { mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); writeFileSync(path.join(dir, rel), text); };
+    for (const [rel, text] of Object.entries(files)) put(rel, text);
+    put('baseline.json', JSON.stringify({ unregistered, retired }));
+    const args = [SCRIPT, '--repo', dir, '--baseline', path.join(dir, 'baseline.json')];
+    if (base) {
+      put('base.json', JSON.stringify({ unregistered: base.unregistered ?? [], ...(base.retired ? { retired: base.retired } : {}) }));
+      args.push('--base', path.join(dir, 'base.json'));
+      if (baseTemplate) { put('base-template.json', baseTemplate); args.push('--base-template', path.join(dir, 'base-template.json')); }
+    }
+    for (const g of [['init', '-q'], ['add', '-f', '-A']]) assert.equal(spawnSync('git', g, { cwd: dir, windowsHide: true }).status, 0);
+    const env = { ...process.env };
+    delete env.BASE_SHA; // the CI fallback must not leak into a unit run
+    const r = spawnSync(process.execPath, args, { encoding: 'utf8', windowsHide: true, env });
+    return { code: r.status, out: `${r.stdout}${r.stderr}` };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const RET = (name, extra = {}) => ({ name, reason: 'unhobble-w0-agent-hooks', date: '2026-12-17', ...extra });
+const RETIRED_FILES = { ...CLEAN, '.claude/hooks/src/old.ts': HOOK };
+
+test('RS23: a retired name with its source and no registration passes, and every run prints it', () => {
+  const r = runRetired(RETIRED_FILES, { retired: [RET('old')] });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /retired.*old/s, 'the retired names must be printed, not silent');
+  assert.match(r.out, /unhobble-w0-agent-hooks/, 'the reason is printed with the name');
+  const without = runRetired(RETIRED_FILES, { retired: [] });
+  assert.equal(without.code, 1, 'with no retired entry the same source is NOT REGISTERED');
+  assert.match(without.out, /NOT REGISTERED: old/);
+});
+
+test('RS24: a retired name that the template registers fails', () => {
+  const template = templateWith({}, [NODE_A, { type: 'command', command: 'node old.mjs' }]);
+  const r = runRetired({ ...RETIRED_FILES, '.claude/settings.json.template': template }, { retired: [RET('old')] });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /RETIRED BUT REGISTERED: old/);
+});
+
+test('RS25: a retired name whose source is gone fails', () => {
+  const r = runRetired(CLEAN, { retired: [RET('gone')] });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /RETIRED STALE: gone/);
+});
+
+test('RS26: a retired entry with no reason, no date, a bad date or no name fails', () => {
+  for (const bad of [RET('old', { reason: '' }), RET('old', { date: undefined }), RET('old', { date: 'yesterday' }), { reason: 'x', date: '2026-12-17' }, 'old']) {
+    const r = runRetired(RETIRED_FILES, { retired: [bad] });
+    assert.equal(r.code, 1, `${JSON.stringify(bad)}: ${r.out}`);
+    assert.match(r.out, /RETIRED INVALID/);
+  }
+});
+
+test('RS27: a name on both the unregistered list and the retired list fails', () => {
+  const r = runRetired(RETIRED_FILES, { unregistered: ['old'], retired: [RET('old')] });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /RETIRED AND UNREGISTERED: old/);
+});
+
+test('RS28: growth of the retired list passes only with a template removal in the same diff', () => {
+  const registeredBefore = templateWith({}, [NODE_A, { type: 'command', command: 'node old.mjs' }]);
+  const removed = runRetired(RETIRED_FILES, { retired: [RET('old')], base: { unregistered: [], retired: [] }, baseTemplate: registeredBefore });
+  assert.equal(removed.code, 0, `a registration removed in this diff: ${removed.out}`);
+  const neverRegistered = runRetired(RETIRED_FILES, { retired: [RET('old')], base: { unregistered: [], retired: [] }, baseTemplate: TEMPLATE });
+  assert.equal(neverRegistered.code, 1, neverRegistered.out);
+  assert.match(neverRegistered.out, /GROWN: retired old/);
+  const noBaseTemplate = runRetired(RETIRED_FILES, { retired: [RET('old')], base: { unregistered: [], retired: [] } });
+  assert.equal(noBaseTemplate.code, 1, noBaseTemplate.out);
+  assert.match(noBaseTemplate.out, /GROWN: retired old/);
+  const already = runRetired(RETIRED_FILES, { retired: [RET('old')], base: { unregistered: [], retired: [RET('old')] } });
+  assert.equal(already.code, 0, `a name already retired on the base branch is not growth: ${already.out}`);
+  const oldBase = runRetired(RETIRED_FILES, { retired: [RET('old')], base: { unregistered: [] }, baseTemplate: registeredBefore });
+  assert.equal(oldBase.code, 0, `a base baseline with no retired list counts as empty: ${oldBase.out}`);
+});
