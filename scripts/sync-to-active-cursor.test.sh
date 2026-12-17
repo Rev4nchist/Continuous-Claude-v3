@@ -748,6 +748,148 @@ chk "(b) full mirror: malicious-packages.json arrives with the latest text" "$( 
 chk "(d) full mirror: another dist json does not arrive" "$(not "$ACT/hooks/dist/other.json")"
 chk "(e) full mirror: a nested blocklist copy does not arrive" "$(not "$ACT/hooks/dist/sub")"
 
+echo "=== T22: only code that is on GitHub main (the fork remote) syncs live (card main-sync-lock) ==="
+# Failure modes: (a) a local-only commit on primary main syncs live (the hole), (b) the same commit syncs once it is on fork/main,
+# (c) the remote-tracking ref is stale but the remote itself has the commit (ls-remote path), (d) a clone with no fork remote
+# is blocked for good (it must warn and sync), (e) a dry run is refused, (f) a commit that is only an ancestor of fork/main
+# (the cursor catch-up case: local main behind) is refused.
+FORKBARE="$FIX/fork.git"
+git init -q --bare -b main "$FORKBARE" >/dev/null 2>&1
+git -C "$REPO" remote add fork "$FORKBARE" >/dev/null 2>&1
+g push -q fork main
+printf 'n\n' > "$REPO/.claude/rules-src/n.md"; commit t22-local-only
+out="$(sync --changed)"
+chk "(a) local-only main commit: 'Sync skipped' names GitHub main" "$(printf '%s' "$out" | grep -q 'Sync skipped: .*not on GitHub main' && echo 1 || echo 0)"
+chk "(a) local-only main commit: n.md NOT live" "$(not "$ACT/rules/n.md")"
+chk "(a) local-only main commit: cursor did not move to it" "$( [ "$(tr -d '\r\n' < "$ACT/state/sync-cursor")" != "$(git -C "$REPO" rev-parse HEAD)" ] && echo 1 || echo 0)"
+out="$(sync --changed --dry-run)"
+chk "(e) dry run of a local-only commit runs and copies nothing" "$( [ ! -e "$ACT/rules/n.md" ] && printf '%s' "$out" | grep -q 'Sync skipped' && echo 0 || echo 1)"
+g push -q fork main
+sync --changed >/dev/null
+chk "(b) once the commit is on fork/main it syncs" "$(has "$ACT/rules/n.md")"
+printf 'o\n' > "$REPO/.claude/rules-src/o.md"; commit t22-stale-tracking
+git -C "$REPO" push -q "$FORKBARE" main >/dev/null 2>&1   # the remote has it; refs/remotes/fork/main does not
+chk "(c) fixture: tracking ref is behind HEAD" "$( [ "$(git -C "$REPO" rev-parse refs/remotes/fork/main)" != "$(git -C "$REPO" rev-parse HEAD)" ] && echo 1 || echo 0)"
+sync --changed >/dev/null
+chk "(c) HEAD equal to ls-remote main syncs although the tracking ref is stale" "$(has "$ACT/rules/o.md")"
+git -C "$REPO" fetch -q fork >/dev/null 2>&1
+printf 'p\n' > "$REPO/.claude/rules-src/p.md"; commit t22-ahead-of-remote
+git -C "$REPO" rev-parse 'HEAD~1' > "$ACT/state/sync-cursor"
+git -C "$FORKBARE" update-ref refs/heads/main "$(git -C "$REPO" rev-parse 'HEAD~1')"   # remote main is one commit behind HEAD
+git -C "$REPO" fetch -q fork >/dev/null 2>&1
+out="$(sync --changed)"
+chk "(f) HEAD ahead of fork/main is refused (p.md NOT live)" "$( [ ! -e "$ACT/rules/p.md" ] && printf '%s' "$out" | grep -q 'not on GitHub main' && echo 1 || echo 0)"
+g push -q fork main
+sync --changed >/dev/null
+chk "(f) pushed, it syncs" "$(has "$ACT/rules/p.md")"
+git -C "$REPO" remote remove fork >/dev/null 2>&1
+printf 'q\n' > "$REPO/.claude/rules-src/q.md"; commit t22-no-fork-remote
+out="$(sync --changed)"
+chk "(d) no fork remote: warns and syncs" "$( [ -e "$ACT/rules/q.md" ] && printf '%s' "$out" | grep -q 'no fork remote' && echo 1 || echo 0)"
+git -C "$REPO" remote add fork "$FORKBARE" >/dev/null 2>&1
+g push -q fork main
+
+# Critic and aegis round (card main-sync-lock). A "live" HOME is simulated: TMPDIR, TEMP and TMP name another dir, so the fixture HOME is not temp.
+LIVE() { TMPDIR="$FIX/othertmp" TEMP="$FIX/othertmp" TMP="$FIX/othertmp" "$@"; }
+mkdir -p "$FIX/othertmp"
+git -C "$REPO" rev-parse HEAD > "$ACT/state/sync-cursor"
+printf 's1\n' > "$REPO/.claude/rules-src/s1.md"; commit t22-dirty-base
+g push -q fork main
+printf 'dirty\n' > "$REPO/.claude/rules-src/dirty-edit.md"      # untracked, under .claude: would go live with HEAD
+out="$(LIVE sync --changed)"
+chk "(g) live HOME: an untracked file under .claude blocks the sync" "$(printf '%s' "$out" | grep -q 'Sync skipped: uncommitted' && echo 1 || echo 0)"
+chk "(g) live HOME: s1.md NOT live and dirty-edit.md NOT live" "$( [ ! -e "$ACT/rules/s1.md" ] && [ ! -e "$ACT/rules/dirty-edit.md" ] && echo 1 || echo 0)"
+sync --changed >/dev/null
+chk "(g) temp HOME: the same dirty tree still syncs (the fixtures rely on it)" "$(has "$ACT/rules/s1.md")"
+rm -f "$REPO/.claude/rules-src/dirty-edit.md" "$ACT/rules/dirty-edit.md"
+out="$(LIVE sync --changed)"
+chk "(g) live HOME: a clean tree syncs again" "$(printf '%s' "$out" | grep -q 'Sync skipped' && echo 0 || echo 1)"
+# (h) the land path: a detached worktree whose HEAD is ahead of fork/main (merge not on GitHub) is refused even with SYNC_MAIN_DETACHED=1.
+printf 'h1\n' > "$REPO/.claude/rules-src/h1.md"; commit t22-ahead-for-land
+WT22="$FIX/land22"; g worktree add --detach "$WT22" main
+out="$( cd "$WT22" && HOME="$HOMEDIR" SYNC_MAIN_DETACHED=1 bash "$WT22/scripts/sync-to-active.sh" --changed 2>&1 )"
+chk "(h) SYNC_MAIN_DETACHED=1 with main ahead of fork/main is refused" "$( [ ! -e "$ACT/rules/h1.md" ] && printf '%s' "$out" | grep -q 'not on GitHub main' && echo 1 || echo 0)"
+g push -q fork main
+out="$( cd "$WT22" && HOME="$HOMEDIR" SYNC_MAIN_DETACHED=1 bash "$WT22/scripts/sync-to-active.sh" --changed 2>&1 )"
+chk "(h) after the push (what land-pr.ps1 fetches) the same run syncs" "$(has "$ACT/rules/h1.md")"
+g worktree remove --force "$WT22"
+# (i) no fork remote: a temp HOME warns and syncs (T22 d); a live HOME refuses.
+git -C "$REPO" remote remove fork >/dev/null 2>&1
+printf 'i1\n' > "$REPO/.claude/rules-src/i1.md"; commit t22-no-fork-live
+out="$(LIVE sync --changed)"
+chk "(i) live HOME with no fork remote is refused" "$( [ ! -e "$ACT/rules/i1.md" ] && printf '%s' "$out" | grep -q 'no fork remote' && printf '%s' "$out" | grep -q 'Sync skipped' && echo 1 || echo 0)"
+git -C "$REPO" remote add fork "$FORKBARE" >/dev/null 2>&1
+g fetch -q fork; g push -q fork main
+# (j) env cannot fake the remote: GIT_CONFIG_* pointing remote.fork.url at the repo itself must not make a local-only commit look pushed.
+printf 'j1\n' > "$REPO/.claude/rules-src/j1.md"; commit t22-env-fake-remote
+out="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.fork.url GIT_CONFIG_VALUE_0="$REPO" sync --changed)"
+chk "(j) GIT_CONFIG_* cannot fake the fork remote (j1.md NOT live)" "$( [ ! -e "$ACT/rules/j1.md" ] && printf '%s' "$out" | grep -q 'not on GitHub main' && echo 1 || echo 0)"
+g push -q fork main
+sync --changed >/dev/null
+
+echo "=== T23: SYNC_ALLOW_BRANCH=1 syncs only into a temp HOME, never the live one (card main-sync-lock) ==="
+# The Windows gates run a real branch sync into a temp HOME (docs/ccv3-1/WINDOWS-GATES.md W2). A live HOME must refuse it.
+# The fixture HOME sits under the temp dir; TMPDIR, TEMP and TMP name another dir so the fixture looks like a live HOME.
+g checkout -q -b feat23
+printf 'r\n' > "$REPO/.claude/rules-src/r.md"; commit t23-branch
+OTHERTMP="$FIX/othertmp"; mkdir -p "$OTHERTMP"
+out="$(TMPDIR="$OTHERTMP" TEMP="$OTHERTMP" TMP="$OTHERTMP" SYNC_ALLOW_BRANCH=1 sync --changed)"
+chk "live HOME: SYNC_ALLOW_BRANCH=1 is refused with the dry-run-only message" "$(printf '%s' "$out" | grep -q 'dry-run only' && echo 1 || echo 0)"
+chk "live HOME: r.md NOT live" "$(not "$ACT/rules/r.md")"
+out="$(TMPDIR="$OTHERTMP" TEMP="$OTHERTMP" TMP="$OTHERTMP" SYNC_ALLOW_BRANCH=1 sync --changed --dry-run)"
+chk "live HOME: a dry run with SYNC_ALLOW_BRANCH=1 still works" "$(printf '%s' "$out" | grep -q 'dry-run only' && echo 0 || echo 1)"
+out="$(USERPROFILE="$HOMEDIR" TMPDIR="$HOMEDIR" TEMP="$HOMEDIR" TMP="$HOMEDIR" SYNC_ALLOW_BRANCH=1 sync --changed)"
+chk "live HOME: TMPDIR=\$HOME (HOME is the account profile) does not make it temp" "$(printf '%s' "$out" | grep -q 'dry-run only' && echo 1 || echo 0)"
+chk "live HOME: r.md still NOT live after the TMPDIR=\$HOME try" "$(not "$ACT/rules/r.md")"
+SYNC_ALLOW_BRANCH=1 sync --changed >/dev/null
+chk "temp HOME: SYNC_ALLOW_BRANCH=1 still copies (the W2 gate path)" "$(has "$ACT/rules/r.md")"
+g checkout -q main
+
+echo "=== T24: .githooks/pre-commit refuses a non-merge commit on primary main (card main-sync-lock) ==="
+# Failure modes: (a) a plain commit on primary main passes, (b) a feature branch is refused, (c) a linked worktree on its own branch
+# is refused, (d) the commit that finishes a conflicted merge (MERGE_HEAD) is refused, (e) the bypass does not work, (f) the refusal
+# text does not name the bypass. gitleaks is a shim: the real hook fails closed without it.
+GL="$FIX/gl-shim"; mkdir -p "$GL"; printf '#!/bin/sh\nexit 0\n' > "$GL/gitleaks"; chmod +x "$GL/gitleaks"
+mkdir -p "$REPO/.githooks"
+cp "$SCRIPT_DIR/../.githooks/pre-commit" "$REPO/.githooks/pre-commit"; cp "$SCRIPT_DIR/precommit-main-guard.sh" "$REPO/scripts/precommit-main-guard.sh"
+# The real hook ends with `[ -f scripts/precommit-build-guard.sh ] && ...`: a fixture without that file would exit 1 on every commit. A no-op stub stands in.
+printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/precommit-build-guard.sh"
+git -C "$REPO" config core.hooksPath "$REPO/.githooks"
+mc() { # mc <repo> <message>: add one file, then a real commit with the hook on; output returned
+       printf '%s\n' "$2" > "$1/.claude/rules-src/$2.md"; git -C "$1" add -A >/dev/null 2>&1
+       PATH="$GL:$PATH" HOME="$HOMEDIR" git -C "$1" -c user.name=f -c user.email=f@example.invalid commit -q -m "$2" 2>&1; }
+subj() { git -C "$1" log -1 --format=%s; }
+g checkout -q main
+out="$(mc "$REPO" t24-main)"
+chk "(a) a plain commit on primary main is refused" "$( [ "$(subj "$REPO")" != "t24-main" ] && echo 1 || echo 0)"
+chk "(f) the refusal names the bypass variable" "$(printf '%s' "$out" | grep -q 'ALLOW_MAIN_COMMIT' && echo 1 || echo 0)"
+g reset -q; rm -f "$REPO/.claude/rules-src/t24-main.md"
+out="$(ALLOW_MAIN_COMMIT=1 mc "$REPO" t24-bypass)"
+chk "(e) ALLOW_MAIN_COMMIT=1 lets one commit through" "$( [ "$(subj "$REPO")" = "t24-bypass" ] && echo 1 || echo 0)"
+g checkout -q -b feat24
+out="$(mc "$REPO" t24-feat)"
+chk "(b) a commit on a feature branch passes" "$( [ "$(subj "$REPO")" = "t24-feat" ] && echo 1 || echo 0)"
+g worktree add -q "$FIX/wt24" -b wt24 main
+out="$(mc "$FIX/wt24" t24-wt)"
+chk "(c) a commit in a linked worktree passes" "$( [ "$(subj "$FIX/wt24")" = "t24-wt" ] && echo 1 || echo 0)"
+g worktree remove --force "$FIX/wt24"
+# (d) conflicted merge on main. MERGE_HEAD passes only when it is on fork/main (reviewed code); a feature branch is refused.
+g checkout -q main; printf 'main side\n' > "$REPO/.claude/rules-src/t24-conflict.md"; ALLOW_MAIN_COMMIT=1 mc "$REPO" t24-c1 >/dev/null
+g checkout -q -b side24 main~1; printf 'side side\n' > "$REPO/.claude/rules-src/t24-conflict.md"; mc "$REPO" t24-c2 >/dev/null
+g checkout -q main
+git -C "$REPO" -c user.name=f -c user.email=f@example.invalid merge side24 >/dev/null 2>&1
+printf 'resolved\n' > "$REPO/.claude/rules-src/t24-conflict.md"; git -C "$REPO" add -A >/dev/null 2>&1
+out="$(PATH="$GL:$PATH" HOME="$HOMEDIR" git -C "$REPO" -c user.name=f -c user.email=f@example.invalid commit -q -m 't24 resolved merge' 2>&1)"
+chk "(d) the commit that finishes a conflicted merge of a branch NOT on fork/main is refused" "$( [ "$(subj "$REPO")" != "t24 resolved merge" ] && printf '%s' "$out" | grep -q 'ALLOW_MAIN_COMMIT' && echo 1 || echo 0)"
+git -C "$REPO" merge --abort >/dev/null 2>&1
+git -C "$REPO" push -q "$FORKBARE" side24 >/dev/null 2>&1   # the bare remote needs the objects before its main can name them
+git -C "$FORKBARE" update-ref refs/heads/main "$(git -C "$REPO" rev-parse side24)"; g fetch -q fork
+git -C "$REPO" -c user.name=f -c user.email=f@example.invalid merge fork/main >/dev/null 2>&1
+printf 'resolved\n' > "$REPO/.claude/rules-src/t24-conflict.md"; git -C "$REPO" add -A >/dev/null 2>&1
+out="$(PATH="$GL:$PATH" HOME="$HOMEDIR" git -C "$REPO" -c user.name=f -c user.email=f@example.invalid commit -q -m 't24 resolved fork merge' 2>&1)"
+chk "(d2) the commit that finishes a conflicted merge of fork/main passes (MERGE_HEAD on GitHub main)" "$( [ "$(subj "$REPO")" = "t24 resolved fork merge" ] && echo 1 || echo 0)"
+git -C "$REPO" config --unset core.hooksPath >/dev/null 2>&1
+
 echo
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
