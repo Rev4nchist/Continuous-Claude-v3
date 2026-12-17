@@ -158,6 +158,26 @@ test('WP15 (F11, F16): the read verb answer prints the unassigned count and the 
   assert.match(m.renderAnswer({ lanes: ['a', 'b'], unassigned: 1, rowsRead: 5 }), /^lanes: a, b\nunassigned: 1\nclaim events read: 5$/);
 });
 
+test('WP16 (critic P1): a local entry replaces an inactive tracked entry of the same key, as loadRegistry does', async () => {
+  const m = await load();
+  const f = fixture({ entries: [{ key: 'app', path: '/old', status: 'inactive' }] });
+  const localPath = join(f.dir, 'local.json');
+  writeFileSync(localPath, JSON.stringify({ projects: [{ key: 'app', path: '/new' }] }));
+  const map = m.loadProjectMap({ registryPath: f.registryPath, localPath });
+  assert.equal(m.workProjectOf({ lane: { id: 'a' }, board: 'app', at: AT }, map), 'app');
+});
+
+test('WP17 (critic P1): a mirror that lags the repo map for the board stamps unassigned and warns, not the board key', async () => {
+  const m = await load();
+  const repo = fixture();
+  const stale = fixture({ entries: [{ key: 'main', path: `${repo.dir}/main` }, { key: 'app', path: '/app' }] });
+  const warns = [];
+  const stamp = (board) => m.stampForClaim({ id: 'land-x' }, board, { registryPath: stale.registryPath, repoRegistryPath: repo.registryPath, warn: (w) => warns.push(w) });
+  assert.equal(stamp('main'), 'unassigned');
+  assert.match(warns.join('\n'), /mirror/);
+  assert.equal(stamp('app'), 'app');
+});
+
 test('WP10 (F14): the drift check names a new map field that differs in the mirror', async () => {
   const { registryDrift } = await import('./registry-drift.mjs');
   const a = fixture({ entries: [{ key: 'a', path: '/a', repos: ['o/one'] }] });
