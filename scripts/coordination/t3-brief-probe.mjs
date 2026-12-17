@@ -180,6 +180,9 @@ export async function runProbe({ child: sc = child, makeFixture: mk = makeFixtur
     const hook2 = tap(spec2, APPROVE, S2);
     r = await ask(['--list'], S2);
     check('4a an Approve tap of the holder lists as accept', /Recorded/.test(hook2) && new RegExp(`^accept\\tevent ${evA}\\t`, 'm').test(r.out), `list: ${r.out}`);
+    // Step 2, item 1: a second ask after the tap is refused, and the tap stays for the accept run (the wiring of main, not only of writeBriefOffer).
+    r = await ask(['--event', String(evA)], S2);
+    check('4a2 a second --event after the Approve tap: exit 1, "Dave already approved", the tap and no new offer stay', r.code === 1 && /already approved/i.test(r.err) && Object.keys(store().decisions).length === 1, `exit ${r.code} counts ${JSON.stringify(await counts())}: ${r.err}`);
     r = await accept(REL('probe-a.md'), S2);
     check('4b accept as the holder: exit 0, ACCEPTED, the body printed, one stub, the tap used up',
       r.code === 0 && /^ACCEPTED /m.test(r.out) && r.out.includes(MARK) && stubs() === 1 && Object.keys(store().decisions).length === 0, `exit ${r.code} counts ${JSON.stringify(await counts())}: ${r.err}`);

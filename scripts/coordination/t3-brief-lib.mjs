@@ -41,7 +41,7 @@ const HEADING_RE = /^## Seat Disposition[ \t]*$/m;
 const SEPARATOR_RE = /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/;
 /** A table separator has a pipe (step 2, item 6). A line of only dashes is a Markdown horizontal rule: it is no ruling, and it does not make the line above a header. */
 const isSeparator = (line) => typeof line === 'string' && line.includes('|') && SEPARATOR_RE.test(line);
-const isRule = (line) => /^-{3,}$/.test(line);
+const isRule = (line) => /^(?:-{3,}|\*{3,}|_{3,}|(?:- ){2,}-|(?:\* ){2,}\*)$/.test(line);
 
 /**
  * 'empty' when nothing but white space follows the `## Seat Disposition` heading of a stub (the seat has not ruled yet), or when the heading is missing;

@@ -140,9 +140,8 @@ export function listPending({ events, offerOpen, decisionLabel, dispositionOf })
     } catch (e) {
       if (e instanceof BriefStop && e.legacy) {
         const detail = typeof row.detail === 'string' ? safeJson(row.detail) : row.detail;
-        const file = detail?.file ?? null;
-        const legacy = { id: row.id, file, sha256: null, kind: detail?.kind ?? null, state: 'legacy' };
-        if (file === null) out.push(legacy); else keep(file, { id: row.id, legacy });
+        // briefOfEvent checks the carrier path before it throws a legacy stop, so detail.file is always a carrier path here.
+        keep(detail.file, { id: row.id, legacy: { id: row.id, file: detail.file, sha256: null, kind: detail.kind ?? null, state: 'legacy' } });
       }
     }
   }

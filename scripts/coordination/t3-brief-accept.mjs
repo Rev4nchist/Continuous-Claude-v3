@@ -93,9 +93,13 @@ export function acceptBrief({ file, primary, seatSessionId, now = () => new Date
     writeStub(stub, text, { flag: 'wx' });
   } catch {
     // Step 2, item 8: the tap is used up already. A truncated stub would block both a reprint and a new offer for ever, so remove it;
-    // a stub that matches these bytes stays (the seat can still rule, and the next run reprints it).
+    // a stub that matches these bytes AND holds the Seat Disposition heading stays (the seat can still rule, and the next run reprints it).
+    // A cut after the SHA256 line has no heading: the seat could not rule on it (critic), so it goes too.
     try {
-      if (existsSync(stub) && !stubMatches(readFileSync(stub, 'utf8'), file, sha256)) unlinkSync(stub);
+      if (existsSync(stub)) {
+        const left = readFileSync(stub, 'utf8');
+        if (!stubMatches(left, file, sha256) || !/^## Seat Disposition[ \t]*$/m.test(left)) unlinkSync(stub);
+      }
     } catch { /* a stub that cannot be read or removed stays: the refusal below still tells the seat to tell Dave */ }
     return refuse('stub-write-failed');
   }
