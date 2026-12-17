@@ -60,6 +60,24 @@
       "focus": false
     },
     {
+      "key": "seat-history",
+      "name": "Seat history",
+      "goal": "The seat can answer what was decided, asked and done in any project, from one cited store.",
+      "next_goal": "Land the project map, then the seat ledger and the query command.",
+      "done": "The seven seat-history cards are done and the blind test passes (design note v2).",
+      "idRe": "^si-",
+      "ids": [
+        "seat-ledger-core",
+        "seat-asks-page",
+        "runs-row-identity"
+      ],
+      "tracks": [],
+      "terminalLanes": [],
+      "parked": false,
+      "proposed": true,
+      "focus": false
+    },
+    {
       "key": "coordination",
       "name": "Multi-session coordination",
       "goal": "Several sessions share one tree without stepping on each other: lanes, claims, file guards and messages.",
