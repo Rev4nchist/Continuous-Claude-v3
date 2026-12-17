@@ -8,7 +8,7 @@
  * It never touches the PR head, a branch or a ref: the READY check, the Land tap and the stamp stay valid.
  *
  * Usage: node scripts/github/land-combined-check.mjs --repo-path <dir> --remote <name> --head <sha> [--base main]
- *          [--mode enforce|warn] [--check-cmd "<command>"] [--timeout-sec N] [--log <file>]
+ *          [--mode enforce|warn] [--precheck] [--check-cmd "<command>"] [--timeout-sec N] [--log <file>]
  *   --mode        enforce (default): a failed check refuses (exit 1). warn: the same finding prints a WARNING and exits 0 (rollback).
  *   --precheck    a builder runs the same check before pre-pr. The log row says precheck true and carries the full head (headSha) and base (baseSha) sha, so a later
  *                 land can tell whether the row still fits. It runs in enforce mode only: with --mode warn it is a usage error (exit 2).
@@ -16,48 +16,108 @@
  *   --timeout-sec the limit for each check (default 600). A hung check is stopped and refused: the land lock is not held for ever.
  *   --log         one JSON row per run (default ~/.claude/logs/land-combined.log).
  *
- * The default checks look at the files the PR changes in the merged tree:
+ * The default checks look at the files the PR changes in the merged tree (names read with git diff -z and core.quotePath=false, so a non-ASCII name stays itself):
  *   .claude/hooks/**   hooks build, then vitest on the changed hook test files
  *   any *.test.mjs     node --test on the changed test files
- *   opc/**: a changed opc test file (tests/ or scripts/core/) runs under pytest with CI's dead database urls, judged by scripts/ratchets/opc-pytest-baseline.json:
- *     only a failure that is NOT in the baseline fails. Another opc .py gets py_compile. opc toml, lock and sql files are not code. The python is the opc venv
- *     of the repo or the primary checkout; a miss is one ENV error (no install).
- *   any other changed code file: one parse-only check each, never a run: node --check (.mjs .cjs .js), the PowerShell parser (.ps1),
+ *   opc/**: a changed opc test file (tests/ or scripts/core/) runs under pytest with CI's dead database urls and an empty HOME, judged by the opc baseline AT THE BASE SHA
+ *     (a PR cannot list its own new failure): only a failure that is NOT in the baseline fails; a report that ran nothing, or a module that skipped whole and is not in
+ *     the baseline skippedWhole list, fails too. Another opc .py gets py_compile. opc toml, lock and sql files are not code.
+ *   apps/agentic-os/**.ts, .tsx: tsc on a temp tsconfig that maps packages to the primary checkout's node_modules (no link into the tree).
+ *   any other changed code file: one parse-only check each, never a run: node --check (.mjs .cjs .js), the PowerShell parser (.ps1, the file name in an env var),
  *     bash -n (.sh, extensionless .githooks files), py_compile (.py), JSON.parse (.json). See parseChecks.
- *   no file under .claude/hooks, scripts or .githooks (docs, opc, data), or only a doc file there (.md .txt .yml .yaml .csv): "no code", it passes with nothing to run
- *   a code change with no check that applies (checks_run 0) is a REFUSAL: a pass with nothing run is not a pass.
+ *   a changed code file that none of these covers is a REFUSAL that names it, also when other files of the PR were checked (a covered file must not hide an uncovered one).
+ *   a PR that only deletes code has nothing to parse: "no checkable code" (a deleted agentic-os .ts still runs tsc, its importers can break).
+ *   no code file at all (docs, data, opc and agentic-os config, tsconfig files, or only doc files under a code folder): "no code", it passes with nothing to run.
  *
- * Exit: 0 = pass, skipped, or a warn-mode finding. 1 = refused (conflict, a failed or hung check, checks_run 0).
- *       2 = could not check (a git error). In enforce mode the land stops on 2 as well; in warn mode it only warns.
+ * Every tool (python, pwsh, bash, git, cmd) is an absolute path chosen when the checks are planned. A missing tool is one ENV error (exit 2), never a file failure.
+ * Every child process gets NoDefaultCurrentDirectoryInExePath=1, so a planted program in the tree is never found by name.
+ *
+ * Exit: 0 = pass, skipped, or a warn-mode finding. 1 = refused (conflict, a failed or hung check, a code file with no check).
+ *       2 = could not check (a git error, a missing tool or baseline, a usage error). In enforce mode the land stops on 2 as well; in warn mode it only warns.
  *
  * The temp worktree lives in <repo>/.claude/worktrees/_land-combined-*, so the shared store link (node_modules) serves it.
  * It is removed with git worktree remove. A link inside it keeps it (a link must never be followed by a remove).
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { parseJunit } from '../ratchets/opc-pytest-ratchet.mjs';
+import { executedOf, parseJunit, skippedWhole } from '../ratchets/opc-pytest-ratchet.mjs';
 
 const CODE_PREFIXES = ['.claude/hooks/', 'scripts/', '.githooks/'];
 // A doc or data file under a code folder is not code: a README in scripts/ needs no check (named pass rule, card combined-check-all-surfaces).
 const DOC_EXT = /\.(md|txt|ya?ml|csv)$/i;
+// A tsconfig holds comments (JSONC), so it is config, not JSON to parse. Under .claude/hooks the hooks build covers it.
+const TSCONFIG = /(^|\/)tsconfig[^/]*\.json$/;
 // opc is code only for its .py files: its toml, lock and sql files are config and data (named pass rule), as CI scopes the opc job by folder.
 // apps/agentic-os is code for its ts, tsx and script files only: its json, css and sql are config and data.
-const isCode = (file) => (CODE_PREFIXES.some((p) => file.startsWith(p)) && !DOC_EXT.test(file)) || /^opc\/.+\.py$/.test(file) || /^apps\/agentic-os\/.+\.(ts|tsx|mjs|cjs|js)$/.test(file);
-// The opc test files CI collects (opc/pyproject.toml testpaths: tests and scripts/core).
-const OPC_TEST = /^opc\/(tests|scripts\/core)\/(.*\/)?(test_[^/]*|[^/]*_test)\.py$/;
+const isCode = (file) => (CODE_PREFIXES.some((p) => file.startsWith(p)) && !DOC_EXT.test(file) && !(TSCONFIG.test(file) && !file.startsWith('.claude/hooks/')))
+  || /^opc\/.+\.py$/.test(file) || /^apps\/agentic-os\/.+\.(ts|tsx|mjs|cjs|js)$/.test(file);
+// The opc test files CI collects (opc/pyproject.toml testpaths: tests and scripts/core; pytest's default file pattern test_*.py).
+const OPC_TEST = /^opc\/(tests|scripts\/core)\/(.*\/)?test_[^/]*\.py$/;
 // CI runs opc pytest with these dead database urls so every database test skips (ccv3-checks.yml, opc pytest step). The land check must never reach a live database.
 const DEAD_DB = 'postgresql://127.0.0.1:1/none';
 const OPC_ENV = {
   OPC_POSTGRES_URL: DEAD_DB, CONTINUOUS_CLAUDE_DB_URL: DEAD_DB, DATABASE_URL: DEAD_DB, POSTGRES_URL: DEAD_DB, AGENTIC_OS_DATABASE_URL: DEAD_DB, AGENTICA_POSTGRES_URL: DEAD_DB,
   PGHOST: '127.0.0.1', PGPORT: '1', HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1',
 };
-const GITQ = ['-c', 'user.name=land-combined-check', '-c', 'user.email=land-combined-check@localhost', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=NUL'];
+// A program is found by its full path only, never by a name that a folder of the tree could answer.
+const CHILD_ENV = { NoDefaultCurrentDirectoryInExePath: '1' };
+const GITQ = ['-c', 'user.name=land-combined-check', '-c', 'user.email=land-combined-check@localhost', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=NUL', '-c', 'core.quotePath=false'];
 
-const git = (cwd, args, opts = {}) => execFileSync('git', [...GITQ, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim();
+/** An executable by name from PATH folders only (never the current folder). Returns an absolute path or null. */
+export function which(name, env = process.env) {
+  const dirs = String(env.PATH ?? env.Path ?? '').split(delimiter).filter((d) => d && isAbsolute(d));
+  const exts = process.platform === 'win32' ? ['', ...String(env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';').filter(Boolean)] : [''];
+  for (const d of dirs) {
+    for (const e of exts) {
+      const p = join(d, `${name}${e}`);
+      try { if (lstatSync(p).isFile()) return p; } catch { /* not here */ }
+    }
+  }
+  return null;
+}
+let gitPath = null;
+function gitBin() {
+  gitPath ??= which('git');
+  if (!gitPath) throw new Error('ENV: git not found on PATH');
+  return gitPath;
+}
+const git = (cwd, args, opts = {}) => execFileSync(gitBin(), [...GITQ, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...CHILD_ENV }, ...opts }).trim();
 const short = (sha) => String(sha).slice(0, 7);
+
+/** A tool as an absolute path, or one ENV error. deps.which replaces the lookup in tests. */
+function tool(deps, name, fix) {
+  const found = (deps.which ?? which)(name);
+  if (!found) throw new Error(`ENV: ${name} not found on PATH. Fix: ${fix}`);
+  return found;
+}
+/** Git Bash for `bash -n`: the env path or the usual install folders. Never the bash on PATH: on this machine that is WSL, which cannot read a C: tree. */
+function bashTool(deps) {
+  if (deps.which) return tool(deps, 'bash', 'install Git for Windows');
+  const env = process.env.CLAUDE_CODE_GIT_BASH_PATH;
+  if (env && existsSync(env)) return env;
+  for (const p of ['C:/Program Files/Git/bin/bash.exe', 'C:/Program Files/Git/usr/bin/bash.exe']) if (existsSync(p)) return p;
+  throw new Error('ENV: bash not found (no CLAUDE_CODE_GIT_BASH_PATH and no Git for Windows in Program Files). Fix: install Git for Windows.');
+}
+function pwshTool(deps) {
+  const find = deps.which ?? which;
+  const found = find('pwsh') ?? (deps.which ? null : find('powershell'));
+  if (!found) throw new Error('ENV: pwsh not found on PATH. Fix: install PowerShell 7.');
+  return found;
+}
+
+/** The primary checkout of a repo or worktree: the folder that holds the common .git dir. Null when it cannot be told. */
+export function primaryRoot(repoPath) {
+  try {
+    const common = resolve(repoPath, git(repoPath, ['rev-parse', '--git-common-dir']));
+    return basename(common) === '.git' ? dirname(common) : null;
+  } catch { return null; }
+}
+/** The roots a dependency is looked up in: given roots, else the repo (and the primary checkout when the repo is a worktree). */
+const rootsOf = (deps, tree) => deps.repoRoots ?? [deps.repoRoot ?? resolve(tree, '..', '..', '..')];
 
 /** A command line to an argument list: words and "double quoted" groups. No shell, so a kill reaches the program itself. */
 export function tokenize(line) {
@@ -83,119 +143,151 @@ export function findVitest(tree) {
   }
 }
 
-/** The checks that apply to the changed files. Each is { name, argv, cwd }. No shell is ever used (see runOne). Throws when vitest is needed and not found. */
-export function defaultChecks(changed, tree, deps = {}) {
+/**
+ * The plan for the changed files: { checks, unchecked, deleted }. checks is a list of { name, argv, cwd, env?, prepare?, judge?, cleanup? }, no shell is ever used (see runOne).
+ * unchecked names the code files that exist in the tree and that no check covers; deleted names the deleted code files (nothing to parse).
+ * Throws one ENV error when a tool or dependency is missing (vitest, python, pwsh, bash, cmd, the agentic-os node_modules, the opc baseline).
+ */
+export function planChecks(changed, tree, deps = {}) {
   const checks = [];
+  const covered = new Set();
+  const present = (f) => existsSync(join(tree, f));
+  const code = changed.filter(isCode);
   const hookFiles = changed.filter((f) => f.startsWith('.claude/hooks/'));
   if (hookFiles.length) {
-    checks.push({ name: 'hooks build', argv: ['cmd', '/c', 'npm', 'run', 'build'], cwd: join(tree, '.claude', 'hooks') });
-    const tests = hookFiles.filter((f) => /\/__tests__\/.+\.test\.ts$/.test(f) && existsSync(join(tree, f)));
+    checks.push({ name: 'hooks build', argv: [tool(deps, 'cmd', 'this check runs on Windows'), '/c', 'npm', 'run', 'build'], cwd: join(tree, '.claude', 'hooks') });
+    hookFiles.forEach((f) => covered.add(f));
+    const tests = hookFiles.filter((f) => /\/__tests__\/.+\.test\.ts$/.test(f) && present(f));
     if (tests.length) {
       const vitest = findVitest(tree);
       if (!vitest) throw new Error(`vitest not found from ${join(tree, '.claude', 'hooks')} up to ${dirname(tree)} (the shared store link .claude/worktrees/node_modules is missing: run scripts/worktree/shared-deps.mjs --check)`);
       checks.push({ name: 'vitest on changed hook tests', argv: [process.execPath, vitest, 'run', ...tests.map((f) => f.replace(/^\.claude\/hooks\//, ''))], cwd: join(tree, '.claude', 'hooks') });
     }
   }
-  const nodeTests = changed.filter((f) => /\.test\.mjs$/.test(f) && existsSync(join(tree, f)));
-  if (nodeTests.length) checks.push({ name: 'node --test on changed tests', argv: [process.execPath, '--test', ...nodeTests], cwd: tree });
-  checks.push(...opcChecks(changed, tree, deps));
-  checks.push(...agenticOsChecks(changed, tree, deps));
-  checks.push(...parseChecks(changed, tree));
-  return checks;
+  const nodeTests = changed.filter((f) => /\.test\.mjs$/.test(f) && present(f));
+  if (nodeTests.length) { checks.push({ name: 'node --test on changed tests', argv: [process.execPath, '--test', ...nodeTests], cwd: tree }); nodeTests.forEach((f) => covered.add(f)); }
+  const opc = opcChecks(changed, tree, deps);
+  checks.push(...opc.checks); opc.covered.forEach((f) => covered.add(f));
+  const aos = agenticOsChecks(changed, tree, deps);
+  checks.push(...aos.checks); aos.covered.forEach((f) => covered.add(f));
+  const parse = parseChecksPlan(changed, tree, deps);
+  checks.push(...parse.checks); parse.covered.forEach((f) => covered.add(f));
+  return { checks, unchecked: code.filter((f) => present(f) && !covered.has(f)), deleted: code.filter((f) => !present(f)) };
+}
+
+/** The checks alone (the plan without the verdict on uncovered files). */
+export function defaultChecks(changed, tree, deps = {}) {
+  return planChecks(changed, tree, deps).checks;
 }
 
 /**
  * tsc on apps/agentic-os (seat ruling 12-17, option 2). The throwaway tree has no node_modules and gets no link into the primary's (a remove that follows
  * a junction deletes the primary's packages). So the check writes tsconfig.land.json next to the app's tsconfig.json: it extends it and maps every bare package
  * to the primary checkout's node_modules, the @types folder FIRST (a package listed first would resolve to its untyped js and fail with TS7016).
- * The Playwright pure specs need a real node_modules and are a later-list item. A missing primary node_modules is one ENV error.
+ * A deleted .ts runs it too: its importers can break. The Playwright pure specs need a real node_modules and are a later-list item. A missing primary node_modules is one ENV error.
  */
 function agenticOsChecks(changed, tree, deps) {
-  if (!changed.some((f) => /^apps\/agentic-os\/.+\.(ts|tsx)$/.test(f) && existsSync(join(tree, f)))) return [];
-  const root = deps.repoRoot ?? resolve(tree, '..', '..', '..');
-  const nm = join(root, 'apps', 'agentic-os', 'node_modules');
-  const tsc = join(nm, 'typescript', 'bin', 'tsc');
-  if (!existsSync(tsc)) throw new Error(`ENV: node_modules for agentic-os not found (no ${tsc}). Fix: run npm ci in apps/agentic-os of the primary checkout.`);
+  const tsFiles = changed.filter((f) => /^apps\/agentic-os\/.+\.(ts|tsx)$/.test(f));
+  if (!tsFiles.length) return { checks: [], covered: [] };
+  const roots = rootsOf(deps, tree);
+  const nm = roots.map((r) => join(r, 'apps', 'agentic-os', 'node_modules')).find((d) => existsSync(join(d, 'typescript', 'bin', 'tsc')));
+  if (!nm) throw new Error(`ENV: node_modules for agentic-os not found (no typescript/bin/tsc under ${roots.map((r) => join(r, 'apps', 'agentic-os', 'node_modules')).join(' or ')}). Fix: run npm ci in apps/agentic-os of the primary checkout.`);
   const dir = join(tree, 'apps', 'agentic-os');
   const mod = nm.replace(/\\/g, '/');
   const config = { extends: './tsconfig.json', compilerOptions: { baseUrl: '.', incremental: false, paths: { '@/*': ['./src/*'], '*': [`${mod}/@types/*`, `${mod}/*`] }, typeRoots: [`${mod}/@types`] } };
+  mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'tsconfig.land.json'), `${JSON.stringify(config, null, 2)}\n`);
-  return [{ name: 'tsc --noEmit on apps/agentic-os', argv: [process.execPath, tsc, '--noEmit', '-p', join(dir, 'tsconfig.land.json')], cwd: dir }];
+  return { checks: [{ name: 'tsc --noEmit on apps/agentic-os', argv: [process.execPath, join(nm, 'typescript', 'bin', 'tsc'), '--noEmit', '-p', join(dir, 'tsconfig.land.json')], cwd: dir }], covered: tsFiles };
 }
 
-/** The python of the opc venv: the repo's own, then the primary checkout's (a worktree has no venv). A miss throws ONE ENV-style error, never a check that fails for a missing file. */
-export function findOpcPython(repoRoot) {
-  const tried = [join(repoRoot, 'opc', '.venv', 'Scripts', 'python.exe'), join(repoRoot, 'opc', '.venv', 'bin', 'python')];
+/** The python of the opc venv: the first root that has one (a worktree has no venv, so the primary checkout comes next). A miss throws ONE ENV error, never a check that fails for a missing file. */
+export function findOpcPython(roots) {
+  const list = Array.isArray(roots) ? roots : [roots];
+  const tried = list.flatMap((r) => [join(r, 'opc', '.venv', 'Scripts', 'python.exe'), join(r, 'opc', '.venv', 'bin', 'python')]);
   const found = tried.find((p) => existsSync(p));
   if (!found) throw new Error(`ENV: python for opc not found (tried ${tried.join(', ')}). Fix: run uv sync --frozen --extra dev in opc of the primary checkout.`);
   return found;
 }
 
-/** The verdict on a pytest junit report, as CI judges it: a failing test that is NOT in the baseline fails; a baseline failure is known. { ok, tail }. */
+/**
+ * The verdict on a pytest junit report, as CI judges it. baseline is the baseline document AT THE BASE SHA: { failing: [{ id, reason }], skippedWhole?: [{ module, reason }] }.
+ * A failing test that is NOT in it fails. A report with no test case, a report where nothing executed (all skipped), and a module that skipped whole and is not listed fail too. { ok, tail }.
+ */
 export function judgeOpcPytest(xml, baseline) {
   const cases = parseJunit(xml);
   if (!cases.length) return { ok: false, tail: 'pytest wrote no test case: not checked' };
+  if (!executedOf(cases)) return { ok: false, tail: `no test ran (all ${cases.length} skipped): not checked` };
+  const listed = new Set((baseline?.skippedWhole ?? []).map((e) => e.module));
+  const whole = [...skippedWhole(cases).keys()].filter((m) => !listed.has(m));
+  if (whole.length) return { ok: false, tail: `SKIPPED WHOLE (every test of the module skipped, and the baseline does not list it): ${whole.slice(0, 5).join(', ')}` };
   const known = new Set((baseline?.failing ?? []).map((e) => e.id));
   const fresh = cases.filter((c) => c.bad && !known.has(c.id)).map((c) => c.id);
   return fresh.length ? { ok: false, tail: `new failure(s) not in the opc baseline: ${fresh.slice(0, 5).join(', ')}` } : { ok: true, tail: '' };
 }
 
-/** After the run: exit 0 or 1 means pytest ran (a failure is judged by the baseline); any other exit means it did not run the tests. */
-function judgeOpcRun(res, report, baselineFile) {
+/** After the run: exit 0 or 1 means pytest ran (a failure is judged by the baseline); any other exit (2 to 5) means it did not run the tests. */
+export function judgeOpcRun(res, report, baseline) {
   if (res.status !== 0 && res.status !== 1) return { ok: false, tail: `pytest did not run the tests (exit ${res.status}) ${`${res.stdout ?? ''}${res.stderr ?? ''}`.trim().split('\n').slice(-3).join(' | ').slice(0, 200)}` };
-  let baseline;
-  try { baseline = JSON.parse(readFileSync(baselineFile, 'utf8')); } catch (err) { return { ok: false, tail: `the opc baseline ${baselineFile} cannot be read (${String(err.message).split('\n')[0]})` }; }
   let xml;
   try { xml = readFileSync(report, 'utf8'); } catch { return { ok: false, tail: 'pytest wrote no junit report: not checked' }; }
   return judgeOpcPytest(xml, baseline);
 }
 
-/** pytest on the changed opc test files, with CI's dead database urls. Other changed opc .py files get a py_compile in parseChecks. */
+/**
+ * pytest on the changed opc test files, with CI's dead database urls and an empty HOME (so ~/.claude/.env and a user profile are out of reach). The known failures come from
+ * deps.baselineAt(), the baseline text AT THE BASE SHA: a PR cannot approve its own failing test. The temp folders are made just before the run and removed after it.
+ */
 function opcChecks(changed, tree, deps) {
   const tests = changed.filter((f) => OPC_TEST.test(f) && existsSync(join(tree, f)));
-  if (!tests.length) return [];
-  const python = deps.python ?? findOpcPython(deps.repoRoot ?? resolve(tree, '..', '..', '..'));
-  const reportDir = mkdtempSync(join(tmpdir(), 'land-combined-junit-'));
+  if (!tests.length) return { checks: [], covered: [] };
+  const python = deps.python ?? findOpcPython(rootsOf(deps, tree));
+  if (typeof deps.baselineAt !== 'function') throw new Error('ENV: no source for the opc baseline (the caller passes baselineAt)');
+  let baseline;
+  try { baseline = JSON.parse(deps.baselineAt()); } catch (err) { throw new Error(`the opc baseline at the base sha cannot be read (${String(err.message).split('\n')[0]})`); }
+  const id = randomBytes(4).toString('hex');
+  const reportDir = join(tmpdir(), `land-combined-junit-${id}`);
+  const homeDir = join(tmpdir(), `land-combined-home-${id}`);
   const report = join(reportDir, 'opc-junit.xml');
-  const baselineFile = join(tree, 'scripts', 'ratchets', 'opc-pytest-baseline.json');
-  return [{
-    name: 'pytest on changed opc tests',
-    argv: [python, '-m', 'pytest', '-o', 'addopts=', '--maxfail=0', '-p', 'no:cacheprovider', `--junitxml=${report}`, ...tests.map((f) => f.replace(/^opc\//, ''))],
-    cwd: join(tree, 'opc'),
-    env: OPC_ENV,
-    judge: (res) => judgeOpcRun(res, report, baselineFile),
-    cleanup: () => rmSync(reportDir, { recursive: true, force: true }),
-  }];
+  return {
+    checks: [{
+      name: 'pytest on changed opc tests',
+      argv: [python, '-m', 'pytest', '-o', 'addopts=', '--maxfail=0', '-p', 'no:cacheprovider', `--junitxml=${report}`, ...tests.map((f) => f.replace(/^opc\//, ''))],
+      cwd: join(tree, 'opc'),
+      env: { ...OPC_ENV, HOME: homeDir, USERPROFILE: homeDir, APPDATA: homeDir, LOCALAPPDATA: homeDir },
+      prepare: () => { mkdirSync(reportDir, { recursive: true }); mkdirSync(homeDir, { recursive: true }); },
+      judge: (res) => judgeOpcRun(res, report, baseline),
+      cleanup: () => { rmSync(reportDir, { recursive: true, force: true }); rmSync(homeDir, { recursive: true, force: true }); },
+    }],
+    covered: tests,
+  };
 }
 
-/** Git Bash for `bash -n`: the env path, the usual install folders, then bash on PATH (on this machine that is WSL, which cannot read a C: tree). */
-function bashPath() {
-  const env = process.env.CLAUDE_CODE_GIT_BASH_PATH;
-  if (env && existsSync(env)) return env;
-  for (const p of ['C:/Program Files/Git/bin/bash.exe', 'C:/Program Files/Git/usr/bin/bash.exe']) if (existsSync(p)) return p;
-  return 'bash';
-}
-
-/** The PowerShell parser on one file. It parses and never runs the file. */
-const psParse = (file) => `$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath '${file.replace(/'/g, "''")}').Path,[ref]$t,[ref]$e);if($e -and $e.Count){$e|ForEach-Object{$_.Message};exit 1}`;
+/** The PowerShell parser on one file. It parses and never runs the file. The file name arrives in LAND_PS_FILE, never inside this text. */
+const PS_PARSE = '$f=$env:LAND_PS_FILE;$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $f).Path,[ref]$t,[ref]$e);if($e -and $e.Count){$e|ForEach-Object{$_.Message};exit 1}';
 
 /**
  * Parse-only checks for code the test checks above do not cover, one check per changed file (a script change must not pass with nothing run).
  * Each check parses the file and never runs it: node --check (.mjs .cjs .js, not a .test.mjs: node --test runs that), the PowerShell parser (.ps1),
- * bash -n (.sh and the extensionless .githooks files), py_compile (.py) and JSON.parse (.json). A code file of another kind gets no check and is named in the refusal.
+ * bash -n (.sh and the extensionless .githooks files), py_compile (.py, with the opc python, -I and the dead database env) and JSON.parse (.json, not a tsconfig).
+ * Returns { checks, covered }. A code file of another kind is in neither: planChecks names it as unchecked.
  */
-export function parseChecks(changed, tree) {
-  const code = changed.filter((f) => isCode(f) && existsSync(join(tree, f)) && !OPC_TEST.test(f)); // an opc test file is parsed by pytest itself
+function parseChecksPlan(changed, tree, deps) {
+  const code = changed.filter((f) => isCode(f) && existsSync(join(tree, f)) && !OPC_TEST.test(f) && !f.startsWith('.claude/hooks/')); // pytest parses an opc test; the hooks build covers hooks
   const checks = [];
-  const add = (name, argv) => checks.push({ name, argv, cwd: tree });
+  const covered = [];
+  const add = (f, name, argv, extra = {}) => { checks.push({ name, argv, cwd: tree, ...extra }); covered.push(f); };
   for (const f of code) {
-    if (/\.(mjs|cjs|js)$/.test(f) && !/\.test\.mjs$/.test(f)) add(`node --check ${f}`, [process.execPath, '--check', f]);
-    else if (/\.ps1$/.test(f)) add(`powershell parse ${f}`, ['pwsh', '-NoProfile', '-NonInteractive', '-Command', psParse(f)]);
-    else if (/\.sh$/.test(f) || (f.startsWith('.githooks/') && !/\.[^/]+$/.test(f))) add(`bash -n ${f}`, [bashPath(), '-n', f]);
-    else if (/\.py$/.test(f)) add(`py_compile ${f}`, ['python', '-m', 'py_compile', f]);
-    else if (/\.json$/.test(f)) add(`json parse ${f}`, [process.execPath, '-e', 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))', f]);
+    if (/\.(mjs|cjs|js)$/.test(f) && !/\.test\.mjs$/.test(f)) add(f, `node --check ${f}`, [process.execPath, '--check', f]);
+    else if (/\.ps1$/.test(f)) add(f, `powershell parse ${f}`, [pwshTool(deps), '-NoProfile', '-NonInteractive', '-Command', PS_PARSE], { env: { LAND_PS_FILE: f } });
+    else if (/\.sh$/.test(f) || (f.startsWith('.githooks/') && !/\.[^/]+$/.test(f))) add(f, `bash -n ${f}`, [bashTool(deps), '-n', f]);
+    else if (/\.py$/.test(f)) add(f, `py_compile ${f}`, [deps.python ?? findOpcPython(rootsOf(deps, tree)), '-I', '-m', 'py_compile', f], { env: OPC_ENV });
+    else if (/\.json$/.test(f) && !TSCONFIG.test(f)) add(f, `json parse ${f}`, [process.execPath, '-e', 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))', f]);
   }
-  return checks;
+  return { checks, covered };
+}
+/** The parse-only checks for the changed files, as a list. */
+export function parseChecks(changed, tree, deps = {}) {
+  return parseChecksPlan(changed, tree, deps).checks;
 }
 
 function fetchWithRetry(repoPath, remote, ref, tries = 3) {
@@ -239,20 +331,26 @@ function removeTempTree(repoPath, tree) {
   return '';
 }
 
-function runOne(check, timeoutSec) {
+/** Run one check. A check may carry prepare() (made just before the run), judge(res) (its own verdict) and cleanup() (after the run). */
+export function runOne(check, timeoutSec) {
   const [cmd, ...args] = check.argv;
-  const res = spawnSync(cmd, args, { cwd: check.cwd, env: check.env ? { ...process.env, ...check.env } : process.env, encoding: 'utf8', timeout: timeoutSec * 1000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
+  try { check.prepare?.(); } catch (err) { return { ok: false, timedOut: false, status: null, tail: '', error: `prepare failed: ${String(err.message).split('\n')[0]}` }; }
+  const res = spawnSync(cmd, args, { cwd: check.cwd, env: { ...process.env, ...CHILD_ENV, ...(check.env ?? {}) }, encoding: 'utf8', timeout: timeoutSec * 1000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
   const timedOut = res.error?.code === 'ETIMEDOUT' || (res.signal === 'SIGKILL' && res.status === null);
   const tail = `${res.stdout ?? ''}${res.stderr ?? ''}`.trim().split('\n').slice(-6).join(' | ').slice(0, 400);
+  let verdict = null;
   if (check.judge && !timedOut && !res.error) {
     // A check with its own verdict (pytest against the opc baseline): exit 1 is "some test failed", and the judge decides if that failure is new.
-    let verdict;
     try { verdict = check.judge(res); } catch (err) { verdict = { ok: false, tail: `the verdict could not be read: ${String(err.message).split('\n')[0]}` }; }
-    try { check.cleanup?.(); } catch { /* a temp report folder left behind is harmless */ }
-    return { ok: verdict.ok, timedOut: false, status: res.status, tail: verdict.tail || tail, error: '' };
   }
-  try { check.cleanup?.(); } catch { /* as above */ }
+  try { check.cleanup?.(); } catch { /* a temp folder left behind is harmless */ }
+  if (verdict) return { ok: verdict.ok, timedOut: false, status: res.status, tail: verdict.tail || tail, error: '' };
   return { ok: !timedOut && res.status === 0 && !res.error, timedOut, status: res.status, tail, error: res.error && !timedOut ? res.error.message : '' };
+}
+
+/** The files the merge changes, read the way git hands them over safely: NUL-separated, no quoting of non-ASCII names. */
+function changedFiles(tree) {
+  return execFileSync(gitBin(), [...GITQ, 'diff', '--cached', '--name-only', '-z'], { cwd: tree, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...CHILD_ENV } }).split('\0').filter(Boolean);
 }
 
 /**
@@ -263,7 +361,9 @@ export function runCombinedCheck(opts, deps = {}) {
   const { repoPath, remote, head, base = 'main', mode = 'enforce', timeoutSec = 600 } = opts;
   const started = Date.now();
   const enforce = mode !== 'warn';
+  if (opts.precheck && !enforce) return { ok: false, code: 2, checksRun: 0, message: 'combined check: could not check: --precheck runs in enforce mode (a precheck that cannot refuse tells the builder nothing)' };
   let baseShaFull = '';
+  let headFull = String(head);
   const finish = (r) => {
     const out = { checksRun: 0, ...r };
     if (!out.ok && !enforce) { out.ok = true; out.code = 0; out.message = out.message.replace('combined check: refused:', 'combined check: WARNING (warn mode, not refused):').replace('combined check: could not check:', 'combined check: WARNING (warn mode, could not check):'); }
@@ -271,7 +371,7 @@ export function runCombinedCheck(opts, deps = {}) {
     if (opts.log) {
       try {
         mkdirSync(dirname(opts.log), { recursive: true });
-        appendFileSync(opts.log, `${JSON.stringify({ at: new Date().toISOString(), head: short(head), headSha: String(head), baseSha: baseShaFull, precheck: Boolean(opts.precheck), base, mode, ok: out.ok, code: out.code, skipped: Boolean(out.skipped), checksRun: out.checksRun, seconds: out.seconds, message: out.message })}\n`);
+        appendFileSync(opts.log, `${JSON.stringify({ at: new Date().toISOString(), head: short(headFull), headSha: headFull, baseSha: baseShaFull, precheck: Boolean(opts.precheck), base, mode, ok: out.ok, code: out.code, skipped: Boolean(out.skipped), checksRun: out.checksRun, seconds: out.seconds, message: out.message })}\n`);
       } catch { /* a log that cannot be written never changes the verdict */ }
     }
     return out;
@@ -287,7 +387,8 @@ export function runCombinedCheck(opts, deps = {}) {
   try { git(repoPath, ['cat-file', '-e', `${head}^{commit}`]); } catch {
     if (fetchWithRetry(repoPath, remote, head)) return cannot(`the PR head ${short(head)} is not in this checkout and could not be fetched`);
   }
-  try { git(repoPath, ['merge-base', '--is-ancestor', baseSha, head]); return finish({ ok: true, code: 0, skipped: true, message: `combined check: skipped (the PR head is up to date with ${remote}/${base} ${short(baseSha)})` }); } catch { /* behind: check the merged tree */ }
+  try { headFull = git(repoPath, ['rev-parse', `${head}^{commit}`]); } catch (err) { return cannot(`the PR head ${short(head)} is not a commit: ${String(err.message).split('\n')[0]}`); }
+  try { git(repoPath, ['merge-base', '--is-ancestor', baseSha, headFull]); return finish({ ok: true, code: 0, skipped: true, message: `combined check: skipped (the PR head is up to date with ${remote}/${base} ${short(baseSha)})` }); } catch { /* behind: check the merged tree */ }
 
   const tree = join(repoPath, '.claude', 'worktrees', `_land-combined-${process.pid}-${Date.now().toString(36)}`);
   let result;
@@ -296,28 +397,34 @@ export function runCombinedCheck(opts, deps = {}) {
     git(repoPath, ['worktree', 'add', '--detach', '-q', tree, baseSha]);
     deps.onWorktree?.(tree);
     try {
-      git(tree, ['merge', '--no-commit', '--no-ff', head]);
+      git(tree, ['merge', '--no-commit', '--no-ff', headFull]);
     } catch (err) {
       let files = '';
       try { files = git(tree, ['diff', '--name-only', '--diff-filter=U']).split('\n').filter(Boolean).join(', '); } catch { /* none readable */ }
       result = refuse(`the PR conflicts with ${remote}/${base} ${short(baseSha)}${files ? ` in ${files}` : ` (${String(err.message).split('\n')[0]})`}`);
       return result;
     }
-    const changed = git(tree, ['diff', '--cached', '--name-only']).split('\n').filter(Boolean);
+    const changed = changedFiles(tree);
     let checks;
     if (Array.isArray(opts.checks)) checks = opts.checks;
     else if (opts.checkCmd) checks = [{ name: opts.checkCmd, argv: tokenize(opts.checkCmd).map((w, i) => (i === 0 && w === 'node' ? process.execPath : w)), cwd: tree }];
-    else if (!changed.some(isCode)) return (result = finish({ ok: true, code: 0, skipped: true, message: `combined check: skipped (no code in the PR: ${changed.length} file(s) outside .claude/hooks, scripts and .githooks)` }));
-    else checks = defaultChecks(changed, tree, { python: opts.python, repoRoot: opts.repoRoot ?? repoPath });
+    else if (!changed.some(isCode)) return (result = finish({ ok: true, code: 0, skipped: true, message: `combined check: skipped (no code in the PR: ${changed.length} file(s) outside the code folders, or only config, data and doc files)` }));
+    else {
+      const roots = [...new Set([opts.repoRoot, repoPath, primaryRoot(repoPath)].filter(Boolean))];
+      const plan = planChecks(changed, tree, { python: opts.python, repoRoots: roots, baselineAt: () => git(repoPath, ['show', `${baseSha}:scripts/ratchets/opc-pytest-baseline.json`]) });
+      if (plan.unchecked.length) return (result = refuse(`${plan.checks.length ? '' : 'checks_run 0: '}the PR changes code and no check applies to ${plan.unchecked.length} file(s) (code files: ${plan.unchecked.slice(0, 5).join(', ')}). A pass with nothing run on a file is not a pass`, { checksRun: 0 }));
+      if (!plan.checks.length) return (result = finish({ ok: true, code: 0, skipped: true, message: `combined check: skipped (no checkable code: ${plan.deleted.length} deletion(s), nothing left to parse)` }));
+      checks = plan.checks;
+    }
     if (!checks.length) return (result = refuse(`checks_run 0: the PR changes code and no check applies, so no check ran (code files: ${changed.filter(isCode).slice(0, 5).join(', ')}). A pass with nothing run is not a pass`, { checksRun: 0 }));
     let run = 0;
     for (const check of checks) {
       const one = runOne(check, timeoutSec);
       run += 1;
-      if (one.timedOut) return (result = refuse(`check "${check.name}" timed out after ${timeoutSec} s on the merged tree of ${short(baseSha)} and ${short(head)}`, { checksRun: run }));
-      if (!one.ok) return (result = refuse(`check failed on the merged tree of ${remote}/${base} ${short(baseSha)} and the PR head ${short(head)}: "${check.name}" (exit ${one.status ?? one.error}) ${one.tail}`.trim(), { checksRun: run }));
+      if (one.timedOut) return (result = refuse(`check "${check.name}" timed out after ${timeoutSec} s on the merged tree of ${short(baseSha)} and ${short(headFull)}`, { checksRun: run }));
+      if (!one.ok) return (result = refuse(`check failed on the merged tree of ${remote}/${base} ${short(baseSha)} and the PR head ${short(headFull)}: "${check.name}" (exit ${one.status ?? one.error}) ${one.tail}`.trim(), { checksRun: run }));
     }
-    return (result = finish({ ok: true, code: 0, checksRun: run, message: `combined check: PASS (${run} check(s) on the merged tree of ${remote}/${base} ${short(baseSha)} and ${short(head)})` }));
+    return (result = finish({ ok: true, code: 0, checksRun: run, message: `combined check: PASS (${run} check(s) on the merged tree of ${remote}/${base} ${short(baseSha)} and ${short(headFull)})` }));
   } catch (err) {
     return (result = cannot(String(err.message).split('\n')[0]));
   } finally {
@@ -353,7 +460,7 @@ const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(imp
 if (isMain) {
   let opts;
   try { opts = parseArgs(process.argv.slice(2)); } catch (err) {
-    console.error(`land-combined-check: ${err.message}\nusage: node scripts/github/land-combined-check.mjs --repo-path <dir> --remote <name> --head <sha> [--base main] [--mode enforce|warn] [--check-cmd "<cmd>"] [--timeout-sec N] [--log <file>]`);
+    console.error(`land-combined-check: ${err.message}\nusage: node scripts/github/land-combined-check.mjs --repo-path <dir> --remote <name> --head <sha> [--base main] [--mode enforce|warn] [--precheck] [--check-cmd "<cmd>"] [--timeout-sec N] [--log <file>]`);
     process.exit(2);
   }
   const out = runCombinedCheck({ log: join(homedir(), '.claude', 'logs', 'land-combined.log'), ...opts });

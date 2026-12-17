@@ -78,7 +78,7 @@ function branch(repo, name, from, files, message = name) {
 
 /** Land `files` on main directly (the PR that merged first). */
 function landOnMain(repo, files, message = 'A landed') {
-  for (const [file, text] of Object.entries(files)) writeFileSync(join(repo, file), text);
+  for (const [file, text] of Object.entries(files)) { mkdirSync(dirname(join(repo, file)), { recursive: true }); writeFileSync(join(repo, file), text); }
   git(repo, 'add', '-A');
   git(repo, 'commit', '-q', '-m', message);
   git(repo, 'push', '-q', 'fork', 'main');
@@ -522,20 +522,16 @@ test('C36: a mixed PR is refused: one .ts under scripts plus a good .mjs names t
 
 test('C37: a PR that only deletes a script passes as "no checkable code"; a deleted agentic-os .ts still plans tsc (breaks if a deletion counts as "no check applies")', () => {
   const r = makeRepo();
-  landOnMain(r.repo, { 'a.js': 'function foo() { return 1; }\n', 'old.mjs': 'export const o = 1;\n' });
-  git(r.repo, 'checkout', '-q', '-b', 'pr-del', 'main');
-  mkdirSync(join(r.repo, 'scripts'), { recursive: true });
-  writeFileSync(join(r.repo, 'scripts', 'old.mjs'), 'export const o = 1;\n');
-  git(r.repo, 'add', '-A'); git(r.repo, 'commit', '-q', '-m', 'add');
-  git(r.repo, 'push', '-q', 'fork', 'pr-del');
+  landOnMain(r.repo, { 'scripts/old.mjs': 'export const o = 1;\n' });
   const base = git(r.repo, 'rev-parse', 'HEAD');
-  git(r.repo, 'rm', '-q', 'scripts/old.mjs'); git(r.repo, 'commit', '-q', '-m', 'delete');
+  git(r.repo, 'checkout', '-q', '-b', 'pr-del', base);
+  git(r.repo, 'rm', '-q', 'scripts/old.mjs');
+  git(r.repo, 'commit', '-q', '-m', 'delete');
   const head = git(r.repo, 'rev-parse', 'HEAD');
   git(r.repo, 'push', '-q', 'fork', 'pr-del');
   git(r.repo, 'checkout', '-q', 'main');
   landOnMain(r.repo, { 'a.js': 'function foo() { return 3; }\n' });
   const out = runCombinedCheck(defaults({ ...r, head }));
-  assert.ok(base);
   assert.equal(out.ok, true, out.message);
   assert.match(out.message, /deletion/i);
   const tree = treeWith({ 'apps/agentic-os/tsconfig.json': '{}' });
@@ -584,31 +580,28 @@ test('C42: every child process gets NoDefaultCurrentDirectoryInExePath=1, so a p
   assert.equal(one.tail, '1');
 });
 
-/** A fake python for the opc check: it dumps the env pytest would see to FAKE_ENV_OUT and writes a junit report with one passing test. */
-function fakePython() {
+/** A stand-in for python: a node script that dumps the env pytest would see to FAKE_ENV_OUT and writes a junit report with one passing test. The planner chose the env; the real runOne applies it. */
+function dumpScript() {
   const dir = mkdtempSync(join(tmpdir(), 'land-combined-fakepy-'));
   const dump = join(dir, 'dump.mjs');
   writeFileSync(dump, [
     "import { writeFileSync, readdirSync } from 'node:fs';",
     "const keys = ['OPC_POSTGRES_URL', 'DATABASE_URL', 'PGPORT', 'HOME', 'USERPROFILE', 'NoDefaultCurrentDirectoryInExePath'];",
-    "const home = process.env.HOME ?? '';",
     "let entries = [];",
-    "try { entries = readdirSync(home); } catch { entries = ['<missing>']; }",
+    "try { entries = readdirSync(process.env.HOME ?? ''); } catch { entries = ['<missing>']; }",
     "writeFileSync(process.env.FAKE_ENV_OUT, JSON.stringify({ ...Object.fromEntries(keys.map((k) => [k, process.env[k]])), homeEntries: entries }));",
     "const report = process.argv.find((a) => a.startsWith('--junitxml='))?.slice(11);",
     "if (report) writeFileSync(report, '<testsuites><testsuite><testcase classname=\"tests.test_x\" name=\"test_x\"/></testsuite></testsuites>');",
   ].join('\n'));
-  const exe = join(dir, process.platform === 'win32' ? 'fakepy.cmd' : 'fakepy');
-  writeFileSync(exe, process.platform === 'win32' ? `@echo off\r\n"${process.execPath}" "${dump}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${dump}" "$@"\n`);
-  if (process.platform !== 'win32') chmodSync(exe, 0o755);
-  return exe;
+  return dump;
 }
 
 test('C43: the dead database env reaches pytest, and HOME and USERPROFILE are an empty temp folder (breaks if the land check can read ~/.claude/.env or a live database url)', () => {
   const out = join(mkdtempSync(join(tmpdir(), 'land-combined-envout-')), 'env.json');
   process.env.FAKE_ENV_OUT = out;
   const tree = treeWith({ 'opc/tests/test_x.py': 'def test_x():\n    pass\n' });
-  const [check] = defaultChecks(['opc/tests/test_x.py'], tree, { python: fakePython(), baselineAt: () => '{"failing":[]}' });
+  const [check] = defaultChecks(['opc/tests/test_x.py'], tree, { python: 'PY', baselineAt: () => '{"failing":[]}' });
+  check.argv = [process.execPath, dumpScript(), ...check.argv.slice(1)];
   const one = helper.runOne(check, 60);
   delete process.env.FAKE_ENV_OUT;
   assert.equal(one.ok, true, one.tail);
@@ -620,6 +613,7 @@ test('C43: the dead database env reaches pytest, and HOME and USERPROFILE are an
   assert.notEqual(seen.HOME, homedir());
   assert.equal(seen.USERPROFILE, seen.HOME);
   assert.deepEqual(seen.homeEntries, [], 'the home folder is empty');
+  assert.equal(existsSync(seen.HOME), false, 'the home folder is removed after the run');
 });
 
 test('C44: the junit folder does not exist until the check runs (breaks if planning leaves a temp folder behind for a check that never runs)', () => {
