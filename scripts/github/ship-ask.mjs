@@ -739,7 +739,7 @@ export function keptGoOf(head, cwd = process.cwd(), rows = null) {
     const r = checkGo({ lane, head, cwd: top });
     if (r.exitCode === 0) return { ok: true, lane, go };
     const causes = r.lines.map((l) => String(l).trim()).filter((l) => l.startsWith('cause:'));
-    const cause = causes.find((l) => /FAIL/.test(l)) ?? causes[0] ?? r.lines[0];
+    const cause = causes.find((l) => /FAIL/.test(l) && !l.startsWith('cause: row ')) ?? causes[0] ?? r.lines[0];
     return { ok: false, lane, go, why: `V7.10 check-go against GO head ${go.slice(0, 7)} did not keep it: ${plain(String(cause).replace(/^cause:\s*/, ''), 170)}` };
   } catch (err) {
     return { ok: false, why: `V7.10 not checked: ${plain(String(err.message).split('\n')[0], 80)}` };

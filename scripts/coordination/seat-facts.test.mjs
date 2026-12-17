@@ -5,6 +5,10 @@
 // The test seams are read only when SEAT_FACTS_ALLOW_ENV is exactly "1" (the send-word.mjs pattern):
 //   SEAT_FACTS_DIR         the row store          SEAT_FACTS_LANE_CLI   a script that stands in for lane.mjs (board --json, whoami)
 //   SEAT_FACTS_SESSION_ID  the writer's session id (else CLAUDE_CODE_SESSION_ID)
+//   SEAT_FACTS_LSREMOTE    MATCH, ERROR or a sha: stands in for the remote main (makeEnv sets MATCH). Counts only with a scratch SEAT_FACTS_DIR.
+// The remote main proof of check-go (card prflow-one-tap) -> T6g-T6r: a merge is not kept when the remote cannot be read (T6g) or is not the local
+//   ref (T6h); kept when equal (T6i); a CCv3 head asks the GitHub API of the fixed repo (T6j, T6p, T6q); the seam never skips the proof for the
+//   real store (T6k); git config is out of reach (T6l, T6q); ssh urls (T6m); offline GO HELD and next commits (T6n); FAIL rows never anchor (T6o, T6r).
 //
 // How the script can fail, and the row that catches it:
 //   a go row is not written, or has a wrong field                          -> T1

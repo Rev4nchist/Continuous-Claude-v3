@@ -268,7 +268,7 @@ test('SA4g: the real open-pr path counts a kept head as GO when v710-check passe
   };
   stampAt(kept);
   const rows = temp('shipask-keptrows-');
-  // MATCH: the remote main equals the local ref (the real check asks the network; seat-facts T6g-T6j cover it).
+  // MATCH: the remote main equals the local ref (the real check asks the network; seat-facts T6g-T6r cover it).
   const env = { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: rows, SEAT_FACTS_LSREMOTE: 'MATCH' };
   const ask = () => run(['open-pr', '--branch', 'feat/real', '--json'], { cwd: repo, env });
   const none = ask();
