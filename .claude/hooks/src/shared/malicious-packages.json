@@ -131,7 +131,14 @@
     },
     "greeting-color": {
       "blocked_versions": [
-        "1.8"
+        "1.8",
+        "1.0",
+        "1.1",
+        "1.3",
+        "1.4",
+        "1.5",
+        "1.6",
+        "1.7"
       ],
       "reason": "Malicious code in greeting-color (PyPI) (GHSA-6xr9-6297-5ff4)",
       "date": "2026-12-10",
@@ -90088,6 +90095,78 @@
       "reason": "Malicious code in port-thread (PyPI) (GHSA-9j4g-wmv6-8xq8)",
       "date": "2026-12-16",
       "advisory": "https://github.com/advisories/GHSA-9j4g-wmv6-8xq8"
+    },
+    "whatalovelyday": {
+      "blocked_versions": [
+        "1.0.5"
+      ],
+      "reason": "Malicious code in whatalovelyday (PyPI) (GHSA-569c-6hfg-fg9f)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-569c-6hfg-fg9f"
+    },
+    "stealerdiscord": {
+      "blocked_versions": [
+        "1.0",
+        "1.1",
+        "1.2",
+        "1.3",
+        "1.4",
+        "1.5"
+      ],
+      "reason": "Malicious code in stealerdiscord (PyPI) (GHSA-xj4w-7jw7-pc6r)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-xj4w-7jw7-pc6r"
+    },
+    "solidity-test": {
+      "blocked_versions": [
+        "0.1.0",
+        "0.1.1"
+      ],
+      "reason": "Malicious code in solidity-test (PyPI) (GHSA-89h4-94h8-hph3)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-89h4-94h8-hph3"
+    },
+    "secretinspector": {
+      "blocked_versions": [
+        "0.0.1",
+        "0.0.2",
+        "0.1.0"
+      ],
+      "reason": "Malicious code in secretinspector (PyPI) (GHSA-2gqr-537q-9746)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-2gqr-537q-9746"
+    },
+    "il-hello-world": {
+      "blocked_versions": [
+        "999.999.999"
+      ],
+      "reason": "Malicious code in il-hello-world (PyPI) (GHSA-wh7j-gvcm-q876)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-wh7j-gvcm-q876"
+    },
+    "pyhrev200": {
+      "blocked_versions": [
+        "1.0.0"
+      ],
+      "reason": "Malicious code in pyhrev200 (PyPI) (GHSA-253g-xm2p-f65x)",
+      "date": "2026-12-17",
+      "advisory": "https://github.com/advisories/GHSA-253g-xm2p-f65x"
+    },
+    "pysyshelper201": {
+      "blocked_versions": [
+        "1.0.4"
+      ],
+      "reason": "Malicious code in pysyshelper201 (PyPI) (GHSA-944x-43mc-7ww5)",
+      "date": "2026-12-17",
+      "advisory": "https://github.com/advisories/GHSA-944x-43mc-7ww5"
+    },
+    "pyhrev201": {
+      "blocked_versions": [
+        "1.0.0"
+      ],
+      "reason": "Malicious code in pyhrev201 (PyPI) (GHSA-8r33-8vmg-g3c8)",
+      "date": "2026-12-17",
+      "advisory": "https://github.com/advisories/GHSA-8r33-8vmg-g3c8"
     }
   },
   "npm": {
@@ -117561,7 +117640,8 @@
     "@manbaout-08/dsh-virtual-desktop": {
       "blocked_versions": [
         "0.5.36",
-        "0.5.35"
+        "0.5.35",
+        "0.5.37"
       ],
       "reason": "Malware in @manbaout-08/dsh-virtual-desktop (GHSA-qw4q-vmfr-32h2)",
       "date": "2026-12-17",
@@ -117875,7 +117955,8 @@
     },
     "moontasks-lite": {
       "blocked_versions": [
-        "0.1.6"
+        "0.1.6",
+        "0.1.5"
       ],
       "reason": "Malware in moontasks-lite (GHSA-33wr-27gg-5fjc)",
       "date": "2026-12-17",
@@ -118021,6 +118102,243 @@
       "reason": "Malware in @landstrip/landstrip-win32-x64 (GHSA-2423-44gf-6p4r)",
       "date": "2026-12-16",
       "advisory": "https://github.com/advisories/GHSA-2423-44gf-6p4r"
+    },
+    "f0-content-parser": {
+      "blocked_all": true,
+      "reason": "Malware in f0-content-parser (GHSA-7375-c48v-92mx)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-7375-c48v-92mx"
+    },
+    "tencent-pcmgr-mcp": {
+      "blocked_versions": [
+        "1.0.9"
+      ],
+      "reason": "Malware in tencent-pcmgr-mcp (GHSA-7x2r-9frc-mwc6)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-7x2r-9frc-mwc6"
+    },
+    "create-shopnex-app": {
+      "blocked_versions": [
+        "3.56.5"
+      ],
+      "reason": "Malicious code in create-shopnex-app (npm) (GHSA-ffx2-vw4w-c2qw)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-ffx2-vw4w-c2qw"
+    },
+    "tsp-client": {
+      "blocked_versions": [
+        "0.0.1"
+      ],
+      "reason": "Malicious code in tsp-client (npm) (GHSA-m6mq-88g3-xf32)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-m6mq-88g3-xf32"
+    },
+    "referrer-policy-lab": {
+      "blocked_versions": [
+        "1.0.0"
+      ],
+      "reason": "Malicious code in referrer-policy-lab (npm) (GHSA-9vrq-63g7-64jf)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-9vrq-63g7-64jf"
+    },
+    "esbuilder-runner": {
+      "blocked_versions": [
+        "1.0.0"
+      ],
+      "reason": "Malicious code in esbuilder-runner (npm) (GHSA-8p6j-3398-mpfv)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-8p6j-3398-mpfv"
+    },
+    "effect-language-service": {
+      "blocked_versions": [
+        "1.0.0"
+      ],
+      "reason": "Malicious code in effect-language-service (npm) (GHSA-qc8j-q5vc-j52v)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-qc8j-q5vc-j52v"
+    },
+    "canvas-preview-probe": {
+      "blocked_versions": [
+        "1.0.0",
+        "1.0.1"
+      ],
+      "reason": "Malicious code in canvas-preview-probe (npm) (GHSA-556r-q8fh-pg9c)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-556r-q8fh-pg9c"
+    },
+    "@npsin-oreo/design-system": {
+      "blocked_versions": [
+        "0.0.1"
+      ],
+      "reason": "Malicious code in @npsin-oreo/design-system (npm) (GHSA-w9qc-3mh2-j3cf)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-w9qc-3mh2-j3cf"
+    },
+    "config-normalizer-node": {
+      "blocked_versions": [
+        "1.0.0"
+      ],
+      "reason": "Malicious code in config-normalizer-node (npm) (GHSA-6xrh-hj5q-wp9c)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-6xrh-hj5q-wp9c"
+    },
+    "leonardo-baileys": {
+      "blocked_versions": [
+        "2.1.0",
+        "2.1.1",
+        "2.2.0",
+        "2.3.0",
+        "2.6.0"
+      ],
+      "reason": "Malicious code in leonardo-baileys (npm) (GHSA-2rxp-mf7w-qv74)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-2rxp-mf7w-qv74"
+    },
+    "@ferzx/xbails": {
+      "blocked_versions": [
+        "0.0.1"
+      ],
+      "reason": "Malicious code in @ferzx/xbails (npm) (GHSA-4mwh-hx4m-jh7p)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-4mwh-hx4m-jh7p"
+    },
+    "@feliciaa/baileys": {
+      "blocked_versions": [
+        "1.0.6"
+      ],
+      "reason": "Malicious code in @feliciaa/baileys (npm) (GHSA-qj94-vq8h-vgmm)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-qj94-vq8h-vgmm"
+    },
+    "@aronnaxlin/hop-darwin-x64": {
+      "blocked_versions": [
+        "0.1.0-preview.3"
+      ],
+      "reason": "Malware in @aronnaxlin/hop-darwin-x64 (GHSA-3phj-75fw-f6r8)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-3phj-75fw-f6r8"
+    },
+    "@aronnaxlin/hop-darwin-arm64": {
+      "blocked_versions": [
+        "0.1.0-preview.3"
+      ],
+      "reason": "Malware in @aronnaxlin/hop-darwin-arm64 (GHSA-g292-fpj8-9cxj)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-g292-fpj8-9cxj"
+    },
+    "flexi-r9x": {
+      "blocked_all": true,
+      "reason": "Malware in flexi-r9x (GHSA-3j8q-377f-8vwg)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-3j8q-377f-8vwg"
+    },
+    "ungbails": {
+      "blocked_versions": [
+        "0.0.1"
+      ],
+      "reason": "Malicious code in ungbails (npm) (GHSA-56rw-qf43-3h6j)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-56rw-qf43-3h6j"
+    },
+    "@jetavie404/baileys": {
+      "blocked_versions": [
+        "2.0.12"
+      ],
+      "reason": "Malicious code in @jetavie404/baileys (npm) (GHSA-9jvf-45xc-hp5p)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-9jvf-45xc-hp5p"
+    },
+    "@itsliam/cielle": {
+      "blocked_versions": [
+        "1.0.1"
+      ],
+      "reason": "Malicious code in @itsliam/cielle (npm) (GHSA-m2jp-9pv8-wf6f)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-m2jp-9pv8-wf6f"
+    },
+    "tailwind-animated-css-plugin": {
+      "blocked_all": true,
+      "reason": "Malware in tailwind-animated-css-plugin (GHSA-q72c-ww2g-7f34)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-q72c-ww2g-7f34"
+    },
+    "postcss-animated-css-plugin": {
+      "blocked_all": true,
+      "reason": "Malware in postcss-animated-css-plugin (GHSA-ccw8-92xh-6qhv)",
+      "date": "2026-12-18",
+      "advisory": "https://github.com/advisories/GHSA-ccw8-92xh-6qhv"
+    },
+    "@tabrex/helius-sdk": {
+      "blocked_all": true,
+      "reason": "Malware in @tabrex/helius-sdk (GHSA-gx23-hfcw-wwgf)",
+      "date": "2026-12-17",
+      "advisory": "https://github.com/advisories/GHSA-gx23-hfcw-wwgf"
+    },
+    "@tabrex/bs58": {
+      "blocked_all": true,
+      "reason": "Malware in @tabrex/bs58 (GHSA-5pqr-qqj5-53w4)",
+      "date": "2026-12-17",
+      "advisory": "https://github.com/advisories/GHSA-5pqr-qqj5-53w4"
+    },
+    "@dexwilt/mf-node": {
+      "blocked_all": true,
+      "reason": "Malware in @dexwilt/mf-node (GHSA-324g-qwcj-m5gm)",
+      "date": "2026-12-17",
+      "advisory": "https://github.com/advisories/GHSA-324g-qwcj-m5gm"
+    },
+    "@winstonts/winston2": {
+      "blocked_all": true,
+      "reason": "Malware in @winstonts/winston2 (GHSA-8m76-5v43-xrmr)",
+      "date": "2026-12-17",
+      "advisory": "https://github.com/advisories/GHSA-8m76-5v43-xrmr"
+    },
+    "@slackgram/logger": {
+      "blocked_all": true,
+      "reason": "Malware in @slackgram/logger (GHSA-9hgm-2p3p-636c)",
+      "date": "2026-12-17",
+      "advisory": "https://github.com/advisories/GHSA-9hgm-2p3p-636c"
+    },
+    "@bnjs/bs58": {
+      "blocked_all": true,
+      "reason": "Malware in @bnjs/bs58 (GHSA-23p7-qhqw-5v6x)",
+      "date": "2026-12-17",
+      "advisory": "https://github.com/advisories/GHSA-23p7-qhqw-5v6x"
+    },
+    "@tsjunk/chalk": {
+      "blocked_all": true,
+      "reason": "Malware in @tsjunk/chalk (GHSA-4f5r-mwcj-r7h4)",
+      "date": "2026-12-17",
+      "advisory": "https://github.com/advisories/GHSA-4f5r-mwcj-r7h4"
+    },
+    "@logforge/pino-pretty-logger": {
+      "blocked_all": true,
+      "reason": "Malware in @logforge/pino-pretty-logger (GHSA-wfmp-hq6m-rvfr)",
+      "date": "2026-12-17",
+      "advisory": "https://github.com/advisories/GHSA-wfmp-hq6m-rvfr"
+    },
+    "@etherprojects/logger": {
+      "blocked_all": true,
+      "reason": "Malware in @etherprojects/logger (GHSA-9x75-j8rc-73pg)",
+      "date": "2026-12-17",
+      "advisory": "https://github.com/advisories/GHSA-9x75-j8rc-73pg"
+    },
+    "@asuly/check-logger": {
+      "blocked_all": true,
+      "reason": "Malware in @asuly/check-logger (GHSA-3wfc-4h6j-3r2f)",
+      "date": "2026-12-17",
+      "advisory": "https://github.com/advisories/GHSA-3wfc-4h6j-3r2f"
+    },
+    "boevtracker-frontend": {
+      "blocked_all": true,
+      "reason": "Malware in boevtracker-frontend (GHSA-3p27-qm8r-qh64)",
+      "date": "2026-12-17",
+      "advisory": "https://github.com/advisories/GHSA-3p27-qm8r-qh64"
+    },
+    "boevtracker-backend": {
+      "blocked_all": true,
+      "reason": "Malware in boevtracker-backend (GHSA-rwvx-m6pq-9hhq)",
+      "date": "2026-12-17",
+      "advisory": "https://github.com/advisories/GHSA-rwvx-m6pq-9hhq"
     }
   }
 }
