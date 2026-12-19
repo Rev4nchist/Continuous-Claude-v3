@@ -176,11 +176,14 @@ export function parseLanes(text) {
   } catch { return null; }
 }
 
-/** Runs the lane shim read-only from the primary checkout. null when it fails. */
+/**
+ * Runs the lane shim read-only from the primary checkout. null when it fails.
+ * --as names the reader: a scheduled task has no CLAUDE_CODE_SESSION_ID, and lane.mjs refuses `board` without one.
+ */
 export function fetchLanes(root, home = os.homedir()) {
   const shim = path.join(home, '.claude', 'scripts', 'lane.mjs');
   if (!existsSync(shim)) return null;
-  const r = spawnSync(process.execPath, [shim, 'board', '--json'], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 32 * 1024 * 1024 });
+  const r = spawnSync(process.execPath, [shim, 'board', '--json', '--as', 'worktree-reaper'], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 32 * 1024 * 1024 });
   return r.status === 0 ? parseLanes(r.stdout) : null;
 }
 
