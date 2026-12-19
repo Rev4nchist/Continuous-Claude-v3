@@ -23,7 +23,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathS
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildReport, formatReport, humanAge, humanSize, laneMatch, parseLanes, removeCommand, scanFolder } from './orphans.mjs';
+import { buildReport, fetchLanes, formatReport, humanAge, humanSize, laneMatch, parseLanes, removeCommand, scanFolder } from './orphans.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'orphans.mjs');
@@ -325,4 +325,25 @@ test('helpers: parseLanes, laneMatch, humanAge, humanSize', () => {
   assert.equal(humanSize(0), '0 B');
   assert.equal(humanSize(2048), '2.0 KB');
   assert.equal(humanSize(6.7 * 1024 * 1024), '6.7 MB');
+});
+
+// Bug (12-18): under Task Scheduler CLAUDE_CODE_SESSION_ID is unset. lane.mjs refuses `board` without a session id
+// unless --as names one, so fetchLanes returned null and the scheduled reaper kept all 102 folders ("lane unknown").
+// The fake shim below copies that refusal. What breaks this test: fetchLanes stops passing an --as identity.
+test('fetchLanes reads the board when no session id is set (scheduled task)', () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'orphans-home-'));
+  const saved = process.env.CLAUDE_CODE_SESSION_ID;
+  try {
+    put(path.join(home, '.claude', 'scripts', 'lane.mjs'), [
+      "const argv = process.argv.slice(2);",
+      "if (!process.env.CLAUDE_CODE_SESSION_ID && !argv.includes('--as')) { console.error('no session id'); process.exit(1); }",
+      "console.log(JSON.stringify({ lanes: [{ id: 'lane-a', state: 'active' }] }));",
+    ].join('\n'));
+    delete process.env.CLAUDE_CODE_SESSION_ID;
+    const lanes = fetchLanes(home, home);
+    assert.deepEqual(lanes, [{ id: 'lane-a', state: 'active' }]);
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_CODE_SESSION_ID; else process.env.CLAUDE_CODE_SESSION_ID = saved;
+    rmSync(home, { recursive: true, force: true });
+  }
 });
