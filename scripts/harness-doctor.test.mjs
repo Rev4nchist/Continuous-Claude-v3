@@ -48,7 +48,9 @@
 //   lanes:relative-path-guard: at or under the ratchet baseline (PASS); a file over it (WARN naming the file); no baseline (WARN)
 //   sync:disk-free (card temp-run-owned): 45 GiB or more (PASS), under 45 (WARN), under 40 (FAIL), unreadable or not a number (WARN, never PASS)
 //   sync:temp-entries: no last-run.json (PASS absent), a fresh full run (PASS), older than 9 h (WARN), partial (WARN), sumMatches false (WARN),
-//          growth over 50,000 a day (WARN), growth at the line or a big total alone (PASS), prior under 1 h apart or missing (no growth judged), bad JSON (WARN)
+//          growth over 50,000 a day (WARN), growth at the line or a big total alone (PASS), prior under 3 h apart or missing (no growth judged), bad JSON (WARN),
+//          reasons that do not add up to the total whatever sumMatches says (WARN), a non-numeric total (WARN), another root than os.tmpdir() (WARN),
+//          a run time more than 10 minutes in the future (WARN); disk-free says "(test seam)" when the env seam is set; deps.now is a function everywhere
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
@@ -476,8 +478,12 @@ function tempHome(last) {
   if (last !== undefined) put(join(home, '.claude', 'state', 'temp-reaper', 'last-run.json'), typeof last === 'string' ? last : JSON.stringify(last));
   return home;
 }
-const goodRun = (over = {}) => ({ at: iso(HOUR), root: 'T', total: 100000, reasons: {}, partial: false, sumMatches: true, elapsedMs: 5, freeBytes: 1, prior: null, ...over });
-const tempRow = (last) => tempEntriesCheck({ home: tempHome(last) });
+// reasons follow total, so a run is consistent unless a test breaks it. root is the real temp folder: the row WARNs for any other root.
+const goodRun = (over = {}) => {
+  const total = over.total ?? 100000;
+  return { at: iso(HOUR), root: tmpdir(), total, reasons: { unknown: total }, partial: false, sumMatches: true, elapsedMs: 5, freeBytes: 1, prior: null, ...over };
+};
+const tempRow = (last, deps) => tempEntriesCheck({ home: tempHome(last) }, deps);
 
 test('sync:temp-entries is a PASS that says absent while the task has never run', () => {
   // Breaks when a missing file becomes a WARN: every machine would warn before the task is switched on.
@@ -507,7 +513,6 @@ test('sync:temp-entries warns on a partial run and on sumMatches false, each wit
   const sum = tempRow(goodRun({ sumMatches: false }));
   assert.equal(sum.status, 'WARN');
   assert.match(sum.detail, /sumMatches/);
-  assert.equal(tempRow(goodRun({ sumMatches: undefined })).status, 'WARN', 'a run with no sumMatches field is not proven consistent');
 });
 
 test('sync:temp-entries warns when growth passes 50,000 a day, and not at the line', () => {
@@ -523,11 +528,15 @@ test('sync:temp-entries warns when growth passes 50,000 a day, and not at the li
   assert.equal(tempRow(withPrior(24, -90000)).status, 'PASS', 'a falling total is not growth');
 });
 
-test('sync:temp-entries judges no growth when the two runs are under 1 h apart or the prior is missing or malformed', () => {
-  // Breaks when a 10 minute gap scales a small rise to a huge daily figure, or a missing prior throws.
+test('sync:temp-entries judges no growth when the two runs are under 3 h apart or the prior is missing or malformed', () => {
+  // Breaks when a 10 minute or 2 h gap scales a small rise to a huge daily figure (one short interval would flap the row), or a missing prior throws.
   const at = Date.now() - HOUR / 2;
   const close = goodRun({ at: new Date(at).toISOString(), total: 90000, prior: { at: new Date(at - 10 * 60000).toISOString(), total: 1000 } });
   assert.equal(tempRow(close).status, 'PASS');
+  const two = goodRun({ at: new Date(at).toISOString(), total: 90000, prior: { at: new Date(at - 2 * HOUR).toISOString(), total: 1000 } });
+  assert.equal(tempRow(two).status, 'PASS', '89,000 in 2 h is a short interval: no growth judged');
+  const three = goodRun({ at: new Date(at).toISOString(), total: 90000, prior: { at: new Date(at - 3 * HOUR).toISOString(), total: 1000 } });
+  assert.equal(tempRow(three).status, 'WARN', 'at exactly 3 h the figure is judged');
   assert.equal(tempRow(goodRun({ prior: null })).status, 'PASS');
   assert.equal(tempRow(goodRun({ prior: { at: 'x', total: 'y' } })).status, 'PASS');
 });
@@ -535,6 +544,51 @@ test('sync:temp-entries judges no growth when the two runs are under 1 h apart o
 test('sync:temp-entries is a WARN when last-run.json is not valid JSON', () => {
   // Breaks when a corrupt file is read as absent (a PASS): a writer that broke would look healthy.
   assert.equal(tempRow('{ half a file').status, 'WARN');
+});
+
+test('sync:temp-entries does not trust sumMatches: reasons that do not add up to the total, or a total that is not a number, are a WARN', () => {
+  // Breaks when the row reads the writer's own flag only: a run with sumMatches true and reasons of 5 against a total of 100000 would pass.
+  const lie = tempRow(goodRun({ reasons: { unknown: 5 }, sumMatches: true }));
+  assert.equal(lie.status, 'WARN');
+  assert.match(lie.detail, /add up/);
+  for (const total of ['100000', null, NaN, undefined, -1]) assert.equal(tempRow(goodRun({ total, reasons: { unknown: 0 } })).status, 'WARN', String(total));
+  assert.equal(tempRow(goodRun({ reasons: undefined })).status, 'WARN', 'no reasons object');
+  assert.equal(tempRow(goodRun({ reasons: { a: 1, b: 'x' }, total: 1 })).status, 'WARN', 'a non-numeric count');
+  assert.equal(tempRow(goodRun({ sumMatches: undefined })).status, 'PASS', 'counts that add up pass without the flag');
+});
+
+test('sync:temp-entries warns when the report was of another root than the real temp folder', () => {
+  // Breaks when root is not compared: a report of a test folder or of a wrong --root would stand for the real Temp.
+  const c = tempRow(goodRun({ root: join(tmpdir(), 'somewhere-else') }));
+  assert.equal(c.status, 'WARN');
+  assert.match(c.detail, /root/);
+  assert.equal(tempRow(goodRun({ root: undefined })).status, 'WARN');
+  assert.equal(tempRow(goodRun({ root: tmpdir() })).status, 'PASS');
+});
+
+test('sync:temp-entries warns when the run time is more than 10 minutes in the future, not at 9', () => {
+  // Breaks when a future time passes the age test (now - at is negative, so it is never "older than 9 h"): a clock error would hold the row green for ever.
+  const now = Date.now();
+  const future = (min) => goodRun({ at: new Date(now + min * 60000).toISOString() });
+  assert.equal(tempRow(future(11), { now: () => now }).status, 'WARN');
+  assert.match(tempRow(future(11), { now: () => now }).detail, /future/);
+  assert.equal(tempRow(future(9), { now: () => now }).status, 'PASS');
+});
+
+test('sync:temp-entries and the schedule rows take deps.now as a function', () => {
+  // Breaks when deps.now is read as a number in one function and as a function in another: a fixed clock injected as a function would be ignored or give NaN.
+  const at = Date.parse('2026-01-01T00:00:00Z');
+  const old = goodRun({ at: new Date(at).toISOString() });
+  assert.equal(tempRow(old, { now: () => at + 8 * HOUR }).status, 'PASS');
+  assert.equal(tempRow(old, { now: () => at + 10 * HOUR }).status, 'WARN');
+});
+
+test('sync:disk-free says "(test seam)" when the env seam supplies the value, and not for the real read', () => {
+  // Breaks when a seam value looks like a real reading: a leaked env var would show a healthy disk with no mark.
+  const fx = fixture();
+  assert.match(run(fx).checks['sync:disk-free'].detail, /\(test seam\)/);
+  const real = diskFreeCheck({ home: fx.home }, { diskFree: () => 100 * GIB });
+  assert.doesNotMatch(real.detail, /test seam/);
 });
 
 test('sync:temp-entries is wired into the real doctor and reads only last-run.json', () => {
@@ -912,7 +966,7 @@ test('a task that never ran (N/A, or result 267011) is a WARN', () => {
 // Review: weekly Monday 09:20, start boundary 2026-11-05 (a Thursday). The first Monday fire after each boundary is 2026-11-09.
 const NEVER_RAN = { 'Last Run Time': 'N/A', 'Last Result': '267011' };
 const localMs = (y, mo, d, h, mi) => new Date(y, mo - 1, d, h, mi).getTime();
-const neverRan = (t, xml, now) => only(sched([t], { [TASK_NAME]: taskCsv(TASK_NAME, NEVER_RAN) }, { queryXml: fakeQueryXml({ [TASK_NAME]: xml }), now }));
+const neverRan = (t, xml, now) => only(sched([t], { [TASK_NAME]: taskCsv(TASK_NAME, NEVER_RAN) }, { queryXml: fakeQueryXml({ [TASK_NAME]: xml }), now: () => now }));
 const auditTask = task({ trigger: 'weekly Monday 09:07' });
 const auditXml = taskXml({ weekday: 'Monday', time: '09:07', start: '2026-11-03' });
 const reviewTask = task({ trigger: 'weekly Monday 09:20' });
@@ -945,7 +999,7 @@ test('a task that never ran with a daily or repeating trigger, or one with no re
   assert.equal(neverRan(task(), daily, localMs(2026, 11, 10, 7, 51)).status, 'WARN', 'start boundary passed');
   const every = taskXml({ every: 'PT5M', time: '07:50', start: '2026-11-10' });
   assert.equal(neverRan(task({ trigger: 'every 5m' }), every, localMs(2026, 11, 7, 12, 0)).status, 'PASS');
-  const noXml = only(sched([task()], { [TASK_NAME]: taskCsv(TASK_NAME, NEVER_RAN) }, { queryXml: null, now: localMs(2026, 11, 7, 12, 0) }));
+  const noXml = only(sched([task()], { [TASK_NAME]: taskCsv(TASK_NAME, NEVER_RAN) }, { queryXml: null, now: () => localMs(2026, 11, 7, 12, 0) }));
   assert.equal(noXml.status, 'WARN', 'without the XML the doctor cannot tell, so it warns as before');
   assert.equal(neverRan(task(), 'not xml at all', localMs(2026, 11, 7, 12, 0)).status, 'WARN');
 });
@@ -1395,7 +1449,7 @@ test('blocklist:age names the file and the age in days', () => {
 });
 
 test('blocklist:age edges: exactly 3 days is a PASS and exactly 14 days is a WARN (over means strictly over)', () => {
-  const at = (days) => blocklistAge({ repo: 'r' }, { now: 1e12, lastCommit: () => ({ sec: (1e12 - days * DAY) / 1000, sha: 'abc1234' }) });
+  const at = (days) => blocklistAge({ repo: 'r' }, { now: () => 1e12, lastCommit: () => ({ sec: (1e12 - days * DAY) / 1000, sha: 'abc1234' }) });
   assert.equal(at(3).status, 'PASS');
   assert.equal(at(14).status, 'WARN');
   assert.equal(at(14.01).status, 'FAIL');

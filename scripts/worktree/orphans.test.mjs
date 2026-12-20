@@ -303,7 +303,7 @@ test('--json prints the report as JSON; --lanes-file feeds the lane lookup', () 
   const f = makeFake();
   try {
     const lanesFile = path.join(f.base, 'lanes.json');
-    writeFileSync(lanesFile, JSON.stringify({ lanes: LANES }));
+    writeFileSync(lanesFile, JSON.stringify({ board: 'continuous-claude', lanes: [...LANES, { id: 're-program', state: 'active' }] }));
     const r = spawnSync(process.execPath, [SCRIPT, '--root', f.primary, '--lanes-file', lanesFile, '--json'], { encoding: 'utf8', windowsHide: true });
     assert.equal(r.status, 0, r.stderr);
     const j = JSON.parse(r.stdout);
@@ -314,7 +314,7 @@ test('--json prints the report as JSON; --lanes-file feeds the lane lookup', () 
 
 test('helpers: parseLanes, laneMatch, humanAge, humanSize', () => {
   assert.equal(parseLanes('not json'), null);
-  assert.equal(parseLanes('warning line\n{"lanes":[{"id":"a","state":"ready"}]}').length, 1);
+  assert.equal(parseLanes('warning line\n{"board":"continuous-claude","lanes":[{"id":"re-program","state":"ready"},{"id":"a","state":"ready"}]}').length, 2);
   assert.equal(parseLanes('{"nope":1}'), null);
   assert.equal(laneMatch(null, 'a'), 'unknown');
   assert.equal(laneMatch([{ id: 'a', state: 'ready' }], 'b'), 'none');
@@ -337,7 +337,7 @@ test('fetchLanes reads the board when no session id is set (scheduled task)', ()
     put(path.join(home, '.claude', 'scripts', 'lane.mjs'), [
       "const argv = process.argv.slice(2);",
       "if (!process.env.CLAUDE_CODE_SESSION_ID && !argv.includes('--as')) { console.error('no session id'); process.exit(1); }",
-      "console.log(JSON.stringify({ lanes: [{ id: 're-program', state: 'active' }, { id: 'lane-a', state: 'active' }] }));",
+      "console.log(JSON.stringify({ board: 'continuous-claude', lanes: [{ id: 're-program', state: 'active' }, { id: 'lane-a', state: 'active' }] }));",
     ].join('\n'));
     delete process.env.CLAUDE_CODE_SESSION_ID;
     const lanes = fetchLanes(home, home);

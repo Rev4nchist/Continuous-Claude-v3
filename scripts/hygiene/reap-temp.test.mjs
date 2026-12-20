@@ -14,6 +14,13 @@
 //   T10 last-run.json lacks the prior run, or the log row is missing
 //   T11 a root that does not exist, or a home inside the root, is not refused
 //   T12 a read error or an unknown entry type is dropped instead of counted
+//   T13 the real CLI prints one summary line
+//   T14 the source gains a removal call, a child_process import or a default or namespace import of fs
+//   T15 the CLI does nothing when started through a link to the script (the entry guard compares plain paths)
+//   T16 a prior run of another root, or a partial prior run, gives a growth figure for the wrong folder
+//   T17 the state or log folder is the root, inside it or reached through a junction into it, or the root is inside the state folder
+//   T18 a prefixes error echoes bytes of the file; a prefixes file with the same prefix twice is accepted
+//   T19 the longest prefix does not win; names are not compared in lower case
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -90,7 +97,8 @@ test('T1 the reasons add up to the total of the same enumeration, and only the t
     const last = lastRun(s);
     assert.equal(last.total, 8);
     assert.equal(sumOf(last.reasons), 8);
-    assert.equal(last.sumMatches, true);
+    assert.equal(last.total, readdirSync(s.root).length, 'the total equals an independent count of the fixture root');
+    assert.equal(sumOf(last.reasons), readdirSync(s.root).length, 'and so does the sum of the reasons');
     assert.equal(last.partial, false);
     assert.deepEqual(last.reasons, { 'gate:prepr-': 2, 'gate:pig-': 1, 'extra:replay-': 1, 'extra:claude-': 1, never: 2, unknown: 1 });
   } finally { cleanup(); }
@@ -233,7 +241,7 @@ test('T10 last-run.json keeps the prior run, and one summary row is appended to 
     mkdirSync(join(s.root, 'pig-2'));
     main(args(s), { freeMem: okMem });
     const second = lastRun(s);
-    assert.deepEqual(second.prior, { at: first.at, total: 8 });
+    assert.deepEqual(second.prior, { at: first.at, total: 8, root: s.root });
     assert.equal(second.total, 9);
     assert.equal(typeof second.freeBytes, 'number');
     assert.equal(typeof second.elapsedMs, 'number');
@@ -292,15 +300,129 @@ test('T13 a real CLI run (the way the scheduled task runs it) prints one summary
   } finally { cleanup(); }
 });
 
-test('T14 the report source holds no removal call, imports only read and state-write functions of fs, and refuses a flag used as a value', () => {
+/** The import problems of a source text: any child_process, any dynamic import or require, a default or namespace import of fs, a named fs import outside the allowlist. */
+function importProblems(src, allowedFs) {
+  const problems = [];
+  if (/\bchild_process\b/.test(src)) problems.push('child_process');
+  if (/\brequire\s*\(/.test(src) || /\bimport\s*\(/.test(src)) problems.push('require or dynamic import');
+  for (const m of src.matchAll(/import\s+([^'"]*?)\s*from\s*['"](?:node:)?fs(?:\/promises)?['"]/g)) {
+    if (!/^\{[^}]*\}$/.test(m[1].trim())) problems.push(`default or namespace import of fs: ${m[1].trim()}`);
+    else for (const n of m[1].replace(/[{}]/g, '').split(',').map((x) => x.trim()).filter(Boolean)) if (!allowedFs.includes(n)) problems.push(`fs import ${n}`);
+  }
+  return problems;
+}
+const ALLOWED_FS = ['appendFileSync', 'mkdirSync', 'opendirSync', 'readFileSync', 'realpathSync', 'statSync', 'statfsSync', 'writeFileSync'];
+
+test('T14 the report source holds no removal call, no child_process, no default or namespace fs import, and refuses a flag used as a value', () => {
   // Breaks when someone adds rm, unlink, rmdir, rename or a write-style import to the report without a new word from Dave (removal is on HOLD).
   const src = readFileSync(SCRIPT, 'utf8');
   assert.doesNotMatch(src, /\b(rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync|rename|renameSync|truncate|truncateSync|cpSync|copyFileSync|symlinkSync|linkSync)\b/);
-  const imported = /import\s*\{([^}]*)\}\s*from\s*'node:fs'/.exec(src)[1].split(',').map((n) => n.trim()).filter(Boolean).sort();
-  assert.deepEqual(imported, ['appendFileSync', 'mkdirSync', 'opendirSync', 'readFileSync', 'statSync', 'statfsSync', 'writeFileSync']);
+  assert.deepEqual(importProblems(src, ALLOWED_FS), []);
+  // The check itself can fail: each bad form below is named.
+  for (const bad of ["import cp from 'node:child_process';", "import { spawn } from 'child_process';", "import fs from 'node:fs';", "import * as fs from 'fs';",
+    "import { rmSync } from 'node:fs';", "const fs = require('fs');", "const m = await import('node:fs');"]) {
+    assert.notDeepEqual(importProblems(bad, ALLOWED_FS), [], bad);
+  }
   const s = scratch();
   try {
     assert.equal(main(['--home', '--apply', '--root', s.root], { freeMem: okMem }).code, 2, 'a flag is never taken as the value of another flag');
     assert.deepEqual(readdirSync(s.base).sort(), ['home', 'outside', 'root']);
+  } finally { cleanup(); }
+});
+
+test('T15 the CLI runs when started through a link to the script folder', () => {
+  // Breaks when the entry guard compares plain resolved paths: node resolves the module path but argv[1] keeps the link, so the script would exit 0 and print nothing.
+  const s = scratch();
+  const link = join(s.base, 'hyg-link');
+  try {
+    mixed(s.root);
+    symlinkSync(HERE, link, 'junction');
+    const r = spawnSync(process.execPath, [join(link, 'reap-temp.mjs'), ...args(s), '--min-free-gib', '0'], { encoding: 'utf8', windowsHide: true });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /REPORT ONLY/);
+    assert.equal(lastRun(s).total, 8);
+  } finally {
+    try { rmdirSync(link); } catch { /* not made */ }
+    cleanup();
+  }
+});
+
+test('T16 a prior run of another root, or a partial prior run, gives prior null', () => {
+  // Breaks when the root is not stored in prior (the growth figure would join two folders), or a partial total is taken as the prior.
+  const s = scratch();
+  try {
+    mixed(s.root);
+    const other = join(s.base, 'other-root');
+    mkdirSync(other);
+    main(args(s), { freeMem: okMem });
+    const forOther = main(['--root', other, '--home', s.home], { freeMem: okMem });
+    assert.equal(forOther.code, 0, forOther.line);
+    assert.equal(lastRun(s).prior, null, 'the prior run was of another root');
+    main(['--root', other, '--home', s.home], { freeMem: okMem });
+    assert.equal(lastRun(s).prior.root, other);
+    let t = Date.now();
+    main(args(s, ['--max-ms', '250']), { freeMem: okMem, now: () => (t += 100) });
+    assert.equal(lastRun(s).partial, true);
+    main(args(s), { freeMem: okMem });
+    assert.equal(lastRun(s).prior, null, 'the prior run was partial');
+  } finally { cleanup(); }
+});
+
+test('T17 a state or log folder in the root, a junction into the root, or the root inside the state folder is refused', { skip: process.platform !== 'win32' }, () => {
+  // Breaks when only the plain home path is compared with the root: a link under home, or a root that is the state folder, would put files inside the folder being reported.
+  const s = scratch();
+  try {
+    mkdirSync(join(s.root, 'inner'));
+    symlinkSync(join(s.root, 'inner'), join(s.home, '.claude'), 'junction');
+    const viaLink = main(args(s), { freeMem: okMem });
+    assert.equal(viaLink.code, 2, viaLink.line);
+    assert.deepEqual(readdirSync(join(s.root, 'inner')), [], 'nothing was written through the link');
+    rmdirSync(join(s.home, '.claude'));
+    const state = join(s.home, '.claude', 'state', 'temp-reaper');
+    mkdirSync(state, { recursive: true });
+    assert.equal(main(['--root', state, '--home', s.home], { freeMem: okMem }).code, 2, 'the root is the state folder');
+    assert.equal(main(['--root', join(s.home, '.claude', 'state'), '--home', s.home], { freeMem: okMem }).code, 2, 'the state folder is inside the root');
+    mkdirSync(join(state, 'sub'));
+    assert.equal(main(['--root', join(state, 'sub'), '--home', s.home], { freeMem: okMem }).code, 2, 'the root is inside the state folder');
+    assert.deepEqual(readdirSync(state).sort(), ['sub']);
+  } finally {
+    try { rmdirSync(join(s.home, '.claude')); } catch { /* a real folder here */ }
+    cleanup();
+  }
+});
+
+test('T18 a prefixes parse error does not echo file bytes, and a prefix listed twice (any case) is refused', () => {
+  // Breaks when err.message is printed (JSON.parse quotes the file text) or a duplicate prefix is accepted.
+  const s = scratch();
+  try {
+    const bad = join(s.base, 'odd-prefixes.json');
+    writeFileSync(bad, '{ "marker": CANARYBYTES-one }');
+    const r = main(args(s, ['--prefixes', bad]), { freeMem: okMem });
+    assert.equal(r.code, 2);
+    assert.doesNotMatch(r.line, /CANARYBYTES|marker/);
+    assert.match(r.line, /odd-prefixes\.json/);
+    assert.match(r.line, /not valid JSON/);
+    const dup = join(s.base, 'dup.json');
+    writeFileSync(dup, JSON.stringify({ prefixes: [{ prefix: 'a-', kind: 'gate' }, { prefix: 'A-', kind: 'extra' }], never: [] }));
+    const d = main(args(s, ['--prefixes', dup]), { freeMem: okMem });
+    assert.equal(d.code, 2, d.line);
+    assert.match(d.line, /twice/);
+  } finally { cleanup(); }
+});
+
+test('T19 the longest prefix wins, and names compare in lower case', () => {
+  // Breaks when a shorter prefix hides a longer family, or an upper-case name falls to unknown (Windows names are case-insensitive).
+  const s = scratch();
+  try {
+    const file = join(s.base, 'two.json');
+    writeFileSync(file, JSON.stringify({ prefixes: [{ prefix: 'a-', kind: 'extra' }, { prefix: 'a-b-', kind: 'gate' }], never: [] }));
+    mkdirSync(join(s.root, 'a-b-x'));
+    mkdirSync(join(s.root, 'a-c'));
+    main(args(s, ['--prefixes', file]), { freeMem: okMem });
+    assert.deepEqual(lastRun(s).reasons, { 'gate:a-b-': 1, 'extra:a-': 1 });
+    const s2 = scratch();
+    mkdirSync(join(s2.root, 'PREPR-X'));
+    main(args(s2), { freeMem: okMem });
+    assert.deepEqual(lastRun(s2).reasons, { 'gate:prepr-': 1 });
   } finally { cleanup(); }
 });
