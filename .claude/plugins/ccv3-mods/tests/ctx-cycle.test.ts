@@ -12,7 +12,7 @@ import * as model from '../hooks/ctx-cycle/model'
 // C11  a kill switch is on, yet the mod asks
 // C14  CCV3_CONTEXT_WINDOW is ignored
 // C18  a {drop} of the handoff text leaves the cycle stuck
-// C22  a session with isInteractive false (desktop, -p) asks or sets anything
+// C22  a session with isInteractive false and no desktop client (-p, SDK) asks or sets anything (a desktop session: D1-D8)
 // N1-N2 the mod sets no environment variable and writes no Stop-fallback record (the Stop-gate ask is gone)
 // H1   the handoff text goes out once, with consent, right after the tap
 
@@ -31,6 +31,8 @@ type Opts = {
   top?: string
   root?: string
   store?: Record<string, unknown>
+  // What $.session.surfaces() answers (the engine's client roster).
+  surfaces?: string[]
   // Stage 3: the session state the idle poll reads, what the compact does, and what happens to the resume text.
   status?: 'idle' | 'busy' | 'waiting' | 'absent'
   compact?: 'ok' | 'skip' | 'throw' | 'hang'
@@ -65,6 +67,8 @@ const world = (on: On, o: Opts = {}) => {
   on('session.id', () => ({ value: SID }))
   on('session.cwd', () => ({ value: o.cwd ?? 'C:/r' }))
   on('session.root', () => ({ value: o.root ?? 'C:/r' }))
+  // The engine's client roster: empty in a -p run and at a desktop start; a reloaded copy in a desktop session sees 'desktop'.
+  ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', () => ({ value: o.surfaces ?? [] }))
   const sum = o.sum
   const factsDown = async (): Promise<void> => {
     if (sum?.hang === true) await new Promise(() => undefined)
@@ -1454,7 +1458,9 @@ describe('ctx-cycle run 2: the guard holds the compact in ready (engine)', () =>
 // D3  an attach from another surface (web) turns the mod on
 // D4  a kill switch is on, yet a desktop session asks
 // D5  recovery runs twice (start and attach, or on a reconnect) and breaks a live cycle: compacting becomes failed
-// D6  a reconnect (two attaches) asks twice at one level
+// D6  a reconnect (a second attach during a live cycle) runs the recovery again: compacting becomes failed
+// D7  a reload in a desktop session (a non-interactive start, desktop already attached) leaves the new copy silent
+// D8  an attach while a kill switch is on uses up the once-per-copy boot, so the mod never boots after the switch goes off
 describe('ctx-cycle desktop attach (engine)', () => {
   const desktop = async ($: Engine, attaches = 1, surface = 'desktop') => {
     await $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
@@ -1506,11 +1512,33 @@ describe('ctx-cycle desktop attach (engine)', () => {
     expect(phaseOf(w)).toBe('compacting')
   })
 
-  test('D6 two desktop attaches (a reconnect) and a turn at 40 percent: one ask', async ($, on) => {
+  test('D6 a reconnect attach does not recover again: a live compacting record survives the second attach', async ($, on) => {
     const w = world(on, { tokens: 400_000, answer: 'Not now' })
-    await desktop($, 2)
+    await desktop($)
+    const live = { v: 2, sessionId: SID, lane: null, phase: 'compacting', level: 40, phaseAt: NOW, loadToken: 'live', tapAt: NOW - 1000 }
+    w.kv.set(`ctx-cycle:${SID}`, { value: live, version: (w.kv.get(`ctx-cycle:${SID}`)?.version ?? 0) + 1 })
+    await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' } as never)
+    await settle(w)
+    expect(phaseOf(w)).toBe('compacting')
+  })
+
+  test('D7 a reload in a desktop session (start isInteractive false, desktop already in the roster): the new copy asks at 40 percent', async ($, on) => {
+    const w = world(on, { tokens: 400_000, answer: 'Not now', surfaces: ['desktop'] })
+    await $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
     await turn($)
     await settle(w)
     expect(w.seen.asks.length).toBe(1)
+  })
+
+  test('D8 an attach while a kill switch is on does not use up the boot: the next attach with the switch off recovers', async ($, on) => {
+    const failed = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 40, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
+    const w = world(on, { env: { CCV3_MOD_CTX_CYCLE_OFF: '1' }, store: { [`ctx-cycle:${SID}`]: failed } })
+    await desktop($)
+    await settle(w)
+    expect(phaseOf(w)).toBe('failed')
+    delete w.env.CCV3_MOD_CTX_CYCLE_OFF
+    await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' } as never)
+    await settle(w)
+    expect(phaseOf(w)).toBe('idle')
   })
 })
