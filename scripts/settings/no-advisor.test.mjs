@@ -88,6 +88,10 @@ test('A4 the second-opinion skill sends the call points to Opus-high reviewers',
   }
 });
 
-test('A5 the model rule points at second-opinion', () => {
+test('A5 the model rule and the always-loaded CLAUDE.md template point at second-opinion', () => {
   assert.match(readFileSync(RULE, 'utf8'), /`second-opinion`/, 'agent-model-selection.md does not point at second-opinion');
+  // Dave 2026-12-20: with the advisor off, a session with no trigger words never loaded the skill (advisor-off run A).
+  // The template's "Skills to load first" list is loaded in every session, so it carries the call points.
+  const skillsFirst = readFileSync(join(CLAUDE, 'templates', 'CLAUDE.md.template'), 'utf8').split(/^## /m).find((s) => s.startsWith('Skills to load first')) ?? '';
+  assert.match(skillsFirst, /before the approach[\s\S]{0,40}before done[\s\S]{0,20}`second-opinion`/, 'CLAUDE.md template "Skills to load first" does not route multi-step work to second-opinion');
 });
