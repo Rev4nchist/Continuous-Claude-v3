@@ -57,7 +57,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readSync, closeSync, readFileSync, readdirSync, realpathSync, statSync, statfsSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { primaryRoot, resolveDep } from './lib/resolve-deps.mjs';
@@ -274,13 +274,16 @@ export function diskFreeCheck(o, deps = {}) {
   try { bytes = (deps.diskFree ?? diskFreeBytes)(o.home); } catch (err) { return result('WARN', 'sync', 'disk-free', `cannot read the free space of ${o.home}: ${msg(err)}`); }
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return result('WARN', 'sync', 'disk-free', `cannot read the free space of the volume of ${o.home}`);
   const gib = bytes / GIB_BYTES;
-  const text = `${gib.toFixed(1)} GiB free on the volume of ${o.home} (WARN under ${DISK_FREE_WARN_GIB}, FAIL under ${DISK_FREE_FAIL_GIB})`;
+  const seam = !deps.diskFree && process.env.HARNESS_DOCTOR_DISK_FREE_GIB !== undefined ? ' (test seam)' : '';
+  const text = `${gib.toFixed(1)} GiB free on the volume of ${o.home} (WARN under ${DISK_FREE_WARN_GIB}, FAIL under ${DISK_FREE_FAIL_GIB})${seam}`;
   if (gib < DISK_FREE_FAIL_GIB) return result('FAIL', 'sync', 'disk-free', text);
   return result(gib < DISK_FREE_WARN_GIB ? 'WARN' : 'PASS', 'sync', 'disk-free', text);
 }
 
+const sameFolder = (a, b) => { const n = (p) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p)); return n(a) === n(b); };
 const TEMP_STALE_MS = 9 * HOUR; // the report task runs every 4 h with maxAgeHours 9 in tasks.json: no run in 9 h means it is not running
-const TEMP_GROWTH_MIN_GAP_MS = HOUR; // two runs closer than this give a growth figure that is mostly noise
+const TEMP_GROWTH_MIN_GAP_MS = 3 * HOUR; // two runs closer than this give a growth figure that one short interval can swing (the task runs every 4 h)
+const TEMP_FUTURE_SLACK_MS = 10 * 60 * 1000; // a run time further ahead of the clock than this is a clock fault, not a fresh run
 // The seat rules on this figure. It is a first guess: 44,000 entries a day arrived on 2026-12-18 (system-monitor review, section 4). Never warn on the total alone.
 export const TEMP_GROWTH_PER_DAY = 50000;
 
@@ -302,11 +305,18 @@ export function tempEntriesCheck(o, deps = {}) {
   try { last = readJson(file); } catch (err) { return row('WARN', `${file} is not valid JSON: ${msg(err)}`); }
   if (!last || typeof last !== 'object') return row('WARN', `${file} does not hold a run`);
   const at = Date.parse(last.at);
+  const now = (deps.now ?? Date.now)();
   const why = [];
   if (!Number.isFinite(at)) why.push(`no usable run time (at ${last.at ?? 'missing'})`);
-  else if ((deps.now ?? Date.now()) - at > TEMP_STALE_MS) why.push(`last run ${last.at} is older than 9 h`);
+  else if (at - now > TEMP_FUTURE_SLACK_MS) why.push(`the last run time ${last.at} is more than 10 minutes in the future`);
+  else if (now - at > TEMP_STALE_MS) why.push(`last run ${last.at} is older than 9 h`);
   if (last.partial !== false) why.push('the last run was partial (a cap or a read error stopped it)');
-  if (last.sumMatches !== true) why.push('sumMatches is not true: the reason counts do not add up to the total');
+  // The writer's own sumMatches flag is not trusted: the doctor adds the reasons up itself. A false flag still warns.
+  const counts = last.reasons && typeof last.reasons === 'object' ? Object.values(last.reasons) : null;
+  if (!Number.isFinite(last.total) || last.total < 0) why.push('total is not a count');
+  else if (!counts || !counts.every((n) => Number.isFinite(n) && n >= 0) || counts.reduce((a, b) => a + b, 0) !== last.total) why.push('the reason counts do not add up to the total');
+  else if (last.sumMatches === false) why.push('sumMatches is false');
+  if (typeof last.root !== 'string' || !sameFolder(last.root, tmpdir())) why.push(`the report root is ${last.root ?? 'missing'}, not the temp folder ${tmpdir()}`);
   const growth = tempGrowthPerDay(last);
   if (growth !== null && growth > TEMP_GROWTH_PER_DAY) why.push(`growth is ${Math.round(growth)} entries per day, over ${TEMP_GROWTH_PER_DAY}`);
   if (why.length) return row('WARN', `${why.join('; ')}; see ~/.claude/logs/temp-reaper/`);
@@ -770,7 +780,7 @@ export function scheduleChecks(o, deps = {}) {
   try { tasks = readJson(file).tasks; } catch (err) { return [result('WARN', 'schedule', 'tasks', `${file} is not valid JSON: ${msg(err)}`)]; }
   if (!Array.isArray(tasks)) return [result('WARN', 'schedule', 'tasks', `${file} has no "tasks" array`)];
   if (!tasks.length) return [result('PASS', 'schedule', 'tasks', `${file} lists 0 tasks`)];
-  return tasks.map((t) => checkTask(t, query, queryXml, deps.now ?? Date.now(), o.home));
+  return tasks.map((t) => checkTask(t, query, queryXml, (deps.now ?? Date.now)(), o.home));
 }
 
 /**
@@ -869,7 +879,7 @@ function blocklistCommit(repo) {
 export function blocklistAge(o, deps = {}) {
   const commit = (deps.lastCommit ?? blocklistCommit)(o.repo);
   if (!commit) return result('WARN', 'blocklist', 'age', `no commit touches ${BLOCKLIST_REL} in ${o.repo}`);
-  const days = ((deps.now ?? Date.now()) - commit.sec * 1000) / DAY;
+  const days = ((deps.now ?? Date.now)() - commit.sec * 1000) / DAY;
   const detail = `${BLOCKLIST_REL} last changed in commit ${commit.sha}, ${days.toFixed(1)} days ago`;
   if (days > BLOCKLIST_FAIL_DAYS) return result('FAIL', 'blocklist', 'age', `${detail} (over ${BLOCKLIST_FAIL_DAYS}): is the update job running?`);
   return days > BLOCKLIST_WARN_DAYS ? result('WARN', 'blocklist', 'age', `${detail} (over ${BLOCKLIST_WARN_DAYS})`) : result('PASS', 'blocklist', 'age', detail);

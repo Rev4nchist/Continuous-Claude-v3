@@ -985,11 +985,11 @@
     },
     {
       "path": "scripts/hygiene/reap-temp.test.mjs",
-      "reason": "Windows pre-pr gate test-scripts only (card temp-run-owned: a real junction on Windows); CI has no step"
+      "reason": "pre-pr gate test-scripts only; CI has no step (card temp-run-owned). Only T2 and T17 need Windows (a real junction) and skip elsewhere; the rest run anywhere"
     },
     {
       "path": "scripts/scheduled/scheduled-temp-reaper.test.mjs",
-      "reason": "Windows pre-pr gate test-scripts only (card temp-run-owned: Windows junction and PowerShell wrapper tests); CI has no step"
+      "reason": "pre-pr gate test-scripts only; CI has no step (card temp-run-owned). The tests run the PowerShell 5.1 wrapper and skip off Windows; no junction is used"
     },
     {
       "path": "scripts/worktree/fetchlanes-gate.test.mjs",

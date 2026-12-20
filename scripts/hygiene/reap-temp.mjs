@@ -18,7 +18,8 @@
  * plus up to 20 sample names per reason in last-run.json. The log row holds counts only.
  *
  * Caps: wall time (--max-ms, default 8 minutes). At the cap the run stops and says partial:true with the count so far. No concurrency.
- * Refuses (exit 2): --apply or any other unknown flag, a missing or unparsable prefixes file, a root that is not a folder, a --home inside the root.
+ * Refuses (exit 2): --apply or any other unknown flag, a missing or unparsable prefixes file, a root that is not a folder, a prefixes file that lists a prefix twice, a state or log folder that is the root, inside it (links resolved)
+ * or holds it.
  * Skips (exit 10, a warn exit): free memory under 3 GiB. A skip leaves last-run.json as it was.
  * Exit 1: the folder could not be read to the end (partial:true) or the state could not be written.
  *
@@ -27,7 +28,7 @@
  *
  * Usage: node scripts/hygiene/reap-temp.mjs [--root <dir>] [--home <dir>] [--max-ms <n>] [--prefixes <file>] [--min-free-gib <n>]
  */
-import { appendFileSync, mkdirSync, opendirSync, readFileSync, statSync, statfsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, opendirSync, readFileSync, realpathSync, statSync, statfsSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,14 +42,25 @@ const HOLD = 'removal is on HOLD (Astra review and a new word from Dave); this i
 
 const refuse = (text) => ({ code: 2, line: `temp-reaper REFUSED: ${text}` });
 
-/** Reads and checks the prefixes file. Throws an Error with a plain text when it is missing or malformed. */
+/**
+ * Reads and checks the prefixes file. Throws an Error with a plain text when it is missing or malformed.
+ * The text names the file and the fault only: a JSON error message quotes bytes of the file, so it is never echoed.
+ */
 export function loadPrefixes(file) {
+  let raw;
+  try { raw = readFileSync(file, 'utf8'); } catch { throw new Error(`cannot read ${file}`); }
   let cfg;
-  try { cfg = JSON.parse(readFileSync(file, 'utf8')); } catch (err) { throw new Error(`cannot read ${file}: ${err.message}`); }
+  try { cfg = JSON.parse(raw); } catch { throw new Error(`${file} is not valid JSON`); }
   const ok = Array.isArray(cfg?.prefixes) && cfg.prefixes.length > 0
     && cfg.prefixes.every((p) => typeof p?.prefix === 'string' && p.prefix.length > 0 && (p.kind === 'gate' || p.kind === 'extra'))
     && Array.isArray(cfg.never) && cfg.never.every((n) => typeof n === 'string' && n.length > 0);
   if (!ok) throw new Error(`${file} must hold "prefixes" (each with a prefix and the kind gate or extra) and a "never" list of names`);
+  const seen = new Set();
+  for (const p of cfg.prefixes) {
+    const key = p.prefix.toLowerCase();
+    if (seen.has(key)) throw new Error(`${file} lists the same prefix twice (names compare in lower case)`);
+    seen.add(key);
+  }
   return {
     // The longest prefix wins, so a longer family is never hidden behind a shorter one.
     prefixes: cfg.prefixes.map((p) => ({ prefix: p.prefix.toLowerCase(), kind: p.kind })).sort((a, b) => b.prefix.length - a.prefix.length),
@@ -85,6 +97,19 @@ function parseArgs(argv) {
   return { opts };
 }
 
+/** A path with its links resolved. A part that does not exist yet is kept as written, after the resolved part that does. */
+function realPath(p) {
+  const rest = [];
+  let cur = path.resolve(p);
+  for (;;) {
+    try { return path.join(realpathSync.native(cur), ...rest.reverse()); } catch { /* go up one folder */ }
+    const parent = path.dirname(cur);
+    if (parent === cur) return path.resolve(p);
+    rest.push(path.basename(cur));
+    cur = parent;
+  }
+}
+
 const sameOrInside = (parent, child) => {
   const norm = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
   const rel = path.relative(norm(parent), norm(child));
@@ -97,11 +122,12 @@ const localDay = (ms) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 };
 
-/** The prior run for the growth figure: null when absent, unreadable, partial or inconsistent (such a total would show false growth). */
-function readPrior(file) {
+/** The prior run for the growth figure: null when absent, unreadable, of another root, partial or inconsistent (such a total would show false growth). */
+function readPrior(file, root) {
   try {
     const j = JSON.parse(readFileSync(file, 'utf8'));
-    return typeof j.at === 'string' && Number.isFinite(j.total) && j.partial === false && j.sumMatches === true ? { at: j.at, total: j.total } : null;
+    const same = typeof j.root === 'string' && path.resolve(j.root).toLowerCase() === path.resolve(root).toLowerCase();
+    return same && typeof j.at === 'string' && Number.isFinite(j.total) && j.partial === false && j.sumMatches === true ? { at: j.at, total: j.total, root: j.root } : null;
   } catch { return null; }
 }
 
@@ -133,10 +159,14 @@ export function main(argv, deps = {}) {
   let isDir = false;
   try { isDir = statSync(root).isDirectory(); } catch { /* reported below */ }
   if (!isDir) return refuse(`the root ${root} is not a folder`);
-  if (sameOrInside(root, home)) return refuse(`--home ${home} is inside the root ${root}: the report writes nothing in the root`);
-
   const stateDir = path.join(home, '.claude', 'state', 'temp-reaper');
   const logDir = path.join(home, '.claude', 'logs', 'temp-reaper');
+  // The report writes nothing in the root. Links are resolved first (a junction under home can lead into the root), and both ways are checked.
+  const realRoot = realPath(root);
+  for (const dir of [stateDir, logDir]) {
+    const real = realPath(dir);
+    if (sameOrInside(realRoot, real) || sameOrInside(real, realRoot)) return refuse(`${dir} and the root ${root} contain one another: the report writes nothing in the root`);
+  }
   const lastFile = path.join(stateDir, 'last-run.json');
   const at = new Date(now()).toISOString();
 
@@ -178,7 +208,7 @@ export function main(argv, deps = {}) {
   const sum = Object.values(reasons).reduce((a, b) => a + b, 0);
   const run = {
     at, root, total, reasons, partial, sumMatches: sum === total, elapsedMs: now() - started,
-    freeBytes: freeBytesOf(root, statfs), prior: readPrior(lastFile),
+    freeBytes: freeBytesOf(root, statfs), prior: readPrior(lastFile, root),
   };
   if (readError) run.error = readError;
   try {
@@ -198,7 +228,9 @@ export function main(argv, deps = {}) {
   return { code: readError ? 1 : 0, line };
 }
 
-const isCli = process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
+const realOrResolved = (p) => { try { return realpathSync.native(p); } catch { return path.resolve(p); } };
+// Both paths are resolved through links: node resolves the module path, but argv[1] keeps a link (a junction to this folder would start nothing).
+const isCli = Boolean(process.argv[1]) && realOrResolved(process.argv[1]).toLowerCase() === realOrResolved(fileURLToPath(import.meta.url)).toLowerCase();
 if (isCli) {
   const r = main(process.argv.slice(2));
   (r.code === 0 || r.code === 10 ? process.stdout : process.stderr).write(`${r.line}\n`);
