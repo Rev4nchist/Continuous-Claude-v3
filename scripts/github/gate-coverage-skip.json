@@ -982,6 +982,18 @@
     {
       "path": "scripts/github/cr-early.test.mjs",
       "reason": "pre-pr gate github-tests only; CI has no step (card prepr-cli-early)"
+    },
+    {
+      "path": "scripts/hygiene/reap-temp.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (card temp-run-owned: a real junction on Windows); CI has no step"
+    },
+    {
+      "path": "scripts/scheduled/scheduled-temp-reaper.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (card temp-run-owned: Windows junction and PowerShell wrapper tests); CI has no step"
+    },
+    {
+      "path": "scripts/worktree/fetchlanes-gate.test.mjs",
+      "reason": "pre-pr gate test-scripts only (card temp-run-owned: the fast gate test of the fetchLanes fix); CI has no step"
     }
   ],
   "deadGates": []
