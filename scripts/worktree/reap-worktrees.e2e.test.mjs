@@ -191,11 +191,31 @@ test('wK: a dry run removes nothing, reports would-remove, and the CLI is a dry 
   const p = makePrimary(); const dir = addWt(p, 'wt-dry'); age(dir, 3);
   assert.equal(rowOf(run(opts(p, { apply: false })), 'wt-dry').action, 'would-remove');
   assert.equal(existsSync(dir), true);
-  const lanesFile = path.join(p.home, 'lanes.json'); writeFileSync(lanesFile, JSON.stringify({ lanes: [] }));
+  const lanesFile = path.join(p.home, 'lanes.json'); writeFileSync(lanesFile, JSON.stringify({ board: 'continuous-claude', lanes: [{ id: 're-program', state: 'active' }] }));
   const r = spawnSync(process.execPath, [CLI, '--root', p.root, '--home', p.home, '--lanes-file', lanesFile, '--json'], { encoding: 'utf8', windowsHide: true });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).rows.find((x) => x.name === 'wt-dry').action, 'would-remove');
   assert.equal(existsSync(dir), true);
+});
+
+// A lanes file that is not the continuous-claude board with a re-program lane is an unreadable board: every folder is kept (proof lane).
+// Breaks when parseLanes takes an empty list, another program's board or a file with no board key as a board (the CLI would plan to remove the folder).
+test('wK2: a lanes file that is empty, of another board or without a board key keeps the folder', () => {
+  const p = makePrimary(); const dir = addWt(p, 'wt-badboard'); age(dir, 3);
+  const bad = {
+    empty: { board: 'continuous-claude', lanes: [] },
+    'no re-program': { board: 'continuous-claude', lanes: [{ id: 'lane-b', state: 'done' }] },
+    'another board': { board: 'another-program', lanes: [{ id: 're-program', state: 'active' }] },
+    'no board key': { lanes: [{ id: 're-program', state: 'active' }] },
+  };
+  for (const [name, body] of Object.entries(bad)) {
+    const lanesFile = path.join(p.home, 'lanes-bad.json'); writeFileSync(lanesFile, JSON.stringify(body));
+    const r = spawnSync(process.execPath, [CLI, '--root', p.root, '--home', p.home, '--lanes-file', lanesFile, '--json'], { encoding: 'utf8', windowsHide: true });
+    assert.equal(r.status, 0, `${name}: ${r.stderr}`);
+    const row = JSON.parse(r.stdout).rows.find((x) => x.name === 'wt-badboard');
+    assert.deepEqual([row.action, row.proof], ['keep', 'lane'], name);
+    assert.equal(existsSync(dir), true, name);
+  }
 });
 
 // wL: write no audit row, or one without the HEAD sha -> a removed folder cannot be restored from the log.
