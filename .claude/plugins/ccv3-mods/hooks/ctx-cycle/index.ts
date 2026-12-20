@@ -605,7 +605,18 @@ export const ctxCycle = (on: On) => {
     try {
       await boot($, loadToken, copy)
     } catch {
-      // A fault here leaves the mod without a record: it asks nothing until the next start.
+      // A fault here skips the recovery for this copy; the turn hooks still run on the record as it is.
+    }
+    return next(e)
+  })
+
+  // A reload in a desktop session: the new copy gets a non-interactive start and no new attach, but the engine's roster still holds the desktop.
+  // A -p run and a fresh desktop start have an empty roster: nothing boots here (the attach boots the fresh desktop session).
+  on('session.start', { isInteractive: false }, async ($, e, next) => {
+    try {
+      if ((await $.session.surfaces()).includes('desktop')) await boot($, loadToken, copy)
+    } catch {
+      // A fault here skips the recovery for this copy; the turn hooks still run on the record as it is.
     }
     return next(e)
   })
@@ -615,7 +626,7 @@ export const ctxCycle = (on: On) => {
     try {
       await boot($, loadToken, copy)
     } catch {
-      // A fault here leaves the mod without a record: it asks nothing until the next start.
+      // A fault here skips the recovery for this copy; the turn hooks still run on the record as it is.
     }
     return next(e)
   }).catch(($, e, next) => next(e))
