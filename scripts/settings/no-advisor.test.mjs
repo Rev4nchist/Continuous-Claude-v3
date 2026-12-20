@@ -33,7 +33,8 @@ const mdIn = (dir) => {
 };
 // Out of scope on purpose: .claude/plugins and .claude/hooks/src hold code that READS advisor state to draw the HUD
 // and price old runs (display only); root CLAUDE.md, CONTEXT.md and AGENTS.md hold no reliance wording today
-// (Sonnet scout and critic sweeps, 2026-12-20). .claude/commands does not exist in this repo.
+// (Sonnet scout and critic sweeps, 2026-12-20). skills/_vendor is third-party text (its only "advisor" lines are
+// "Spark Advisor", a Fabric product name); it changes only by a vendor sync, not by a CCv3 edit.
 const filesIn = (dir, ext) => (existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith(ext)).map((n) => join(dir, n)) : []);
 /** Each surface with a floor: a folder that moves or empties fails A3 by name, not only the total. */
 const SURFACE_SETS = () => [
@@ -42,6 +43,8 @@ const SURFACE_SETS = () => [
   { name: 'agents', min: 20, files: [...mdIn(join(CLAUDE, 'agents')), ...filesIn(join(CLAUDE, 'agents'), '.json')] },
   { name: 'skills', min: 50, files: mdIn(join(CLAUDE, 'skills')) },
   { name: 'templates', min: 2, files: filesIn(join(CLAUDE, 'templates'), '.template') },
+  // Source of ~/.claude/commands (scripts/sync-to-active.sh copies it there).
+  { name: 'commands-src', min: 10, files: mdIn(join(CLAUDE, 'commands-src')) },
 ];
 const SURFACES = () => SURFACE_SETS().flatMap((s) => s.files);
 // Turning it on, calling it, telling a session to use it, or naming a model as the advisor.
