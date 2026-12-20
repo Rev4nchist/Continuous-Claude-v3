@@ -565,7 +565,7 @@ const onAnswerTurn = async ($: EngineInterface, loadToken: string, failedBefore:
   })
 }
 
-/** The per-copy flags. `booted` is set once, so the recovery never runs twice; `interactive` lets the turn hooks work. */
+/** The per-copy flags. `booted` makes the recovery run once per start, so an attach (or a reconnect) does not recover again; `interactive` lets the turn hooks work. */
 type CopyState = { interactive: boolean; booted: boolean }
 
 /** The boot of one copy: recover the record, arm the timers. A kill switch returns before it consumes the flag. */
@@ -601,7 +601,7 @@ export const ctxCycle = (on: On) => {
   const copy: CopyState = { interactive: false, booted: false }
 
   // An interactive start, or the restart a reload causes (probe P7): recover the record.
-  // Every start recovers, as before the once flag: the module state outlives a session in one process (/clear, /resume). Only the attach is once per start.
+  // Every start recovers, as before the once flag (a later start is an enable, a worker respawn or a reload; never /clear). Only the attach is once per start.
   on('session.start', { isInteractive: true }, async ($, e, next) => {
     try {
       copy.booted = false

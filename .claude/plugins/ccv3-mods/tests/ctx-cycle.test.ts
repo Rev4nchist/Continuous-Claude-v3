@@ -1453,22 +1453,23 @@ describe('ctx-cycle run 2: the guard holds the compact in ready (engine)', () =>
 })
 
 // The Claude desktop app opens a session with session.start (isInteractive false, surface null), then session.attach (surface desktop).
-// D1  a desktop session never asks: the mod sets its interactive flag only at session.start
-// D2  recovery of an old failed record does not run on the attach, so the record stays failed
-// D3  an attach from another surface (web) turns the mod on
-// D4  a kill switch is on, yet a desktop session asks
-// D5  recovery runs twice (start and attach, or on a reconnect) and breaks a live cycle: compacting becomes failed
-// D6  a reconnect (a second attach during a live cycle) runs the recovery again: compacting becomes failed
-// D7  a reload in a desktop session (a non-interactive start, desktop already attached) leaves the new copy silent
-// D8  an attach while a kill switch is on uses up the once-per-copy boot, so the mod never boots after the switch goes off
-// D9  a second session.start in one process (/clear, /resume) no longer recovers: the once flag must guard only the attach
+// DA1  a desktop session never asks: the mod sets its interactive flag only at session.start
+// DA2  recovery of an old failed record does not run on the attach, so the record stays failed
+// DA3  an attach from another surface (web) turns the mod on
+// DA4  a kill switch is on, yet a desktop session asks
+// DA5  recovery runs twice (start and attach, or on a reconnect) and breaks a live cycle: compacting becomes failed
+// DA6  a reconnect (a second attach during a live cycle) runs the recovery again: compacting becomes failed
+// DA7  a reload in a desktop session (a non-interactive start, desktop already attached) leaves the new copy silent
+// DA8  an attach while a kill switch is on uses up the once-per-copy boot, so the mod never boots after the switch goes off
+// DA9  a later session.start of the same copy (an enable, a worker respawn) no longer recovers: the once flag must guard only the attach
+// DA10 a start whose roster holds another client (mobile), not the desktop, turns the mod on
 describe('ctx-cycle desktop attach (engine)', () => {
   const desktop = async ($: Engine, attaches = 1, surface = 'desktop') => {
     await $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
     for (let i = 0; i < attaches; i++) await $.session.attach({ surface, clientId: `${surface}:default` } as never)
   }
 
-  test('D1 a desktop session and an answer turn at 40 percent: one ask', async ($, on) => {
+  test('DA1 a desktop session and an answer turn at 40 percent: one ask', async ($, on) => {
     const w = world(on, { tokens: 400_000, answer: 'Not now' })
     await desktop($)
     await turn($)
@@ -1476,7 +1477,7 @@ describe('ctx-cycle desktop attach (engine)', () => {
     expect(w.seen.asks.length).toBe(1)
   })
 
-  test('D2 a failed record of an earlier run is idle with level 0 after the attach', async ($, on) => {
+  test('DA2 a failed record of an earlier run is idle with level 0 after the attach', async ($, on) => {
     const failed = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 40, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
     const w = world(on, { store: { [`ctx-cycle:${SID}`]: failed } })
     await desktop($)
@@ -1485,7 +1486,7 @@ describe('ctx-cycle desktop attach (engine)', () => {
     expect(levelOf(w)).toBe(0)
   })
 
-  test('D3 an attach with surface web after a non-interactive start: no ask', async ($, on) => {
+  test('DA3 an attach with surface web after a non-interactive start: no ask', async ($, on) => {
     const w = world(on, { tokens: 400_000, answer: 'Not now' })
     await desktop($, 1, 'web')
     await turn($)
@@ -1494,7 +1495,7 @@ describe('ctx-cycle desktop attach (engine)', () => {
   })
 
   for (const off of ['CCV3_MODS_OFF', 'CCV3_MOD_CTX_CYCLE_OFF']) {
-    test(`D4 ${off}=1: a desktop session asks nothing`, async ($, on) => {
+    test(`DA4 ${off}=1: a desktop session asks nothing`, async ($, on) => {
       const w = world(on, { tokens: 400_000, env: { [off]: '1' }, answer: 'Not now' })
       await desktop($)
       await turn($)
@@ -1503,7 +1504,7 @@ describe('ctx-cycle desktop attach (engine)', () => {
     })
   }
 
-  test('D5 recovery runs once per copy: a live compacting record survives a later desktop attach', async ($, on) => {
+  test('DA5 recovery runs once per copy: a live compacting record survives a later desktop attach', async ($, on) => {
     const w = world(on)
     await start($)
     const live = { v: 2, sessionId: SID, lane: null, phase: 'compacting', level: 40, phaseAt: NOW, loadToken: 'live', tapAt: NOW - 1000 }
@@ -1513,7 +1514,7 @@ describe('ctx-cycle desktop attach (engine)', () => {
     expect(phaseOf(w)).toBe('compacting')
   })
 
-  test('D6 a reconnect attach does not recover again: a live compacting record survives the second attach', async ($, on) => {
+  test('DA6 a reconnect attach does not recover again: a live compacting record survives the second attach', async ($, on) => {
     const w = world(on, { tokens: 400_000, answer: 'Not now' })
     await desktop($)
     const live = { v: 2, sessionId: SID, lane: null, phase: 'compacting', level: 40, phaseAt: NOW, loadToken: 'live', tapAt: NOW - 1000 }
@@ -1523,7 +1524,7 @@ describe('ctx-cycle desktop attach (engine)', () => {
     expect(phaseOf(w)).toBe('compacting')
   })
 
-  test('D7 a reload in a desktop session (start isInteractive false, desktop already in the roster): the new copy asks at 40 percent', async ($, on) => {
+  test('DA7 a reload in a desktop session (start isInteractive false, desktop already in the roster): the new copy asks at 40 percent', async ($, on) => {
     const w = world(on, { tokens: 400_000, answer: 'Not now', surfaces: ['desktop'] })
     await $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
     await turn($)
@@ -1531,7 +1532,7 @@ describe('ctx-cycle desktop attach (engine)', () => {
     expect(w.seen.asks.length).toBe(1)
   })
 
-  test('D8 an attach while a kill switch is on does not use up the boot: the next attach with the switch off recovers', async ($, on) => {
+  test('DA8 an attach while a kill switch is on does not use up the boot: the next attach with the switch off recovers', async ($, on) => {
     const failed = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 40, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
     const w = world(on, { env: { CCV3_MOD_CTX_CYCLE_OFF: '1' }, store: { [`ctx-cycle:${SID}`]: failed } })
     await desktop($)
@@ -1543,7 +1544,7 @@ describe('ctx-cycle desktop attach (engine)', () => {
     expect(phaseOf(w)).toBe('idle')
   })
 
-  test('D9 a second session.start in the same process (/clear, /resume) recovers again, as before the once flag', async ($, on) => {
+  test('DA9 a later session.start of the same copy (an enable, a worker respawn) recovers again, as before the once flag', async ($, on) => {
     const failed = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 40, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
     const w = world(on)
     await start($)
@@ -1553,7 +1554,7 @@ describe('ctx-cycle desktop attach (engine)', () => {
     expect(phaseOf(w)).toBe('idle')
   })
 
-  test('D9b a second start in a desktop process (desktop in the roster) recovers again', async ($, on) => {
+  test('DA9b a second start in a desktop process (desktop in the roster) recovers again', async ($, on) => {
     const failed = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 40, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
     const w = world(on, { surfaces: ['desktop'] })
     await desktop($)
@@ -1561,5 +1562,13 @@ describe('ctx-cycle desktop attach (engine)', () => {
     await $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
     await settle(w)
     expect(phaseOf(w)).toBe('idle')
+  })
+
+  test('DA10 a non-interactive start with only a mobile client in the roster: no boot, no ask', async ($, on) => {
+    const w = world(on, { tokens: 400_000, answer: 'Not now', surfaces: ['mobile'] })
+    await $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
+    await turn($)
+    await settle(w)
+    expect(w.seen.asks).toEqual([])
   })
 })
