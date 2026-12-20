@@ -176,15 +176,20 @@ export function parseLanes(text) {
   } catch { return null; }
 }
 
+/** The lane that every real board holds. A list without it is a partial or wrong board (seat ruling 12-20). */
+const BOARD_ANCHOR_LANE = 're-program';
+
 /**
  * Runs the lane shim read-only from the primary checkout. null when it fails.
  * --as names the reader: a scheduled task has no CLAUDE_CODE_SESSION_ID, and lane.mjs refuses `board` without one.
+ * Fails closed: an empty list, or a list with no `re-program` lane, is null too (laneInfo says unknown, so every folder is kept).
  */
 export function fetchLanes(root, home = os.homedir()) {
   const shim = path.join(home, '.claude', 'scripts', 'lane.mjs');
   if (!existsSync(shim)) return null;
   const r = spawnSync(process.execPath, [shim, 'board', '--json', '--as', 'worktree-reaper'], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 32 * 1024 * 1024 });
-  return r.status === 0 ? parseLanes(r.stdout) : null;
+  const lanes = r.status === 0 ? parseLanes(r.stdout) : null;
+  return lanes?.some((l) => l.id === BOARD_ANCHOR_LANE) ? lanes : null;
 }
 
 /** { text, open } for a folder name against the board lanes. text is "unknown", "none" or "lane <id>, <state>". */
@@ -204,7 +209,7 @@ export function decide({ scan, git, ageMs, lane }) {
   if (ageMs < LIVE_WINDOW_MS) return keep('possibly live (newest file is under 24 h old)');
   if (lane.open) return keep(`possibly live (${lane.text})`);
   if (scan.links > 0) return keep('contains a link or junction');
-  if (lane.text === 'unknown') return keep('lane unknown, cannot rule out a live lane');
+  if (lane.text === 'unknown') return keep('board unreadable, cannot rule out a live lane');
   if (!scan.hasGit) {
     return scan.nonTldrFiles === 0 ? { verdict: 'candidate', reason: 'empty (no files, or only a .tldr folder)' } : keep('has data');
   }
