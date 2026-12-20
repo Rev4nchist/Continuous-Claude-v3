@@ -79,6 +79,7 @@ import { REGISTRY } from '../checks/parser-fixtures/registry.mjs';
 import { MARKER } from './lib/pssa-advisory.mjs';
 import { cliCapOf } from './cr-paid.mjs';
 import { envStep } from './lib/env-step.mjs';
+import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
 import { bandOf } from './review-router.mjs';
 import { writeRecord } from './local-review/record.mjs';
 import {
@@ -118,6 +119,7 @@ process.env.LOCAL_REVIEW_STATE_DIR = mkdtempSync(path.join(os.tmpdir(), 'prepr-r
 const FX_STATE = mkdtempSync(path.join(os.tmpdir(), 'prepr-cursor-env-'));
 process.env.CURSOR_REVIEW_LEDGER = path.join(FX_STATE, 'cursor-review-ledger.jsonl');
 process.env.CCV3_GROK_SLOTS_FILE = path.join(FX_STATE, 'grok-slots.json');
+registerTempCleanup(); // card temp-run-owned: the PFL9 case below makes its folders with makeTempDir; they go when the file ends
 const LOCK_SAMPLES_ENV ={ ...process.env, RUN_LOCK_TEST_SAMPLES: JSON.stringify({ free: [8, 8, 8], load: [10, 10, 10] }) };
 const tempLedger = () =>path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-ledger-')), 'coderabbit-paid.jsonl');
 
@@ -5480,13 +5482,13 @@ test('PFL9: the built --preflight runs to a PASS: exit 0, PREFLIGHT PASS, no loc
     'Risk: Low. This is a test repo.',
     'Not included: everything else.',
   ].join('\n') + '\n');
-  const lockDir = mkdtempSync(path.join(os.tmpdir(), 'prepr-pf9-lock-'));
-  const gateLog = path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-pf9-log-')), 'pre-pr-gates.jsonl');
-  const body = path.join(repo.dir, '..', `pf9-body-${Date.now()}.md`);
+  const lockDir = makeTempDir('prepr-pf9-lock-');
+  const gateLog = path.join(makeTempDir('prepr-pf9-log-'), 'pre-pr-gates.jsonl');
+  const body = path.join(makeTempDir('prepr-pf9-body-'), 'pf9-body.md'); // the body file sits outside the repo, in a folder that goes with the rest
   writeFileSync(body, 'Proof type: docs\n');
   // An app needs a contract on main of the clone that holds the script (card factory-prepr-app-mode). So the CLI runs from a copy of scripts/ in a
   // temp harness repo that has one. The app's origin names that repo; GIT_ALLOW_PROTOCOL=file keeps the fetch off the network.
-  const harness = mkdtempSync(path.join(os.tmpdir(), 'prepr-pf9-harness-'));
+  const harness = makeTempDir('prepr-pf9-harness-');
   cpSync(path.join(REPO_ROOT, 'scripts'), path.join(harness, 'scripts'), { recursive: true, filter: (src) => path.basename(src) !== 'node_modules' });
   // The script checks at load that each file of its test list is on disk. The copy holds scripts/ only, so its list keeps those rows only.
   const list = path.join(harness, 'scripts', 'github', 'test-scripts.list');

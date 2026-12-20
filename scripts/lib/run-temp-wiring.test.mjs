@@ -46,10 +46,10 @@ function scratch() {
 }
 /** The env of a process under test: the scratch base is its Temp. A parent's run marker and test context never leak in. */
 function envOf(s, extra = {}) {
-  const env = { ...process.env, TEMP: s.base, TMP: s.base, TMPDIR: s.base, CCV3_TEMP_RUNS_DIR: s.rec, RUN_LOCK_DIR: s.lock, ...extra };
+  const env = { ...process.env, TEMP: s.base, TMP: s.base, TMPDIR: s.base, CCV3_TEMP_RUNS_DIR: s.rec, RUN_LOCK_DIR: s.lock };
   delete env.CCV3_RUN_TEMP_ROOT;
   delete env.NODE_TEST_CONTEXT;
-  return env;
+  return { ...env, ...extra };
 }
 const run = (args, opts) => spawnSync(process.execPath, args, { encoding: 'utf8', windowsHide: true, timeout: 120_000, ...opts });
 const same = (a, b) => realpathSync(a).toLowerCase() === realpathSync(b).toLowerCase();
@@ -261,7 +261,7 @@ test('R8b: an error exit keeps the root and marks the record kept: signal', () =
   assert.equal(readdirSync(s.base).length, 1, 'the root stays');
 });
 
-test('R10: the pf9 case (PFL9), run alone, leaves no prepr-pf9-* folder and no pf9-body file in its Temp', () => {
+test('R10: the pf9 case (PFL9), run alone, leaves no prepr-pf9-* folder and no pf9-body file in its Temp', { skip: process.platform !== 'win32' && 'the pre-pr cases run in the Windows pre-pr gate; CI has no step for them' }, () => {
   const s = scratch();
   const r = run(['--test', '--test-name-pattern=^PFL9:', CASES], { cwd: REPO, env: envOf(s), timeout: 280_000 });
   assert.equal(r.status, 0, `${r.stdout.slice(-1500)}\n${r.stderr.slice(-500)}`);

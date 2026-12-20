@@ -131,6 +131,7 @@ import { withLock } from './lib/file-lock.mjs';
 import { childEnv, envPrefix, envStep } from './lib/env-step.mjs';
 import { primaryRoot, primaryRootStrict } from '../lib/resolve-deps.mjs';
 import { spawnDetachedHidden } from '../lib/spawn-hidden.mjs';
+import { openRunTemp } from '../lib/run-temp.mjs';
 import { windowsTests } from './test-scripts-list.mjs';
 import { rerunAlone, tapFailure } from './lib/rerun-alone.mjs';
 import { applyFlakeCap } from './lib/node-flake-cap.mjs';
@@ -569,6 +570,8 @@ export const SURFACES = [
   },
   // Repo-state rules a bot prompt held before (card llm-rules-to-semgrep): the same command CI runs.
   { id: 'repo-shape', globs: ['.claude/rules/**', '.claude/settings.json', '.claude/settings.json.template', '.claude/hooks/src/**', 'scripts/ratchets/repo-shape*'], gates: [cheapGate('repo-shape', 'scripts/ratchets/repo-shape.mjs')] },
+  // Card temp-run-owned (PR A, ratchet A2): a test file may not add a raw temp-folder call on tmpdir(). The ratchet reads the test list and what the tests import.
+  { id: 'raw-mkdtemp', globs: ['scripts/**/*.mjs', 'scripts/github/test-scripts.list', 'scripts/ratchets/raw-mkdtemp*'], gates: [nodeGate('raw-mkdtemp', 'scripts/ratchets/raw-mkdtemp.mjs')] }, // not cheap: FF3 lists the cheap gates by name, and it ends in under a second
   { id: 'migration-sql', globs: ['apps/agentic-os/drizzle/**', 'apps/agentic-os/scripts/check-migration-sql.mjs'], gates: [cheapGate('migration-sql', 'apps/agentic-os/scripts/check-migration-sql.mjs')] },
   {
     id: 'opc-lint',
@@ -1135,12 +1138,43 @@ export function resolveSpawn(spec, { platform = process.platform, execPath = pro
   return { cmd, args, shell: false };
 }
 
+/**
+ * The run Temp of the real run (card temp-run-owned, PR A), or null: set by openPreprRunTemp in main() after the lock grant, cleared by closePreprRunTemp.
+ * Only CHILDREN get its env (the gates and the CodeRabbit review). The env of this process does not change, so the engine shadow worker, which is
+ * detached and outlives the run, keeps the real Temp. A test that calls the exec functions with no open run gets no override.
+ */
+let runTemp = null;
+
+/** `env` with the run Temp over it. With no run Temp it is `env` itself (null stays null: the child inherits). */
+function withRunTemp(env) {
+  const over = runTemp?.env;
+  return over && Object.keys(over).length > 0 ? { ...(env ?? process.env), ...over } : env;
+}
+
+/** Open the run Temp for the real run. Returns the run (its `note` says why there is no override). Never throws. */
+export function openPreprRunTemp({ label = 'pre-pr', ...seams } = {}) {
+  runTemp = openRunTemp({ label, ...seams });
+  return runTemp;
+}
+
+/** Close the run Temp after the run, when no gate child and no review child is live. A signal or an error exit keeps it instead. Never throws, never changes the verdict. */
+export function closePreprRunTemp({ signal = false } = {}) {
+  const run = runTemp;
+  runTemp = null;
+  try { return run?.close({ live: signal ? 0 : activeGates.size + (activeCr ? 1 : 0), signal }) ?? null; } catch { return null; }
+}
+
+/** A signal or an exit with the run still open: keep the root and remove nothing (one sync record write). The run stays open, so a later close does nothing. */
+export function keepPreprRunTempForSignal() {
+  try { runTemp?.close({ signal: true }); } catch { /* a record that cannot be written never stops the exit */ }
+}
+
 export function defaultExec(spec) {
   let s;
   try { s = resolveSpawn(spec); } catch (err) { return { status: null, stdout: '', stderr: '', timedOut: false, error: String(err.message) }; }
   // A worktree with no install of its own gets the primary's node_modules on NODE_PATH, so a createRequire or CommonJS lookup of
   // `pg` in the gate child works (lib/env-step.mjs childEnv). Null: the primary, CI or a checkout with its own install: inherit.
-  const env = spec.root ? childEnv(spec.root) : null;
+  const env = withRunTemp(spec.root ? childEnv(spec.root) : null);
   const r = spawnSync(s.cmd, s.args, { cwd: spec.cwd, encoding: 'utf8', timeout: spec.timeoutMs, windowsHide: true, shell: false, maxBuffer: 64 * 1024 * 1024, ...(env ? { env } : {}) });
   const timedOut = r.error?.code === 'ETIMEDOUT';
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', timedOut, error: r.error && !timedOut ? String(r.error.message) : undefined };
@@ -1164,7 +1198,7 @@ export function defaultExecAsync(spec) {
     const fail = (message) => resolve({ status: null, stdout: '', stderr: '', timedOut: false, error: message });
     let s;
     try { s = resolveSpawn(spec); } catch (err) { fail(String(err.message)); return; }
-    const env = spec.root ? childEnv(spec.root) : null;
+    const env = withRunTemp(spec.root ? childEnv(spec.root) : null);
     const cap = spec.maxBuffer ?? GATE_MAX_BUFFER;
     let child;
     try {
@@ -1529,7 +1563,8 @@ export function defaultCrRunner({ cwd, args, timeoutMs, streamTo = null, onTick 
     try {
       if (useFiles) { fds.push(openSync(streamTo, 'w')); fds.push(openSync(`${streamTo}.err`, 'w')); } // one push per open: a failed second open leaves the first for closeFds
       const stdio = useFiles ? ['ignore', fds[0], fds[1]] : ['ignore', 'pipe', 'pipe'];
-      child = spawnFn(command, [...prefixArgs, ...args], { cwd, windowsHide: true, detached: process.platform !== 'win32', stdio });
+      const runEnv = withRunTemp(null); // the run Temp over this process's env; null with no open run: the child inherits as before
+      child = spawnFn(command, [...prefixArgs, ...args], { cwd, windowsHide: true, detached: process.platform !== 'win32', stdio, ...(runEnv ? { env: runEnv } : {}) });
     } catch (err) {
       error = String(err.message);
       errorCode = err.code;
@@ -3069,10 +3104,11 @@ function dropCarriedForSignal(d = {}) {
  * (file work, milliseconds), then the carried-row drop (bounded, never throws), 3. the tree walk, then the exit. `d` holds the seams of a test: the five actions, exit and the drop seams.
  */
 export function handleRunSignal(code, d = {}) {
-  const { stopChildren = stopLiveChildren, endRow = endRowAtExit, release = () => releaseRunLockSync({ pid: process.pid, kind: 'pre-pr' }), killTrees = () => { killActiveCr(); killActiveGates(); }, exit = (c) => process.exit(c) } = d;
+  const { stopChildren = stopLiveChildren, endRow = endRowAtExit, release = () => releaseRunLockSync({ pid: process.pid, kind: 'pre-pr' }), killTrees = () => { killActiveCr(); killActiveGates(); }, exit = (c) => process.exit(c), keepTemp = keepPreprRunTempForSignal } = d;
   stopChildren();
   endRow(code);
   try { release(); } catch { /* the store is gone */ }
+  keepTemp(); // the run Temp stays on disk for the report: a signal never removes it
   try { dropCarriedForSignal(d); } catch { /* a drop never stops the exit */ }
   killTrees();
   exit(code);
@@ -3108,6 +3144,7 @@ export function installRunLockHandlers({ handle = handleRunSignal } = {}) {
   on('exit', (code) => {
     try { killActiveCr(); } catch { /* the child may be gone already */ }
     try { killActiveGates(); } catch { /* the child may be gone already */ }
+    keepPreprRunTempForSignal(); // an exit with the run Temp still open (an error): keep it, remove nothing. A closed run does nothing.
     endRowAtExit(code); // START with no END (exit 3, a signal): one ERROR row, so the seat's END check never reads an open run
     try { releaseRunLockSync({ pid: process.pid, kind: 'pre-pr' }); } catch { /* the store is gone */ }
   });
@@ -3271,11 +3308,19 @@ async function main() {
   } });
   // The wait can take up to 60 minutes: read the body again after the grant (L1).
   try { bodyText = readFileSync(path.resolve(bodyPath), 'utf8'); } catch (err) { console.error(`pre-pr: cannot read the body file ${bodyPath} after the wait (${String(err.message).split('\n')[0]})`); process.exit(2); }
-  const run = await runPrePr({
-    root, mode, base, bodyText, bodyPath: path.resolve(bodyPath), skipCr: args.includes('--skip-cr'),
-    keepGoing: args.includes('--keep-going'), crTimeout: crTimeoutMs(args), log: (line) => console.error(line), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() }, ...(held ? { onPhase: held.onPhase } : {}),
-    engine: engineEnabled(),
-  });
+  // Card temp-run-owned: every gate child and the review child get one Temp folder of this run, removed when the run ends. The preflight never reaches here.
+  const runTempNote = openPreprRunTemp({ label: 'pre-pr' }).note;
+  if (runTempNote) console.error(`pre-pr: ${runTempNote}`);
+  let run;
+  try {
+    run = await runPrePr({
+      root, mode, base, bodyText, bodyPath: path.resolve(bodyPath), skipCr: args.includes('--skip-cr'),
+      keepGoing: args.includes('--keep-going'), crTimeout: crTimeoutMs(args), log: (line) => console.error(line), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() }, ...(held ? { onPhase: held.onPhase } : {}),
+      engine: engineEnabled(),
+    });
+  } finally {
+    closePreprRunTemp(); // an error exit keeps the root only when a child is live; the exit handler marks a root that is still open
+  }
   endRun({
     root, run,
     reportEnd: () => { if (held) reportRunEnd({ pid: process.pid, head: run.head ? run.head.slice(0, 8) : null, run, startedAt }); },
