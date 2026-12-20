@@ -28,7 +28,7 @@
  *
  * Usage: node scripts/hygiene/reap-temp.mjs [--root <dir>] [--home <dir>] [--max-ms <n>] [--prefixes <file>] [--min-free-gib <n>]
  */
-import { appendFileSync, mkdirSync, opendirSync, readFileSync, realpathSync, statSync, statfsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, lstatSync, mkdirSync, opendirSync, readFileSync, realpathSync, statSync, statfsSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -110,11 +110,23 @@ function realPath(p) {
   }
 }
 
+/** Windows paths compare without case; other file systems keep case (/tmp/Temp and /tmp/temp are two folders). */
+const norm = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+
 const sameOrInside = (parent, child) => {
-  const norm = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
   const rel = path.relative(norm(parent), norm(child));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  // Only a whole leading '..' segment leaves the parent: a child named '..home' is still inside.
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
+
+/** Why an output file must not be written, or null. A link (symbolic or hard) or a file that resolves into the root would carry the write into the root. */
+function unsafeOutput(file, realRoot) {
+  let st;
+  try { st = lstatSync(file); } catch { return null; } // absent: the write creates a plain file
+  if (st.isSymbolicLink()) return `${file} is a link`;
+  if (st.nlink > 1) return `${file} has ${st.nlink} hard links`;
+  return sameOrInside(realRoot, realPath(file)) ? `${file} resolves inside the root` : null;
+}
 
 const localDay = (ms) => {
   const d = new Date(ms);
@@ -126,7 +138,7 @@ const localDay = (ms) => {
 function readPrior(file, root) {
   try {
     const j = JSON.parse(readFileSync(file, 'utf8'));
-    const same = typeof j.root === 'string' && path.resolve(j.root).toLowerCase() === path.resolve(root).toLowerCase();
+    const same = typeof j.root === 'string' && norm(j.root) === norm(root);
     return same && typeof j.at === 'string' && Number.isFinite(j.total) && j.partial === false && j.sumMatches === true ? { at: j.at, total: j.total, root: j.root } : null;
   } catch { return null; }
 }
@@ -175,7 +187,8 @@ export function main(argv, deps = {}) {
     const text = `free memory ${(mem / GIB).toFixed(1)} GiB is under the ${(minFree / GIB).toFixed(1)} GiB floor`;
     try {
       mkdirSync(logDir, { recursive: true });
-      appendFileSync(path.join(logDir, `${localDay(now())}.jsonl`), `${JSON.stringify({ at, root, skipped: 'low-memory', freeMemBytes: mem })}\n`);
+      const logFile = path.join(logDir, `${localDay(now())}.jsonl`);
+      if (!unsafeOutput(logFile, realRoot)) appendFileSync(logFile, `${JSON.stringify({ at, root, skipped: 'low-memory', freeMemBytes: mem })}\n`);
     } catch { /* a skip stays a skip */ }
     return { code: 10, line: `temp-reaper SKIPPED: ${text}` };
   }
@@ -211,12 +224,15 @@ export function main(argv, deps = {}) {
     freeBytes: freeBytesOf(root, statfs), prior: readPrior(lastFile, root),
   };
   if (readError) run.error = readError;
+  const logFile = path.join(logDir, `${localDay(now())}.jsonl`);
+  const unsafe = unsafeOutput(lastFile, realRoot) ?? unsafeOutput(logFile, realRoot);
+  if (unsafe) return refuse(`${unsafe}: the report writes nothing in the root`);
   try {
     mkdirSync(stateDir, { recursive: true });
     mkdirSync(logDir, { recursive: true });
     writeFileSync(lastFile, `${JSON.stringify({ ...run, samples }, null, 2)}\n`);
     const { prior: _prior, ...row } = run;
-    appendFileSync(path.join(logDir, `${localDay(now())}.jsonl`), `${JSON.stringify(row)}\n`);
+    appendFileSync(logFile, `${JSON.stringify(row)}\n`);
   } catch (err) {
     return { code: 1, line: `temp-reaper ERROR: cannot write the state under ${home}: ${err.message}` };
   }

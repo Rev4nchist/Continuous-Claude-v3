@@ -314,7 +314,7 @@ function importProblems(src, allowedFs) {
   }
   return problems;
 }
-const ALLOWED_FS = ['appendFileSync', 'mkdirSync', 'opendirSync', 'readFileSync', 'realpathSync', 'statSync', 'statfsSync', 'writeFileSync'];
+const ALLOWED_FS = ['appendFileSync', 'lstatSync', 'mkdirSync', 'opendirSync', 'readFileSync', 'realpathSync', 'statSync', 'statfsSync', 'writeFileSync'];
 
 test('T14 the report source holds no removal call, no child_process, no default or namespace fs import, and refuses a flag used as a value', () => {
   // Breaks when someone adds rm, unlink, rmdir, rename or a write-style import to the report without a new word from Dave (removal is on HOLD).
