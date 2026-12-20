@@ -10,6 +10,7 @@
 // It names the pid, the start time and the identity of the folder. A folder that is kept (a live child, a signal, a changed
 // identity, a folder a process still holds) stays on disk with its record, for the Temp report. A removed folder takes its record along.
 // A record that cannot be written means no override at all: the run goes on in the system Temp, as before. The gate never fails for it.
+// A process that runs under node --test (NODE_TEST_CONTEXT) and has no records seam makes no run folder: a test never writes the real state folder.
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
@@ -117,6 +118,7 @@ function makeRoot({ label, base, dir }) {
 export function openRunTemp({ label = 'run', base = tmpdir(), env = process.env, recordsDir } = {}) {
   const parent = parentRoot(env, base);
   if (parent) return { root: parent, env: envOf(parent), reused: true, note: '', close: () => 'reused' };
+  if (!recordsDir && !env.CCV3_TEMP_RUNS_DIR && env.NODE_TEST_CONTEXT) return noOverride(''); // a test with no records seam: silent, nothing written
   try {
     const ctx = makeRoot({ label, base, dir: recordsDir ?? recordsDirOf(env) });
     return { root: ctx.root, env: envOf(ctx.root), reused: false, note: '', close: (opts) => closeRoot(ctx, opts) };

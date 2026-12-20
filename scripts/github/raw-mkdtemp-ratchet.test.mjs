@@ -9,13 +9,17 @@
 //   R9e  an empty test list, or a missing baseline, passes
 //   R9f  the real repo does not pass with its own baseline, or reads no file
 //   R9g  a literal /tmp/ in a bash script that a gate runs is not printed as a NOTE
+//   R9h  a PR that raises its own baseline passes: the base baseline is not compared
+//   R9i  the base has no baseline file (the PR that adds the ratchet) and the run fails, or says nothing
+//   R9j  the gate is not selected by a test file change, or does not get the base ref
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { makeTempDir, registerTempCleanup } from './temp-tracker.mjs';
+import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
+import { BASE_TOKEN, gatesFor, withBase } from './pre-pr.mjs';
 
 registerTempCleanup();
 
@@ -91,4 +95,43 @@ test('R9g: a literal /tmp/ in a bash script that a gate runs is printed as a NOT
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
   assert.match(r.stdout, /NOTE: scripts\/x\.test\.sh uses a literal \/tmp\//);
   assert.doesNotMatch(r.stdout, /y\.sh/);
+});
+
+const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=NUL', ...a], { cwd, encoding: 'utf8' }).trim();
+
+/** A git repo whose first commit (the base) holds the baseline `atBase`, or none; the working tree then holds counts that match `own`. */
+function gitFixture(atBase, own) {
+  const root = fixture({ 'scripts/a.test.mjs': A_IMPORTS_FX, 'scripts/fx.cases.mjs': `const d = ${RAW}const e = ${RAW}` }, own);
+  const file = join(root, 'scripts', 'ratchets', 'raw-mkdtemp-baseline.json');
+  git(root, 'init', '-q', '-b', 'main');
+  if (atBase) writeFileSync(file, JSON.stringify({ files: atBase }));
+  else rmSync(file);
+  git(root, 'add', '-A');
+  git(root, 'commit', '-q', '-m', 'base');
+  git(root, 'checkout', '-q', '-b', 'pr');
+  writeFileSync(file, JSON.stringify({ files: own }));
+  return root;
+}
+
+test('R9h: a baseline that grew against the base fails, although the counts match the own baseline', () => {
+  const root = gitFixture({ 'scripts/fx.cases.mjs': 1 }, { 'scripts/fx.cases.mjs': 2 });
+  const r = check(root, '--base-ref', 'main');
+  assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stderr, /GREW: scripts\/fx\.cases\.mjs \(2, base 1\)/);
+  const same = gitFixture({ 'scripts/fx.cases.mjs': 2 }, { 'scripts/fx.cases.mjs': 2 });
+  assert.equal(check(same, '--base-ref', 'main').status, 0, 'an equal baseline passes');
+});
+
+test('R9i: a base with no baseline file passes with one NOTE (the PR that adds the ratchet)', () => {
+  const r = check(gitFixture(null, { 'scripts/fx.cases.mjs': 2 }), '--base-ref', 'main');
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stdout, /NOTE: the base main has no baseline file/);
+});
+
+test('R9j: a test file change selects the gate with the base ref; a source file change does not', () => {
+  const gate = gatesFor(['scripts/github/x.test.mjs']).find((g) => g.id === 'raw-mkdtemp');
+  assert.ok(gate, 'a test file change selects raw-mkdtemp');
+  assert.deepEqual(withBase(gate, 'fork/main').args, ['scripts/ratchets/raw-mkdtemp.mjs', '--base-ref', 'fork/main']);
+  assert.ok(gate.args.includes(BASE_TOKEN));
+  assert.equal(gatesFor(['scripts/github/x.mjs']).some((g) => g.id === 'raw-mkdtemp'), false);
 });

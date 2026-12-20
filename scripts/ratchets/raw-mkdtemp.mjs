@@ -16,14 +16,18 @@
  * Usage: node scripts/ratchets/raw-mkdtemp.mjs [--root <dir>] [--baseline <json>] [--base <json>] [--write]
  *   --root      the repo to read (default: this repo)
  *   --baseline  { "files": { "<path>": count } } (default: <root>/scripts/ratchets/raw-mkdtemp-baseline.json)
- *   --base      the baseline of the base branch (CI: git show). The own baseline may not grow against it: scripts/ratchets/baseline-no-growth.mjs decides.
+ *   --base      the baseline of the base branch as a file. The own baseline may not grow against it: scripts/ratchets/baseline-no-growth.mjs decides.
+ *   --base-ref  a git ref (pre-pr gives its base): the baseline is read from the merge base of that ref and HEAD. A ref with no baseline file
+ *               (the PR that adds this ratchet) is one NOTE and no growth check.
  *   --write     write the baseline from the counts of now (it can only be committed; the PR shows the diff)
  * Exit 0 = no count grew. Exit 1 = a count grew, a file is new, or nothing could be checked.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { removeTree } from '../lib/temp-tracker.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -118,10 +122,27 @@ const grew = Object.entries(counts).filter(([file, n]) => n > Number(baseline[fi
 for (const [file, n] of grew) console.error(`GREW: ${file} (${n}, base ${baseline[file] ?? 0}): a test makes its temp folder with makeTempDir() from scripts/lib/temp-tracker.mjs, or the baseline would grow`);
 const baselineTotal = Object.values(baseline).reduce((a, b) => a + Number(b), 0);
 console.log(`raw-mkdtemp: read ${read.size} file(s), ${total} raw call(s) in ${Object.keys(counts).length} file(s), ${grew.length} grew (baseline ${baselineTotal})`);
-if (argv.includes('--base')) {
-  const own = spawnSync(process.execPath, [join(here, 'baseline-no-growth.mjs'), '--base', valueOf('--base'), '--own', baselineFile], { encoding: 'utf8', windowsHide: true });
+/** The base baseline as a file path: --base, or the baseline of the merge base of --base-ref and HEAD in a scratch folder. { file, scratch } or null. */
+function baseBaseline() {
+  if (argv.includes('--base')) return { file: valueOf('--base'), scratch: null };
+  if (!argv.includes('--base-ref')) return null;
+  const ref = valueOf('--base-ref');
+  const git = (args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
+  const mb = git(['merge-base', ref, 'HEAD']);
+  const shown = git(['show', `${mb.status === 0 ? mb.stdout.trim() : ref}:${posix(relative(root, baselineFile))}`]);
+  if (shown.status !== 0) { console.log(`NOTE: the base ${ref} has no baseline file: the growth check against the base did not run`); return null; }
+  const scratch = mkdtempSync(join(tmpdir(), 'raw-mkdtemp-base-'));
+  writeFileSync(join(scratch, 'base.json'), shown.stdout);
+  return { file: join(scratch, 'base.json'), scratch };
+}
+
+let grewAgainstBase = false;
+const base = baseBaseline();
+if (base) {
+  const own = spawnSync(process.execPath, [join(here, 'baseline-no-growth.mjs'), '--base', base.file, '--own', baselineFile], { encoding: 'utf8', windowsHide: true });
   process.stdout.write(own.stdout ?? '');
   process.stderr.write(own.stderr ?? '');
-  if (own.status !== 0) process.exit(1);
+  grewAgainstBase = own.status !== 0;
+  if (base.scratch) removeTree(base.scratch);
 }
-process.exit(grew.length ? 1 : 0);
+process.exit(grew.length || grewAgainstBase ? 1 : 0);

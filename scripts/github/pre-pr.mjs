@@ -570,8 +570,9 @@ export const SURFACES = [
   },
   // Repo-state rules a bot prompt held before (card llm-rules-to-semgrep): the same command CI runs.
   { id: 'repo-shape', globs: ['.claude/rules/**', '.claude/settings.json', '.claude/settings.json.template', '.claude/hooks/src/**', 'scripts/ratchets/repo-shape*'], gates: [cheapGate('repo-shape', 'scripts/ratchets/repo-shape.mjs')] },
-  // Card temp-run-owned (PR A, ratchet A2): a test file may not add a raw temp-folder call on tmpdir(). The ratchet reads the test list and what the tests import.
-  { id: 'raw-mkdtemp', globs: ['scripts/**/*.mjs', 'scripts/github/test-scripts.list', 'scripts/ratchets/raw-mkdtemp*'], gates: [nodeGate('raw-mkdtemp', 'scripts/ratchets/raw-mkdtemp.mjs')] }, // not cheap: FF3 lists the cheap gates by name, and it ends in under a second
+  // Card temp-run-owned (PR A, ratchet A2): a test file may not add a raw temp-folder call on tmpdir(), and the baseline may not grow against the base.
+  // The globs are the files the ratchet reads (tests, cases files, the list) and its own files. A cheap gate: a FAIL stops the run before the review.
+  { id: 'raw-mkdtemp', globs: ['scripts/**/*.test.mjs', 'scripts/**/*.cases.mjs', '.claude/scripts/**/*.test.mjs', 'scripts/github/test-scripts.list', 'scripts/lib/temp-tracker.mjs', 'scripts/ratchets/raw-mkdtemp*'], gates: [cheapGate('raw-mkdtemp', 'scripts/ratchets/raw-mkdtemp.mjs', ['--base-ref', BASE_TOKEN])] },
   { id: 'migration-sql', globs: ['apps/agentic-os/drizzle/**', 'apps/agentic-os/scripts/check-migration-sql.mjs'], gates: [cheapGate('migration-sql', 'apps/agentic-os/scripts/check-migration-sql.mjs')] },
   {
     id: 'opc-lint',

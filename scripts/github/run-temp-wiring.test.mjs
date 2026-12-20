@@ -16,15 +16,18 @@
 //   R10  the pf9 case leaves prepr-pf9-* or its body file in the base
 //   R11a a bash gate that uses mktemp -d leaves a folder in the base
 //   R11b a PowerShell gate that uses GetTempPath() leaves a folder in the base
+//   R12  a records folder that cannot be written fails the gate, or the gate gets a half made root instead of the system Temp
 //   R13  the engine shadow worker (detached, outlives the run) gets the run root
+//   R14a a real run (no test context) does not use the default state folder under the home
+//   R14b a run under node --test with no records seam writes the real state folder
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { makeTempDir, registerTempCleanup } from './temp-tracker.mjs';
-import { defaultChecks, runOne } from '../github/land-combined-check.mjs';
+import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
+import { defaultChecks, runOne } from './land-combined-check.mjs';
 
 registerTempCleanup();
 
@@ -78,10 +81,10 @@ PRE.closePreprRunTemp?.();
 process.stdout.write(JSON.stringify(out));
 `;
 
-function drive(s, mode, spec) {
+function drive(s, mode, spec, extraEnv = {}) {
   const driver = join(s.work, 'driver.mjs');
   writeFileSync(driver, DRIVER);
-  const r = run([driver, mode, JSON.stringify(spec)], { cwd: s.work, env: envOf(s) });
+  const r = run([driver, mode, JSON.stringify(spec)], { cwd: s.work, env: envOf(s, extraEnv) });
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
   return JSON.parse(r.stdout);
 }
@@ -134,7 +137,7 @@ test('R2: run-test-scripts leaves a test\'s temp folder nowhere in the base', ()
 });
 
 test('R6: run-test-scripts under a parent run reuses the parent root and removes nothing of it', async () => {
-  const { openRunTemp } = await import('./run-temp.mjs'); // imported here, so a missing module fails this test only
+  const { openRunTemp } = await import('../lib/run-temp.mjs'); // imported here, so a missing module fails this test only
   const s = scratch();
   mkdirSync(join(s.work, 'scripts', 'github'), { recursive: true });
   writeFileSync(join(s.work, 'scripts', 'github', 'leak.test.mjs'), `import { test } from 'node:test';\nimport { mkdtempSync } from 'node:fs';\nimport { tmpdir } from 'node:os';\nimport { join } from 'node:path';\ntest('leaks a folder', () => { mkdtempSync(join(tmpdir(), 'r6-leak-')); });\n`);
@@ -311,4 +314,50 @@ test('R13: the engine shadow worker keeps the real Temp: no run root, no marker'
   assert.ok(out.root, 'a run root was open while the worker started');
   assert.equal(out.env.marker, null, 'no run marker');
   for (const key of ['TEMP', 'TMP', 'TMPDIR']) assert.equal(out.env[key], s.base, `${key} is the real Temp of the process`);
+});
+
+test('R12: a records folder that cannot be written gives the gate no override: it runs as before, with one note', () => {
+  const s = scratch();
+  const notAFolder = join(s.work, 'rec-is-a-file');
+  writeFileSync(notAFolder, 'x');
+  const out = drive(s, 'async', leakSpec(s), { CCV3_TEMP_RUNS_DIR: join(notAFolder, 'inside') });
+  assert.equal(out.result.status, 0, 'the verdict of the gate does not change');
+  assert.ok(same(out.result.stdout, s.base), `the gate child kept the system Temp: ${out.result.stdout}`);
+  assert.match(out.note, /^run Temp: no run folder/);
+  assert.equal(out.root, null);
+  assert.deepEqual(readdirSync(s.base).filter((n) => n.startsWith('ccv3-run-')), [], 'no half made root');
+});
+
+/** A scratch home, so the default state folder of a process under test is inside the scratch. */
+function homeOf(s) {
+  const home = join(s.dir, 'home');
+  mkdirSync(home);
+  return { home, stateRuns: join(home, '.claude', 'state', 'temp-runs'), env: { HOME: home, USERPROFILE: home } };
+}
+function runCliWithHome(s, h, { testContext }) {
+  mkdirSync(join(s.work, 'scripts', 'github'), { recursive: true });
+  writeFileSync(join(s.work, 'scripts', 'github', 'ok.test.mjs'), "import { test } from 'node:test';\ntest('ok', () => {});\n");
+  writeFileSync(join(s.work, 'scripts', 'github', 'test-scripts.list'), 'scripts/github/ok.test.mjs\n');
+  const env = envOf(s, h.env);
+  delete env.CCV3_TEMP_RUNS_DIR;
+  if (testContext) env.NODE_TEST_CONTEXT = 'child-v8';
+  return run([RUN_TEST_SCRIPTS, '--root', s.work], { env });
+}
+
+test('R14a: a real run, with no seam, keeps its record in the state folder under the home and deletes it at the end', () => {
+  const s = scratch();
+  const h = homeOf(s);
+  const r = runCliWithHome(s, h, { testContext: false });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  assert.equal(existsSync(h.stateRuns), true, 'the default records folder was used');
+  assert.deepEqual(readdirSync(h.stateRuns), [], 'the record is gone with the folder');
+  assert.deepEqual(readdirSync(s.base), []);
+});
+
+test('R14b: a process under node --test with no records seam makes no run folder and writes nothing under the home', () => {
+  const s = scratch();
+  const h = homeOf(s);
+  const r = runCliWithHome(s, h, { testContext: true });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  assert.equal(existsSync(join(h.home, '.claude')), false, 'nothing under the home');
 });
