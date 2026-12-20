@@ -35,6 +35,7 @@ scripts/hooks/hook-coverage-ratchet.test.mjs ci
 scripts/hygiene/reap-temp.test.mjs
 scripts/lib/api-credits.test.mjs ci
 scripts/lib/resolve-deps.test.mjs ci
+scripts/lib/run-temp.test.mjs ci
 scripts/lib/spawn-hidden.test.mjs ci
 scripts/lib/stop-process-tree.test.mjs ci
 scripts/measurement/cost-reconcile-parity.test.mjs

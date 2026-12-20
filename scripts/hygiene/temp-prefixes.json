@@ -8,6 +8,7 @@
     { "prefix": "crfix-", "kind": "gate" },
     { "prefix": "hdoc-", "kind": "gate" },
     { "prefix": "ccv3-blocklist-race-", "kind": "gate" },
+    { "prefix": "ccv3-run-", "kind": "gate" },
     { "prefix": "replay-", "kind": "extra" },
     { "prefix": "claude-", "kind": "extra" },
     { "prefix": "router-", "kind": "extra" },
