@@ -6,7 +6,8 @@
 //   A2  a rule, agent or skill turns the advisor on, calls advisor(), or names Fable as the advisor.
 //   A3  the scan list matches no file (a folder moved): the count check stops a vacuous pass.
 //   A4  the second-opinion skill is deleted, or stops naming plan-reviewer, critic or Opus high.
-//   A5  the always-loaded rule stops pointing at second-opinion (the engine no longer injects the call points).
+//   A5  the model rule stops pointing at second-opinion. (It is path-scoped. The skill description, which every
+//       session's skill listing shows, carries the call points that the engine used to inject.)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
@@ -56,8 +57,10 @@ test('A4 the second-opinion skill sends the call points to Opus-high reviewers',
   assert.ok(existsSync(SKILL), '.claude/skills/second-opinion/SKILL.md is missing');
   const text = readFileSync(SKILL, 'utf8');
   for (const word of ['plan-reviewer', 'critic', 'debug-agent', 'Opus', 'high']) assert.match(text, new RegExp(word), `SKILL.md does not name ${word}`);
+  const description = text.match(/^description: (.*)$/m)?.[1] ?? '';
+  assert.match(description, /before an approach or a done claim/, 'the description lost the call points every session sees');
 });
 
-test('A5 the always-loaded model rule points at second-opinion', () => {
+test('A5 the model rule points at second-opinion', () => {
   assert.match(readFileSync(RULE, 'utf8'), /`second-opinion`/, 'agent-model-selection.md does not point at second-opinion');
 });
