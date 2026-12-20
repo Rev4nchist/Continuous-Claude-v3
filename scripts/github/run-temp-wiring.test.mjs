@@ -60,6 +60,7 @@ function scratch() {
 function envOf(s, extra = {}) {
   const env = { ...process.env, TEMP: s.base, TMP: s.base, TMPDIR: s.base, CCV3_TEMP_RUNS_DIR: s.rec, RUN_LOCK_DIR: s.lock };
   delete env.CCV3_RUN_TEMP_ROOT;
+  delete env.CCV3_REAL_TEMP; // under pre-pr the outer run root sets it: the test picks its own
   delete env.NODE_TEST_CONTEXT;
   return { ...env, ...extra };
 }
