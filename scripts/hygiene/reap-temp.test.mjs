@@ -291,3 +291,16 @@ test('T13 a real CLI run (the way the scheduled task runs it) prints one summary
     assert.equal(lastRun(s).total, 8);
   } finally { cleanup(); }
 });
+
+test('T14 the report source holds no removal call, imports only read and state-write functions of fs, and refuses a flag used as a value', () => {
+  // Breaks when someone adds rm, unlink, rmdir, rename or a write-style import to the report without a new word from Dave (removal is on HOLD).
+  const src = readFileSync(SCRIPT, 'utf8');
+  assert.doesNotMatch(src, /\b(rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync|rename|renameSync|truncate|truncateSync|cpSync|copyFileSync|symlinkSync|linkSync)\b/);
+  const imported = /import\s*\{([^}]*)\}\s*from\s*'node:fs'/.exec(src)[1].split(',').map((n) => n.trim()).filter(Boolean).sort();
+  assert.deepEqual(imported, ['appendFileSync', 'mkdirSync', 'opendirSync', 'readFileSync', 'statSync', 'statfsSync', 'writeFileSync']);
+  const s = scratch();
+  try {
+    assert.equal(main(['--home', '--apply', '--root', s.root], { freeMem: okMem }).code, 2, 'a flag is never taken as the value of another flag');
+    assert.deepEqual(readdirSync(s.base).sort(), ['home', 'outside', 'root']);
+  } finally { cleanup(); }
+});

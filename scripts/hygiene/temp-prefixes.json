@@ -1,0 +1,21 @@
+{
+  "_note": "Families of top-level names in %TEMP% for scripts/hygiene/reap-temp.mjs (REPORT ONLY; removal is on HOLD). gate: made by the repo gate scripts (card temp-run-owned). extra: made by other tools; reported only, never a removal candidate without positive ownership. never: exact names the report counts apart and no later step may remove (Temp\\claude holds the scratchpads of live sessions). Names compare in lower case.",
+  "prefixes": [
+    { "prefix": "prepr-", "kind": "gate" },
+    { "prefix": "pig-", "kind": "gate" },
+    { "prefix": "appask-", "kind": "gate" },
+    { "prefix": "shipask-", "kind": "gate" },
+    { "prefix": "crfix-", "kind": "gate" },
+    { "prefix": "hdoc-", "kind": "gate" },
+    { "prefix": "ccv3-blocklist-race-", "kind": "gate" },
+    { "prefix": "replay-", "kind": "extra" },
+    { "prefix": "claude-", "kind": "extra" },
+    { "prefix": "router-", "kind": "extra" },
+    { "prefix": "ext-", "kind": "extra" },
+    { "prefix": "capov-", "kind": "extra" },
+    { "prefix": "lcdb-", "kind": "extra" },
+    { "prefix": "decisions-", "kind": "extra" },
+    { "prefix": "read-", "kind": "extra" }
+  ],
+  "never": ["claude", "swap.vhdx", "node-compile-cache"]
+}

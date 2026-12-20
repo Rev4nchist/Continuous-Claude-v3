@@ -20,6 +20,8 @@
  * plus the lane_guard_foreign_board trigger), the database named by CONTINUOUS_CLAUDE_DB_URL, DATABASE_URL or OPC_POSTGRES_URL
  * (first one set; no default). That read is one READ ONLY transaction in a child process. No URL is a WARN, an unreachable database is a WARN.
  * Test seam: HARNESS_DOCTOR_NO_DB=1 skips the database read (a PASS that says skipped).
+ * sync:disk-free: free GiB on the volume of the home folder (WARN under 45, FAIL under 40, unreadable is a WARN). Test seam: HARNESS_DOCTOR_DISK_FREE_GIB.
+ * sync:temp-entries: reads only ~/.claude/state/temp-reaper/last-run.json (the CCv3-Temp-Reaper report); WARN on a stale, partial, miscounted or fast-growing run. Absent is a PASS.
  * One line per check: PASS|WARN|FAIL  <section>:<check>  <detail>. Last line: harness: N pass / N warn / N fail.
  * Info is not a status: a state that is owed later or not yet due is a PASS whose detail starts "info:" (an unlisted worktree folder under 24 h old,
  * a task that never ran before its first scheduled time, a worktree lane.mjs ahead of main on a feature branch). A WARN is a real fault.
@@ -54,7 +56,7 @@
  */
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, openSync, readSync, closeSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, readSync, closeSync, readFileSync, readdirSync, realpathSync, statSync, statfsSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -253,7 +255,65 @@ function reaperState(o) {
   return result('PASS', 'sync', 'reaper', `last run ${last.at}: ${last.apply ? `${last.removed} removed` : `${last.wouldRemove ?? 0} would be removed (dry run)`}, ${last.kept} kept, ${last.errors} error(s)`);
 }
 
-const syncSection = (o) => [syncCursor(o), syncPending(o), syncQuarantine(o), worktreeFolders(o), reaperState(o)];
+// Card temp-run-owned. Absolute floors from the system-monitor review: percentages were rejected because C: is about 1 TB.
+export const DISK_FREE_WARN_GIB = 45;
+export const DISK_FREE_FAIL_GIB = 40;
+// Test seam: HARNESS_DOCTOR_DISK_FREE_GIB is the free space in GiB, or "unreadable". The real read is fs.statfsSync of the home folder's volume.
+const GIB_BYTES = 1024 ** 3;
+
+/** Free bytes of the volume that holds a path, or null. */
+function diskFreeBytes(dir) {
+  const seam = process.env.HARNESS_DOCTOR_DISK_FREE_GIB;
+  if (seam !== undefined) return /^\d+(\.\d+)?$/.test(seam) ? Number(seam) * GIB_BYTES : null;
+  try { const s = statfsSync(dir); return Number(s.bavail) * Number(s.bsize); } catch { return null; }
+}
+
+/** Free space of the volume of the home folder. An unreadable value is a WARN, never a PASS. `deps.diskFree(dir)` returns bytes (tests). */
+export function diskFreeCheck(o, deps = {}) {
+  let bytes;
+  try { bytes = (deps.diskFree ?? diskFreeBytes)(o.home); } catch (err) { return result('WARN', 'sync', 'disk-free', `cannot read the free space of ${o.home}: ${msg(err)}`); }
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return result('WARN', 'sync', 'disk-free', `cannot read the free space of the volume of ${o.home}`);
+  const gib = bytes / GIB_BYTES;
+  const text = `${gib.toFixed(1)} GiB free on the volume of ${o.home} (WARN under ${DISK_FREE_WARN_GIB}, FAIL under ${DISK_FREE_FAIL_GIB})`;
+  if (gib < DISK_FREE_FAIL_GIB) return result('FAIL', 'sync', 'disk-free', text);
+  return result(gib < DISK_FREE_WARN_GIB ? 'WARN' : 'PASS', 'sync', 'disk-free', text);
+}
+
+const TEMP_STALE_MS = 9 * HOUR; // the report task runs every 4 h with maxAgeHours 9 in tasks.json: no run in 9 h means it is not running
+const TEMP_GROWTH_MIN_GAP_MS = HOUR; // two runs closer than this give a growth figure that is mostly noise
+// The seat rules on this figure. It is a first guess: 44,000 entries a day arrived on 2026-12-18 (system-monitor review, section 4). Never warn on the total alone.
+export const TEMP_GROWTH_PER_DAY = 50000;
+
+/** Entries per day between the prior run and the last run, or null when either is missing or they are under 1 h apart. */
+function tempGrowthPerDay(last) {
+  const prior = last.prior;
+  const a = Date.parse(prior?.at);
+  const b = Date.parse(last.at);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(prior?.total) || !Number.isFinite(last.total) || b - a < TEMP_GROWTH_MIN_GAP_MS) return null;
+  return ((last.total - prior.total) / (b - a)) * DAY;
+}
+
+/** Card temp-run-owned: reads only ~/.claude/state/temp-reaper/last-run.json (never enumerates Temp). Absent is a PASS: the task may not be switched on yet. */
+export function tempEntriesCheck(o, deps = {}) {
+  const file = join(o.home, '.claude', 'state', 'temp-reaper', 'last-run.json');
+  if (!existsSync(file)) return absent('sync', 'temp-entries', file);
+  const row = (status, detail) => result(status, 'sync', 'temp-entries', detail);
+  let last;
+  try { last = readJson(file); } catch (err) { return row('WARN', `${file} is not valid JSON: ${msg(err)}`); }
+  if (!last || typeof last !== 'object') return row('WARN', `${file} does not hold a run`);
+  const at = Date.parse(last.at);
+  const why = [];
+  if (!Number.isFinite(at)) why.push(`no usable run time (at ${last.at ?? 'missing'})`);
+  else if ((deps.now ?? Date.now()) - at > TEMP_STALE_MS) why.push(`last run ${last.at} is older than 9 h`);
+  if (last.partial !== false) why.push('the last run was partial (a cap or a read error stopped it)');
+  if (last.sumMatches !== true) why.push('sumMatches is not true: the reason counts do not add up to the total');
+  const growth = tempGrowthPerDay(last);
+  if (growth !== null && growth > TEMP_GROWTH_PER_DAY) why.push(`growth is ${Math.round(growth)} entries per day, over ${TEMP_GROWTH_PER_DAY}`);
+  if (why.length) return row('WARN', `${why.join('; ')}; see ~/.claude/logs/temp-reaper/`);
+  return row('PASS', `last run ${last.at}: ${last.total} top-level entries, ${growth === null ? 'no growth figure yet' : `${Math.round(growth)} per day`}`);
+}
+
+const syncSection = (o) => [syncCursor(o), syncPending(o), syncQuarantine(o), worktreeFolders(o), reaperState(o), diskFreeCheck(o), tempEntriesCheck(o)];
 
 // ---- logs ----
 /** The last MAX_LOG_BYTES of a file as text. A cut file drops its first, partial line. */
