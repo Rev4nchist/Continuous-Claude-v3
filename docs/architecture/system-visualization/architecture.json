@@ -2326,7 +2326,7 @@
       },
       {
         "name": "second-opinion",
-        "description": "Gets an Opus-high reviewer's check at a decision point. Use when the user says \\\"second opinion\\\" or \\\"advisor pass\\\", or before an approach or a done claim on multi-step work."
+        "description": "Gets an Opus-high reviewer's check at a decision point. Use when the user says 'second opinion' or 'advisor pass', or on multi-step work before an approach, after a repeated error, or before a done claim."
       },
       {
         "name": "security",

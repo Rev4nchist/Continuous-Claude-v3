@@ -4,7 +4,9 @@
 // Each test fails when its named change is made:
 //   A1  advisorModel goes back into the settings template.
 //   A2  a rule, agent or skill turns the advisor on, calls advisor(), or names Fable as the advisor.
-//   A3  the scan list matches no file (a folder moved): the count check stops a vacuous pass.
+//   A3  a scanned folder moves or empties: a floor per folder stops a vacuous pass.
+//   A6  the pattern is narrowed so "consult the advisor" or "/advisor pass" slips through, or widened so the
+//       off notice or the trigger words fail.
 //   A4  the second-opinion skill is deleted, or stops naming plan-reviewer, critic or Opus high.
 //   A5  the model rule stops pointing at second-opinion. (It is path-scoped. The skill description, which every
 //       session's skill listing shows, carries the call points that the engine used to inject.)
@@ -29,14 +31,25 @@ const mdIn = (dir, depth = 0) => {
     return name.endsWith('.md') ? [p] : [];
   });
 };
-const SURFACES = () => [
-  ...mdIn(join(CLAUDE, 'rules-src')),
-  ...mdIn(join(CLAUDE, 'rules-ondemand')),
-  ...mdIn(join(CLAUDE, 'agents')),
-  ...mdIn(join(CLAUDE, 'skills')).filter((p) => p.endsWith('SKILL.md')),
+const filesIn = (dir, ext) => (existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith(ext)).map((n) => join(dir, n)) : []);
+/** Each surface with a floor: a folder that moves or empties fails A3 by name, not only the total. */
+const SURFACE_SETS = () => [
+  { name: 'rules-src', min: 5, files: mdIn(join(CLAUDE, 'rules-src')) },
+  { name: 'rules-ondemand', min: 10, files: mdIn(join(CLAUDE, 'rules-ondemand')) },
+  { name: 'agents', min: 20, files: [...mdIn(join(CLAUDE, 'agents')), ...filesIn(join(CLAUDE, 'agents'), '.json')] },
+  { name: 'skills', min: 50, files: mdIn(join(CLAUDE, 'skills')) },
+  { name: 'templates', min: 2, files: filesIn(join(CLAUDE, 'templates'), '.template') },
+  { name: 'commands', min: 0, files: mdIn(join(CLAUDE, 'commands')) },
 ];
-// Turning it on, calling it, or naming a model as the advisor. "The advisor tool is off" stays allowed.
-const ADVISOR_USE = /advisorModel|\badvisor\(\)|--advisor\b|ENABLE_DEPRECATED_ADVISOR|is the \*{0,2}advisor\*{0,2}/i;
+const SURFACES = () => SURFACE_SETS().flatMap((s) => s.files);
+// Turning it on, calling it, telling a session to use it, or naming a model as the advisor.
+// "The advisor tool is off" and the second-opinion triggers ("advisor pass" as words Dave says) stay allowed.
+const ADVISOR_USE = new RegExp([
+  'advisorModel', String.raw`\badvisor\(\)`, String.raw`--advisor\b`, 'ENABLE_DEPRECATED_ADVISOR',
+  String.raw`is the \*{0,2}advisor\b`,
+  String.raw`\b(call|consult|ask|use|run|turn on|enable)s? (the |an? )?\/?advisor\b(?! tool is off)`,
+  String.raw`\/advisor (pass|team|check)`,
+].join('|'), 'i');
 
 test('A1 the settings template does not set advisorModel', () => {
   const settings = JSON.parse(readFileSync(TEMPLATE, 'utf8'));
@@ -45,12 +58,20 @@ test('A1 the settings template does not set advisorModel', () => {
 });
 
 test('A2 + A3 no rule, agent or skill relies on the advisor tool', () => {
+  const sets = SURFACE_SETS();
+  console.log(`no-advisor: scanned ${sets.map((s) => `${s.name} ${s.files.length}`).join(', ')}`);
+  for (const s of sets) assert.ok(s.files.length >= s.min, `${s.name}: only ${s.files.length} files scanned (floor ${s.min}): the folder moved`);
   const files = SURFACES();
-  console.log(`no-advisor: scanned ${files.length} files`);
-  assert.ok(files.length >= 50, `only ${files.length} files scanned: a surface folder moved`);
   const hits = files.flatMap((f) =>
     readFileSync(f, 'utf8').split(/\r?\n/).flatMap((line, i) => (ADVISOR_USE.test(line) ? [`${relative(ROOT, f)}:${i + 1}`] : [])));
   assert.deepEqual(hits, [], `advisor still relied on at: ${hits.join(', ')}`);
+});
+
+test('A6 the pattern catches a told-to-use line and allows the off notice and the trigger words', () => {
+  for (const bad of ['Consult the advisor before done.', 'Run an /advisor pass first.', 'call advisor() when stuck', 'Fable is the **advisor**', 'use the /advisor team'])
+    assert.match(bad, ADVISOR_USE, `missed: ${bad}`);
+  for (const ok of ['The advisor tool is off from 2027-01-05.', "Use when the user says 'second opinion' or 'advisor pass'", '`[T3-ADVISOR]` DMs arrive', 'web-lookup-advisor'])
+    assert.doesNotMatch(ok, ADVISOR_USE, `false hit: ${ok}`);
 });
 
 test('A4 the second-opinion skill sends the call points to Opus-high reviewers', () => {
@@ -58,7 +79,9 @@ test('A4 the second-opinion skill sends the call points to Opus-high reviewers',
   const text = readFileSync(SKILL, 'utf8');
   for (const word of ['plan-reviewer', 'critic', 'debug-agent', 'Opus', 'high']) assert.match(text, new RegExp(word), `SKILL.md does not name ${word}`);
   const description = text.match(/^description: (.*)$/m)?.[1] ?? '';
-  assert.match(description, /before an approach or a done claim/, 'the description lost the call points every session sees');
+  for (const point of ['before an approach', 'after a repeated error', 'before a done claim']) {
+    assert.ok(description.includes(point), `the description lost the call point "${point}" that every session sees`);
+  }
 });
 
 test('A5 the model rule points at second-opinion', () => {

@@ -1,7 +1,7 @@
 ---
 name: second-opinion
-description: "Gets an Opus-high reviewer's check at a decision point. Use when the user says \"second opinion\" or \"advisor pass\", or before an approach or a done claim on multi-step work."
-allowed-tools: [Read, Grep, Glob, Agent, "Write(.claudedocs/second-opinion/**)", "Bash(git diff:*)", "Bash(git log:*)"]
+description: "Gets an Opus-high reviewer's check at a decision point. Use when the user says 'second opinion' or 'advisor pass', or on multi-step work before an approach, after a repeated error, or before a done claim."
+allowed-tools: [Read, Grep, Glob, Agent, "Write(.claudedocs/second-opinion/**)", "Edit(.claudedocs/second-opinion/**)", "Bash(git diff:*)", "Bash(git log:*)"]
 ---
 
 # Second opinion
@@ -20,18 +20,24 @@ The `/advisor` command is built in. It does not load this skill. Dave's words fo
 | An error comes back twice, or the approach does not converge | `debug-agent` | What is the root cause? What did I not check? |
 | Before a done claim (after the work is durable: file written, commit made) | `critic` | Does the evidence prove the ask? What is broken or untested? |
 
-All three are `model: opus`, `effort: high`, read-only (`.claude/agents/<name>.md`).
+All three are `model: opus`, `effort: high` (`.claude/agents/<name>.md`). Only `critic` is read-only
+by its tools (Read, Grep, Glob). `plan-reviewer` has Bash; `debug-agent` has Bash and Write. Tell each
+one in the prompt: "Review only. Do not edit, write or commit."
 Skip the check on a short task where the next step comes straight from a tool result.
 
 ## Steps
 
 1. Make the work durable first. A review can outlive the session.
-2. Write the evidence brief to `.claudedocs/second-opinion/<date>-<slug>.md` in the primary checkout
-   (untracked). Use the form below. The reviewer reads the files you name. It does not see your
-   transcript, so the brief must carry what you tried and dropped.
-3. Spawn the agent for the point (table above). Prompt: "Read the brief at <full path>. Read the
-   files it names. Answer the question in it. Give findings with file:line, most severe first."
-   In a Workflow script: `agent(prompt, { agentType: '<name>', model: 'opus' })`.
+2. Write the evidence brief to `.claudedocs/second-opinion/<date>-<slug>.md` in the session's own
+   folder (untracked; `.claudedocs/` is in the local git exclude). Use the form below. The reviewer
+   reads the files you name. It does not see your transcript, so the brief must carry what you tried
+   and dropped.
+   Before done: also write `git diff <base>..HEAD` to `<date>-<slug>.diff` next to the brief and list
+   it under "Files to read". `critic` has no Bash: never name a command for it to run.
+3. Spawn the agent for the point (table above). Prompt: "Review only. Do not edit, write or commit.
+   Read the brief at <full path>. Read the files it names. Answer the question in it. Give findings
+   with file:line, most severe first."
+   In a Workflow script: `agent(prompt, { agentType: '<name>', model: 'opus', effort: 'high' })`.
 4. Weigh the answer. Fix what it proves. If it conflicts with evidence you hold, do not switch in
    silence: spawn it once more with the conflict stated ("I found X at file:line; you say Y").
 5. Append the verdict and what you did to the brief. Name the brief path in your report.
@@ -43,7 +49,7 @@ Skip the check on a short task where the next step comes straight from a tool re
 Point: before-approach | repeated-error | before-done
 Ask: <the user's request, in their words>
 Stop point: <the user's literal stop point>
-Plan or change: <the approach, or `git diff --stat` plus the head sha>
+Plan or change: <the approach, or the head sha plus the path of the .diff file>
 Files to read: <full paths, with line ranges>
 Evidence: <commands run and their output lines; test counts>
 Tried and dropped: <each dead end and why>
