@@ -22,15 +22,18 @@ const TEMPLATE = join(CLAUDE, 'settings.json.template');
 const SKILL = join(CLAUDE, 'skills', 'second-opinion', 'SKILL.md');
 const RULE = join(CLAUDE, 'rules-src', 'agent-model-selection.md');
 
-/** Markdown files of the surfaces that load into sessions. Vendored skills are not ours. */
-const mdIn = (dir, depth = 0) => {
+/** Markdown files of the surfaces that load into sessions, at any depth (skill references/ too). Vendored skills are not ours. */
+const mdIn = (dir) => {
   if (!existsSync(dir)) return [];
   return readdirSync(dir).flatMap((name) => {
     const p = join(dir, name);
-    if (statSync(p).isDirectory()) return depth === 0 && name !== '_vendor' ? mdIn(p, depth + 1) : [];
+    if (statSync(p).isDirectory()) return name === '_vendor' || name === 'node_modules' ? [] : mdIn(p);
     return name.endsWith('.md') ? [p] : [];
   });
 };
+// Out of scope on purpose: .claude/plugins and .claude/hooks/src hold code that READS advisor state to draw the HUD
+// and price old runs (display only); root CLAUDE.md, CONTEXT.md and AGENTS.md hold no reliance wording today
+// (Sonnet scout and critic sweeps, 2026-12-20). .claude/commands does not exist in this repo.
 const filesIn = (dir, ext) => (existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith(ext)).map((n) => join(dir, n)) : []);
 /** Each surface with a floor: a folder that moves or empties fails A3 by name, not only the total. */
 const SURFACE_SETS = () => [
@@ -39,7 +42,6 @@ const SURFACE_SETS = () => [
   { name: 'agents', min: 20, files: [...mdIn(join(CLAUDE, 'agents')), ...filesIn(join(CLAUDE, 'agents'), '.json')] },
   { name: 'skills', min: 50, files: mdIn(join(CLAUDE, 'skills')) },
   { name: 'templates', min: 2, files: filesIn(join(CLAUDE, 'templates'), '.template') },
-  { name: 'commands', min: 0, files: mdIn(join(CLAUDE, 'commands')) },
 ];
 const SURFACES = () => SURFACE_SETS().flatMap((s) => s.files);
 // Turning it on, calling it, telling a session to use it, or naming a model as the advisor.
@@ -47,8 +49,9 @@ const SURFACES = () => SURFACE_SETS().flatMap((s) => s.files);
 const ADVISOR_USE = new RegExp([
   'advisorModel', String.raw`\badvisor\(\)`, String.raw`--advisor\b`, 'ENABLE_DEPRECATED_ADVISOR',
   String.raw`is the \*{0,2}advisor\b`,
-  String.raw`\b(call|consult|ask|use|run|turn on|enable)s? (the |an? )?\/?advisor\b(?! tool is off)`,
-  String.raw`\/advisor (pass|team|check)`,
+  String.raw`\b(call|consult|ask|use|run|turn(ing|ed)? on|enabl)(s|es|ed|ing|e)? (the |an? )?[\x60*]{0,2}\/?advisor\b(?! tool is off)`,
+  String.raw`\/advisor (pass|team|check|on|fable|opus|sonnet)\b`,
+  String.raw`\bconsult(s|ed|ing)? fable\b`,
 ].join('|'), 'i');
 
 test('A1 the settings template does not set advisorModel', () => {
@@ -68,7 +71,8 @@ test('A2 + A3 no rule, agent or skill relies on the advisor tool', () => {
 });
 
 test('A6 the pattern catches a told-to-use line and allows the off notice and the trigger words', () => {
-  for (const bad of ['Consult the advisor before done.', 'Run an /advisor pass first.', 'call advisor() when stuck', 'Fable is the **advisor**', 'use the /advisor team'])
+  for (const bad of ['Consult the advisor before done.', 'Run an /advisor pass first.', 'call advisor() when stuck', 'Fable is the **advisor**', 'use the /advisor team',
+    'Run `/advisor opus` at start.', 'consulting the advisor at each step', 'use the `advisor` before done', 'Consult Fable before you commit.', 'enabled the advisor'])
     assert.match(bad, ADVISOR_USE, `missed: ${bad}`);
   for (const ok of ['The advisor tool is off from 2027-01-05.', "Use when the user says 'second opinion' or 'advisor pass'", '`[T3-ADVISOR]` DMs arrive', 'web-lookup-advisor'])
     assert.doesNotMatch(ok, ADVISOR_USE, `false hit: ${ok}`);
@@ -77,7 +81,7 @@ test('A6 the pattern catches a told-to-use line and allows the off notice and th
 test('A4 the second-opinion skill sends the call points to Opus-high reviewers', () => {
   assert.ok(existsSync(SKILL), '.claude/skills/second-opinion/SKILL.md is missing');
   const text = readFileSync(SKILL, 'utf8');
-  for (const word of ['plan-reviewer', 'critic', 'debug-agent', 'Opus', 'high']) assert.match(text, new RegExp(word), `SKILL.md does not name ${word}`);
+  for (const word of ['plan-reviewer', 'critic', 'debug-agent', '`model: opus`', '`effort: high`']) assert.ok(text.includes(word), `SKILL.md does not name ${word}`);
   const description = text.match(/^description: (.*)$/m)?.[1] ?? '';
   for (const point of ['before an approach', 'after a repeated error', 'before a done claim']) {
     assert.ok(description.includes(point), `the description lost the call point "${point}" that every session sees`);
