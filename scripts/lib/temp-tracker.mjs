@@ -58,28 +58,32 @@ function unlinkLinks(dir, o) {
 }
 
 /**
- * Remove the folders makeTempDir made, then forget them. A recorded path that is now a link loses only the link, never its target.
+ * Remove one folder tree. A path that is now a link loses only the link, never its target.
  * A folder that cannot be read, or that holds a link that will not unlink, is left in place: a leak is better than a followed link.
- * A remove error is dropped: a leak is better than a failed test. `over` replaces the fs calls (tests only).
+ * A remove error is dropped: a leak is better than a failed test. The caller reads the folder afterwards to see what is left.
+ * `over` replaces the fs calls (tests only). The run Temp helper (run-temp.mjs) uses this one remover too.
  */
-export function removeTempDirs(over = {}) {
+export function removeTree(dir, over = {}) {
   const o = { ...REAL, ...over };
-  for (const dir of made.splice(0)) {
+  try {
+    let st;
     try {
-      let st;
-      try {
-        st = o.lstat(dir);
-      } catch {
-        continue; // gone
-      }
-      if (st.isSymbolicLink()) { unlinkOne(dir, o); continue; }
-      if (!st.isDirectory()) continue;
-      if (!unlinkLinks(dir, o)) continue;
-      o.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+      st = o.lstat(dir);
     } catch {
-      /* leave it: a leak is better than a failed test */
+      return; // gone
     }
+    if (st.isSymbolicLink()) { unlinkOne(dir, o); return; }
+    if (!st.isDirectory()) return;
+    if (!unlinkLinks(dir, o)) return;
+    o.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  } catch {
+    /* leave it: a leak is better than a failed test */
   }
+}
+
+/** Remove the folders makeTempDir made, then forget them. See removeTree for what a link or a remove error does. */
+export function removeTempDirs(over = {}) {
+  for (const dir of made.splice(0)) removeTree(dir, over);
 }
 
 /** Call once at the top level of a test file. node:test runs the hook when the file ends. */

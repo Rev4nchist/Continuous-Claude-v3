@@ -988,6 +988,14 @@
       "reason": "pre-pr gate github-tests only; CI has no step (card prepr-cli-early)"
     },
     {
+      "path": "scripts/github/raw-mkdtemp-ratchet.test.mjs",
+      "reason": "pre-pr gate github-tests only; CI has no step (card temp-run-owned, PR A). the ratchet CLI on fixture repos in scratch folders and git repos; no Windows-only case"
+    },
+    {
+      "path": "scripts/github/run-temp-wiring.test.mjs",
+      "reason": "pre-pr gate github-tests only; CI has no step (card temp-run-owned, PR A). real entry points in child processes with a scratch Temp. The PowerShell and PFL9 cases run on Windows only and skip elsewhere"
+    },
+    {
       "path": "scripts/hygiene/reap-temp.test.mjs",
       "reason": "pre-pr gate test-scripts only; CI has no step (card temp-run-owned). Only T2 and T17 need Windows (a real junction) and skip elsewhere; the rest run anywhere"
     },
