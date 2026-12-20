@@ -1461,6 +1461,7 @@ describe('ctx-cycle run 2: the guard holds the compact in ready (engine)', () =>
 // D6  a reconnect (a second attach during a live cycle) runs the recovery again: compacting becomes failed
 // D7  a reload in a desktop session (a non-interactive start, desktop already attached) leaves the new copy silent
 // D8  an attach while a kill switch is on uses up the once-per-copy boot, so the mod never boots after the switch goes off
+// D9  a second session.start in one process (/clear, /resume) no longer recovers: the once flag must guard only the attach
 describe('ctx-cycle desktop attach (engine)', () => {
   const desktop = async ($: Engine, attaches = 1, surface = 'desktop') => {
     await $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
@@ -1538,6 +1539,26 @@ describe('ctx-cycle desktop attach (engine)', () => {
     expect(phaseOf(w)).toBe('failed')
     delete w.env.CCV3_MOD_CTX_CYCLE_OFF
     await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' } as never)
+    await settle(w)
+    expect(phaseOf(w)).toBe('idle')
+  })
+
+  test('D9 a second session.start in the same process (/clear, /resume) recovers again, as before the once flag', async ($, on) => {
+    const failed = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 40, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
+    const w = world(on)
+    await start($)
+    w.kv.set(`ctx-cycle:${SID}`, { value: failed, version: (w.kv.get(`ctx-cycle:${SID}`)?.version ?? 0) + 1 })
+    await start($)
+    await settle(w)
+    expect(phaseOf(w)).toBe('idle')
+  })
+
+  test('D9b a second start in a desktop process (desktop in the roster) recovers again', async ($, on) => {
+    const failed = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 40, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
+    const w = world(on, { surfaces: ['desktop'] })
+    await desktop($)
+    w.kv.set(`ctx-cycle:${SID}`, { value: failed, version: (w.kv.get(`ctx-cycle:${SID}`)?.version ?? 0) + 1 })
+    await $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
     await settle(w)
     expect(phaseOf(w)).toBe('idle')
   })
