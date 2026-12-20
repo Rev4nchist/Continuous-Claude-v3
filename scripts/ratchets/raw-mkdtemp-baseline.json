@@ -63,7 +63,7 @@
     "scripts/github/pre-pr-run-lock.test.mjs": 1,
     "scripts/github/pre-pr-signal.test.mjs": 1,
     "scripts/github/pre-pr.cases.mjs": 42,
-    "scripts/github/raw-mkdtemp-ratchet.test.mjs": 4,
+    "scripts/github/raw-mkdtemp-ratchet.test.mjs": 5,
     "scripts/github/repo-from-folder.test.mjs": 1,
     "scripts/github/review-filter.test.mjs": 1,
     "scripts/github/review-router-band.test.mjs": 1,

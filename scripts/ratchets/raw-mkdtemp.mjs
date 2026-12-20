@@ -10,7 +10,7 @@
  * with no list line, and the pre-pr shards that import pre-pr.cases.mjs are among them), and the local files that each of these imports
  * (a static import, a dynamic import() or a require of a relative path; one level only). It is not a *.test.mjs glob: a .cases.mjs file counts when a test imports it.
  *
- * What it counts: a call of mkdtemp( or mkdtempSync( whose text up to the first semicolon names tmpdir. It is a text match. Limits: a call whose base
+ * What it counts: a call of mkdtemp( or mkdtempSync( (white space or a line break may sit before the parenthesis) whose text up to the first semicolon names tmpdir. It is a text match. Limits: a call whose base
  * sits in a variable (const base = os.tmpdir(); mkdtempSync(join(base, ...))) is missed; a call inside a string or a comment is counted; a file
  * that no listed test imports within one level is not read.
  *
@@ -43,7 +43,7 @@ const posix = (p) => p.replace(/\\/g, '/');
 const rel = (p) => posix(relative(root, p));
 
 const IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g;
-const RAW_CALL = /\bmkdtemp(?:Sync)?\(/g;
+const RAW_CALL = /\bmkdtemp(?:Sync)?\s*\(/g; // white space or a line break may come before the parenthesis
 
 function notChecked(message) {
   console.error(`raw-mkdtemp: not checked: ${message}`);

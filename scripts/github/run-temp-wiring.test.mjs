@@ -447,11 +447,11 @@ test('R16: a gate that timed out keeps the root (its grandchild may still write)
   assert.equal(onlyRecord(s).state, 'kept: timeout');
 });
 
-test('R17: a review child that has not exited keeps the root after its time-out: kept: live', () => {
+test('R17: a review child that has not exited keeps the root after its time-out (kept: timeout; the timeout is recorded before the stop)', () => {
   const s = scratch();
   const out = drive(s, 'linger', { cwd: s.work });
   assert.equal(out.result.timedOut, true, 'the review timed out');
-  assert.equal(out.closed, 'kept: live');
+  assert.equal(out.closed, 'kept: timeout');
   assert.equal(rootsIn(s.base).length, 1, 'the root stays');
 });
 

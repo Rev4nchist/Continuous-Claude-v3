@@ -573,6 +573,8 @@ export const SURFACES = [
   // Card temp-run-owned (PR A, ratchet A2): a test file may not add a raw temp-folder call on tmpdir(), and the baseline may not grow against the base.
   // The globs are every file the ratchet can count: any scripts .mjs (a test, a cases file, a helper that a test imports) and the .claude tests. A cheap gate: a FAIL stops the run before the review.
   { id: 'raw-mkdtemp', globs: ['scripts/**/*.mjs', '.claude/**/*.test.mjs', 'scripts/github/test-scripts.list', 'scripts/ratchets/raw-mkdtemp*'], gates: [cheapGate('raw-mkdtemp', 'scripts/ratchets/raw-mkdtemp.mjs', ['--base-ref', BASE_TOKEN])] },
+  // Counsel TIGER 8: an edit of the ratchet alone runs its regression tests (R9a to R9n); the github-tests gate does not run for a scripts/ratchets change.
+  { id: 'raw-mkdtemp-ratchet', globs: ['scripts/ratchets/raw-mkdtemp*', 'scripts/github/raw-mkdtemp-ratchet.test.mjs'], gates: [nodeTest('raw-mkdtemp-ratchet-tests', 'scripts/github/raw-mkdtemp-ratchet.test.mjs')] },
   { id: 'migration-sql', globs: ['apps/agentic-os/drizzle/**', 'apps/agentic-os/scripts/check-migration-sql.mjs'], gates: [cheapGate('migration-sql', 'apps/agentic-os/scripts/check-migration-sql.mjs')] },
   {
     id: 'opc-lint',
@@ -1562,6 +1564,7 @@ export function defaultCrRunner({ cwd, args, timeoutMs, streamTo = null, onTick 
     const exited = () => child && child.exitCode !== null && child.exitCode !== undefined;
     const stopChild = () => {
       timedOut = true;
+      if (runTemp) runTempDoubt = true; // BEFORE the stop: a grandchild of the review may outlive the child and still write to the run Temp (kept: timeout)
       try { killer(child); } catch { /* the grace timer below ends the wait */ }
       try { child?.kill(); } catch { /* already gone */ }
       setTimeout(() => finish(null), killGraceMs).unref();

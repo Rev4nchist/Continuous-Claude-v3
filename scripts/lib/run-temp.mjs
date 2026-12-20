@@ -17,6 +17,7 @@
 // that closes clean removes everything inside, also a part that a nested run would have kept.
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
+import { randomBytes } from 'node:crypto';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { removeTree } from './temp-tracker.mjs';
 
@@ -62,6 +63,11 @@ function dropRecord(ctx) {
 
 const sameIdentity = (st, record) => st.isDirectory() && String(st.dev) === record.dev && String(st.ino) === record.ino;
 
+/** True when the renamed folder still has the dev and ino of the record (a plain folder, not a link). */
+function tombstoneIsOurs(tomb, record) {
+  try { return sameIdentity(lstatSync(tomb, { bigint: true }), record); } catch { return false; }
+}
+
 function linkOrFolderExists(path) {
   try { lstatSync(path); return true; } catch { return false; }
 }
@@ -69,7 +75,9 @@ function linkOrFolderExists(path) {
 /**
  * The clean close: remove the root, and its record with it.
  * A root that is a link now, or another folder than the one made, is never touched (kept: identity).
- * The root is renamed to a tombstone beside it first. A rename that fails means a process holds a part of the tree: kept: busy, and NOTHING is deleted.
+ * The root is renamed to a UNIQUE tombstone beside it first (<root>.rm-<random>). A rename that fails means a process holds a part of the tree:
+ * kept: busy, and NOTHING is deleted. After the rename the tombstone's dev and ino are checked against the record: a folder that is not the one made
+ * (a replacement that came after the first check) is kept: identity, the record names it, and nothing is removed.
  * A tombstone that will not go away completely is kept: busy too, and the record names it.
  */
 function finish(ctx) {
@@ -80,8 +88,10 @@ function finish(ctx) {
     return 'gone';
   }
   if (st.isSymbolicLink() || !sameIdentity(st, ctx.record)) return writeRecord(ctx, 'kept: identity');
-  const tomb = `${ctx.root}.rm`;
+  ctx.seams.afterIdentity?.(ctx.root); // a test seam: the pause between the first identity check and the rename
+  const tomb = `${ctx.root}.rm-${randomBytes(4).toString('hex')}`;
   try { renameSync(ctx.root, tomb); } catch { return writeRecord(ctx, 'kept: busy'); }
+  if (!tombstoneIsOurs(tomb, ctx.record)) { ctx.record.tombstone = tomb; return writeRecord(ctx, 'kept: identity'); }
   removeTree(tomb);
   if (linkOrFolderExists(tomb)) { ctx.record.tombstone = tomb; return writeRecord(ctx, 'kept: busy'); }
   dropRecord(ctx);
@@ -117,7 +127,7 @@ function noOverride(note) {
 }
 
 /** Make the root and its record. Throws when either cannot be made; a root that was made is removed with rmdir only (it is empty). */
-function makeRoot({ label, base, dir }) {
+function makeRoot({ label, base, dir, seams }) {
   const root = mkdtempSync(join(base, `ccv3-run-${process.pid}-`));
   try {
     const ident = identityOf(root, base);
@@ -125,7 +135,7 @@ function makeRoot({ label, base, dir }) {
     const record = { pid: process.pid, label, startedAt: new Date().toISOString(), root, ...ident, state: 'running' };
     const file = join(dir, `${basename(root)}.json`);
     writeFileSync(file, JSON.stringify(record, null, 2), { flag: 'wx' }); // never overwrite a record
-    return { root, file, record, state: null };
+    return { root, file, record, state: null, seams: seams ?? {} };
   } catch (err) {
     try { rmdirSync(root); } catch { /* not empty, not ours, or already gone: leave it, never remove a tree here */ }
     throw err;
@@ -138,16 +148,16 @@ function makeRoot({ label, base, dir }) {
  *  - reused: this process already runs inside a parent's root (the marker names the current Temp). One root per run tree; close does nothing.
  *  - close: keeps the root for a live child, a signal, an exit, an error, a timeout, a changed identity or a folder a process still holds.
  *    Otherwise it removes the root and its record.
- * `base`, `env` and `recordsDir` are seams for tests (the defaults are the real Temp, the real environment and the real state folder).
+ * `base`, `env`, `recordsDir` and `seams` ({ afterIdentity(root) }, called between the identity check and the rename of a clean close) are seams for tests (the defaults are the real Temp, the real environment and the real state folder).
  */
-export function openRunTemp({ label = 'run', base = tmpdir(), env = process.env, recordsDir } = {}) {
+export function openRunTemp({ label = 'run', base = tmpdir(), env = process.env, recordsDir, seams } = {}) {
   const parent = parentRoot(env, base);
   if (parent) return { root: parent, env: envOf(parent, env[REAL_TEMP_VAR]), reused: true, note: '', close: () => 'reused' };
   if (!recordsDir && !env.CCV3_TEMP_RUNS_DIR && env.NODE_TEST_CONTEXT) {
     return noOverride('run Temp: off under node --test with no CCV3_TEMP_RUNS_DIR (a test never writes the real state folder); this run uses the system Temp');
   }
   try {
-    const ctx = makeRoot({ label, base, dir: recordsDir ?? recordsDirOf(env) });
+    const ctx = makeRoot({ label, base, dir: recordsDir ?? recordsDirOf(env), seams });
     return { root: ctx.root, env: envOf(ctx.root, base), reused: false, note: '', close: (opts) => closeRoot(ctx, opts) };
   } catch (err) {
     return noOverride(`run Temp: no run folder (${String(err?.message ?? err).split('\n')[0]}); this run uses the system Temp`);
