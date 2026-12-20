@@ -565,42 +565,65 @@ const onAnswerTurn = async ($: EngineInterface, loadToken: string, failedBefore:
   })
 }
 
+/** The per-copy flags. `booted` is set once, so the recovery never runs twice; `interactive` lets the turn hooks work. */
+type CopyState = { interactive: boolean; booted: boolean }
+
+/** The boot of one copy: recover the record, arm the timers. A kill switch returns before it consumes the flag. */
+const boot = async ($: EngineInterface, loadToken: string, copy: CopyState): Promise<void> => {
+  if (copy.booted) return
+  if (await isOff($)) return
+  // A second caller may have booted during the await above.
+  if (copy.booted) return
+  copy.booted = true
+  copy.interactive = true
+  const sessionId = await $.session.id()
+  const now = await $.clock.now()
+  const at = await load($, sessionId)
+  if (at.rec !== null) {
+    const recovered = recover(at.rec, now)
+    // A failed cycle of an earlier run ends here: idle again with the level reset, so the mod asks again.
+    const out = recovered.phase === 'failed' && at.rec.phase === 'failed' ? { ...recovered, phase: 'idle' as const, level: 0 as const, failReason: undefined } : recovered
+    // A deferral streak of the last run is over: the new run counts from none, so a stale count never gives an instant notice or hides a fresh one.
+    const next2 = { ...clearDefer(out), loadToken }
+    const saved = await save($, next2, at.version)
+    // The timers die with the old copy; this copy counts the rest of the phase from phaseAt.
+    if (saved !== null && (out.phase === 'handoff' || out.phase === 'ready')) armDeadline($, sessionId, loadToken, out.phase, out.phaseAt, now, out.phase === 'handoff' ? handoffEnd(out) - out.phaseAt : DEADLINE_MS.ready)
+    if (saved !== null && out.phase === 'ready') startPoll($, sessionId, loadToken)
+    if (saved !== null && out.phase === 'failed' && at.rec.phase !== 'failed') {
+      await tellDave($, `Ctx cycle stopped: ${out.failReason ?? 'the cycle was cut off'}`)
+    }
+  }
+}
+
 export const ctxCycle = (on: On) => {
   const loadToken = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-  let interactive = false
+  // Booted once per loaded copy: the recovery moves asking to idle and compacting to failed, so a second run on a reconnect would break a live cycle.
+  const copy: CopyState = { interactive: false, booted: false }
 
   // An interactive start, or the restart a reload causes (probe P7): recover the record.
   on('session.start', { isInteractive: true }, async ($, e, next) => {
     try {
-      if (await isOff($)) return next(e)
-      interactive = true
-      const sessionId = await $.session.id()
-      const now = await $.clock.now()
-      const at = await load($, sessionId)
-      if (at.rec !== null) {
-        const recovered = recover(at.rec, now)
-        // A failed cycle of an earlier run ends here: idle again with the level reset, so the mod asks again.
-        const out = recovered.phase === 'failed' && at.rec.phase === 'failed' ? { ...recovered, phase: 'idle' as const, level: 0 as const, failReason: undefined } : recovered
-        // A deferral streak of the last run is over: the new run counts from none, so a stale count never gives an instant notice or hides a fresh one.
-        const next2 = { ...clearDefer(out), loadToken }
-        const saved = await save($, next2, at.version)
-        // The timers die with the old copy; this copy counts the rest of the phase from phaseAt.
-        if (saved !== null && (out.phase === 'handoff' || out.phase === 'ready')) armDeadline($, sessionId, loadToken, out.phase, out.phaseAt, now, out.phase === 'handoff' ? handoffEnd(out) - out.phaseAt : DEADLINE_MS.ready)
-        if (saved !== null && out.phase === 'ready') startPoll($, sessionId, loadToken)
-        if (saved !== null && out.phase === 'failed' && at.rec.phase !== 'failed') {
-          await tellDave($, `Ctx cycle stopped: ${out.failReason ?? 'the cycle was cut off'}`)
-        }
-      }
+      await boot($, loadToken, copy)
     } catch {
       // A fault here leaves the mod without a record: it asks nothing until the next start.
     }
     return next(e)
   })
 
+  // The desktop app drives Claude Code through the SDK: its sessions start headless and the desktop attaches later (maybe again on a reconnect: boot runs once).
+  on('session.attach', { surface: 'desktop' }, async ($, e, next) => {
+    try {
+      await boot($, loadToken, copy)
+    } catch {
+      // A fault here leaves the mod without a record: it asks nothing until the next start.
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   // The matcher narrows to the two prompts of this mod (another mod of this plugin holds the unmatched turn.start).
   on('turn.start', { text: /Context (?:handoff|resume) \(code-sent by ctx-cycle/ }, async ($, e, next) => {
     try {
-      if ((e as { agentId?: unknown }).agentId === undefined && interactive && !(await isOff($))) await onTurnStart($, loadToken, e.turnId, String(e.text ?? ''))
+      if ((e as { agentId?: unknown }).agentId === undefined && copy.interactive && !(await isOff($))) await onTurnStart($, loadToken, e.turnId, String(e.text ?? ''))
     } catch {
       // A fault here never changes the turn.
     }
@@ -609,7 +632,7 @@ export const ctxCycle = (on: On) => {
 
   on('turn.complete', { reason: 'answer' }, async ($, e, next) => {
     try {
-      if ((e as { agentId?: unknown }).agentId === undefined && interactive && !(await isOff($))) {
+      if ((e as { agentId?: unknown }).agentId === undefined && copy.interactive && !(await isOff($))) {
         // A record that is already failed when the turn ends failed on an earlier turn: only that one is reset below.
         const failedBefore = (await load($, await $.session.id())).rec?.phase === 'failed'
         // The handoff check first: a good file moves handoff to ready, so the ask below sees a phase that is not idle.
@@ -625,7 +648,7 @@ export const ctxCycle = (on: On) => {
 
   on('turn.complete', { reason: ['aborted', 'error', 'refusal'] }, async ($, e, next) => {
     try {
-      if ((e as { agentId?: unknown }).agentId === undefined && interactive && !(await isOff($))) await onBrokenTurn($, loadToken, String((e as { reason?: unknown }).reason), e.turnId)
+      if ((e as { agentId?: unknown }).agentId === undefined && copy.interactive && !(await isOff($))) await onBrokenTurn($, loadToken, String((e as { reason?: unknown }).reason), e.turnId)
     } catch {
       // A fault here never changes the turn.
     }
