@@ -13,6 +13,8 @@
 //   R9i  the base has no baseline file (the PR that adds the ratchet) and the run fails, or says nothing
 //   R9k  an unresolvable base ref passes
 //   R9l  an async mkdtemp( is not counted
+//   R9m  a space or a line break before the opening parenthesis hides a raw call (TIGER 5)
+//   R9n  an edit of the ratchet alone does not run its regression tests (TIGER 8)
 //   R9j  the gate is not selected by a test file change, or does not get the base ref
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -158,4 +160,20 @@ test('R9l: an async mkdtemp( on tmpdir() is counted like mkdtempSync(', () => {
   const r = check(fixture(files, {}));
   assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
   assert.match(r.stderr, /GREW: scripts\/fx\.cases\.mjs/);
+});
+
+test('R9m: a space or a line break before the opening parenthesis does not hide a raw call, sync or async', () => {
+  const text = "const d = mkdtempSync (path.join(os.tmpdir(), 'x-'));\nconst e = await fsp.mkdtemp\n  (path.join(os.tmpdir(), 'y-'));\nconst f = mkdtempSync\t(os.tmpdir());\n";
+  const r = check(fixture({ 'scripts/a.test.mjs': A_IMPORTS_FX, 'scripts/fx.cases.mjs': text }, {}));
+  assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stderr, /GREW: scripts\/fx\.cases\.mjs \(3, base 0\)/);
+});
+
+test('R9n: an edit of only the ratchet or its baseline selects the ratchet regression test file', () => {
+  for (const p of ['scripts/ratchets/raw-mkdtemp.mjs', 'scripts/ratchets/raw-mkdtemp-baseline.json']) {
+    const gate = gatesFor([p]).find((g) => g.args.includes('scripts/github/raw-mkdtemp-ratchet.test.mjs'));
+    assert.ok(gate, `${p} selects scripts/github/raw-mkdtemp-ratchet.test.mjs`);
+    assert.equal(gate.cmd, 'node');
+    assert.equal(gate.args[0], '--test');
+  }
 });

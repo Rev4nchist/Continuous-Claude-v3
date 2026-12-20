@@ -18,6 +18,7 @@
 //   RT14 Node's own recursive remove follows a link inside a tree (a Node upgrade that changes this must fail here, not in a user's folder)
 //   RT15 a run under node --test with no records seam makes a folder or a record, or says nothing
 //   RT16 the env does not name the real Temp, so a detached worker cannot go back to it
+//   RT17 a replacement folder put at the root path after the identity check is renamed and then removed (TIGER 6)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -249,4 +250,53 @@ test('RT16: the env names the real Temp, so a detached worker can go back to it'
   const run = open(s);
   assert.equal(run.env.CCV3_REAL_TEMP, s.base);
   run.close({ live: 0 });
+});
+
+test('RT17: a replacement that appears right after the identity check is never removed: both folders survive and the record names the tombstone (TIGER 6)', (t) => {
+  const s = scratch();
+  const events = [];
+  const ino = (p) => String(lstatSync(p, { bigint: true }).ino);
+  const saved = {};
+  let run;
+  run = open(s, {
+    seams: {
+      afterIdentity() {
+        events.push('paused after the identity check');
+        saved.owned = ino(run.root);
+        renameSync(run.root, `${run.root}.moved`);
+        mkdirSync(run.root);
+        writeFileSync(join(run.root, 'replacement.txt'), 'REPLACEMENT');
+        saved.replacement = ino(run.root);
+        events.push('owned folder moved aside, a second folder put at the old path');
+      },
+    },
+  });
+  writeFileSync(join(run.root, 'owned.txt'), 'OWNED');
+  const state = run.close({ live: 0 });
+  events.push(`close resumed, result: ${state}`);
+  const rec = recordOf(s, run);
+  const moved = `${run.root}.moved`;
+  t.diagnostic(`TIGER6 events: ${events.join(' | ')}`);
+  t.diagnostic(`TIGER6 identities (saved outside the folders): owned ino ${saved.owned}, replacement ino ${saved.replacement}; owned is now at ${basename(moved)} (ino ${ino(moved)}), replacement is now at ${basename(rec.tombstone ?? '')} (ino ${rec.tombstone ? ino(rec.tombstone) : 'none'})`);
+  t.diagnostic(`TIGER6 sentinels: owned.txt=${existsSync(join(moved, 'owned.txt'))}, replacement.txt=${rec.tombstone ? existsSync(join(rec.tombstone, 'replacement.txt')) : false}; record state=${rec.state}, tombstone=${rec.tombstone ? basename(rec.tombstone) : 'none'}`);
+  assert.notEqual(state, 'removed');
+  assert.equal(state, 'kept: identity');
+  assert.equal(rec.state, 'kept: identity');
+  assert.ok(rec.tombstone, 'the record names where the folder went');
+  assert.notEqual(rec.tombstone, `${run.root}.rm`, 'the tombstone name is not a fixed suffix');
+  assert.equal(ino(moved), saved.owned, 'the owned folder is where it was moved');
+  assert.equal(readFileSync(join(moved, 'owned.txt'), 'utf8'), 'OWNED');
+  assert.equal(ino(rec.tombstone), saved.replacement, 'the record names the replacement folder');
+  assert.equal(readFileSync(join(rec.tombstone, 'replacement.txt'), 'utf8'), 'REPLACEMENT');
+});
+
+test('RT17b: the control: with no replacement the owned folder and its record are removed', (t) => {
+  const s = scratch();
+  const run = open(s, { seams: { afterIdentity() {} } });
+  writeFileSync(join(run.root, 'owned.txt'), 'OWNED');
+  const state = run.close({ live: 0 });
+  t.diagnostic(`TIGER6 control: result ${state}; root exists ${existsSync(run.root)}; records ${readdirSync(s.rec).length}; base entries ${readdirSync(s.base).length}`);
+  assert.equal(state, 'removed');
+  assert.deepEqual(readdirSync(s.base), []);
+  assert.deepEqual(readdirSync(s.rec), []);
 });

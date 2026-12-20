@@ -24,6 +24,9 @@
 //   R17  a review child that has not exited (a time-out clears the runner's own pointer first) does not keep the root
 //   R18  land-combined-check removes the root after a timed out check although a grandchild still writes to it
 //   R19  run-test-scripts removes the root after a runner that died by a signal
+//   R20  a review child that timed out and then exited lets close remove the root while a writer survives (TIGER 1)
+//   R21  a check child that ended by a signal with a null status lets the CLI remove the root (TIGER 2)
+//   R22  the per-check pytest cleanup removes the home and junit folders of a root that the run owner keeps (TIGER 3)
 //   R14a a real run (no test context) does not use the default state folder under the home
 //   R14b a run under node --test with no records seam writes the real state folder
 import { test } from 'node:test';
@@ -33,7 +36,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFi
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
-import { defaultChecks, runOne } from './land-combined-check.mjs';
+import { defaultChecks, runCombinedCheck, runOne } from './land-combined-check.mjs';
 
 registerTempCleanup();
 
@@ -502,4 +505,146 @@ test('R19: run-test-scripts keeps the root after a runner that died by a signal'
   assert.notEqual(r.status, 0);
   assert.equal(rootsIn(s.base).length, 1, 'the root stays');
   assert.equal(onlyRecord(s).state, 'kept: signal');
+});
+
+// ---------- counsel fix round (TIGER 1, 2, 3) ----------
+
+/** The direct review child: makes a sentinel in its Temp, starts a detached writer, then waits to be stopped. */
+const CR_DIRECT_CHILD = [
+  "const { spawn } = require('node:child_process');",
+  "const fs = require('node:fs'), os = require('node:os'), path = require('node:path');",
+  'const [gc, out, ack, release] = process.argv.slice(2);',
+  "fs.writeFileSync(path.join(os.tmpdir(), 'sentinel.txt'), 'before-timeout');",
+  "spawn(process.execPath, [gc, out, ack, release], { detached: true, stdio: 'ignore', windowsHide: true }).unref();",
+  'setInterval(() => {}, 1000);',
+].join('\n');
+/** A review child that ends on its own, as a normal review does. */
+const CR_NORMAL_CHILD = [
+  "const fs = require('node:fs'), os = require('node:os'), path = require('node:path');",
+  "fs.writeFileSync(path.join(os.tmpdir(), 'sentinel.txt'), 'normal');",
+].join('\n');
+/** The surviving writer: acknowledges its first write (outside the run root), waits for the release file, then makes three writes into its own Temp. */
+const CR_WRITER = [
+  "const fs = require('node:fs'), os = require('node:os'), path = require('node:path');",
+  'const [out, ack, release] = process.argv.slice(2);',
+  "fs.writeFileSync(ack, 'first write, outside the root');",
+  'const t = setInterval(() => {',
+  '  if (!fs.existsSync(release)) return;',
+  '  clearInterval(t);',
+  "  let ok = 0, fail = 0, first = '';",
+  "  for (let i = 0; i < 3; i += 1) { try { fs.writeFileSync(path.join(os.tmpdir(), `after-close-${i}.txt`), 'x'); ok += 1; } catch (e) { fail += 1; first ||= e.code; } }",
+  '  fs.writeFileSync(out, JSON.stringify({ tmp: os.tmpdir(), ok, fail, first }));',
+  '  process.exit(0);',
+  '}, 50);',
+  'setTimeout(() => process.exit(2), 30000);',
+].join('\n');
+
+/** The TIGER 1 driver: the real review runner with a killer seam that stops only the direct child, then the real close, then the writer is released. */
+const TIGER1_DRIVER = `
+import * as PRE from ${JSON.stringify(PRE_PR_URL)};
+import { spawn } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const [work, mode] = process.argv.slice(2);
+const events = [];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const waitFor = async (test, ms) => { for (let i = 0; i < ms / 50 && !test(); i += 1) await sleep(50); return test(); };
+const opened = PRE.openPreprRunTemp({ label: 'tiger1' });
+const [ack, release, result] = ['ack.txt', 'release.txt', 'gc-result.json'].map((n) => join(work, n));
+let childExited = false;
+const spawnFn = (cmd, args, o) => { const c = spawn(cmd, args, o); c.on('exit', () => { childExited = true; events.push('direct-child-exited'); }); return c; };
+const script = mode === 'writer' ? 'direct.cjs' : 'normal.cjs';
+const r = await PRE.defaultCrRunner({ cwd: work, args: ['review'], timeoutMs: mode === 'writer' ? 2500 : 20000 }, { command: process.execPath, prefixArgs: [join(work, script), join(work, 'gc.cjs'), result, ack, release], spawnFn, killer() {}, killGraceMs: 200, tickMs: 100000 });
+events.push('runner-timedOut=' + r.timedOut);
+events.push('writer-first-write-acknowledged=' + existsSync(ack));
+await waitFor(() => childExited, 5000);
+events.push('closing');
+const closed = PRE.closePreprRunTemp?.() ?? null;
+events.push('closed=' + closed);
+let writer = null;
+if (mode === 'writer') {
+  writeFileSync(release, '1');
+  events.push('writer-released-after-close');
+  await waitFor(() => existsSync(result), 15000);
+  writer = existsSync(result) ? JSON.parse(readFileSync(result, 'utf8')) : null;
+}
+const recDir = process.env.CCV3_TEMP_RUNS_DIR;
+const records = readdirSync(recDir).map((n) => JSON.parse(readFileSync(join(recDir, n), 'utf8')));
+process.stdout.write(JSON.stringify({ events, closed, root: opened?.root ?? null, rootExists: opened?.root ? existsSync(opened.root) : false, sentinel: opened?.root ? existsSync(join(opened.root, 'sentinel.txt')) : false, writer, records: records.map((x) => ({ state: x.state, root: x.root })) }));
+`;
+
+function tiger1(s, mode) {
+  writeFileSync(join(s.work, 'direct.cjs'), CR_DIRECT_CHILD);
+  writeFileSync(join(s.work, 'normal.cjs'), CR_NORMAL_CHILD);
+  writeFileSync(join(s.work, 'gc.cjs'), CR_WRITER);
+  const driver = join(s.work, 'tiger1-driver.mjs');
+  writeFileSync(driver, TIGER1_DRIVER);
+  const r = run([driver, s.work, mode], { cwd: s.work, env: envOf(s), timeout: 60_000 });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  return JSON.parse(r.stdout);
+}
+
+test('R20: a review-child timeout keeps the root after the direct child has exited: a surviving writer still writes into it (TIGER 1)', (t) => {
+  const s = scratch();
+  const out = tiger1(s, 'writer');
+  t.diagnostic(`TIGER1 writer events: ${out.events.join(' | ')}`);
+  t.diagnostic(`TIGER1 writer writes after close: ${JSON.stringify(out.writer)}; closed=${out.closed}; root kept=${out.rootExists}; sentinel kept=${out.sentinel}; records=${JSON.stringify(out.records.map((x) => x.state))}`);
+  assert.ok(out.events.includes('runner-timedOut=true'), 'the runner reports a timeout');
+  assert.ok(out.events.includes('writer-first-write-acknowledged=true'), 'the writer wrote once outside the root before the timeout');
+  assert.ok(out.events.indexOf('direct-child-exited') >= 0 && out.events.indexOf('direct-child-exited') < out.events.indexOf('closing'), 'the direct child had exited before close');
+  assert.ok(out.events.indexOf('closed=kept: timeout') > out.events.indexOf('closing'), `close said ${out.closed}`);
+  assert.deepEqual({ ok: out.writer?.ok, fail: out.writer?.fail }, { ok: 3, fail: 0 }, `the writer's three writes after close all worked: ${JSON.stringify(out.writer)}`);
+  assert.ok(basename(out.writer.tmp).startsWith('ccv3-run-'), 'its Temp was the original root');
+  assert.equal(rootsIn(s.base).length, 1, 'one retained root');
+  assert.equal(out.sentinel, true, 'the pre-timeout sentinel is still there');
+  assert.equal(out.records.length, 1, 'one record');
+  assert.equal(out.records[0].state, 'kept: timeout');
+  assert.equal(basename(out.records[0].root), rootsIn(s.base)[0], 'the record names the retained root');
+});
+
+test('R20b: the control: a review child that ends normally leaves no root and no record', (t) => {
+  const s = scratch();
+  const out = tiger1(s, 'normal');
+  t.diagnostic(`TIGER1 control events: ${out.events.join(' | ')}; closed=${out.closed}; roots=${rootsIn(s.base).length}; records=${out.records.length}`);
+  assert.ok(out.events.includes('runner-timedOut=false'));
+  assert.equal(out.closed, 'removed');
+  assert.deepEqual(rootsIn(s.base), []);
+  assert.deepEqual(readdirSync(s.rec), []);
+});
+
+test('R21: a check child that ended by a signal (null status, no timeout, no error) keeps the root; the verdict is unchanged (TIGER 2)', () => {
+  const signalled = () => ({ status: null, signal: 'SIGTERM', stdout: '', stderr: '' });
+  const one = runOne({ argv: [process.execPath, '-e', '0'], cwd: REPO }, 30, {}, signalled);
+  assert.equal(one.ok, false, 'the check still fails');
+  assert.equal(one.doubt, true, 'a descendant may still write to the root');
+  assert.equal(runOne({ argv: [process.execPath, '-e', '0'], cwd: REPO }, 30, {}, () => ({ status: 1, stdout: '', stderr: '' })).doubt, false, 'a plain failure is no doubt');
+  assert.equal(runOne({ argv: [process.execPath, '-e', '0'], cwd: REPO }, 30, {}, () => ({ status: 0, stdout: '', stderr: '' })).doubt, false);
+  const s = scratch();
+  const { repo, head } = behindRepo(s);
+  const check = (spawn) => runCombinedCheck({ repoPath: repo, remote: 'fork', head, log: join(s.work, 'l.log'), checks: [{ name: 'sig', argv: [process.execPath, '-e', '0'], cwd: s.work }] }, { spawn });
+  const refused = check(signalled);
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, 1, 'the verdict is a refusal, as before');
+  assert.equal(refused.tempDoubt, true);
+  const plain = check(() => ({ status: 1, stdout: '', stderr: '' }));
+  assert.equal(plain.code, 1);
+  assert.equal(plain.tempDoubt, undefined);
+});
+
+test('R22: with a run root, the pytest home and junit folders stay for the run owner; without one, the check cleans them (TIGER 3)', () => {
+  const s = scratch();
+  const tree = join(s.dir, 'tree');
+  mkdirSync(join(tree, 'opc', 'tests'), { recursive: true });
+  writeFileSync(join(tree, 'opc', 'tests', 'test_x.py'), 'def test_x():\n    pass\n');
+  const timedOut = () => ({ status: null, error: { code: 'ETIMEDOUT' }, signal: 'SIGKILL', stdout: '', stderr: '' });
+  const root = join(s.dir, 'root');
+  mkdirSync(root);
+  const [owned] = defaultChecks(['opc/tests/test_x.py'], tree, { python: 'PY', baselineAt: () => '{"failing":[]}', tempRoot: root });
+  const ownedReport = owned.argv.find((a) => a.startsWith('--junitxml=')).slice(11);
+  runOne(owned, 30, {}, timedOut);
+  assert.equal(existsSync(owned.env.HOME), true, 'the home folder survives the check');
+  assert.equal(existsSync(dirname(ownedReport)), true, 'the junit folder survives the check');
+  const [plain] = defaultChecks(['opc/tests/test_x.py'], tree, { python: 'PY', baselineAt: () => '{"failing":[]}' });
+  runOne(plain, 30, {}, timedOut);
+  assert.equal(existsSync(plain.env.HOME), false, 'with no run root the check removes its home folder, as before');
 });
