@@ -18,6 +18,12 @@
 //   R11b a PowerShell gate that uses GetTempPath() leaves a folder in the base
 //   R12  a records folder that cannot be written fails the gate, or the gate gets a half made root instead of the system Temp
 //   R13  the engine shadow worker (detached, outlives the run) gets the run root
+//   R13b a worker started inside a nested run keeps the run root as its Temp, or the marker
+//   R15  a throw in main() after the root is open removes the root
+//   R16  a gate that timed out (its grandchild may still write) does not keep the root
+//   R17  a review child that has not exited (a time-out clears the runner's own pointer first) does not keep the root
+//   R18  land-combined-check removes the root after a timed out check although a grandchild still writes to it
+//   R19  run-test-scripts removes the root after a runner that died by a signal
 //   R14a a real run (no test context) does not use the default state folder under the home
 //   R14b a run under node --test with no records seam writes the real state folder
 import { test } from 'node:test';
@@ -70,6 +76,8 @@ const LEAKER = [
 /** A driver that opens pre-pr's run Temp the way main() does, runs gate specs through the real exec functions, and closes. A missing export is undefined, not an import error. */
 const DRIVER = `
 import * as PRE from ${JSON.stringify(PRE_PR_URL)};
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 const mode = process.argv[2];
 const spec = JSON.parse(process.argv[3]);
 const opened = PRE.openPreprRunTemp?.({ label: 'driver' });
@@ -77,7 +85,11 @@ const out = { root: opened?.root ?? null, note: opened?.note ?? null };
 if (mode === 'async') out.result = await PRE.defaultExecAsync(spec);
 if (mode === 'sync') out.result = PRE.defaultExec(spec);
 if (mode === 'cr') out.result = await PRE.defaultCrRunner({ cwd: spec.cwd, args: ['review'], timeoutMs: 60000 }, { command: process.execPath, prefixArgs: ['-e', spec.script] });
-PRE.closePreprRunTemp?.();
+if (mode === 'linger') {
+  const fake = Object.assign(new EventEmitter(), { pid: 1, stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
+  out.result = await PRE.defaultCrRunner({ cwd: spec.cwd, args: ['review'], timeoutMs: 300 }, { spawnFn: () => fake, killer() {}, killGraceMs: 50, tickMs: 100000 });
+}
+out.closed = PRE.closePreprRunTemp?.() ?? null;
 process.stdout.write(JSON.stringify(out));
 `;
 
@@ -252,7 +264,7 @@ test('R8a: a handled signal keeps the root, marks the record kept: signal and fr
   assert.equal(existsSync(out.root), true, 'the root stays, even after a later close');
 });
 
-test('R8b: an error exit keeps the root and marks the record kept: signal', () => {
+test('R8b: an exit with the root open keeps the root and marks the record kept: exit', () => {
   const s = scratch();
   const driver = join(s.work, 'end-driver.mjs');
   writeFileSync(driver, END_DRIVER);
@@ -260,7 +272,7 @@ test('R8b: an error exit keeps the root and marks the record kept: signal', () =
   assert.equal(r.status, 3, `${r.stdout}\n${r.stderr}`);
   const names = readdirSync(s.rec);
   assert.equal(names.length, 1, 'one record is left');
-  assert.equal(JSON.parse(readFileSync(join(s.rec, names[0]), 'utf8')).state, 'kept: signal');
+  assert.equal(JSON.parse(readFileSync(join(s.rec, names[0]), 'utf8')).state, 'kept: exit');
   assert.equal(readdirSync(s.base).length, 1, 'the root stays');
 });
 
@@ -275,8 +287,9 @@ test('R10: the pf9 case (PFL9), run alone, leaves no prepr-pf9-* folder and no p
 
 test('R11a: a bash gate that makes a folder with mktemp -d leaves nothing in the base', { skip: (() => { try { return spawnSync(GIT_BASH, ['-c', 'true']).status === 0 ? false : 'bash is not available'; } catch { return 'bash is not available'; } })() }, () => {
   const s = scratch();
-  const out = drive(s, 'async', { cmd: 'bash', args: ['-c', 'mktemp -d > /dev/null && echo done'], cwd: s.work, timeoutMs: 60_000 });
+  const out = drive(s, 'async', { cmd: 'bash', args: ['-c', 'mktemp -d > /dev/null && echo "$TMPDIR"'], cwd: s.work, timeoutMs: 60_000 });
   assert.equal(out.result.status, 0, out.result.stderr);
+  assert.match(out.result.stdout, /ccv3-run-/, `the bash gate's TMPDIR was the run root: ${out.result.stdout}`);
   assert.deepEqual(readdirSync(s.base), [], 'the base holds nothing after the run');
   assert.ok(out.root, 'a run root was opened');
 });
@@ -286,6 +299,7 @@ test('R11b: a PowerShell gate that uses GetTempPath() leaves nothing in the base
   const ps = 'New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("leak-" + [guid]::NewGuid())) | Out-Null; [IO.Path]::GetTempPath()';
   const out = drive(s, 'async', { cmd: 'pwsh', args: ['-NoProfile', '-NonInteractive', '-Command', ps], cwd: s.work, timeoutMs: 60_000 });
   assert.equal(out.result.status, 0, out.result.stderr);
+  assert.match(out.result.stdout, /ccv3-run-/, `GetTempPath() was the run root: ${out.result.stdout}`);
   assert.deepEqual(readdirSync(s.base), [], 'the base holds nothing after the run');
   assert.ok(out.root, 'a run root was opened');
 });
@@ -298,7 +312,7 @@ let seen = null;
 const spawn = (cmd, args, o) => { seen = o.env; return { pid: 4242, on() {}, unref() {} }; };
 PRE.spawnShadowWorker({ root: process.argv[2], head: 'a'.repeat(40), branch: 'feat/x', baseCommit: 'b'.repeat(40), recordsRoot: process.argv[3], spawn });
 PRE.closePreprRunTemp?.();
-process.stdout.write(JSON.stringify({ root: opened?.root ?? null, env: { TEMP: seen?.TEMP, TMP: seen?.TMP, TMPDIR: seen?.TMPDIR, marker: seen?.CCV3_RUN_TEMP_ROOT ?? null } }));
+process.stdout.write(JSON.stringify({ root: opened?.root ?? null, env: { TEMP: seen?.TEMP, TMP: seen?.TMP, TMPDIR: seen?.TMPDIR, marker: seen?.CCV3_RUN_TEMP_ROOT ?? null, real: seen?.CCV3_REAL_TEMP ?? null } }));
 `;
 
 test('R13: the engine shadow worker keeps the real Temp: no run root, no marker', () => {
@@ -360,4 +374,132 @@ test('R14b: a process under node --test with no records seam makes no run folder
   const r = runCliWithHome(s, h, { testContext: true });
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
   assert.equal(existsSync(join(h.home, '.claude')), false, 'nothing under the home');
+  assert.match(r.stderr, /run Temp: off under node --test/, 'the run says so on stderr');
+});
+
+test('R13b: a worker started inside a nested run goes back to the real Temp, or drops TEMP when it is not known, and loses the marker', () => {
+  const s = scratch();
+  const repo = join(s.work, 'primary');
+  mkdirSync(repo);
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+  const driver = join(s.work, 'shadow-driver.mjs');
+  writeFileSync(driver, SHADOW_DRIVER);
+  const nested = join(s.dir, 'nested-root');
+  mkdirSync(nested);
+  const inRoot = { TEMP: nested, TMP: nested, TMPDIR: nested, CCV3_RUN_TEMP_ROOT: nested };
+  const withReal = run([driver, repo, join(s.work, 'records')], { cwd: s.work, env: envOf(s, { ...inRoot, CCV3_REAL_TEMP: s.base }) });
+  assert.equal(withReal.status, 0, `${withReal.stdout}\n${withReal.stderr}`);
+  const a = JSON.parse(withReal.stdout);
+  assert.equal(a.env.marker, null, 'no marker');
+  assert.equal(a.env.real, null, 'no real-Temp variable');
+  for (const key of ['TEMP', 'TMP', 'TMPDIR']) assert.equal(a.env[key], s.base, `${key} is the real Temp again`);
+  const noReal = run([driver, repo, join(s.work, 'records2')], { cwd: s.work, env: envOf(s, inRoot) });
+  assert.equal(noReal.status, 0, `${noReal.stdout}\n${noReal.stderr}`);
+  const b = JSON.parse(noReal.stdout);
+  assert.equal(b.env.marker, null);
+  for (const key of ['TEMP', 'TMP', 'TMPDIR']) assert.equal(b.env[key], undefined, `${key} is dropped, so the OS default applies`);
+});
+
+/** A repo with no review-router.config.json: the run throws inside pre-pr's run, after the run Temp is open (the X1 case of pre-pr.cases.mjs). */
+function plainRepo(s) {
+  const dir = join(s.work, 'plain');
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=NUL', ...a], { cwd: dir, encoding: 'utf8' });
+  mkdirSync(join(dir, 'docs'), { recursive: true });
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(dir, 'README.md'), 'root\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'base');
+  git('checkout', '-q', '-b', 'feat/x');
+  writeFileSync(join(dir, 'docs', 'a.md'), 'hello\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'work');
+  const body = join(s.work, 'body.md');
+  writeFileSync(body, 'Proof type: docs\n');
+  return { cwd: dir, body };
+}
+
+const rootsIn = (base) => readdirSync(base).filter((n) => n.startsWith('ccv3-run-'));
+const onlyRecord = (s) => JSON.parse(readFileSync(join(s.rec, readdirSync(s.rec)[0]), 'utf8'));
+
+test('R15: a throw in main() after the root is open keeps the root and records kept: error', () => {
+  const s = scratch();
+  const { cwd, body } = plainRepo(s);
+  const samples = JSON.stringify({ free: [8, 8, 8], load: [10, 10, 10] });
+  const r = run([PRE_PR, '--body', body, '--skip-cr'], { cwd, env: envOf(s, { RUN_LOCK_TEST_SAMPLES: samples }) });
+  assert.equal(r.status, 3, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stderr, /stopped by an error/);
+  assert.equal(readdirSync(s.rec).length, 1, 'one record is left');
+  assert.equal(onlyRecord(s).state, 'kept: error');
+  assert.equal(rootsIn(s.base).length, 1, 'the root stays');
+});
+
+test('R16: a gate that timed out keeps the root (its grandchild may still write): kept: timeout', () => {
+  const s = scratch();
+  const sleeper = join(s.work, 'sleeper.mjs');
+  writeFileSync(sleeper, "import { mkdtempSync } from 'node:fs';\nimport { tmpdir } from 'node:os';\nimport { join } from 'node:path';\nmkdtempSync(join(tmpdir(), 'slow-'));\nsetInterval(() => {}, 1000);\n");
+  const out = drive(s, 'async', { cmd: 'node', args: [sleeper], cwd: s.work, timeoutMs: 1500 });
+  assert.equal(out.result.timedOut, true);
+  assert.equal(out.closed, 'kept: timeout');
+  assert.equal(rootsIn(s.base).length, 1, 'the root stays');
+  assert.equal(onlyRecord(s).state, 'kept: timeout');
+});
+
+test('R17: a review child that has not exited keeps the root after its time-out: kept: live', () => {
+  const s = scratch();
+  const out = drive(s, 'linger', { cwd: s.work });
+  assert.equal(out.result.timedOut, true, 'the review timed out');
+  assert.equal(out.closed, 'kept: live');
+  assert.equal(rootsIn(s.base).length, 1, 'the root stays');
+});
+
+/** A child that starts a detached grandchild and waits. The grandchild writes into its own Temp every 100 ms for 5 s, then reports how many writes worked. */
+const SLEEPY_CHILD = [
+  "const { spawn } = require('node:child_process');",
+  "const { writeFileSync } = require('node:fs');",
+  'const [gc, out, pidFile] = process.argv.slice(2);',
+  "const c = spawn(process.execPath, [gc, out], { detached: true, stdio: 'ignore', windowsHide: true, cwd: require('node:path').dirname(out) });",
+  'writeFileSync(pidFile, String(c.pid));',
+  'c.unref();',
+  'setInterval(() => {}, 1000);',
+].join('\n');
+const WRITING_GRANDCHILD = [
+  "const { writeFileSync } = require('node:fs');",
+  "const { join } = require('node:path');",
+  "const os = require('node:os');",
+  'let ok = 0, fail = 0, first = "";',
+  'const t = setInterval(() => { try { writeFileSync(join(os.tmpdir(), `gc-${ok + fail}.txt`), "x"); ok++; } catch (e) { fail++; first ||= e.code; } }, 100);',
+  'setTimeout(() => { clearInterval(t); writeFileSync(process.argv[2], JSON.stringify({ tmp: os.tmpdir(), ok, fail, first })); process.exit(0); }, 5000);',
+].join('\n');
+
+test('R18: land-combined-check keeps the root after a timed out check, and the grandchild that outlives it still writes there', async () => {
+  const s = scratch();
+  const { repo, head } = behindRepo(s);
+  const at = (name) => join(s.work, name).replace(/\\/g, '/');
+  const [child, gc, out, pidFile] = [at('child.cjs'), at('gc.cjs'), at('gc-result.json'), at('gc.pid')];
+  writeFileSync(child, SLEEPY_CHILD);
+  writeFileSync(gc, WRITING_GRANDCHILD);
+  try {
+    const r = run([LAND_CHECK, '--repo-path', repo, '--remote', 'fork', '--head', head, '--timeout-sec', '2', '--check-cmd', `node "${child}" "${gc}" "${out}" "${pidFile}"`, '--log', join(s.work, 'land.log')], { env: envOf(s) });
+    assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
+    assert.match(r.stdout, /timed out/);
+    assert.equal(rootsIn(s.base).length, 1, 'the root stays');
+    assert.equal(onlyRecord(s).state, 'kept: timeout');
+    for (let i = 0; i < 100 && !existsSync(out); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+    const seen = JSON.parse(readFileSync(out, 'utf8'));
+    assert.ok(seen.ok > 0 && seen.fail === 0, `the grandchild's writes into its Temp all worked: ${JSON.stringify(seen)}`);
+    assert.ok(basename(seen.tmp).startsWith('ccv3-run-'), 'its Temp was the run root');
+  } finally {
+    try { process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch { /* it ended on its own */ }
+  }
+});
+
+test('R19: run-test-scripts keeps the root after a runner that died by a signal', { skip: process.platform === 'win32' && 'Windows reports no signal for a killed process (RT12 covers the logic)' }, () => {
+  const s = scratch();
+  mkdirSync(join(s.work, 'scripts', 'github'), { recursive: true });
+  writeFileSync(join(s.work, 'scripts', 'github', 'kill.test.mjs'), "import { test } from 'node:test';\ntest('kills its runner', () => { process.kill(process.ppid, 'SIGKILL'); });\n");
+  writeFileSync(join(s.work, 'scripts', 'github', 'test-scripts.list'), 'scripts/github/kill.test.mjs\n');
+  const r = run([RUN_TEST_SCRIPTS, '--root', s.work], { env: envOf(s) });
+  assert.notEqual(r.status, 0);
+  assert.equal(rootsIn(s.base).length, 1, 'the root stays');
+  assert.equal(onlyRecord(s).state, 'kept: signal');
 });

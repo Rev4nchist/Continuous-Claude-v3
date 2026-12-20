@@ -11,13 +11,22 @@
 //   RT7  an unwritable record folder fails the run, or leaves a half made root behind                                       (R12)
 //   RT8  the env lacks one of TEMP, TMP, TMPDIR or the marker, or the root is not inside the base
 //   RT9  removeTree follows a link inside the tree into its target
+//   RT10 a root that was renamed away and replaced by a new real folder is removed (the new folder must stay: kept: identity)
+//   RT11 a marker that names a folder other than the current Temp makes a nested run reuse the wrong root
+//   RT12 a child that timed out, died by a signal or failed to run does not keep the root (a grandchild may still write)
+//   RT13 an exit, an error or a timeout of the run removes the root
+//   RT14 Node's own recursive remove follows a link inside a tree (a Node upgrade that changes this must fail here, not in a user's folder)
+//   RT15 a run under node --test with no records seam makes a folder or a record, or says nothing
+//   RT16 the env does not name the real Temp, so a detached worker cannot go back to it
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { makeTempDir, registerTempCleanup, removeTree } from './temp-tracker.mjs';
-import { openRunTemp } from './run-temp.mjs';
+import * as RUN_TEMP from './run-temp.mjs';
+
+const { openRunTemp } = RUN_TEMP;
 
 registerTempCleanup();
 
@@ -42,7 +51,9 @@ test('RT1: the owner record is outside the root, names pid, label, start time an
   assert.ok(Number.isFinite(Date.parse(rec.startedAt)), 'startedAt is a date');
   assert.equal(rec.root, run.root);
   assert.equal(rec.realRoot, realpathSync(run.root));
-  assert.ok(rec.dev !== undefined && rec.ino !== undefined, 'dev and ino are recorded');
+  const st = lstatSync(run.root, { bigint: true });
+  assert.equal(rec.dev, String(st.dev), 'dev is recorded');
+  assert.equal(rec.ino, String(st.ino), 'ino is recorded');
   assert.deepEqual(readdirSync(run.root), [], 'nothing of the record is inside the root');
   writeFileSync(join(run.root, 'leak.txt'), 'x');
   run.close({ live: 0 });
@@ -60,16 +71,21 @@ test('RT2: a live child keeps the root and the record says kept: live; nothing i
   assert.equal(recordOf(s, run).state, 'kept: live');
 });
 
-test('RT3: a process that holds a folder of the root keeps it: the record says kept: busy', { skip: process.platform !== 'win32' && 'a process can hold a folder only on Windows (a Linux remove succeeds)' }, async () => {
+test('RT3: a process that holds a folder of the root keeps the root whole: the record says kept: busy and no sibling is deleted', { skip: process.platform !== 'win32' && 'a process can hold a folder only on Windows (a Linux remove succeeds)' }, async () => {
   const s = scratch();
   const run = open(s);
+  writeFileSync(join(run.root, 'a-evidence.txt'), 'x');
+  mkdirSync(join(run.root, 'b-dir'));
+  writeFileSync(join(run.root, 'b-dir', 'f.txt'), 'x');
   const held = join(run.root, 'held');
   mkdirSync(held);
+  writeFileSync(join(run.root, 'z-after.txt'), 'x');
   const holder = spawn(process.execPath, ['-e', 'process.stdout.write("ready"); setInterval(() => {}, 1000)'], { cwd: held, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
   try {
     await new Promise((resolve) => holder.stdout.once('data', resolve));
     run.close({ live: 0 });
-    assert.equal(existsSync(held), true, 'the held folder is still there');
+    assert.deepEqual(readdirSync(run.root).sort(), ['a-evidence.txt', 'b-dir', 'held', 'z-after.txt'], 'nothing of the root is deleted');
+    assert.equal(existsSync(join(run.root, 'b-dir', 'f.txt')), true);
     assert.equal(recordOf(s, run).state, 'kept: busy');
   } finally {
     holder.kill();
@@ -77,14 +93,14 @@ test('RT3: a process that holds a folder of the root keeps it: the record says k
   }
 });
 
-test('RT4: a root that became a link before close loses the link only; the target keeps its files; the record says kept: identity', () => {
+test('RT4: a link planted at the root path is not unlinked: the target keeps its files and the record says kept: identity', () => {
   const s = scratch();
   const run = open(s);
   writeFileSync(join(s.target, 'precious.txt'), 'keep me');
   rmSync(run.root, { recursive: true });
   link(s.target, run.root);
   run.close({ live: 0 });
-  assert.equal(existsSync(run.root), false, 'the link is gone');
+  assert.equal(lstatSync(run.root).isSymbolicLink(), true, 'the link is left as it is');
   assert.equal(readFileSync(join(s.target, 'precious.txt'), 'utf8'), 'keep me', 'the target keeps its files');
   assert.equal(recordOf(s, run).state, 'kept: identity');
 });
@@ -150,4 +166,87 @@ test('RT9: removeTree unlinks a link inside the tree and never follows it into i
   removeTree(tree);
   assert.equal(existsSync(tree), false, 'the tree is gone');
   assert.equal(readFileSync(join(s.target, 'precious.txt'), 'utf8'), 'keep me');
+});
+
+test('RT10: a root that was renamed away and replaced by a new folder at the same path is left alone: kept: identity', () => {
+  const s = scratch();
+  const run = open(s);
+  writeFileSync(join(run.root, 'mine.txt'), 'x');
+  const moved = `${run.root}.moved`;
+  renameSync(run.root, moved);
+  mkdirSync(run.root);
+  writeFileSync(join(run.root, 'theirs.txt'), 'keep me');
+  run.close({ live: 0 });
+  assert.equal(readFileSync(join(run.root, 'theirs.txt'), 'utf8'), 'keep me', 'the new folder is untouched');
+  assert.equal(existsSync(join(moved, 'mine.txt')), true, 'the old folder is untouched');
+  assert.equal(recordOf(s, run).state, 'kept: identity');
+});
+
+test('RT11: a marker that names a folder other than the current Temp makes a new root, not a reuse', () => {
+  const s = scratch();
+  const other = join(s.dir, 'some-other-folder');
+  mkdirSync(other);
+  const run = open(s, { env: { CCV3_RUN_TEMP_ROOT: other } });
+  assert.equal(run.reused, false);
+  assert.equal(dirname(run.root), s.base);
+  run.close({ live: 0 });
+});
+
+test('RT12: a child that timed out, died by a signal or failed to run keeps the root; a clean exit removes it', () => {
+  const cases = [
+    [{ error: { code: 'ETIMEDOUT' }, status: null }, 'kept: timeout'],
+    [{ signal: 'SIGKILL', status: null }, 'kept: signal'],
+    [{ error: { code: 'ENOENT' }, status: null }, 'kept: error'],
+    [{ status: null }, 'kept: error'],
+  ];
+  for (const [result, state] of cases) {
+    const s = scratch();
+    const run = open(s);
+    writeFileSync(join(run.root, 'f.txt'), 'x');
+    assert.equal(RUN_TEMP.closeAfterChild(run, result), state);
+    assert.equal(existsSync(join(run.root, 'f.txt')), true, `${state}: nothing is removed`);
+    assert.equal(recordOf(s, run).state, state);
+  }
+  const s = scratch();
+  const run = open(s);
+  assert.equal(RUN_TEMP.closeAfterChild(run, { status: 1 }), 'removed', 'a failing test (exit 1) is a normal end');
+  assert.deepEqual(readdirSync(s.base), []);
+});
+
+test('RT13: close with keep exit, error or timeout removes nothing and records that state', () => {
+  for (const keep of ['exit', 'error', 'timeout']) {
+    const s = scratch();
+    const run = open(s);
+    writeFileSync(join(run.root, 'f.txt'), 'x');
+    run.close({ keep });
+    assert.equal(existsSync(join(run.root, 'f.txt')), true, keep);
+    assert.equal(recordOf(s, run).state, `kept: ${keep}`);
+  }
+});
+
+test('RT14: rmSync recursive on a tree that holds a link removes the link and never the target (Node behaviour that the helper relies on)', () => {
+  const s = scratch();
+  const tree = join(s.dir, 'tree');
+  mkdirSync(join(tree, 'sub'), { recursive: true });
+  writeFileSync(join(s.target, 'precious.txt'), 'keep me');
+  link(s.target, join(tree, 'sub', 'lnk'));
+  rmSync(tree, { recursive: true, force: true });
+  assert.equal(existsSync(tree), false);
+  assert.equal(readFileSync(join(s.target, 'precious.txt'), 'utf8'), 'keep me');
+});
+
+test('RT15: under node --test with no records seam there is no folder, no record and one note that says why', () => {
+  const s = scratch();
+  const run = openRunTemp({ label: 'test', base: s.base, env: { NODE_TEST_CONTEXT: 'child-v8' } });
+  assert.equal(run.root, null);
+  assert.deepEqual(run.env, {});
+  assert.match(run.note, /node --test/);
+  assert.deepEqual(readdirSync(s.base), []);
+});
+
+test('RT16: the env names the real Temp, so a detached worker can go back to it', () => {
+  const s = scratch();
+  const run = open(s);
+  assert.equal(run.env.CCV3_REAL_TEMP, s.base);
+  run.close({ live: 0 });
 });
