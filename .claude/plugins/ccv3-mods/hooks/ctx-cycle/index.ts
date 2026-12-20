@@ -597,12 +597,14 @@ const boot = async ($: EngineInterface, loadToken: string, copy: CopyState): Pro
 
 export const ctxCycle = (on: On) => {
   const loadToken = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-  // Booted once per loaded copy: the recovery moves asking to idle and compacting to failed, so a second run on a reconnect would break a live cycle.
+  // Booted once per start: the recovery moves asking to idle and compacting to failed, so a second run on a reconnect attach would break a live cycle.
   const copy: CopyState = { interactive: false, booted: false }
 
   // An interactive start, or the restart a reload causes (probe P7): recover the record.
+  // Every start recovers, as before the once flag: the module state outlives a session in one process (/clear, /resume). Only the attach is once per start.
   on('session.start', { isInteractive: true }, async ($, e, next) => {
     try {
+      copy.booted = false
       await boot($, loadToken, copy)
     } catch {
       // A fault here skips the recovery for this copy; the turn hooks still run on the record as it is.
@@ -614,7 +616,10 @@ export const ctxCycle = (on: On) => {
   // A -p run and a fresh desktop start have an empty roster: nothing boots here (the attach boots the fresh desktop session).
   on('session.start', { isInteractive: false }, async ($, e, next) => {
     try {
-      if ((await $.session.surfaces()).includes('desktop')) await boot($, loadToken, copy)
+      if ((await $.session.surfaces()).includes('desktop')) {
+        copy.booted = false
+        await boot($, loadToken, copy)
+      }
     } catch {
       // A fault here skips the recovery for this copy; the turn hooks still run on the record as it is.
     }
