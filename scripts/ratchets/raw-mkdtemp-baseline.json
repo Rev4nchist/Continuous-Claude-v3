@@ -1,5 +1,5 @@
 {
-  "_note": "Raw mkdtempSync( on tmpdir() per test file (scripts/ratchets/raw-mkdtemp.mjs). It may only shrink. Fix a file with makeTempDir() from scripts/lib/temp-tracker.mjs, then run --write.",
+  "_note": "Raw mkdtemp( and mkdtempSync( on tmpdir() per test file (scripts/ratchets/raw-mkdtemp.mjs). It may only shrink. Fix a file with makeTempDir() from scripts/lib/temp-tracker.mjs, then run --write.",
   "files": {
     ".claude/scripts/security/cf-validate.test.mjs": 1,
     ".claude/scripts/security/sink-spy.test.mjs": 1,
@@ -62,6 +62,8 @@
     "scripts/github/pre-pr-rerun-alone.test.mjs": 2,
     "scripts/github/pre-pr-run-lock.test.mjs": 1,
     "scripts/github/pre-pr-signal.test.mjs": 1,
+    "scripts/github/pre-pr.cases.mjs": 42,
+    "scripts/github/raw-mkdtemp-ratchet.test.mjs": 4,
     "scripts/github/repo-from-folder.test.mjs": 1,
     "scripts/github/review-filter.test.mjs": 1,
     "scripts/github/review-router-band.test.mjs": 1,
@@ -69,6 +71,7 @@
     "scripts/github/review-status-merge-tail.test.mjs": 3,
     "scripts/github/review-status.mjs": 1,
     "scripts/github/review-status.test.mjs": 12,
+    "scripts/github/run-temp-wiring.test.mjs": 4,
     "scripts/github/ship-ask-cli-skip.test.mjs": 5,
     "scripts/github/ship-ask.test.mjs": 1,
     "scripts/github/slot-queue-paid-cap.test.mjs": 1,
@@ -91,6 +94,7 @@
     "scripts/lib/resolve-deps.test.mjs": 1,
     "scripts/lib/spawn-hidden.test.mjs": 1,
     "scripts/lib/stop-process-tree.test.mjs": 1,
+    "scripts/lib/temp-tracker.mjs": 2,
     "scripts/measurement/cost-reconcile-parity.test.mjs": 1,
     "scripts/measurement/cost-reconcile.test.mjs": 2,
     "scripts/pages/build-pages.test.mjs": 4,

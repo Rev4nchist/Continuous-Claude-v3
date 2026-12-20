@@ -457,8 +457,8 @@ export function runCombinedCheck(opts, deps = {}) {
     for (const check of checks) {
       const one = runOne(check, timeoutSec, opts.runTemp?.env ?? {});
       run += 1;
-      if (one.timedOut) return (result = refuse(`check "${check.name}" timed out after ${timeoutSec} s on the merged tree of ${short(baseSha)} and ${short(headFull)}`, { checksRun: run }));
-      if (!one.ok) return (result = refuse(`check failed on the merged tree of ${remote}/${base} ${short(baseSha)} and the PR head ${short(headFull)}: "${check.name}" (exit ${one.status ?? one.error}) ${one.tail}`.trim(), { checksRun: run }));
+      if (one.timedOut) return (result = refuse(`check "${check.name}" timed out after ${timeoutSec} s on the merged tree of ${short(baseSha)} and ${short(headFull)}`, { checksRun: run, tempDoubt: true })); // a grandchild may still write to the run Temp
+      if (!one.ok) return (result = refuse(`check failed on the merged tree of ${remote}/${base} ${short(baseSha)} and the PR head ${short(headFull)}: "${check.name}" (exit ${one.status ?? one.error}) ${one.tail}`.trim(), { checksRun: run, ...(one.error ? { tempDoubt: true } : {}) }));
     }
     return (result = finish({ ok: true, code: 0, checksRun: run, message: `combined check: PASS (${run} check(s) on the merged tree of ${remote}/${base} ${short(baseSha)} and ${short(headFull)})` }));
   } catch (err) {
@@ -505,7 +505,7 @@ if (isMain) {
   try {
     out = runCombinedCheck({ log: join(homedir(), '.claude', 'logs', 'land-combined.log'), ...opts, runTemp });
   } finally {
-    try { runTemp.close({ live: 0 }); } catch { /* a folder that stays is reported by the Temp report; it never changes the verdict */ }
+    try { runTemp.close(out?.tempDoubt || !out ? { keep: out ? 'timeout' : 'error' } : { live: 0 }); } catch { /* a folder that stays is reported by the Temp report; it never changes the verdict */ }
   }
   console.log(out.message);
   process.exit(out.code);

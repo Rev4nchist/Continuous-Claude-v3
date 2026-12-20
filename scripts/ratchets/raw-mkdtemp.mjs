@@ -1,24 +1,29 @@
 #!/usr/bin/env node
 /**
- * raw-mkdtemp.mjs: a test file may not add a raw mkdtempSync( on tmpdir() (card temp-run-owned, PR A, ratchet A2).
+ * raw-mkdtemp.mjs: a test file may not add a raw mkdtempSync( or mkdtemp( on tmpdir() (card temp-run-owned, PR A, ratchet A2).
  *
  * A raw call leaves its folder in the system Temp when the test forgets to remove it. The fix is makeTempDir() and registerTempCleanup()
- * from scripts/lib/temp-tracker.mjs. This ratchet counts the raw calls per file and fails when a count grows past the baseline.
+ * from scripts/lib/temp-tracker.mjs (a makeTempDir call is never counted). This ratchet counts the raw calls per file and fails when a count
+ * grows past the baseline. Every file is counted, also one that imports temp-tracker: the count of such a file may not grow either.
  *
  * The files it reads: every file named in scripts/github/test-scripts.list, every scripts/github/*.test.mjs (the github-tests gate runs those
  * with no list line, and the pre-pr shards that import pre-pr.cases.mjs are among them), and the local files that each of these imports
- * (a static import, a dynamic import() or a require of a relative path). It is not a *.test.mjs glob: a .cases.mjs file counts when a test imports it.
- * A file that imports temp-tracker is not counted. If it still holds raw calls, one NOTE line says how many (the counts of such a file are not ratcheted).
+ * (a static import, a dynamic import() or a require of a relative path; one level only). It is not a *.test.mjs glob: a .cases.mjs file counts when a test imports it.
+ *
+ * What it counts: a call of mkdtemp( or mkdtempSync( whose text up to the first semicolon names tmpdir. It is a text match. Limits: a call whose base
+ * sits in a variable (const base = os.tmpdir(); mkdtempSync(join(base, ...))) is missed; a call inside a string or a comment is counted; a file
+ * that no listed test imports within one level is not read.
  *
  * It also prints one NOTE line for each bash script that a gate runs and that holds a literal /tmp/ path: Git Bash maps /tmp to the real Temp,
- * so a gate's TMPDIR does not reach it (mktemp does follow TMPDIR).
+ * so a gate's TMPDIR does not reach it (mktemp does follow TMPDIR). The gate scripts are the .sh files that scripts/github/pre-pr.mjs names
+ * between quotes (it reads only that file).
  *
- * Usage: node scripts/ratchets/raw-mkdtemp.mjs [--root <dir>] [--baseline <json>] [--base <json>] [--write]
+ * Usage: node scripts/ratchets/raw-mkdtemp.mjs [--root <dir>] [--baseline <json>] [--base <json> | --base-ref <ref>] [--write]
  *   --root      the repo to read (default: this repo)
  *   --baseline  { "files": { "<path>": count } } (default: <root>/scripts/ratchets/raw-mkdtemp-baseline.json)
  *   --base      the baseline of the base branch as a file. The own baseline may not grow against it: scripts/ratchets/baseline-no-growth.mjs decides.
- *   --base-ref  a git ref (pre-pr gives its base): the baseline is read from the merge base of that ref and HEAD. A ref with no baseline file
- *               (the PR that adds this ratchet) is one NOTE and no growth check.
+ *   --base-ref  a git ref (pre-pr gives its base): the baseline is read from the merge base of that ref and HEAD. A ref that does not resolve is
+ *               "not checked" (exit 1). An existing ref with no baseline file (the PR that adds this ratchet) is one NOTE and no growth check.
  *   --write     write the baseline from the counts of now (it can only be committed; the PR shows the diff)
  * Exit 0 = no count grew. Exit 1 = a count grew, a file is new, or nothing could be checked.
  */
@@ -38,8 +43,7 @@ const posix = (p) => p.replace(/\\/g, '/');
 const rel = (p) => posix(relative(root, p));
 
 const IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g;
-const TRACKER = /(?:from\s*|import\s*\(?\s*|require\(\s*)['"][^'"]*temp-tracker(?:\.mjs)?['"]/;
-const RAW_CALL = /\bmkdtempSync\(/g;
+const RAW_CALL = /\bmkdtemp(?:Sync)?\(/g;
 
 function notChecked(message) {
   console.error(`raw-mkdtemp: not checked: ${message}`);
@@ -61,7 +65,7 @@ function localImports(file, text) {
   return [...text.matchAll(IMPORT)].map((m) => resolve(dirname(file), m[1])).filter((p) => existsSync(p) && /\.(?:mjs|cjs|js|ts)$/.test(p));
 }
 
-/** The files to read: the test files and what each imports (one level; a file read twice counts once). */
+/** The files to read: the test files and what each imports (one level; a file read twice counts once). Map of path to text. */
 function filesToRead() {
   const out = new Map();
   for (const file of testFiles()) {
@@ -72,12 +76,12 @@ function filesToRead() {
   return out;
 }
 
-/** How many mkdtempSync( calls in `text` make a folder on tmpdir(): the call, up to its first semicolon, names tmpdir. */
+/** How many mkdtemp( and mkdtempSync( calls in `text` make a folder on tmpdir(): the call, up to its first semicolon, names tmpdir. */
 function rawCalls(text) {
   return [...text.matchAll(RAW_CALL)].filter((m) => /tmpdir/.test(text.slice(m.index, m.index + 240).split(';')[0])).length;
 }
 
-/** The bash scripts that a gate runs: named in the test list or between quotes in pre-pr.mjs. */
+/** The bash scripts that a gate runs: the .sh paths between quotes in pre-pr.mjs. */
 function gateBashScripts() {
   const names = new Set();
   const pre = join(root, 'scripts', 'github', 'pre-pr.mjs');
@@ -95,54 +99,72 @@ function readBaseline() {
   }
 }
 
-const read = filesToRead();
-if (read.size === 0) notChecked('no test file was read (is scripts/github/test-scripts.list empty?)');
-const counts = {};
-for (const [file, text] of read) {
-  const n = rawCalls(text);
-  if (!n || /(?:^|[\\/])temp-tracker\.mjs$/.test(file)) continue; // the tracker is the one place that calls mkdtempSync for the others
-  const code = text.split('\n').filter((l) => !/^\s*(?:\/\/|\*|\/\*)/.test(l)).join('\n'); // a header comment that shows the import is no import
-  if (TRACKER.test(code)) console.log(`NOTE: ${rel(file)} imports temp-tracker and still has ${n} raw mkdtempSync call(s) on tmpdir(): not ratcheted`);
-  else counts[rel(file)] = n;
+/** The raw call count of every file that has one: { "<path>": count }. */
+function countAll(read) {
+  const counts = {};
+  for (const [file, text] of read) {
+    const n = rawCalls(text);
+    if (n) counts[rel(file)] = n;
+  }
+  return counts;
 }
-for (const script of gateBashScripts()) {
-  if (/\/tmp\//.test(readFileSync(script, 'utf8'))) console.log(`NOTE: ${rel(script)} uses a literal /tmp/ (Git Bash maps /tmp to the real Temp, not to TMPDIR)`);
-}
-const total = Object.values(counts).reduce((a, b) => a + b, 0);
 
-if (argv.includes('--write')) {
+function noteBashTmp() {
+  for (const script of gateBashScripts()) {
+    if (/\/tmp\//.test(readFileSync(script, 'utf8'))) console.log(`NOTE: ${rel(script)} uses a literal /tmp/ (Git Bash maps /tmp to the real Temp, not to TMPDIR)`);
+  }
+}
+
+function writeBaseline(counts, total) {
   const sorted = Object.fromEntries(Object.entries(counts).sort(([a], [b]) => (a < b ? -1 : 1)));
-  writeFileSync(baselineFile, `${JSON.stringify({ _note: 'Raw mkdtempSync( on tmpdir() per test file (scripts/ratchets/raw-mkdtemp.mjs). It may only shrink. Fix a file with makeTempDir() from scripts/lib/temp-tracker.mjs, then run --write.', files: sorted }, null, 2)}\n`);
+  writeFileSync(baselineFile, `${JSON.stringify({ _note: 'Raw mkdtemp( and mkdtempSync( on tmpdir() per test file (scripts/ratchets/raw-mkdtemp.mjs). It may only shrink. Fix a file with makeTempDir() from scripts/lib/temp-tracker.mjs, then run --write.', files: sorted }, null, 2)}\n`);
   console.log(`raw-mkdtemp: wrote ${baselineFile}: ${total} raw call(s) in ${Object.keys(sorted).length} file(s)`);
-  process.exit(0);
 }
 
-const baseline = readBaseline();
-const grew = Object.entries(counts).filter(([file, n]) => n > Number(baseline[file] ?? 0));
-for (const [file, n] of grew) console.error(`GREW: ${file} (${n}, base ${baseline[file] ?? 0}): a test makes its temp folder with makeTempDir() from scripts/lib/temp-tracker.mjs, or the baseline would grow`);
-const baselineTotal = Object.values(baseline).reduce((a, b) => a + Number(b), 0);
-console.log(`raw-mkdtemp: read ${read.size} file(s), ${total} raw call(s) in ${Object.keys(counts).length} file(s), ${grew.length} grew (baseline ${baselineTotal})`);
-/** The base baseline as a file path: --base, or the baseline of the merge base of --base-ref and HEAD in a scratch folder. { file, scratch } or null. */
+const git = (args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
+
+/** The base baseline as a file: --base, or the baseline at the merge base of --base-ref and HEAD, in a scratch folder. { file, scratch } or null. */
 function baseBaseline() {
   if (argv.includes('--base')) return { file: valueOf('--base'), scratch: null };
   if (!argv.includes('--base-ref')) return null;
-  const ref = valueOf('--base-ref');
-  const git = (args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
-  const mb = git(['merge-base', ref, 'HEAD']);
-  const shown = git(['show', `${mb.status === 0 ? mb.stdout.trim() : ref}:${posix(relative(root, baselineFile))}`]);
+  const ref = valueOf('--base-ref', '');
+  if (!ref || ref.startsWith('-')) return notChecked(`--base-ref needs a ref (got ${JSON.stringify(ref)})`);
+  const verified = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
+  if (verified.status !== 0) return notChecked(`the base ref ${ref} does not resolve to a commit`);
+  const mb = git(['merge-base', '--end-of-options', ref, 'HEAD']);
+  const at = mb.status === 0 ? mb.stdout.trim() : verified.stdout.trim();
+  const shown = git(['show', '--end-of-options', `${at}:${posix(relative(root, baselineFile))}`]);
   if (shown.status !== 0) { console.log(`NOTE: the base ${ref} has no baseline file: the growth check against the base did not run`); return null; }
   const scratch = mkdtempSync(join(tmpdir(), 'raw-mkdtemp-base-'));
   writeFileSync(join(scratch, 'base.json'), shown.stdout);
   return { file: join(scratch, 'base.json'), scratch };
 }
 
-let grewAgainstBase = false;
-const base = baseBaseline();
-if (base) {
+/** True when the own baseline grew against the base baseline (baseline-no-growth.mjs decides). */
+function grewAgainstBase() {
+  const base = baseBaseline();
+  if (!base) return false;
   const own = spawnSync(process.execPath, [join(here, 'baseline-no-growth.mjs'), '--base', base.file, '--own', baselineFile], { encoding: 'utf8', windowsHide: true });
   process.stdout.write(own.stdout ?? '');
   process.stderr.write(own.stderr ?? '');
-  grewAgainstBase = own.status !== 0;
   if (base.scratch) removeTree(base.scratch);
+  return own.status !== 0;
 }
-process.exit(grew.length || grewAgainstBase ? 1 : 0);
+
+function main() {
+  const read = filesToRead();
+  if (read.size === 0) notChecked('no test file was read (is scripts/github/test-scripts.list empty?)');
+  const counts = countAll(read);
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  noteBashTmp();
+  if (argv.includes('--write')) { writeBaseline(counts, total); return 0; }
+  const baseline = readBaseline();
+  const grew = Object.entries(counts).filter(([file, n]) => n > Number(baseline[file] ?? 0));
+  for (const [file, n] of grew) console.error(`GREW: ${file} (${n}, base ${baseline[file] ?? 0}): a test makes its temp folder with makeTempDir() from scripts/lib/temp-tracker.mjs, or the baseline would grow`);
+  const baselineTotal = Object.values(baseline).reduce((a, b) => a + Number(b), 0);
+  console.log(`raw-mkdtemp: read ${read.size} file(s), ${total} raw call(s) in ${Object.keys(counts).length} file(s), ${grew.length} grew (baseline ${baselineTotal})`);
+  const baseGrew = grewAgainstBase();
+  return grew.length || baseGrew ? 1 : 0;
+}
+
+process.exit(main());

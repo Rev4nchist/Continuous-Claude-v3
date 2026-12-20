@@ -4,24 +4,30 @@
 //
 //   const run = openRunTemp({ label: 'pre-pr' });          // before the first child
 //   spawnSync(cmd, args, { env: { ...process.env, ...run.env } });  // children only: the caller's own process.env stays
-//   run.close({ live: 0 });                                  // after the last child has ended
+//   closeAfterChild(run, result);                            // after the last child has ended (keeps the root when the child did not end cleanly)
 //
 // An owner record sits OUTSIDE the folder (default ~/.claude/state/temp-runs/<folder>.json, seam CCV3_TEMP_RUNS_DIR).
-// It names the pid, the start time and the identity of the folder. A folder that is kept (a live child, a signal, a changed
-// identity, a folder a process still holds) stays on disk with its record, for the Temp report. A removed folder takes its record along.
+// It names the pid, the start time and the identity of the folder. A folder that is kept stays on disk with its record, for the Temp report.
+// The state says why: kept: live (a child may still run), kept: timeout, kept: signal, kept: exit, kept: error (the run ended badly),
+// kept: identity (the path is a link now, or another folder) and kept: busy (a process holds a part of it: the folder is renamed first,
+// so a busy root loses nothing). A removed folder takes its record along.
 // A record that cannot be written means no override at all: the run goes on in the system Temp, as before. The gate never fails for it.
 // A process that runs under node --test (NODE_TEST_CONTEXT) and has no records seam makes no run folder: a test never writes the real state folder.
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+// Nested runs reuse the parent root, so the parent's close decides for the whole tree: a nested close never removes anything, and a parent
+// that closes clean removes everything inside, also a part that a nested run would have kept.
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { removeTree } from './temp-tracker.mjs';
 
 /** The env variable that tells a nested run which root its parent made. */
 export const RUN_TEMP_MARKER = 'CCV3_RUN_TEMP_ROOT';
+/** The env variable that holds the real Temp a run root was made in, so a detached child can go back to it. */
+export const REAL_TEMP_VAR = 'CCV3_REAL_TEMP';
 
 const recordsDirOf = (env) => env.CCV3_TEMP_RUNS_DIR || join(homedir(), '.claude', 'state', 'temp-runs');
 const key = (p) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p));
-const envOf = (root) => ({ TEMP: root, TMP: root, TMPDIR: root, [RUN_TEMP_MARKER]: root });
+const envOf = (root, real) => ({ TEMP: root, TMP: root, TMPDIR: root, [RUN_TEMP_MARKER]: root, ...(real ? { [REAL_TEMP_VAR]: real } : {}) });
 
 function realKey(p) {
   try { return key(realpathSync(p)); } catch { return key(p); }
@@ -56,9 +62,15 @@ function dropRecord(ctx) {
 
 const sameIdentity = (st, record) => st.isDirectory() && String(st.dev) === record.dev && String(st.ino) === record.ino;
 
+function linkOrFolderExists(path) {
+  try { lstatSync(path); return true; } catch { return false; }
+}
+
 /**
- * The clean close: remove the root, and its record with it. A root that is a link now loses the link only (never the target).
- * A root that is another folder than the one made is left alone. A root that will not go (a process holds it) is kept: busy.
+ * The clean close: remove the root, and its record with it.
+ * A root that is a link now, or another folder than the one made, is never touched (kept: identity).
+ * The root is renamed to a tombstone beside it first. A rename that fails means a process holds a part of the tree: kept: busy, and NOTHING is deleted.
+ * A tombstone that will not go away completely is kept: busy too, and the record names it.
  */
 function finish(ctx) {
   let st;
@@ -67,32 +79,44 @@ function finish(ctx) {
     dropRecord(ctx); // nothing left to remove
     return 'gone';
   }
-  if (st.isSymbolicLink()) { removeTree(ctx.root); return writeRecord(ctx, 'kept: identity'); }
-  if (!sameIdentity(st, ctx.record)) return writeRecord(ctx, 'kept: identity');
-  removeTree(ctx.root);
-  if (linkOrFolderExists(ctx.root)) return writeRecord(ctx, 'kept: busy');
+  if (st.isSymbolicLink() || !sameIdentity(st, ctx.record)) return writeRecord(ctx, 'kept: identity');
+  const tomb = `${ctx.root}.rm`;
+  try { renameSync(ctx.root, tomb); } catch { return writeRecord(ctx, 'kept: busy'); }
+  removeTree(tomb);
+  if (linkOrFolderExists(tomb)) { ctx.record.tombstone = tomb; return writeRecord(ctx, 'kept: busy'); }
   dropRecord(ctx);
   return 'removed';
 }
 
-function linkOrFolderExists(path) {
-  try { lstatSync(path); return true; } catch { return false; }
-}
+const KEEP_WHY = new Set(['signal', 'exit', 'error', 'timeout']);
 
-/** The close of a new root. The first call decides; a later call returns the same answer and does nothing. */
-function closeRoot(ctx, { live = 0, signal = false } = {}) {
+/**
+ * The close of a new root. The first call decides; a later call returns the same answer and does nothing.
+ * keep ('signal', 'exit', 'error' or 'timeout') or live > 0 keeps the root and removes nothing; signal: true is keep: 'signal'.
+ */
+function closeRoot(ctx, { live = 0, signal = false, keep = null } = {}) {
   if (ctx.state) return ctx.state;
-  if (signal) ctx.state = writeRecord(ctx, 'kept: signal');
+  const why = signal ? 'signal' : KEEP_WHY.has(keep) ? keep : null;
+  if (why) ctx.state = writeRecord(ctx, `kept: ${why}`);
   else if (live > 0) ctx.state = writeRecord(ctx, 'kept: live');
   else ctx.state = finish(ctx);
   return ctx.state;
+}
+
+/**
+ * Close after a child process ended. A child that timed out, ended by a signal or failed to run may have left a grandchild that still writes to
+ * the root: the root is kept (kept: timeout, kept: signal, kept: error) and nothing is removed. `r` is a spawnSync result or { error, signal, status }.
+ */
+export function closeAfterChild(run, r) {
+  const keep = r?.error?.code === 'ETIMEDOUT' ? 'timeout' : r?.signal ? 'signal' : r?.error || r?.status === null || r?.status === undefined ? 'error' : null;
+  return run.close(keep ? { keep } : { live: 0 });
 }
 
 function noOverride(note) {
   return { root: null, env: {}, reused: false, note, close: () => 'none' };
 }
 
-/** Make the root and its record. Throws when either cannot be made; the caller removes a root that was made. */
+/** Make the root and its record. Throws when either cannot be made; a root that was made is removed with rmdir only (it is empty). */
 function makeRoot({ label, base, dir }) {
   const root = mkdtempSync(join(base, `ccv3-run-${process.pid}-`));
   try {
@@ -100,28 +124,31 @@ function makeRoot({ label, base, dir }) {
     mkdirSync(dir, { recursive: true });
     const record = { pid: process.pid, label, startedAt: new Date().toISOString(), root, ...ident, state: 'running' };
     const file = join(dir, `${basename(root)}.json`);
-    writeFileSync(file, JSON.stringify(record, null, 2));
+    writeFileSync(file, JSON.stringify(record, null, 2), { flag: 'wx' }); // never overwrite a record
     return { root, file, record, state: null };
   } catch (err) {
-    removeTree(root);
+    try { rmdirSync(root); } catch { /* not empty, not ours, or already gone: leave it, never remove a tree here */ }
     throw err;
   }
 }
 
 /**
- * Open the run Temp. Returns { root, env, reused, note, close({ live, signal }) }.
- *  - env: TEMP, TMP, TMPDIR and the marker, for CHILD processes only. It is {} (and root null) when no folder could be made: run as before.
+ * Open the run Temp. Returns { root, env, reused, note, close({ live, signal, keep }) }.
+ *  - env: TEMP, TMP, TMPDIR, the marker and the real Temp, for CHILD processes only. It is {} (and root null) when no folder could be made: run as before.
  *  - reused: this process already runs inside a parent's root (the marker names the current Temp). One root per run tree; close does nothing.
- *  - close: keeps the root for a live child, a signal, a changed identity or a folder a process still holds. Otherwise it removes the root and its record.
+ *  - close: keeps the root for a live child, a signal, an exit, an error, a timeout, a changed identity or a folder a process still holds.
+ *    Otherwise it removes the root and its record.
  * `base`, `env` and `recordsDir` are seams for tests (the defaults are the real Temp, the real environment and the real state folder).
  */
 export function openRunTemp({ label = 'run', base = tmpdir(), env = process.env, recordsDir } = {}) {
   const parent = parentRoot(env, base);
-  if (parent) return { root: parent, env: envOf(parent), reused: true, note: '', close: () => 'reused' };
-  if (!recordsDir && !env.CCV3_TEMP_RUNS_DIR && env.NODE_TEST_CONTEXT) return noOverride(''); // a test with no records seam: silent, nothing written
+  if (parent) return { root: parent, env: envOf(parent, env[REAL_TEMP_VAR]), reused: true, note: '', close: () => 'reused' };
+  if (!recordsDir && !env.CCV3_TEMP_RUNS_DIR && env.NODE_TEST_CONTEXT) {
+    return noOverride('run Temp: off under node --test with no CCV3_TEMP_RUNS_DIR (a test never writes the real state folder); this run uses the system Temp');
+  }
   try {
     const ctx = makeRoot({ label, base, dir: recordsDir ?? recordsDirOf(env) });
-    return { root: ctx.root, env: envOf(ctx.root), reused: false, note: '', close: (opts) => closeRoot(ctx, opts) };
+    return { root: ctx.root, env: envOf(ctx.root, base), reused: false, note: '', close: (opts) => closeRoot(ctx, opts) };
   } catch (err) {
     return noOverride(`run Temp: no run folder (${String(err?.message ?? err).split('\n')[0]}); this run uses the system Temp`);
   }

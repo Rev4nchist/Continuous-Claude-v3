@@ -8,7 +8,7 @@
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { REPO_ROOT, readTestList } from './test-scripts-list.mjs';
-import { openRunTemp } from '../lib/run-temp.mjs';
+import { closeAfterChild, openRunTemp } from '../lib/run-temp.mjs';
 
 const args = process.argv.slice(2);
 const at = args.indexOf('--root');
@@ -17,12 +17,12 @@ let names;
 try { names = readTestList(root).map((e) => e.path); } catch (err) { console.error(`run-test-scripts: ${err.message}`); process.exit(2); }
 if (args.includes('--list-only')) { console.log(names.join('\n')); process.exit(0); }
 
-// A caller that is itself under node --test sets NODE_TEST_CONTEXT, and a nested node --test then runs no file and exits 0.
 const runTemp = openRunTemp({ label: 'test-scripts' });
 if (runTemp.note) console.error(`run-test-scripts: ${runTemp.note}`);
 const env = { ...process.env, ...runTemp.env };
+// A caller that is itself under node --test sets NODE_TEST_CONTEXT, and a nested node --test then runs no file and exits 0.
 delete env.NODE_TEST_CONTEXT;
 const r = spawnSync(process.execPath, ['--test', ...names], { cwd: root, env, stdio: 'inherit' });
-try { runTemp.close({ live: 0 }); } catch { /* a folder that stays is reported by the Temp report; it never changes the verdict */ }
+try { closeAfterChild(runTemp, r); } catch { /* a folder that stays is reported by the Temp report; it never changes the verdict */ }
 if (r.error) { console.error(`run-test-scripts: ${r.error.message}`); process.exit(2); }
 process.exit(r.status ?? 1);

@@ -571,8 +571,8 @@ export const SURFACES = [
   // Repo-state rules a bot prompt held before (card llm-rules-to-semgrep): the same command CI runs.
   { id: 'repo-shape', globs: ['.claude/rules/**', '.claude/settings.json', '.claude/settings.json.template', '.claude/hooks/src/**', 'scripts/ratchets/repo-shape*'], gates: [cheapGate('repo-shape', 'scripts/ratchets/repo-shape.mjs')] },
   // Card temp-run-owned (PR A, ratchet A2): a test file may not add a raw temp-folder call on tmpdir(), and the baseline may not grow against the base.
-  // The globs are the files the ratchet reads (tests, cases files, the list) and its own files. A cheap gate: a FAIL stops the run before the review.
-  { id: 'raw-mkdtemp', globs: ['scripts/**/*.test.mjs', 'scripts/**/*.cases.mjs', '.claude/scripts/**/*.test.mjs', 'scripts/github/test-scripts.list', 'scripts/lib/temp-tracker.mjs', 'scripts/ratchets/raw-mkdtemp*'], gates: [cheapGate('raw-mkdtemp', 'scripts/ratchets/raw-mkdtemp.mjs', ['--base-ref', BASE_TOKEN])] },
+  // The globs are every file the ratchet can count: any scripts .mjs (a test, a cases file, a helper that a test imports) and the .claude tests. A cheap gate: a FAIL stops the run before the review.
+  { id: 'raw-mkdtemp', globs: ['scripts/**/*.mjs', '.claude/**/*.test.mjs', 'scripts/github/test-scripts.list', 'scripts/ratchets/raw-mkdtemp*'], gates: [cheapGate('raw-mkdtemp', 'scripts/ratchets/raw-mkdtemp.mjs', ['--base-ref', BASE_TOKEN])] },
   { id: 'migration-sql', globs: ['apps/agentic-os/drizzle/**', 'apps/agentic-os/scripts/check-migration-sql.mjs'], gates: [cheapGate('migration-sql', 'apps/agentic-os/scripts/check-migration-sql.mjs')] },
   {
     id: 'opc-lint',
@@ -1154,21 +1154,47 @@ function withRunTemp(env) {
 
 /** Open the run Temp for the real run. Returns the run (its `note` says why there is no override). Never throws. */
 export function openPreprRunTemp({ label = 'pre-pr', ...seams } = {}) {
+  runTempDoubt = false;
   runTemp = openRunTemp({ label, ...seams });
   return runTemp;
 }
 
-/** Close the run Temp after the run, when no gate child and no review child is live. A signal or an error exit keeps it instead. Never throws, never changes the verdict. */
-export function closePreprRunTemp({ signal = false } = {}) {
-  const run = runTemp;
-  runTemp = null;
-  try { return run?.close({ live: signal ? 0 : activeGates.size + (activeCr ? 1 : 0), signal }) ?? null; } catch { return null; }
+/**
+ * True once a gate child timed out, was ended by a signal or overflowed: it may have left a grandchild that still writes to the run Temp.
+ * The root is kept then (kept: timeout), whatever the verdict.
+ */
+let runTempDoubt = false;
+
+/** Note one ended gate: a timeout, a signal or an overflow puts the run Temp in doubt. */
+function noteGateEnd({ timedOut, signal, overflow }) {
+  if (runTemp && (timedOut || signal || overflow)) runTempDoubt = true;
 }
 
-/** A signal or an exit with the run still open: keep the root and remove nothing (one sync record write). The run stays open, so a later close does nothing. */
-export function keepPreprRunTempForSignal() {
-  try { runTemp?.close({ signal: true }); } catch { /* a record that cannot be written never stops the exit */ }
+/**
+ * Close the run Temp after the run came back normally. The root stays (nothing is removed) while a gate child or a review child may still run
+ * (the review child counts until it has really exited, also after a time-out), and after a gate time-out or signal. Never throws, never changes the verdict.
+ * `keep` ('error', 'exit' or 'signal') keeps the root for a run that did not end normally.
+ */
+export function closePreprRunTemp({ keep = null } = {}) {
+  const run = runTemp;
+  runTemp = null;
+  const doubt = runTempDoubt;
+  runTempDoubt = false;
+  try {
+    if (!run) return null;
+    if (keep) return run.close({ keep });
+    return run.close(doubt ? { keep: 'timeout' } : { live: activeGates.size + crChildren.size + (activeCr && !crChildren.has(activeCr) ? 1 : 0) });
+  } catch { return null; }
 }
+
+/** An exit or a signal with the run still open: keep the root and remove nothing (one sync record write). The run stays open, so a later close does nothing. */
+export function keepPreprRunTemp(keep) {
+  try { runTemp?.close(keep === 'signal' ? { signal: true } : { keep }); } catch { /* a record that cannot be written never stops the exit */ }
+}
+export const keepPreprRunTempForSignal = () => keepPreprRunTemp('signal');
+
+/** Every review child that has started and not yet exited: a time-out clears activeCr before the child has ended, so the run Temp must wait for this. */
+const crChildren = new Set();
 
 export function defaultExec(spec) {
   let s;
@@ -1178,6 +1204,7 @@ export function defaultExec(spec) {
   const env = withRunTemp(spec.root ? childEnv(spec.root) : null);
   const r = spawnSync(s.cmd, s.args, { cwd: spec.cwd, encoding: 'utf8', timeout: spec.timeoutMs, windowsHide: true, shell: false, maxBuffer: 64 * 1024 * 1024, ...(env ? { env } : {}) });
   const timedOut = r.error?.code === 'ETIMEDOUT';
+  noteGateEnd({ timedOut, signal: r.signal, overflow: r.error?.code === 'ENOBUFS' });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', timedOut, error: r.error && !timedOut ? String(r.error.message) : undefined };
 }
 
@@ -1212,11 +1239,12 @@ export function defaultExecAsync(spec) {
     let overflow = false;
     let settled = false;
     let timer = null;
-    const done = (status, error) => {
+    const done = (status, error, signal = null) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
       activeGates.delete(child);
+      noteGateEnd({ timedOut, signal, overflow });
       resolve({ status, stdout: Buffer.concat(bufs.out).toString('utf8'), stderr: Buffer.concat(bufs.err).toString('utf8'), timedOut, error });
     };
     const stop = () => { try { killTree(child.pid); } catch { /* the child may be gone */ } };
@@ -1230,7 +1258,7 @@ export function defaultExecAsync(spec) {
     child.stdout.on('data', collect('out'));
     child.stderr.on('data', collect('err'));
     child.once('error', (err) => done(null, String(err.message)));
-    child.once('close', (code, signal) => done(overflow || timedOut || signal ? null : code, overflow ? `${s.cmd} ENOBUFS: output over ${cap} bytes` : undefined));
+    child.once('close', (code, signal) => done(overflow || timedOut || signal ? null : code, overflow ? `${s.cmd} ENOBUFS: output over ${cap} bytes` : undefined, signal));
     if (Number.isFinite(spec.timeoutMs) && spec.timeoutMs > 0) timer = setTimeout(() => { timedOut = true; stop(); }, spec.timeoutMs);
   });
 }
@@ -1574,6 +1602,10 @@ export function defaultCrRunner({ cwd, args, timeoutMs, streamTo = null, onTick 
     }
     closeFds(); // the child holds its own copies of the two files
     activeCr = child;
+    crChildren.add(child);
+    const gone = () => crChildren.delete(child);
+    child.on('exit', gone);
+    child.on('error', gone);
     const forget = () => { if (activeCr === child) activeCr = null; };
     child.on('error', (err) => { forget(); error = String(err.message); errorCode = err.code; finish(null); });
     child.on('close', (code) => { forget(); finish(code); });
@@ -2546,11 +2578,28 @@ function engineStep({ engine, mode, base, head, branch, baseCommit, failed }) {
   return { row: result('engine', 'NOTE', 'the engine run starts in the background after the stamp (report only)'), shadow: { head, branch, baseCommit } };
 }
 
+/**
+ * The env of a detached worker: no run-root marker, and TEMP, TMP and TMPDIR that name the run root go back to the real Temp (CCV3_REAL_TEMP),
+ * or are dropped when it is not known. The worker outlives the run, so it must not write into a root that the run removes.
+ */
+function realTempEnv(env) {
+  const marker = env.CCV3_RUN_TEMP_ROOT;
+  const real = env.CCV3_REAL_TEMP;
+  delete env.CCV3_RUN_TEMP_ROOT;
+  delete env.CCV3_REAL_TEMP;
+  if (!marker) return env;
+  const norm = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  for (const name of ['TEMP', 'TMP', 'TMPDIR']) {
+    if (env[name] && norm(env[name]) === norm(marker)) { if (real) env[name] = real; else delete env[name]; }
+  }
+  return env;
+}
+
 /** Starts the detached worker and returns { pid, logPath }. Nobody waits for it. Throws when it cannot start. */
 export function spawnShadowWorker({ root, head, branch, baseCommit, env = process.env, recordsRoot = stateRoot({ env }), now = new Date(), spawn: start = spawnDetachedHidden }) {
   const primary = primaryRootStrict(root); // strict: the worker must never hold a builder worktree
   if (!primary) throw new Error('cannot find the primary checkout');
-  const childEnv = { ...env };
+  const childEnv = realTempEnv({ ...env });
   delete childEnv.LOCAL_REVIEW_PINNED; // the engine pins itself at fork/main
   const dir = path.join(recordsRoot, 'cli-pairs', 'shadow-logs');
   mkdirSync(dir, { recursive: true });
@@ -3145,7 +3194,7 @@ export function installRunLockHandlers({ handle = handleRunSignal } = {}) {
   on('exit', (code) => {
     try { killActiveCr(); } catch { /* the child may be gone already */ }
     try { killActiveGates(); } catch { /* the child may be gone already */ }
-    keepPreprRunTempForSignal(); // an exit with the run Temp still open (an error): keep it, remove nothing. A closed run does nothing.
+    keepPreprRunTemp('exit'); // an exit with the run Temp still open: keep it, remove nothing. A closed run does nothing.
     endRowAtExit(code); // START with no END (exit 3, a signal): one ERROR row, so the seat's END check never reads an open run
     try { releaseRunLockSync({ pid: process.pid, kind: 'pre-pr' }); } catch { /* the store is gone */ }
   });
@@ -3319,9 +3368,11 @@ async function main() {
       keepGoing: args.includes('--keep-going'), crTimeout: crTimeoutMs(args), log: (line) => console.error(line), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() }, ...(held ? { onPhase: held.onPhase } : {}),
       engine: engineEnabled(),
     });
-  } finally {
-    closePreprRunTemp(); // an error exit keeps the root only when a child is live; the exit handler marks a root that is still open
+  } catch (err) {
+    closePreprRunTemp({ keep: 'error' }); // a throw keeps the root: a child may still write to it. The error goes on to main().catch.
+    throw err;
   }
+  closePreprRunTemp();
   endRun({
     root, run,
     reportEnd: () => { if (held) reportRunEnd({ pid: process.pid, head: run.head ? run.head.slice(0, 8) : null, run, startedAt }); },
