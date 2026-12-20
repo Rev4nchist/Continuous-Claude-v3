@@ -1,0 +1,314 @@
+// Tests for the wiring of the run-owned Temp folder (card temp-run-owned, PR A): pre-pr, run-test-scripts, land-combined-check and the pf9 case.
+// Each test starts the real entry point in a child process whose TEMP, TMP and TMPDIR are a scratch base, then reads the base.
+// A leak shows as a folder left in the base. No test reads or writes the real Temp or the real ~/.claude/state.
+//
+// How the wiring can fail, one test each:
+//   R1a  a gate child that leaves a temp folder leaves it in the base (defaultExecAsync)
+//   R1b  the same through the sync exec (defaultExec)
+//   R1c  the CodeRabbit review child does not get the run Temp (defaultCrRunner)
+//   R2   npm run test:scripts (run-test-scripts.mjs) leaves a test's temp folder in the base
+//   R3a  land-combined-check leaves a check's temp folder in the base
+//   R3b  the opc junit and home folders are made outside the run root, or the check env lacks TEMP
+//   R3c  runOne drops the run env for a check that gets an allowlist env (cleanEnv)
+//   R6   run-test-scripts under a parent run makes a second root or removes the parent's root
+//   R8a  a handled signal removes the root, or does not mark the record
+//   R8b  an error exit (the exit handler) removes the root, or does not mark the record
+//   R10  the pf9 case leaves prepr-pf9-* or its body file in the base
+//   R11a a bash gate that uses mktemp -d leaves a folder in the base
+//   R11b a PowerShell gate that uses GetTempPath() leaves a folder in the base
+//   R13  the engine shadow worker (detached, outlives the run) gets the run root
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { makeTempDir, registerTempCleanup } from './temp-tracker.mjs';
+import { defaultChecks, runOne } from '../github/land-combined-check.mjs';
+
+registerTempCleanup();
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO = join(HERE, '..', '..');
+const PRE_PR = join(REPO, 'scripts', 'github', 'pre-pr.mjs');
+const PRE_PR_URL = pathToFileURL(PRE_PR).href;
+const CASES = join(REPO, 'scripts', 'github', 'pre-pr.cases.mjs');
+const RUN_TEST_SCRIPTS = join(REPO, 'scripts', 'github', 'run-test-scripts.mjs');
+const LAND_CHECK = join(REPO, 'scripts', 'github', 'land-combined-check.mjs');
+const GIT_BASH = process.platform === 'win32' ? 'C:\\Program Files\\Git\\bin\\bash.exe' : 'bash';
+
+/** <dir>/base is the fake Temp the process under test sees; <dir>/rec holds the owner records; <dir>/work holds fixtures. */
+function scratch() {
+  const dir = makeTempDir('run-temp-wire-');
+  const s = { dir, base: join(dir, 'base'), rec: join(dir, 'rec'), work: join(dir, 'work'), lock: join(dir, 'lock') };
+  for (const d of [s.base, s.rec, s.work, s.lock]) mkdirSync(d);
+  return s;
+}
+/** The env of a process under test: the scratch base is its Temp. A parent's run marker and test context never leak in. */
+function envOf(s, extra = {}) {
+  const env = { ...process.env, TEMP: s.base, TMP: s.base, TMPDIR: s.base, CCV3_TEMP_RUNS_DIR: s.rec, RUN_LOCK_DIR: s.lock, ...extra };
+  delete env.CCV3_RUN_TEMP_ROOT;
+  delete env.NODE_TEST_CONTEXT;
+  return env;
+}
+const run = (args, opts) => spawnSync(process.execPath, args, { encoding: 'utf8', windowsHide: true, timeout: 120_000, ...opts });
+const same = (a, b) => realpathSync(a).toLowerCase() === realpathSync(b).toLowerCase();
+
+/** A gate child that makes a folder in its Temp, leaves it, and prints where its Temp is. */
+const LEAKER = [
+  "import { mkdtempSync, writeFileSync } from 'node:fs';",
+  "import { tmpdir } from 'node:os';",
+  "import { join } from 'node:path';",
+  "const d = mkdtempSync(join(tmpdir(), 'leak-'));",
+  "writeFileSync(join(d, 'f.txt'), 'x');",
+  'process.stdout.write(tmpdir());',
+].join('\n');
+
+/** A driver that opens pre-pr's run Temp the way main() does, runs gate specs through the real exec functions, and closes. A missing export is undefined, not an import error. */
+const DRIVER = `
+import * as PRE from ${JSON.stringify(PRE_PR_URL)};
+const mode = process.argv[2];
+const spec = JSON.parse(process.argv[3]);
+const opened = PRE.openPreprRunTemp?.({ label: 'driver' });
+const out = { root: opened?.root ?? null, note: opened?.note ?? null };
+if (mode === 'async') out.result = await PRE.defaultExecAsync(spec);
+if (mode === 'sync') out.result = PRE.defaultExec(spec);
+if (mode === 'cr') out.result = await PRE.defaultCrRunner({ cwd: spec.cwd, args: ['review'], timeoutMs: 60000 }, { command: process.execPath, prefixArgs: ['-e', spec.script] });
+PRE.closePreprRunTemp?.();
+process.stdout.write(JSON.stringify(out));
+`;
+
+function drive(s, mode, spec) {
+  const driver = join(s.work, 'driver.mjs');
+  writeFileSync(driver, DRIVER);
+  const r = run([driver, mode, JSON.stringify(spec)], { cwd: s.work, env: envOf(s) });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  return JSON.parse(r.stdout);
+}
+
+function leakSpec(s) {
+  const file = join(s.work, 'leak.mjs');
+  writeFileSync(file, LEAKER);
+  return { cmd: 'node', args: [file], cwd: s.work, timeoutMs: 60_000 };
+}
+
+/** The gate child saw a Temp that is one folder inside the base, named for the run, and the base holds nothing afterwards. */
+function assertOwnedAndEmpty(s, childTmp) {
+  assert.ok(basename(childTmp).startsWith('ccv3-run-'), `the gate child's Temp is ${childTmp}, not a ccv3-run folder`);
+  assert.equal(realpathSync(dirname(childTmp)).toLowerCase(), realpathSync(s.base).toLowerCase(), 'the run root is directly inside the base');
+  assert.deepEqual(readdirSync(s.base), [], 'the base holds nothing after the run');
+  assert.deepEqual(readdirSync(s.rec), [], 'no owner record is left');
+}
+
+test('R1a: a gate child that leaves a temp folder leaves nothing in the base (defaultExecAsync)', () => {
+  const s = scratch();
+  const out = drive(s, 'async', leakSpec(s));
+  assert.equal(out.result.status, 0, out.result.stderr);
+  assertOwnedAndEmpty(s, out.result.stdout);
+});
+
+test('R1b: the same through the sync exec (defaultExec)', () => {
+  const s = scratch();
+  const out = drive(s, 'sync', leakSpec(s));
+  assert.equal(out.result.status, 0, out.result.stderr);
+  assertOwnedAndEmpty(s, out.result.stdout);
+});
+
+test('R1c: the CodeRabbit review child gets the run Temp (defaultCrRunner)', () => {
+  const s = scratch();
+  const body = "const os = require('os'), fs = require('fs'), path = require('path'); const d = fs.mkdtempSync(path.join(os.tmpdir(), 'leak-')); fs.writeFileSync(path.join(d, 'f'), 'x'); process.stdout.write(os.tmpdir());";
+  const out = drive(s, 'cr', { cwd: s.work, script: body });
+  assert.equal(out.result.status, 0, out.result.stderr);
+  assertOwnedAndEmpty(s, out.result.stdout);
+});
+
+test('R2: run-test-scripts leaves a test\'s temp folder nowhere in the base', () => {
+  const s = scratch();
+  mkdirSync(join(s.work, 'scripts', 'github'), { recursive: true });
+  writeFileSync(join(s.work, 'scripts', 'github', 'leak.test.mjs'), `import { test } from 'node:test';\nimport { mkdtempSync } from 'node:fs';\nimport { tmpdir } from 'node:os';\nimport { join } from 'node:path';\ntest('leaks a folder', () => { mkdtempSync(join(tmpdir(), 'r2-leak-')); });\n`);
+  writeFileSync(join(s.work, 'scripts', 'github', 'test-scripts.list'), 'scripts/github/leak.test.mjs\n');
+  const r = run([RUN_TEST_SCRIPTS, '--root', s.work], { env: envOf(s) });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  assert.deepEqual(readdirSync(s.base), [], 'the base holds nothing after the run');
+  assert.deepEqual(readdirSync(s.rec), [], 'no owner record is left');
+});
+
+test('R6: run-test-scripts under a parent run reuses the parent root and removes nothing of it', async () => {
+  const { openRunTemp } = await import('./run-temp.mjs'); // imported here, so a missing module fails this test only
+  const s = scratch();
+  mkdirSync(join(s.work, 'scripts', 'github'), { recursive: true });
+  writeFileSync(join(s.work, 'scripts', 'github', 'leak.test.mjs'), `import { test } from 'node:test';\nimport { mkdtempSync } from 'node:fs';\nimport { tmpdir } from 'node:os';\nimport { join } from 'node:path';\ntest('leaks a folder', () => { mkdtempSync(join(tmpdir(), 'r6-leak-')); });\n`);
+  writeFileSync(join(s.work, 'scripts', 'github', 'test-scripts.list'), 'scripts/github/leak.test.mjs\n');
+  const parent = openRunTemp({ label: 'parent', base: s.base, recordsDir: s.rec, env: {} });
+  const r = run([RUN_TEST_SCRIPTS, '--root', s.work], { env: envOf(s, parent.env) });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  assert.equal(existsSync(parent.root), true, 'the nested run did not remove the parent root');
+  const inside = readdirSync(parent.root);
+  assert.deepEqual(inside.filter((n) => n.startsWith('ccv3-run-')), [], 'no second root inside the first');
+  assert.equal(inside.filter((n) => n.startsWith('r6-leak-')).length, 1, 'the test made its folder in the parent root');
+  assert.equal(readdirSync(s.rec).length, 1, 'one record: the parent');
+  parent.close({ live: 0 });
+  assert.deepEqual(readdirSync(s.base), []);
+  assert.deepEqual(readdirSync(s.rec), []);
+});
+
+/** A repo with a check script, a remote `fork`, a PR branch cut from the first main, and main one commit ahead: the merged tree is checked. */
+function behindRepo(s) {
+  const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=NUL', ...a], { cwd, encoding: 'utf8' }).trim();
+  const repo = join(s.work, 'repo');
+  const remote = join(s.work, 'fork.git');
+  mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'leak.mjs'), LEAKER);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'init');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
+  git(repo, 'remote', 'add', 'fork', remote);
+  git(repo, 'push', '-q', 'fork', 'main');
+  git(repo, 'checkout', '-q', '-b', 'pr');
+  writeFileSync(join(repo, 'pr.txt'), 'pr\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'pr');
+  const head = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'push', '-q', 'fork', 'pr');
+  git(repo, 'checkout', '-q', 'main');
+  writeFileSync(join(repo, 'main.txt'), 'main\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'main moves');
+  git(repo, 'push', '-q', 'fork', 'main');
+  return { repo, head };
+}
+
+test('R3a: land-combined-check leaves a check\'s temp folder nowhere in the base', () => {
+  const s = scratch();
+  const { repo, head } = behindRepo(s);
+  const r = run([LAND_CHECK, '--repo-path', repo, '--remote', 'fork', '--head', head, '--check-cmd', 'node leak.mjs', '--log', join(s.work, 'land.log')], { env: envOf(s) });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stdout, /PASS/);
+  assert.deepEqual(readdirSync(s.base), [], 'the base holds nothing after the run');
+  assert.deepEqual(readdirSync(s.rec), [], 'no owner record is left');
+});
+
+test('R3b: the opc junit and home folders are made under the run root and the check env names it', () => {
+  const s = scratch();
+  const root = join(s.dir, 'root');
+  mkdirSync(root);
+  const tree = join(s.dir, 'tree');
+  mkdirSync(join(tree, 'opc', 'tests'), { recursive: true });
+  writeFileSync(join(tree, 'opc', 'tests', 'test_x.py'), 'def test_x():\n    pass\n');
+  const [check] = defaultChecks(['opc/tests/test_x.py'], tree, { python: 'PY', baselineAt: () => '{"failing":[]}', tempRoot: root });
+  const report = check.argv.find((a) => a.startsWith('--junitxml=')).slice(11).replace(/\\/g, '/');
+  assert.ok(report.startsWith(`${root.replace(/\\/g, '/')}/land-combined-junit-`), report);
+  assert.ok(check.env.HOME.replace(/\\/g, '/').startsWith(`${root.replace(/\\/g, '/')}/land-combined-home-`), check.env.HOME);
+  for (const key of ['TEMP', 'TMP', 'TMPDIR']) assert.equal(check.env[key], root, key);
+});
+
+test('R3c: a check with an allowlist env still gets the run Temp', () => {
+  const s = scratch();
+  const want = join(s.dir, 'want');
+  mkdirSync(want);
+  const env = { TEMP: want, TMP: want, TMPDIR: want };
+  const one = runOne({ argv: [process.execPath, '-e', 'process.stdout.write(require("os").tmpdir())'], cwd: s.work, cleanEnv: true }, 30, env);
+  assert.equal(one.ok, true, one.tail);
+  assert.ok(same(one.tail, want), `the check saw ${one.tail}, not ${want}`);
+});
+
+/** A driver for the signal and exit tests: it opens the run Temp, then ends the way the test asks. */
+const END_DRIVER = `
+import * as PRE from ${JSON.stringify(PRE_PR_URL)};
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+const how = process.argv[2];
+const opened = PRE.openPreprRunTemp?.({ label: 'driver' });
+const state = () => {
+  const dir = process.env.CCV3_TEMP_RUNS_DIR;
+  const names = readdirSync(dir);
+  return names.length ? JSON.parse(readFileSync(join(dir, names[0]), 'utf8')).state : null;
+};
+if (how === 'signal') {
+  let released = 0; let exited = null;
+  PRE.handleRunSignal(130, { stopChildren() {}, endRow() {}, release() { released += 1; }, killTrees() {}, exit(c) { exited = c; } });
+  PRE.closePreprRunTemp?.();
+  process.stdout.write(JSON.stringify({ root: opened?.root ?? null, released, exited, state: state() }));
+} else {
+  PRE.installRunLockHandlers();
+  process.exit(3);
+}
+`;
+
+test('R8a: a handled signal keeps the root, marks the record kept: signal and frees the lock as before', () => {
+  const s = scratch();
+  const driver = join(s.work, 'end-driver.mjs');
+  writeFileSync(driver, END_DRIVER);
+  const r = run([driver, 'signal'], { cwd: s.work, env: envOf(s) });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.released, 1, 'the lock is released');
+  assert.equal(out.exited, 130);
+  assert.equal(out.state, 'kept: signal');
+  assert.equal(existsSync(out.root), true, 'the root stays, even after a later close');
+});
+
+test('R8b: an error exit keeps the root and marks the record kept: signal', () => {
+  const s = scratch();
+  const driver = join(s.work, 'end-driver.mjs');
+  writeFileSync(driver, END_DRIVER);
+  const r = run([driver, 'exit'], { cwd: s.work, env: envOf(s) });
+  assert.equal(r.status, 3, `${r.stdout}\n${r.stderr}`);
+  const names = readdirSync(s.rec);
+  assert.equal(names.length, 1, 'one record is left');
+  assert.equal(JSON.parse(readFileSync(join(s.rec, names[0]), 'utf8')).state, 'kept: signal');
+  assert.equal(readdirSync(s.base).length, 1, 'the root stays');
+});
+
+test('R10: the pf9 case (PFL9), run alone, leaves no prepr-pf9-* folder and no pf9-body file in its Temp', () => {
+  const s = scratch();
+  const r = run(['--test', '--test-name-pattern=^PFL9:', CASES], { cwd: REPO, env: envOf(s), timeout: 280_000 });
+  assert.equal(r.status, 0, `${r.stdout.slice(-1500)}\n${r.stderr.slice(-500)}`);
+  assert.match(r.stdout, /# pass 1\b/, 'PFL9 ran');
+  const left = readdirSync(s.base).filter((n) => /^(prepr-pf9-|pf9-body-)/.test(n));
+  assert.deepEqual(left, []);
+});
+
+test('R11a: a bash gate that makes a folder with mktemp -d leaves nothing in the base', { skip: (() => { try { return spawnSync(GIT_BASH, ['-c', 'true']).status === 0 ? false : 'bash is not available'; } catch { return 'bash is not available'; } })() }, () => {
+  const s = scratch();
+  const out = drive(s, 'async', { cmd: 'bash', args: ['-c', 'mktemp -d > /dev/null && echo done'], cwd: s.work, timeoutMs: 60_000 });
+  assert.equal(out.result.status, 0, out.result.stderr);
+  assert.deepEqual(readdirSync(s.base), [], 'the base holds nothing after the run');
+  assert.ok(out.root, 'a run root was opened');
+});
+
+test('R11b: a PowerShell gate that uses GetTempPath() leaves nothing in the base', { skip: process.platform !== 'win32' && 'the PowerShell gate rows run on Windows' }, () => {
+  const s = scratch();
+  const ps = 'New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("leak-" + [guid]::NewGuid())) | Out-Null; [IO.Path]::GetTempPath()';
+  const out = drive(s, 'async', { cmd: 'pwsh', args: ['-NoProfile', '-NonInteractive', '-Command', ps], cwd: s.work, timeoutMs: 60_000 });
+  assert.equal(out.result.status, 0, out.result.stderr);
+  assert.deepEqual(readdirSync(s.base), [], 'the base holds nothing after the run');
+  assert.ok(out.root, 'a run root was opened');
+});
+
+/** A driver that opens the run Temp and starts the engine shadow worker with a fake spawn, to read the env the worker would get. */
+const SHADOW_DRIVER = `
+import * as PRE from ${JSON.stringify(PRE_PR_URL)};
+const opened = PRE.openPreprRunTemp?.({ label: 'driver' });
+let seen = null;
+const spawn = (cmd, args, o) => { seen = o.env; return { pid: 4242, on() {}, unref() {} }; };
+PRE.spawnShadowWorker({ root: process.argv[2], head: 'a'.repeat(40), branch: 'feat/x', baseCommit: 'b'.repeat(40), recordsRoot: process.argv[3], spawn });
+PRE.closePreprRunTemp?.();
+process.stdout.write(JSON.stringify({ root: opened?.root ?? null, env: { TEMP: seen?.TEMP, TMP: seen?.TMP, TMPDIR: seen?.TMPDIR, marker: seen?.CCV3_RUN_TEMP_ROOT ?? null } }));
+`;
+
+test('R13: the engine shadow worker keeps the real Temp: no run root, no marker', () => {
+  const s = scratch();
+  const repo = join(s.work, 'primary');
+  mkdirSync(repo);
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+  const driver = join(s.work, 'shadow-driver.mjs');
+  writeFileSync(driver, SHADOW_DRIVER);
+  const r = run([driver, repo, join(s.work, 'records')], { cwd: s.work, env: envOf(s) });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  const out = JSON.parse(r.stdout);
+  assert.ok(out.root, 'a run root was open while the worker started');
+  assert.equal(out.env.marker, null, 'no run marker');
+  for (const key of ['TEMP', 'TMP', 'TMPDIR']) assert.equal(out.env[key], s.base, `${key} is the real Temp of the process`);
+});

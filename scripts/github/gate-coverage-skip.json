@@ -988,6 +988,18 @@
       "reason": "pre-pr gate test-scripts only; CI has no step (card temp-run-owned). Only T2 and T17 need Windows (a real junction) and skip elsewhere; the rest run anywhere"
     },
     {
+      "path": "scripts/lib/raw-mkdtemp-ratchet.test.mjs",
+      "reason": "pre-pr gate test-scripts only; CI has no step (card temp-run-owned, PR A). the ratchet CLI on fixture repos in scratch folders; no Windows-only case"
+    },
+    {
+      "path": "scripts/lib/run-temp-wiring.test.mjs",
+      "reason": "pre-pr gate test-scripts only; CI has no step (card temp-run-owned, PR A). real entry points in child processes with a scratch Temp. The PowerShell case skips off Windows; the bash case runs where bash exists"
+    },
+    {
+      "path": "scripts/lib/run-temp.test.mjs",
+      "reason": "pre-pr gate test-scripts only; CI has no step (card temp-run-owned, PR A). the run Temp helper in scratch folders. The held-folder case needs Windows and skips elsewhere; the link cases use a junction or a symlink"
+    },
+    {
       "path": "scripts/scheduled/scheduled-temp-reaper.test.mjs",
       "reason": "pre-pr gate test-scripts only; CI has no step (card temp-run-owned). The tests run the PowerShell 5.1 wrapper and skip off Windows; no junction is used"
     },
