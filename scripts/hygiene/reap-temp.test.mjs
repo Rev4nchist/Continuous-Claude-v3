@@ -21,11 +21,14 @@
 //   T17 the state or log folder is the root, inside it or reached through a junction into it, or the root is inside the state folder
 //   T18 a prefixes error echoes bytes of the file; a prefixes file with the same prefix twice is accepted
 //   T19 the longest prefix does not win; names are not compared in lower case
+//   T20 an output file that is a link (hard or symbolic) into the root is written through, so the report changes a root file
+//   T21 a home folder whose name starts with two dots ('..home') inside the root passes the containment check
+//   T22 on a case-sensitive file system, a prior run of a root that differs only in case counts as the same root
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, writeFileSync, lstatSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, writeFileSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -424,5 +427,61 @@ test('T19 the longest prefix wins, and names compare in lower case', () => {
     mkdirSync(join(s2.root, 'PREPR-X'));
     main(args(s2), { freeMem: okMem });
     assert.deepEqual(lastRun(s2).reasons, { 'gate:prepr-': 1 });
+  } finally { cleanup(); }
+});
+
+test('T20 a last-run.json or a dated log that is a link into the root is refused, and the root file is unchanged', () => {
+  // Breaks when only the folders are checked: writeFileSync and appendFileSync follow a link and change the root file (CLI review 12-20).
+  const s = scratch();
+  try {
+    const victim = join(s.root, 'prepr-data.json');
+    touch(victim, 'ROOT-BYTES');
+    const state = join(s.home, '.claude', 'state', 'temp-reaper');
+    mkdirSync(state, { recursive: true });
+    linkSync(victim, join(state, 'last-run.json'));
+    const hard = main(args(s), { freeMem: okMem });
+    assert.equal(hard.code, 2, hard.line);
+    assert.match(hard.line, /link/);
+    assert.equal(readFileSync(victim, 'utf8'), 'ROOT-BYTES', 'the root file kept its bytes');
+    rmSync(join(state, 'last-run.json'));
+    const t = Date.now();
+    const logDir = join(s.home, '.claude', 'logs', 'temp-reaper');
+    mkdirSync(logDir, { recursive: true });
+    const d = new Date(t);
+    const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    linkSync(victim, join(logDir, `${day}.jsonl`));
+    const viaLog = main(args(s), { freeMem: okMem, now: () => t });
+    assert.equal(viaLog.code, 2, viaLog.line);
+    const skip = main(args(s), { freeMem: () => 0, now: () => t });
+    assert.equal(skip.code, 10, 'a low-memory skip stays a skip');
+    assert.equal(readFileSync(victim, 'utf8'), 'ROOT-BYTES', 'neither the run nor the skip appended to the root file');
+  } finally { cleanup(); }
+});
+
+test('T21 a home named ..home inside the root is refused (the whole parent segment is checked, not a name prefix)', () => {
+  // Breaks when the containment check uses rel.startsWith('..'): '..home' is an ordinary child, so the state would land in the root.
+  const s = scratch();
+  try {
+    const home = join(s.root, '..home');
+    mkdirSync(home);
+    const r = main(['--root', s.root, '--home', home], { freeMem: okMem });
+    assert.equal(r.code, 2, r.line);
+    assert.deepEqual(readdirSync(home), [], 'nothing was written under ..home');
+  } finally { cleanup(); }
+});
+
+test('T22 a prior run of a root that differs only in case is the same root on Windows and another root elsewhere', () => {
+  // Breaks when paths are folded to lower case on every platform: /tmp/Temp and /tmp/temp are two folders on Linux.
+  const s = scratch();
+  try {
+    const upper = join(s.base, 'CaseRoot');
+    mkdirSync(upper);
+    const lower = join(s.base, 'caseroot');
+    if (process.platform !== 'win32') mkdirSync(lower);
+    main(['--root', upper, '--home', s.home], { freeMem: okMem });
+    main(['--root', lower, '--home', s.home], { freeMem: okMem });
+    const prior = lastRun(s).prior;
+    if (process.platform === 'win32') assert.notEqual(prior, null, 'one folder on Windows');
+    else assert.equal(prior, null, 'two folders on a case-sensitive file system');
   } finally { cleanup(); }
 });
