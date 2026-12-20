@@ -3,6 +3,8 @@ import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
 import * as model from '../hooks/ctx-cycle/model'
+import { tableProblems } from './state-table'
+import type { Cell } from './state-table'
 
 // Card ctx-auto-cycle, plan v2 (.claudedocs/e2e-ctx-auto-cycle/08-plan-v2.md), stage 1: the ask and the tap. Each test names the failure it catches.
 // C1   an ask under 40 percent, or a second ask at one level
@@ -68,7 +70,8 @@ const world = (on: On, o: Opts = {}) => {
   on('session.cwd', () => ({ value: o.cwd ?? 'C:/r' }))
   on('session.root', () => ({ value: o.root ?? 'C:/r' }))
   // The engine's client roster: empty in a -p run and at a desktop start; a reloaded copy in a desktop session sees 'desktop'.
-  ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', () => ({ value: o.surfaces ?? [] }))
+  const roster: string[] = [...(o.surfaces ?? [])]
+  ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', () => ({ value: [...roster] }))
   const sum = o.sum
   const factsDown = async (): Promise<void> => {
     if (sum?.hang === true) await new Promise(() => undefined)
@@ -200,7 +203,7 @@ const world = (on: On, o: Opts = {}) => {
   on('session.attach', (_$, e) => ({ clientId: e.clientId }))
   on('turn.start', (_$, e) => ({ turnId: e.turnId }) as never)
   on('turn.complete', (_$, e) => ({ text: e.answer }))
-  return { clock, seen, env, kv, disk, live }
+  return { clock, seen, env, kv, disk, live, roster }
 }
 
 const start = ($: Engine, isInteractive = true) => $.session.start({ cwd: 'C:/r', surface: isInteractive ? 'terminal' : null, isInteractive } as never)
@@ -1571,4 +1574,92 @@ describe('ctx-cycle desktop attach (engine)', () => {
     await settle(w)
     expect(w.seen.asks).toEqual([])
   })
+})
+
+// T2: the boot of one ctx-cycle copy as a state x event table (check C5).
+// States (what the copy holds before the event; each begins with a non-interactive start and an empty roster, as a desktop session does):
+//   fresh    not booted: nothing turned the mod on yet
+//   booted   a desktop attach booted it; then a live compacting record of this copy's cycle is in the store
+//   off      CCV3_MOD_CTX_CYCLE_OFF=1 and a failed record of an earlier run is in the store
+// Events: start-i (session.start isInteractive true), start-nd (isInteractive false, desktop in the roster: a reload),
+// start-n (isInteractive false, empty roster: -p or SDK), attach-d (session.attach desktop), attach-o (session.attach mobile).
+// Probe after the event: one answer turn at 40 percent; the cell asserts the number of asks or the record's phase.
+// Break it (the cell that goes red):
+//   the attach hook is missing:                                  fresh + attach-d
+//   the reload start hook is missing or ignores the roster:      fresh + start-nd, fresh + start-n
+//   a reconnect attach recovers again (no once flag):            booted + attach-d
+//   a start no longer recovers (the flag is not cleared):        booted + start-i, booted + start-nd
+//   a kill switch is ignored at boot:                            off + attach-d, off + start-i
+type Probe = { asks?: number; phase?: string }
+const CELL_EVENTS: Record<string, ($: Engine, w: ReturnType<typeof world>) => Promise<unknown>> = {
+  'start-i': $ => $.session.start({ cwd: 'C:/r', surface: 'terminal', isInteractive: true } as never),
+  'start-nd': ($, w) => {
+    w.roster.push('desktop')
+    return $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
+  },
+  'start-n': ($, w) => {
+    w.roster.length = 0
+    return $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
+  },
+  'attach-d': ($, w) => {
+    w.roster.push('desktop')
+    return $.session.attach({ surface: 'desktop', clientId: 'desktop:default' } as never)
+  },
+  'attach-o': ($, w) => {
+    w.roster.push('mobile')
+    return $.session.attach({ surface: 'mobile', clientId: 'mobile:default' } as never)
+  },
+}
+const T2_EVENTS = Object.keys(CELL_EVENTS)
+const T2_FAILED = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 40, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
+const T2_LIVE = { v: 2, sessionId: SID, lane: null, phase: 'compacting', level: 40, phaseAt: NOW, loadToken: 'live', tapAt: NOW - 1000 }
+const t2Cell = (state: string, event: string, want: Probe, expectText: string): Cell & { want: Probe } => ({ state, event, expect: expectText, want, run: true })
+const T2_CELLS: Array<Cell & { want?: Probe }> = [
+  t2Cell('fresh', 'start-i', { asks: 1 }, 'an interactive start boots: one ask at 40 percent'),
+  t2Cell('fresh', 'start-nd', { asks: 1 }, 'a reload with the desktop in the roster boots: one ask'),
+  t2Cell('fresh', 'start-n', { asks: 0 }, 'a -p start with an empty roster boots nothing: no ask'),
+  t2Cell('fresh', 'attach-d', { asks: 1 }, 'the desktop attach boots: one ask'),
+  t2Cell('fresh', 'attach-o', { asks: 0 }, 'a mobile attach boots nothing: no ask'),
+  t2Cell('booted', 'start-i', { phase: 'failed' }, 'every start recovers, as before: the live compacting record becomes failed'),
+  t2Cell('booted', 'start-nd', { phase: 'failed' }, 'a reload start recovers: compacting becomes failed'),
+  t2Cell('booted', 'start-n', { phase: 'compacting' }, 'a start with an empty roster does not boot: the record is untouched'),
+  t2Cell('booted', 'attach-d', { phase: 'compacting' }, 'a reconnect attach does not recover again: the record is untouched'),
+  t2Cell('booted', 'attach-o', { phase: 'compacting' }, 'a mobile attach does nothing: the record is untouched'),
+  t2Cell('off', 'start-i', { asks: 0, phase: 'failed' }, 'the switch stops the boot: no recovery, no ask'),
+  t2Cell('off', 'start-nd', { asks: 0, phase: 'failed' }, 'the switch stops the boot: no recovery, no ask'),
+  t2Cell('off', 'start-n', { asks: 0, phase: 'failed' }, 'nothing boots: no recovery, no ask'),
+  t2Cell('off', 'attach-d', { asks: 0, phase: 'failed' }, 'the switch stops the boot: no recovery, no ask'),
+  t2Cell('off', 'attach-o', { asks: 0, phase: 'failed' }, 'nothing boots: no recovery, no ask'),
+]
+const T2_KINDS = {
+  duplicate: ['attach-d'],
+  'second-entry': ['start-i', 'start-nd'],
+  'retained-flag': ['attach-d', 'start-i'],
+  'stale-read': { na: 'boot reads the record once and saves it with its version (compare-and-set); this change adds no new read' },
+  'timer-overlap': { na: 'boot arms timers only for a recovered handoff or ready record, as before; the deadline tests of this file cover the timers' },
+}
+
+describe('ctx-cycle boot as a state x event table (engine)', () => {
+  test('T2 the table is complete', () => {
+    expect(tableProblems({ states: ['fresh', 'booted', 'off'], events: T2_EVENTS, cells: T2_CELLS, kinds: T2_KINDS })).toEqual([])
+  })
+
+  for (const cell of T2_CELLS) {
+    test(`T2 ${cell.state} + ${cell.event}: ${cell.expect}`, async ($, on) => {
+      const w = world(on, { tokens: 400_000, answer: 'Not now', env: cell.state === 'off' ? { CCV3_MOD_CTX_CYCLE_OFF: '1' } : {}, store: cell.state === 'off' ? { [`ctx-cycle:${SID}`]: T2_FAILED } : {} })
+      await $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
+      if (cell.state === 'booted') {
+        await CELL_EVENTS['attach-d']!($, w)
+        w.kv.set(`ctx-cycle:${SID}`, { value: T2_LIVE, version: (w.kv.get(`ctx-cycle:${SID}`)?.version ?? 0) + 1 })
+      }
+      await CELL_EVENTS[cell.event]!($, w)
+      await settle(w)
+      if (cell.want?.phase !== undefined) expect(phaseOf(w)).toBe(cell.want.phase)
+      if (cell.want?.asks !== undefined) {
+        await turn($)
+        await settle(w)
+        expect(w.seen.asks.length).toBe(cell.want.asks)
+      }
+    })
+  }
 })
