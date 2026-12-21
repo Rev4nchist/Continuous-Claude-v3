@@ -944,6 +944,10 @@
       "reason": "pre-pr gate only, like its settings neighbours; CI has no step (card unhobble-w0-fixtures-invariant)"
     },
     {
+      "path": "scripts/settings/no-advisor.test.mjs",
+      "reason": "pre-pr gate only, like its settings neighbours; CI has no step (card advisor-replacement)"
+    },
+    {
       "path": "scripts/settings/remove-registrations.test.mjs",
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
     },

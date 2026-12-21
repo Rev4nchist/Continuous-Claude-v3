@@ -47,9 +47,8 @@ correct model for subagent work"). Pick by the same judgment-density rule:
   from a precise spec, test runs, formatting.
 - `model: 'opus'` for judgment stages: checking findings against the code, adversarial review,
   synthesis, ranking, design.
-- Fable (or any non-tier model) only when Dave asks for it. Exception: Fable is the **advisor**
-  (`advisorModel: "fable"`, Dave 2026-10-08). The main model consults it at decision points, with the
-  full transcript, and subagents inherit it. It is never a model for `agent()` or `Agent` calls.
+- Fable (or any non-tier model) only when Dave asks for it. The advisor tool is off from 2027-01-05.
+  On multi-step work, before the approach and before done, load `second-opinion` (Opus high reviewer).
 Omitting `model` stays acceptable for a single ad-hoc question where cost does not matter.
 
 ## Never use Haiku

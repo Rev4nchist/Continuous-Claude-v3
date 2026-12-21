@@ -94,6 +94,7 @@ scripts/scheduled/zip-lite.test.mjs
 scripts/scoreboard/ccv3-speed.test.mjs
 scripts/settings/apply-registrations.test.mjs
 scripts/settings/fixture-registration-check.test.mjs
+scripts/settings/no-advisor.test.mjs
 scripts/settings/remove-registrations.test.mjs
 scripts/update-blocklist.test.mjs
 scripts/worktree/fetchlanes-gate.test.mjs
