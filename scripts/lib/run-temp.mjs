@@ -83,6 +83,7 @@ function dropHolder(holder) {
  * Move the root to its tombstone. The record names it BEFORE the rename (tombstonePending until the rename returns), so a run that dies here
  * never leaves a folder that no record names; a reader checks that the path exists. A record that cannot be written does not stop the move.
  * Returns { holder, tomb }, or null when the folder cannot be moved: the record then names no tombstone and no empty folder stays.
+ * Known limit: a kill between the making of the holder folder and the record write leaves one empty folder that no record names.
  */
 function moveToTombstone(ctx) {
   let holder;
@@ -160,7 +161,8 @@ function whyKeep({ live = 0, signal = false, keep = null } = {}) {
 function closeReused(root, opts, mayMark) {
   const why = whyKeep(opts);
   if (why && mayMark) {
-    try { writeFileSync(join(root, `${KEEP_MARK}${process.pid}`), why); } catch { /* a mark that cannot be written never changes the run */ }
+    // 'wx': never write over a file or through a link that is already at this name. A name that is taken keeps the root all the same.
+    try { writeFileSync(join(root, `${KEEP_MARK}${process.pid}`), why, { flag: 'wx' }); } catch { /* a mark that cannot be written never changes the run */ }
   }
   return 'reused';
 }
