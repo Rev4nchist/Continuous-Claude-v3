@@ -5768,6 +5768,7 @@ const BOOT_STATES: Record<string, BootEvent> = {
     await desktopStart($)
     await attach($)
   },
+  terminal: $ => start($),
 }
 const bootCell = (state: string, event: string, want: Probe, expectText: string): Cell & { want: Probe } => ({ state, event, want, expect: expectText, run: true })
 const ON: Probe = { dropped: true, asked: true }
@@ -5782,6 +5783,11 @@ const BOOT_CELLS = [
   bootCell('booted', 'start-n', { dropped: false, asked: false }, 'a start with an empty roster turns headless'),
   bootCell('booted', 'attach-d', { dropped: false, asked: true }, 'a reconnect attach does not clean again'),
   bootCell('booted', 'attach-o', { dropped: false, asked: true }, 'a mobile attach changes nothing'),
+  bootCell('terminal', 'start-i', ON, 'a later start cleans again'),
+  bootCell('terminal', 'start-nd', ON, 'a reload start cleans again'),
+  bootCell('terminal', 'start-n', { dropped: false, asked: false }, 'a start with an empty roster turns headless'),
+  bootCell('terminal', 'attach-d', { dropped: false, asked: true }, 'a desktop attach to a terminal session does not clean again'),
+  bootCell('terminal', 'attach-o', { dropped: false, asked: true }, 'a mobile attach changes nothing'),
 ]
 
 describe('pr-checkpoint boot table', () => {

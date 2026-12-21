@@ -440,20 +440,24 @@ const check = async ($: EngineInterface): Promise<void> => {
   if (!((await $.env.get('CCV3_PR_CHECKPOINT_OFF')) === '1')) await drainAsks($).catch(() => undefined)
 }
 
-const arm = ($: EngineInterface): void => {
+/** The per-copy state. `booted` makes a desktop attach boot once per start; `busy` and `timer` keep one watcher, also after a re-arm. */
+type CopyState = { booted: boolean; busy: boolean; timer: { cancel: () => void } | null }
+
+const arm = ($: EngineInterface, copy: CopyState): void => {
   // One check at a time: a Land/No dialog can stay open longer than a period. The queue tick runs first, under the same flag, so the check
   // reads the rows it just wrote. It runs before check() because check() returns at once on an empty watch list.
-  let busy = false
   const streak: Streak = { fails: 0 }
-  $.clock.every(TICK_MS, () => {
-    if (busy) return
-    busy = true
+  // A later start of the same copy arms again: the old timer goes first, so one check runs per period.
+  copy.timer?.cancel()
+  copy.timer = $.clock.every(TICK_MS, () => {
+    if (copy.busy) return
+    copy.busy = true
     void slotTick($, streak)
       .catch(() => undefined)
       .then(() => check($))
       .catch(() => undefined)
       .finally(() => {
-        busy = false
+        copy.busy = false
       })
   })
 }
@@ -619,8 +623,45 @@ const inputPr = (e: unknown): number | null => {
   return isPrNumber(pr) ? pr : null
 }
 
+/** A reload in a desktop session gets a non-interactive start and no new attach: the engine's roster still holds the desktop. */
+const hasDesktop = async ($: EngineInterface): Promise<boolean> => {
+  try {
+    return (await $.session.surfaces()).includes('desktop')
+  } catch {
+    return false
+  }
+}
+
+/**
+ * What only a session with a user gets: pr_watch, the stored list and the 5-minute watcher. An interactive start and a desktop attach run
+ * it, once per start. A kill switch returns before it consumes the flag.
+ */
+const goLive = async ($: EngineInterface, copy: CopyState): Promise<void> => {
+  if (copy.booted || (await isOff($))) return
+  // A second caller may have booted during the await above.
+  if (copy.booted) return
+  copy.booted = true
+  await update($, mode, () => 'interactive')
+  try {
+    await $.tool.register({
+      name: 'pr_watch',
+      description:
+        'Adds a pull request in Rev4nchist/Continuous-Claude-v3 to the watch list. Every 5 minutes the session checks the Greptile review and CI for it. READY, merged and closed reach Dave by toast only. You get one report line only when Greptile reviewed it and findings, a low confidence score or failed checks need action (REVIEWED), the PR body proof is wrong (PROOF), no review comes in 60 minutes (STALLED), or a review did not finish (LIMITED). Use pr_status to read the state. CCV3_MOD_PRLOOP_QUIET=1 stops those lines too. Never merges. Call this when you open a PR in that repo.',
+      inputSchema: prSchema,
+    })
+  } catch {
+    // Best effort: the watcher still runs for /watch.
+  }
+  try {
+    await restore($)
+  } catch {
+    // The list is read again at each check.
+  }
+  arm($, copy)
+}
+
 /** One module's part of session.start. Two hooks narrowed by `isInteractive`: the engine refuses a second unmatched one. */
-const start = async ($: EngineInterface, isInteractive: boolean): Promise<void> => {
+const start = async ($: EngineInterface, isInteractive: boolean, copy: CopyState): Promise<void> => {
   if (await isOff($)) return
   await update($, mode, () => (isInteractive ? 'interactive' : 'headless'))
   try {
@@ -642,35 +683,35 @@ const start = async ($: EngineInterface, isInteractive: boolean): Promise<void> 
         'Reads the Greptile review and CI status of a pull request in Rev4nchist/Continuous-Claude-v3 for its current head. Returns JSON: ready, reasons, reviewedHead, confidence, unresolved, mergeable_state. Read only.',
       inputSchema: prSchema,
     })
-    // A headless run has no watcher, so it offers no pr_watch: the model starts its /loop fallback.
-    if (isInteractive) {
-      await $.tool.register({
-        name: 'pr_watch',
-        description:
-          'Adds a pull request in Rev4nchist/Continuous-Claude-v3 to the watch list. Every 5 minutes the session checks the Greptile review and CI for it. READY, merged and closed reach Dave by toast only. You get one report line only when Greptile reviewed it and findings, a low confidence score or failed checks need action (REVIEWED), the PR body proof is wrong (PROOF), no review comes in 60 minutes (STALLED), or a review did not finish (LIMITED). Use pr_status to read the state. CCV3_MOD_PRLOOP_QUIET=1 stops those lines too. Never merges. Call this when you open a PR in that repo.',
-        inputSchema: prSchema,
-      })
-    }
   } catch {
     // Best effort: a failed registration leaves the session as it was.
   }
-  if (!isInteractive) return
-  try {
-    await restore($)
-  } catch {
-    // The list is read again at each check.
-  }
-  arm($)
+  // A headless run has no watcher, so it offers no pr_watch: the model starts its /loop fallback.
+  if (isInteractive) return goLive($, copy)
+  // A headless start after a boot: the slot tick has no mode check, so the old timer goes.
+  copy.timer?.cancel()
+  copy.timer = null
 }
 
 export const prLoop = (on: On) => {
+  const copy: CopyState = { booted: false, busy: false, timer: null }
+
+  // Every start clears the flag (an enable, a worker respawn, a reload), so it boots again. Only the attach is once per start.
   on('session.start', { isInteractive: true }, async ($, e, next) => {
-    await start($, true)
+    copy.booted = false
+    await start($, true, copy)
     return next(e)
   }).catch(($, e, next) => next(e))
 
   on('session.start', { isInteractive: false }, async ($, e, next) => {
-    await start($, false)
+    copy.booted = false
+    await start($, await hasDesktop($), copy)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // The desktop app drives Claude Code through the SDK: its sessions start headless and the desktop attaches later (maybe again on a reconnect).
+  on('session.attach', { surface: 'desktop' }, async ($, e, next) => {
+    await goLive($, copy)
     return next(e)
   }).catch(($, e, next) => next(e))
 
