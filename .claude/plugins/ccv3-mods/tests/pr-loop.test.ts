@@ -119,6 +119,8 @@ type Opts = {
   rejectCommands?: string[]
   /** What $.session.surfaces() answers (the engine's client roster). */
   surfaces?: string[]
+  /** The roster read answers only after the test calls `release`, with the roster as it was when asked. */
+  lateRoster?: boolean
 }
 
 const world = (on: On, opts: Opts = {}) => {
@@ -136,7 +138,13 @@ const world = (on: On, opts: Opts = {}) => {
   })
   on('store.keys', () => ({ value: [...store.keys()] }))
   const roster: string[] = [...(opts.surfaces ?? [])]
-  ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', () => ({ value: [...roster] }))
+  let release = (): void => undefined
+  const held = opts.lateRoster ? new Promise<void>(resolve => { release = resolve }) : Promise.resolve()
+  ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', async () => {
+    const seenAtCall = [...roster]
+    await held
+    return { value: seenAtCall }
+  })
   on('session.attach', (_$, e) => ({ clientId: e.clientId }))
   const script = opts.script ?? {}
   const seen = { calls: [] as string[][], status: [] as number[], toasts: [] as string[], submits: [] as string[], asks: [] as string[], land: [] as Record<string, unknown>[], registered: [] as string[], tools: [] as string[], descriptions: {} as Record<string, string> }
@@ -208,7 +216,7 @@ const world = (on: On, opts: Opts = {}) => {
     seen.land.push({ ...e })
     return { result: { stdout: 'LANDED #1', stderr: '', interrupted: false } }
   })
-  return { clock, seen, store, roster, settle: () => clock.advance(1) }
+  return { clock, seen, store, roster, release: () => release(), settle: () => clock.advance(1) }
 }
 
 const start = ($: Engine, isInteractive = true) =>
@@ -2295,6 +2303,15 @@ describe('pr-loop desktop session', () => {
     await attach($, 'mobile')
     expect(watched(w)).toBe(0)
     expect(await ticks(w)).toBe(0)
+  })
+
+  test('DS6 an attach while the non-interactive start still reads the roster keeps its watcher', async ($, on) => {
+    const w = world(on, onePr({ lateRoster: true }))
+    const starting = desktopStart($)
+    await attach($)
+    w.release()
+    await starting
+    expect(await ticks(w)).toBe(1)
   })
 
   test('DS5 an attach under CCV3_MODS_OFF=1 does nothing', async ($, on) => {

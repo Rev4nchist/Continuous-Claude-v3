@@ -188,6 +188,8 @@ type Opts = {
   answers?: Answer[]
   /** What $.session.surfaces() answers (the engine's client roster). */
   surfaces?: string[]
+  /** The roster read answers only after the test calls `release`, with the roster as it was when asked. */
+  lateRoster?: boolean
 }
 
 /** A label (RegExp: the first label that matches; string: that text), Esc, an empty answer, text typed under Other, or a function of the labels. */
@@ -279,7 +281,13 @@ const world = (on: On, opts: Opts = {}) => {
   })
   on('store.keys', () => ({ value: [...store.keys()] }))
   const roster: string[] = [...(opts.surfaces ?? [])]
-  ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', () => ({ value: [...roster] }))
+  let release = (): void => undefined
+  const held = opts.lateRoster ? new Promise<void>(resolve => { release = resolve }) : Promise.resolve()
+  ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', async () => {
+    const seenAtCall = [...roster]
+    await held
+    return { value: seenAtCall }
+  })
   on('session.attach', (_$, e) => ({ clientId: e.clientId }))
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('ui.render', ($, e) => h($.ui.resolve(e).Box, {}) as RenderElement)
@@ -441,7 +449,7 @@ const world = (on: On, opts: Opts = {}) => {
       record.answer = a => resolve(shape(a) as never)
     }) as never
   })
-  return { clock, seen, store, session, fail, written, roster }
+  return { clock, seen, store, session, fail, written, roster, release: () => release() }
 }
 
 const start = ($: Engine, isInteractive = true) => $.session.start({ cwd: ROOT, surface: isInteractive ? 'terminal' : null, isInteractive })
@@ -5726,6 +5734,16 @@ describe('pr-checkpoint desktop session', () => {
     const w = world(on, { store: { [OLD]: stale }, surfaces: ['desktop'] })
     await desktopStart($)
     expect(w.store.get(OLD)).toBeUndefined()
+  })
+
+  test('DC5 an attach while the non-interactive start still reads the roster stays interactive', async ($, on) => {
+    const w = world(on, { lateRoster: true })
+    const starting = desktopStart($)
+    await attach($)
+    w.release()
+    await starting
+    await callTool($, { pr: 7, body: 'pr-body.md' })
+    expect(w.seen.asks.length).toBeGreaterThan(0)
   })
 
   test('DC3 a -p start and a mobile attach ask nothing and clean nothing', async ($, on) => {

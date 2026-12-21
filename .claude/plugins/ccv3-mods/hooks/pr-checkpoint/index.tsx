@@ -1238,9 +1238,12 @@ export const prCheckpoint = (on: On) => {
   }).catch(($, e, next) => next(e))
 
   on('session.start', { isInteractive: false }, async ($, e, next) => {
+    copy.booted = false
     const live = await hasDesktop($)
-    copy.booted = live
+    if (live) copy.booted = true
     await start($, live)
+    // True here without `live`: the desktop attached while this start ran, and the start wrote headless over it.
+    if (copy.booted) await update($, mode, () => 'interactive')
     return next(e)
   }).catch(($, e, next) => next(e))
 

@@ -688,6 +688,8 @@ const start = async ($: EngineInterface, isInteractive: boolean, copy: CopyState
   }
   // A headless run has no watcher, so it offers no pr_watch: the model starts its /loop fallback.
   if (isInteractive) return goLive($, copy)
+  // The hook cleared `booted`, so it is true only when the desktop attached while this start ran: the session is live.
+  if (copy.booted) return update($, mode, () => 'interactive').then(() => undefined)
   // A headless start after a boot: the slot tick has no mode check, so the old timer goes.
   copy.timer?.cancel()
   copy.timer = null
