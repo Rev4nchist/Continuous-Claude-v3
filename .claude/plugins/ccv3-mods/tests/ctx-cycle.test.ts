@@ -42,6 +42,8 @@ type Opts = {
   refuse?: 'headless' | 'busy'
   // The kit cannot make command.run reject: a hook that throws is skipped. That branch of compactByCommand has no test here.
   command?: 'ok' | 'skip' | 'silent'
+  // The roster read after a refusal does not answer until the test calls host.release().
+  stallSurfaces?: boolean
   dropResume?: boolean
   onGuard?: () => void
   onList?: () => void
@@ -75,7 +77,10 @@ const world = (on: On, o: Opts = {}) => {
   on('session.root', () => ({ value: o.root ?? 'C:/r' }))
   // The engine's client roster: empty in a -p run and at a desktop start; a reloaded copy in a desktop session sees 'desktop'.
   const roster: string[] = [...(o.surfaces ?? [])]
-  ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', () => ({ value: [...roster] }))
+  ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', async () => {
+    if (o.stallSurfaces === true && seen.events.includes('compact')) await new Promise<void>(done => { host.release = done })
+    return { value: [...roster] }
+  })
   const sum = o.sum
   const factsDown = async (): Promise<void> => {
     if (sum?.hang === true) await new Promise(() => undefined)
@@ -104,7 +109,7 @@ const world = (on: On, o: Opts = {}) => {
     return { value: (live.status === 'absent' ? {} : { state: { status: live.status } }) as never }
   })
   // The /compact the mod runs raises session.compact with trigger manual: the test hands in the call that raises it.
-  const host: { manual: (() => Promise<unknown>) | null } = { manual: null }
+  const host: { manual: (() => Promise<unknown>) | null; release: (() => void) | null } = { manual: null, release: null }
   ;(on as unknown as (name: string, h: (_$: unknown, e: { command: string }) => unknown) => void)('command.run', async (_$, e) => {
     seen.events.push(`command:${e.command}`)
     if (o.command !== 'silent') await host.manual?.()
@@ -1720,6 +1725,15 @@ describe('ctx-cycle desktop compact through the command (engine)', () => {
     const w = await desktop($, on, { surfaces: [] })
     expect(w.seen.events).toEqual(['compact'])
     expect(phaseOf(w)).toBe('ready')
+  })
+
+  test('DC10 a cycle that failed on its deadline during the reads runs no /compact', async ($, on) => {
+    const w = await desktop($, on, { stallSurfaces: true })
+    await w.clock.advance(5 * 60_000 + 1000)
+    expect(phaseOf(w)).toBe('failed')
+    w.host.release?.()
+    await settle(w)
+    expect(w.seen.events).toEqual(['compact'])
   })
 
   test('DC7 the log keeps one line with a reason for the refusal', async ($, on) => {
