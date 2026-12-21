@@ -1,6 +1,8 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On, RenderElement } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
+import { tableProblems } from './state-table'
+import type { Cell } from './state-table'
 
 // The PR loop mod, one test each. Every check reads what the engine was asked to do
 // (a spawned process, a toast, a submitted prompt, a tool call, a store write).
@@ -115,6 +117,8 @@ type Opts = {
   submitFails?: number
   /** The command names whose command.register rejects. */
   rejectCommands?: string[]
+  /** What $.session.surfaces() answers (the engine's client roster). */
+  surfaces?: string[]
 }
 
 const world = (on: On, opts: Opts = {}) => {
@@ -131,6 +135,9 @@ const world = (on: On, opts: Opts = {}) => {
     return { value: undefined }
   })
   on('store.keys', () => ({ value: [...store.keys()] }))
+  const roster: string[] = [...(opts.surfaces ?? [])]
+  ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', () => ({ value: [...roster] }))
+  on('session.attach', (_$, e) => ({ clientId: e.clientId }))
   const script = opts.script ?? {}
   const seen = { calls: [] as string[][], status: [] as number[], toasts: [] as string[], submits: [] as string[], asks: [] as string[], land: [] as Record<string, unknown>[], registered: [] as string[], tools: [] as string[], descriptions: {} as Record<string, string> }
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
@@ -201,7 +208,7 @@ const world = (on: On, opts: Opts = {}) => {
     seen.land.push({ ...e })
     return { result: { stdout: 'LANDED #1', stderr: '', interrupted: false } }
   })
-  return { clock, seen, store, settle: () => clock.advance(1) }
+  return { clock, seen, store, roster, settle: () => clock.advance(1) }
 }
 
 const start = ($: Engine, isInteractive = true) =>
@@ -2223,4 +2230,142 @@ describe('/land batch: mergeable_state unknown after a merge', () => {
     await runAdvancing(clock, $, '12 13')
     expect(seen.status.filter(n => n === 13).length).toBe(2)
   })
+})
+
+// The Claude desktop app opens a session with session.start (isInteractive false, surface null), then session.attach (surface desktop).
+// DS1  a desktop session gets no pr_watch and no 5-minute check, though /watch says "Watching"
+// DS2  a reconnect attach arms a second timer (two checks per tick) or registers pr_watch again
+// DS3  a reload in a desktop session (non-interactive start, desktop in the roster) has no watcher
+// DS4  a -p run or a mobile client gets a watcher
+// DS5  an attach under a kill switch uses up the once-per-copy flag
+const desktopStart = ($: Engine) => $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
+const attach = ($: Engine, surface = 'desktop') => $.session.attach({ surface, clientId: `${surface}:default` } as never)
+const watched = (w: ReturnType<typeof world>) => w.seen.tools.filter(name => name === 'pr_watch').length
+/** The status checks one tick makes for the one seeded PR: the count of live watcher timers. */
+const ticks = async (w: ReturnType<typeof world>) => {
+  const before = w.seen.status.length
+  await w.clock.advance(TICK)
+  return w.seen.status.length - before
+}
+const onePr = (opts: Opts = {}): Opts => ({ store: seed([{ pr: 7 }]), script: { 7: [status(7)] }, ...opts })
+
+describe('pr-loop desktop session', () => {
+  test('DS1 a desktop attach registers pr_watch and one check runs per tick', async ($, on) => {
+    const w = world(on, onePr())
+    await desktopStart($)
+    await attach($)
+    expect(watched(w)).toBe(1)
+    expect(await ticks(w)).toBe(1)
+  })
+
+  test('DS1b /watch in a desktop session adds the PR and the watcher checks it', async ($, on) => {
+    const w = world(on, { script: { 12: [status(12)] } })
+    await desktopStart($)
+    await attach($)
+    expect((await run($, 'watch', '12')).text).toContain('Watching #12')
+    expect(await ticks(w)).toBe(1)
+  })
+
+  test('DS2 a second attach keeps one timer and one registration', async ($, on) => {
+    const w = world(on, onePr())
+    await desktopStart($)
+    await attach($)
+    await attach($)
+    expect(watched(w)).toBe(1)
+    expect(await ticks(w)).toBe(1)
+  })
+
+  test('DS3 a reload in a desktop session registers pr_watch and arms the watcher', async ($, on) => {
+    const w = world(on, onePr({ surfaces: ['desktop'] }))
+    await desktopStart($)
+    expect(watched(w)).toBe(1)
+    expect(await ticks(w)).toBe(1)
+  })
+
+  test('DS3b a later start of the same copy keeps one timer', async ($, on) => {
+    const w = world(on, onePr())
+    await start($)
+    await start($)
+    expect(await ticks(w)).toBe(1)
+  })
+
+  test('DS4 a -p start and a mobile attach get no watcher', async ($, on) => {
+    const w = world(on, onePr({ surfaces: ['mobile'] }))
+    await desktopStart($)
+    await attach($, 'mobile')
+    expect(watched(w)).toBe(0)
+    expect(await ticks(w)).toBe(0)
+  })
+
+  test('DS5 an attach under CCV3_MODS_OFF=1 does nothing', async ($, on) => {
+    const w = world(on, onePr({ env: { CCV3_MODS_OFF: '1' } }))
+    await desktopStart($)
+    await attach($)
+    expect(watched(w)).toBe(0)
+    expect(await ticks(w)).toBe(0)
+  })
+})
+
+// T-loop: the boot of one pr-loop copy as a state x event table (check C5). Probe: status checks in the next tick.
+type LoopEvent = ($: Engine, w: ReturnType<typeof world>) => Promise<unknown>
+const LOOP_EVENTS: Record<string, LoopEvent> = {
+  'start-i': $ => start($),
+  'start-nd': ($, w) => {
+    w.roster.push('desktop')
+    return desktopStart($)
+  },
+  'start-n': ($, w) => {
+    w.roster.length = 0
+    return desktopStart($)
+  },
+  'attach-d': $ => attach($),
+  'attach-o': $ => attach($, 'mobile'),
+}
+const LOOP_STATES: Record<string, LoopEvent> = {
+  fresh: $ => desktopStart($),
+  booted: async $ => {
+    await desktopStart($)
+    await attach($)
+  },
+  terminal: $ => start($),
+}
+const loopCell = (state: string, event: string, want: number, expectText: string): Cell & { want: number } => ({ state, event, want, expect: expectText, run: true })
+const LOOP_CELLS = [
+  loopCell('fresh', 'start-i', 1, 'an interactive start arms one timer'),
+  loopCell('fresh', 'start-nd', 1, 'a reload with the desktop in the roster arms one timer'),
+  loopCell('fresh', 'start-n', 0, 'a -p start arms nothing'),
+  loopCell('fresh', 'attach-d', 1, 'the desktop attach arms one timer'),
+  loopCell('fresh', 'attach-o', 0, 'a mobile attach arms nothing'),
+  loopCell('booted', 'start-i', 1, 'a later start re-arms and keeps one timer'),
+  loopCell('booted', 'start-nd', 1, 'a reload start re-arms and keeps one timer'),
+  loopCell('booted', 'start-n', 0, 'the mode turns headless: the timer stays quiet'),
+  loopCell('booted', 'attach-d', 1, 'a reconnect attach adds no timer'),
+  loopCell('booted', 'attach-o', 1, 'a mobile attach changes nothing'),
+  loopCell('terminal', 'start-i', 1, 'a later start keeps one timer'),
+  loopCell('terminal', 'start-nd', 1, 'a reload start keeps one timer'),
+  loopCell('terminal', 'start-n', 0, 'the mode turns headless: the timer stays quiet'),
+  loopCell('terminal', 'attach-d', 1, 'a desktop attach to a terminal session adds no timer'),
+  loopCell('terminal', 'attach-o', 1, 'a mobile attach changes nothing'),
+]
+
+describe('pr-loop boot table', () => {
+  test('T-loop is complete', () => {
+    const kinds = {
+      duplicate: ['attach-d'],
+      'second-entry': ['start-i', 'start-nd'],
+      'retained-flag': ['attach-d', 'start-i'],
+      'stale-read': { na: 'the boot reads the watch list once, as before' },
+      'timer-overlap': ['start-i', 'attach-d'],
+    }
+    expect(tableProblems({ states: Object.keys(LOOP_STATES), events: Object.keys(LOOP_EVENTS), cells: LOOP_CELLS, kinds })).toEqual([])
+  })
+
+  for (const cell of LOOP_CELLS) {
+    test(`T-loop ${cell.state} + ${cell.event}: ${cell.expect}`, async ($, on) => {
+      const w = world(on, onePr())
+      await LOOP_STATES[cell.state]!($, w)
+      await LOOP_EVENTS[cell.event]!($, w)
+      expect(await ticks(w)).toBe(cell.want)
+    })
+  }
 })
