@@ -19,7 +19,7 @@
  * Code is judged by extension (and without regard to case) inside scripts/, .githooks/, .claude/hooks|scripts|skills|plugins|servers/: mjs cjs js ts tsx ps1 psm1 sh py json bat cmd, plus an
  * extensionless .githooks file. A .list, .jsonl, .html, .css, .sql, .xml, .state, .gitignore, a doc and anything under fixtures/ is data. A plugin or server .ts has no checker here (carried).
  * The default checks look at the files the PR changes in the merged tree (names read with git diff -z and core.quotePath=false, so a non-ASCII name stays itself):
- *   .claude/hooks/**   hooks build (.ts .tsx .json .mjs only), then vitest from the shared store on the changed hook test files; another hook file is parsed
+ *   .claude/hooks/**   hooks build (.ts .tsx .json .mjs only), then vitest from the shared store on the changed hook test files; a hook .mjs also gets node --check; another hook file is parsed
  *   any *.test.mjs     node --test on the changed test files
  *   opc/**: a changed opc test file (tests/ or scripts/core/) runs under pytest with CI's dead database urls and an empty HOME, judged by the opc baseline AT THE BASE SHA
  *     (a PR cannot list its own new failure): only a failure that is NOT in the baseline fails; a report that ran nothing, or a module that skipped whole and is not in
@@ -302,7 +302,8 @@ const PS_PARSE = "$ErrorActionPreference='Stop';$f=$env:LAND_PS_FILE;$e=$null;$t
  * Returns { checks, covered }. A code file of another kind is in neither: planChecks names it as unchecked.
  */
 function parseChecksPlan(changed, tree, deps) {
-  const code = changed.filter((f) => isCode(f) && existsSync(join(tree, f)) && !OPC_TEST.test(f) && !isHookBuild(f)); // pytest parses an opc test; the hooks build covers its own file kinds
+  // pytest parses an opc test; the hooks build covers its own file kinds, except a hook .mjs: the build does not read every one, so each gets its node --check too.
+  const code = changed.filter((f) => isCode(f) && existsSync(join(tree, f)) && !OPC_TEST.test(f) && (!isHookBuild(f) || /\.mjs$/i.test(f)));
   const checks = [];
   const covered = [];
   const add = (f, name, argv, extra = {}) => { checks.push({ name, argv, cwd: tree, ...extra }); covered.push(f); };
@@ -389,9 +390,12 @@ export function runOne(check, timeoutSec, runEnv = {}, testSpawn = undefined) {
   return { ok: !timedOut && res.status === 0 && !res.error, timedOut, status: res.status, tail, error: res.error && !timedOut ? res.error.message : '', doubt };
 }
 
-/** The files the merge changes, read the way git hands them over safely: NUL-separated, no quoting of non-ASCII names. */
+/**
+ * The files the merge changes, read the way git hands them over safely: NUL-separated, no quoting of non-ASCII names.
+ * --no-renames: a rename is its source (a deletion) and its target (an addition), so a code file moved out of the code folders still counts.
+ */
 function changedFiles(tree) {
-  return execFileSync(gitBin(), [...GITQ, 'diff', '--cached', '--name-only', '-z'], { cwd: tree, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...CHILD_ENV } }).split('\0').filter(Boolean);
+  return execFileSync(gitBin(), [...GITQ, 'diff', '--cached', '--name-only', '--no-renames', '-z'], { cwd: tree, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...CHILD_ENV } }).split('\0').filter(Boolean);
 }
 
 /**
