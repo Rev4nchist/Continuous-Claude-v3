@@ -45,7 +45,7 @@ const file = (filename, additions = 10, deletions = 0) => ({ filename, additions
 const GATE = ['.claude/hooks/src/pre-pr-gate.ts', 'scripts/github/review-status.mjs', 'scripts/github/review-router.mjs', 'scripts/github/cr-paid.mjs', 'scripts/github/land-pr.ps1'];
 const LOW = ['apps/x/README.txt'];
 const MID = ['apps/x/src/a.ts', 'apps/x/src/b.ts', 'apps/x/src/c.ts'];
-// cr-fix.mjs is a gate file outside matrix.security_tier and checkpoint.critical, so this ELEVATED PR has no floor (AC10, AC13 have one).
+// pr-loop/index.ts is a gate file off the tap list, matrix.security_tier and checkpoint.critical, so this ELEVATED PR has no floor (AC10, AC13 have one).
 const ELEVATED = ['.claude/plugins/ccv3-mods/hooks/pr-loop/index.ts', 'scripts/a.mjs', 'scripts/b.mjs', 'scripts/c.mjs', 'scripts/d.mjs'];
 
 /** The live config with the switches pinned. The live autoConfirm value is part of the contract, so it is read, not pinned. */

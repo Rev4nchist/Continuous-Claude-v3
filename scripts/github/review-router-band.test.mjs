@@ -445,12 +445,12 @@ test('B31: a security-tier PR (forced HIGH since card force-high-security-tier) 
 test('B32: a critical file below HIGH gets the floor; a plain logic PR does not', async () => {
   const crit = await recommendFor([GATE[0]]);
   assert.equal(crit.band.band, 'ELEVATED');
-  assert.deepEqual(crit.band.securityTier, [], 'cr-paid.mjs is critical, not security tier');
+  assert.deepEqual(crit.band.securityTier, [], 'cli.mjs is critical, not security tier');
   assert.equal(crit.recommended, 'none');
   assert.match(crit.why.join(' '), /aegis/);
   assert.equal(crit.options[0].pathway, 'none');
   assert.ok(crit.why.some((w) => w.startsWith(`Critical-file floor (${GATE[0]})`)), 'a critical-only file is a critical-file floor');
-  assert.ok(!crit.why.some((w) => /security.tier/i.test(w)), 'no line calls cr-paid.mjs security tier');
+  assert.ok(!crit.why.some((w) => /security.tier/i.test(w)), 'no line calls cli.mjs security tier');
   assert.match(crit.options[0].reason, /aegis \+ critic/);
   const plain = await recommendFor(['apps/x/src/a.ts', 'apps/x/src/b.ts']);
   assert.equal(plain.band.band, 'MID');
@@ -521,11 +521,11 @@ test('B41a: a one-file change of each engine class forces CRITICAL and is named 
   }
 });
 
-test('B41b: a one-file change of each tap class is named in tapFiles only: not CRITICAL, L false, empty trustFiles', () => {
+test('B41b: a one-file change of each tap class is HIGH and named in tapFiles only: not CRITICAL, L false, empty trustFiles', () => {
   for (const [cls, files] of Object.entries(TAP_CLASSES)) {
     for (const f of files) {
       const b = bandOf([f], LIVE);
-      assert.notEqual(b.band, 'CRITICAL', `${cls}: ${f}`);
+      assert.equal(b.band, 'HIGH', `${cls}: ${f}`);
       assert.equal(b.L, false, `${cls}: ${f}`);
       assert.deepEqual(b.trustFiles, [], `${cls}: trustFiles`);
       assert.deepEqual(b.tapFiles, [f], `${cls}: tapFiles`);
