@@ -364,9 +364,10 @@ function removeTempTree(repoPath, tree) {
  * Run one check. A check may carry prepare() (made just before the run), judge(res) (its own verdict) and cleanup() (after the run).
  * runEnv (TEMP, TMP, TMPDIR of the run Temp) is added to the child env, also for a check with an allowlist env; the check's own env wins.
  * `doubt` is true when the child ended by a time-out, a signal, a spawn error or with no exit status: a descendant may still write to the run Temp. It never changes `ok`.
- * `spawn` replaces spawnSync (tests only).
+ * `spawn` replaces spawnSync, only under node --test (NODE_TEST_CONTEXT); any other process always spawns for real.
  */
-export function runOne(check, timeoutSec, runEnv = {}, spawn = spawnSync) {
+export function runOne(check, timeoutSec, runEnv = {}, testSpawn = undefined) {
+  const spawn = (process.env.NODE_TEST_CONTEXT && testSpawn) || spawnSync;
   const [cmd, ...args] = check.argv;
   try { check.prepare?.(); } catch (err) {
     try { check.cleanup?.(); } catch { /* a half-made temp folder left behind is harmless */ }

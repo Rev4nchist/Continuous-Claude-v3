@@ -149,6 +149,7 @@ function makeRoot({ label, base, dir, seams }) {
  *  - close: keeps the root for a live child, a signal, an exit, an error, a timeout, a changed identity or a folder a process still holds.
  *    Otherwise it removes the root and its record.
  * `base`, `env`, `recordsDir` and `seams` ({ afterIdentity(root) }, called between the identity check and the rename of a clean close) are seams for tests (the defaults are the real Temp, the real environment and the real state folder).
+ * `seams` are ignored when `base` is the real Temp.
  */
 export function openRunTemp({ label = 'run', base = tmpdir(), env = process.env, recordsDir, seams } = {}) {
   const parent = parentRoot(env, base);
@@ -157,7 +158,8 @@ export function openRunTemp({ label = 'run', base = tmpdir(), env = process.env,
     return noOverride('run Temp: off under node --test with no CCV3_TEMP_RUNS_DIR (a test never writes the real state folder); this run uses the system Temp');
   }
   try {
-    const ctx = makeRoot({ label, base, dir: recordsDir ?? recordsDirOf(env), seams });
+    // The seams are for tests only: a test works in its own base. A root in the real Temp never runs one.
+    const ctx = makeRoot({ label, base, dir: recordsDir ?? recordsDirOf(env), seams: realKey(base) === realKey(tmpdir()) ? undefined : seams });
     return { root: ctx.root, env: envOf(ctx.root, base), reused: false, note: '', close: (opts) => closeRoot(ctx, opts) };
   } catch (err) {
     return noOverride(`run Temp: no run folder (${String(err?.message ?? err).split('\n')[0]}); this run uses the system Temp`);
