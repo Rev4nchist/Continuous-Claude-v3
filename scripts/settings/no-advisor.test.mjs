@@ -57,6 +57,12 @@ const ADVISOR_USE = new RegExp([
   String.raw`\bconsult(s|ed|ing)? fable\b`,
 ].join('|'), 'i');
 
+/**
+ * The 1-based line numbers in `text` where ADVISOR_USE matches: a line alone, or a sentence wrapped over a line and the next one
+ * (joined by one space; reported at its first line, only when neither line matches alone, so a hit is never counted twice).
+ */
+const scanText = (text) => text.split(/\r?\n/).flatMap((line, i) => (ADVISOR_USE.test(line) ? [i + 1] : []));
+
 test('A1 the settings template does not set advisorModel', () => {
   const settings = JSON.parse(readFileSync(TEMPLATE, 'utf8'));
   assert.equal(Object.hasOwn(settings, 'advisorModel'), false, 'advisorModel is set in .claude/settings.json.template');
@@ -68,8 +74,7 @@ test('A2 + A3 no rule, agent or skill relies on the advisor tool', () => {
   console.log(`no-advisor: scanned ${sets.map((s) => `${s.name} ${s.files.length}`).join(', ')}`);
   for (const s of sets) assert.ok(s.files.length >= s.min, `${s.name}: only ${s.files.length} files scanned (floor ${s.min}): the folder moved`);
   const files = SURFACES();
-  const hits = files.flatMap((f) =>
-    readFileSync(f, 'utf8').split(/\r?\n/).flatMap((line, i) => (ADVISOR_USE.test(line) ? [`${relative(ROOT, f)}:${i + 1}`] : [])));
+  const hits = files.flatMap((f) => scanText(readFileSync(f, 'utf8')).map((n) => `${relative(ROOT, f)}:${n}`));
   assert.deepEqual(hits, [], `advisor still relied on at: ${hits.join(', ')}`);
 });
 
@@ -79,6 +84,9 @@ test('A6 the pattern catches a told-to-use line and allows the off notice and th
     assert.match(bad, ADVISOR_USE, `missed: ${bad}`);
   for (const ok of ['The advisor tool is off from 2027-01-05.', "Use when the user says 'second opinion' or 'advisor pass'", '`[T3-ADVISOR]` DMs arrive', 'web-lookup-advisor'])
     assert.doesNotMatch(ok, ADVISOR_USE, `false hit: ${ok}`);
+  // CLI review of 1861bc04: a sentence wrapped over two lines must still be caught, through the real scanner.
+  assert.deepEqual(scanText('# Rule\n\nConsult the\nadvisor before done.\n'), [3], 'missed a told-to-use sentence wrapped over two lines');
+  assert.deepEqual(scanText('Text.\n\nThe advisor tool\nis off from 2027-01-05.\n'), [], 'false hit on a wrapped off notice');
 });
 
 test('A4 the second-opinion skill sends the call points to Opus-high reviewers', () => {
