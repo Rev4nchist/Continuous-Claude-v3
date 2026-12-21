@@ -28,7 +28,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, writeFileSync, lstatSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, writeFileSync, lstatSync, opendirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -688,6 +688,7 @@ test('R11 a change between the two reads gives countMatch false and exit 1', () 
     assert.deepEqual(list.counts, { first: 2, second: 1 });
     assert.equal(list.countMatch, false);
     assert.equal(list.signable, false);
+    assert.deepEqual(list.candidates, [], 'an unsignable list names no folder');
     assert.match(r.line, /MISMATCH/);
   } finally { cleanup(); }
 });
@@ -729,5 +730,47 @@ test('R13 the dry run leaves the tree and the records byte for byte', () => {
     assert.equal(dry(s).code, 0);
     assert.equal(wouldRemove(s).candidates.length, 2);
     assert.deepEqual([snapshot(s.root), snapshot(recordsDir(s))], before);
+  } finally { cleanup(); }
+});
+
+test('R14 the second read gets only the time the first left', () => {
+  // Breaks when the second read starts its own cap: two reads could then run past the wrapper's kill.
+  const s = scratch();
+  try {
+    runRoot(s);
+    let t = NOW;
+    const openDir = (p) => { t += 150; return opendirSync(p); };
+    const r = main(args(s, ['--max-ms', '250']), { freeMem: okMem, isAlive: DEAD, now: () => t, openDir });
+    assert.equal(r.code, 1, r.line);
+    assert.match(r.line, /time cap/);
+    assert.equal(wouldRemove(s).signable, false);
+  } finally { cleanup(); }
+});
+
+test('R15 a state folder that turns into a junction into the root during the run is not written through', { skip: process.platform !== 'win32' }, () => {
+  // Breaks when an output file that does not exist yet is taken as safe without resolving its folder.
+  const s = scratch();
+  const stateDir = join(s.home, '.claude', 'state', 'temp-reaper');
+  try {
+    runRoot(s);
+    const planted = join(s.root, 'planted');
+    mkdirSync(planted);
+    const r = dry(s, { betweenReads: () => symlinkSync(planted, stateDir, 'junction') });
+    assert.equal(r.code, 2, r.line);
+    assert.deepEqual(readdirSync(planted), []);
+  } finally {
+    try { rmdirSync(stateDir); } catch { /* not made */ }
+    cleanup();
+  }
+});
+
+test('R16 a link at a listed path, or at its tombstone parent, is kept: link', () => {
+  const s = scratch();
+  try {
+    const r = runRoot(s, { layout: 'nested', state: 'kept: nested' });
+    const link = { isSymbolicLink: () => true, isDirectory: () => false, dev: 0n, ino: 1n };
+    assert.equal(reap.verifyOutcome({ path: r.path, dev: r.record.dev, ino: r.record.ino }, { lstat: () => link }), 'kept: link');
+    const lstat = (p, o) => (p === dirname(r.path) ? link : lstatSync(p, o));
+    assert.deepEqual(check(s, r, { lstat }), { ok: false, reason: 'link' });
   } finally { cleanup(); }
 });

@@ -397,11 +397,11 @@ test('wV: a folder on the keep list is kept in a dry run and at apply; an unlist
   const listedDirs = ['blocklist-update-50848', 'blocklist-update-6588'].map((n) => addTmpWt(p, tmpDir, n));
   addTmpWt(p, tmpDir, 'blocklist-update-1');
   for (const apply of [false, true]) {
-    const res = run(opts(p, { tmpDir, apply, lanes: apply ? [] : null }));
+    const res = run(opts(p, { tmpDir, apply, lanes: [] }));
     for (const n of ['blocklist-update-50848', 'blocklist-update-6588']) {
       assert.deepEqual([rowOf(res, n).action, rowOf(res, n).proof], ['keep', 'keep list: report only (Dave 12-20)'], `${n} apply=${apply}`);
     }
-    assert.equal(rowOf(res, 'blocklist-update-1').action, apply ? 'removed' : 'keep');
+    assert.equal(rowOf(res, 'blocklist-update-1').action, apply ? 'removed' : 'would-remove');
   }
   for (const d of listedDirs) assert.equal(existsSync(d), true);
 });
@@ -410,7 +410,7 @@ test('wV: a folder on the keep list is kept in a dry run and at apply; an unlist
 test('wW: a malformed or missing keep list stops the run, in a dry run and at apply', () => {
   const p = makePrimary(); const dir = addWt(p, 'wt-badkeep'); age(dir, 3);
   const keepFile = path.join(p.home, 'keep.json');
-  const bad = ['{ not json', 'null', '{}', '{"keep":"x"}', '{"keep":["a"]}', '{"keep":[{"name":""}]}', '{"keep":[{"name":"a"}]}', null];
+  const bad = ['{ not json', 'null', '{}', '{"keep":"x"}', '{"keep":["a"]}', '{"keep":[{"name":""}]}', '{"keep":[{"name":"a"}]}', '{"keep":[{"name":"a ","reason":"r"}]}', '{"keep":[{"name":"x/a","reason":"r"}]}', null];
   for (const body of bad) {
     rmSync(keepFile, { force: true });
     if (body !== null) writeFileSync(keepFile, body);
