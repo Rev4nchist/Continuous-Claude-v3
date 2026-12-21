@@ -284,8 +284,9 @@ function opcChecks(changed, tree, deps) {
       // An empty .env at the tree root and in opc/ replaces any .env the PR carries, so a dotenv loader finds no value.
       prepare: () => { mkdirSync(reportDir, { recursive: true }); mkdirSync(homeDir, { recursive: true }); writeFileSync(join(tree, '.env'), ''); writeFileSync(join(tree, 'opc', '.env'), ''); },
       judge: (res) => judgeOpcRun(res, report, baseline),
-      // With a run root the run owner owns both folders: they go with the root, or stay with it when it is kept (a grandchild may still use them).
-      ...(deps.tempRoot ? {} : { cleanup: () => { rmSync(reportDir, { recursive: true, force: true }); rmSync(homeDir, { recursive: true, force: true }); } }),
+      // A run root that this run made owns both folders: they go with the root, or stay with it when it is kept (a grandchild may still use them).
+      // A reused root belongs to a parent that may keep it, so the check removes its own two folders there, but only when the child left no doubt.
+      ...(deps.tempRoot && !deps.tempReused ? {} : { cleanup: (doubt) => { if (doubt && deps.tempRoot) return; rmSync(reportDir, { recursive: true, force: true }); rmSync(homeDir, { recursive: true, force: true }); } }),
     }],
     covered: tests,
   };
@@ -361,7 +362,7 @@ function removeTempTree(repoPath, tree) {
 }
 
 /**
- * Run one check. A check may carry prepare() (made just before the run), judge(res) (its own verdict) and cleanup() (after the run).
+ * Run one check. A check may carry prepare() (made just before the run), judge(res) (its own verdict) and cleanup(doubt) (after the run).
  * runEnv (TEMP, TMP, TMPDIR of the run Temp) is added to the child env, also for a check with an allowlist env; the check's own env wins.
  * `doubt` is true when the child ended by a time-out, a signal, a spawn error or with no exit status: a descendant may still write to the run Temp. It never changes `ok`.
  * `spawn` replaces spawnSync, only under node --test (NODE_TEST_CONTEXT); any other process always spawns for real.
@@ -383,7 +384,7 @@ export function runOne(check, timeoutSec, runEnv = {}, testSpawn = undefined) {
     // A check with its own verdict (pytest against the opc baseline): exit 1 is "some test failed", and the judge decides if that failure is new.
     try { verdict = check.judge(res); } catch (err) { verdict = { ok: false, tail: `the verdict could not be read: ${String(err.message).split('\n')[0]}` }; }
   }
-  try { check.cleanup?.(); } catch { /* a temp folder left behind is harmless */ }
+  try { check.cleanup?.(doubt); } catch { /* a temp folder left behind is harmless */ }
   if (verdict) return { ok: verdict.ok, timedOut: false, status: res.status, tail: verdict.tail || tail, error: '', doubt };
   return { ok: !timedOut && res.status === 0 && !res.error, timedOut, status: res.status, tail, error: res.error && !timedOut ? res.error.message : '', doubt };
 }
@@ -452,7 +453,7 @@ export function runCombinedCheck(opts, deps = {}) {
     else if (!changed.some(isCode)) return (result = finish({ ok: true, code: 0, skipped: true, message: `combined check: skipped (no code in the PR: ${changed.length} file(s) outside the code folders, or only config, data and doc files)` }));
     else {
       const roots = [...new Set([opts.repoRoot, repoPath, primaryRoot(repoPath)].filter(Boolean))];
-      const plan = planChecks(changed, tree, { python: opts.python, which: deps.which, tempRoot: opts.runTemp?.root ?? undefined, repoRoots: roots, baselineAt: () => git(repoPath, ['show', `${baseSha}:scripts/ratchets/opc-pytest-baseline.json`]) });
+      const plan = planChecks(changed, tree, { python: opts.python, which: deps.which, tempRoot: opts.runTemp?.root ?? undefined, tempReused: opts.runTemp?.reused, repoRoots: roots, baselineAt: () => git(repoPath, ['show', `${baseSha}:scripts/ratchets/opc-pytest-baseline.json`]) });
       if (plan.unchecked.length) return (result = refuse(`${plan.checks.length ? '' : 'checks_run 0: '}the PR changes code and no check applies to ${plan.unchecked.length} file(s) (code files: ${plan.unchecked.slice(0, 5).join(', ')}). A pass with nothing run on a file is not a pass`, { checksRun: 0 }));
       if (!plan.checks.length) return (result = finish({ ok: true, code: 0, skipped: true, message: `combined check: skipped (no checkable code: ${plan.deleted.length} deletion(s), nothing left to parse)` }));
       checks = plan.checks;

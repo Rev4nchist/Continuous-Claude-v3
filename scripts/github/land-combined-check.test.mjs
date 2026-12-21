@@ -783,7 +783,7 @@ test('C58: primaryRoot of a linked worktree is the checkout that holds the commo
   assert.equal(helper.primaryRoot(join(r.dir, 'no-such-folder')), null);
 });
 
-test('C61: in a reused run root the pytest check removes its own folders after a clean child, and keeps them after a child that may still run (aegis P2 4)', () => {
+test('C65: in a reused run root the pytest check removes its own folders after a clean child, and keeps them after a child that may still run (aegis P2 4)', () => {
   const tree = treeWith({ 'opc/tests/test_x.py': 'def test_x():\n    pass\n' });
   for (const [result, left] of [[{ status: 0 }, 0], [{ status: null, signal: 'SIGTERM' }, 2]]) {
     const root = treeWith({});
@@ -797,7 +797,7 @@ test('C61: in a reused run root the pytest check removes its own folders after a
   assert.equal(readdirSync(owned).length, 2, 'a root this run owns goes away whole: the check removes nothing');
 });
 
-test('C62: runCombinedCheck tells the pytest check that the run root is reused', () => {
+test('C66: runCombinedCheck tells the pytest check that the run root is reused', () => {
   const r = opcRepo({ failing: [] }, OPC_TEST_FILES('def test_new():\n    assert True\n'));
   const root = treeWith({});
   let ran = 0;
