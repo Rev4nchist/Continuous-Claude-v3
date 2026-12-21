@@ -143,6 +143,8 @@ export const TRUST_BOUNDARY = Object.freeze({
     // scheduled-task wrappers with their task list. An edit to one of these weakens a check or changes what runs unattended.
     '.github/workflows/**', 'scripts/ratchets/trivy-baseline.json', 'scripts/hooks/suite-baseline.json',
     '.claude/scripts/scheduled/*.ps1', 'scripts/scheduled/tasks.json',
+    // Dave 2026-12-21 (aegis on 53dc962e5): the .bat wrappers that tasks.json registers and the gate script of the blocklist job
+    '.claude/scripts/scheduled/*.bat', '.claude/scripts/scheduled/*.mjs',
   ]),
 });
 /** The engine part: the files that force CRITICAL. The name stays for its importers. */

@@ -873,6 +873,8 @@ test('B81: workflows, ratchet baselines, scheduled-task files and the settings t
     '.github/workflows/ccv3-checks.yml', '.github/workflows/gitleaks.yml', '.github/workflows/review-router.yml', '.github/workflows/new.yaml',
     'scripts/ratchets/trivy-baseline.json', 'scripts/hooks/suite-baseline.json',
     '.claude/scripts/scheduled/run-task.ps1', 'scripts/scheduled/tasks.json', '.claude/settings.json.template',
+    // Dave 2026-12-21 "Add them" (aegis F2): the .bat wrappers that tasks.json registers and the gate of the blocklist job
+    '.claude/scripts/scheduled/scheduled-health-check.bat', '.claude/scripts/scheduled/blocklist-gate.mjs',
   ]) {
     const b = bandOf([p], LIVE);
     assert.equal(b.band, 'HIGH', p);
