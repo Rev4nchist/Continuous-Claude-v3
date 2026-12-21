@@ -18,11 +18,36 @@
  *   - `ids`, `tracks` and `terminalLanes` default to []. A value that is not an array becomes [].
  *     A string would otherwise match by substring through String.prototype.includes.
  *
+ * Dated rules (card si-project-map, counsel T2): a rule may carry since (inclusive) and until (exclusive), ISO with an offset.
+ *   One key may repeat when its ranges do not overlap. `projects` holds the rules in force now, so a reader that takes no time
+ *   (the dashboard export, the tracker page) sees one rule per key; `all` holds every rule, and projectOf(lane, rules, at)
+ *   takes the rules in force at `at`.
+ *
  * Importing this file does no I/O.
  */
 import { readFileSync } from 'node:fs';
 
 export const UNASSIGNED = 'unassigned';
+
+const OFFSET_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/** Epoch ms of a range bound, or `open` when the field is absent. A date with no offset would be read as local time: refused. */
+export function parseBound(value, open, where) {
+  if (value === undefined || value === null) return open;
+  if (typeof value !== 'string' || !OFFSET_DATE.test(value) || Number.isNaN(Date.parse(value))) {
+    throw new Error(`${where}: '${value}' is not an ISO date with an offset`);
+  }
+  return Date.parse(value);
+}
+
+/** { from, to } in epoch ms of an item with optional since and until. */
+export function rangeOf(item, where) {
+  return { from: parseBound(item?.since, -Infinity, `${where} since`), to: parseBound(item?.until, Infinity, `${where} until`) };
+}
+
+export const inRange = (r, ms) => ms >= (r?.from ?? -Infinity) && ms < (r?.to ?? Infinity);
+export const overlaps = (a, b) => a.from < b.to && b.from < a.to;
+const msOf = (at) => (at instanceof Date ? at.getTime() : at);
 
 const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.length > 0) : []);
 
@@ -45,16 +70,15 @@ function compileIdRe(key, idRe) {
 /** Validate and compile a parsed rules object. Throws on the first bad rule. */
 export function compileRules(raw) {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.projects)) throw new Error('rules: expected an object with a "projects" array');
-  const seen = new Set();
-  const projects = raw.projects.map((p, i) => {
+  const all = raw.projects.map((p, i) => {
     if (!p || typeof p !== 'object') throw new Error(`rules: project #${i} is not an object`);
     const key = p.key;
     if (typeof key !== 'string' || !key) throw new Error(`rules: project #${i} has no key`);
     if (key === UNASSIGNED) throw new Error(`rule '${key}': the key '${UNASSIGNED}' is reserved for lanes no rule matches`);
-    if (seen.has(key)) throw new Error(`rules: duplicate key '${key}'`);
-    seen.add(key);
     return {
       key,
+      dated: p.since !== undefined || p.until !== undefined,
+      ...rangeOf(p, `rule '${key}'`),
       name: typeof p.name === 'string' ? p.name : key,
       goal: typeof p.goal === 'string' ? p.goal : '',
       next_goal: typeof p.next_goal === 'string' ? p.next_goal : '',
@@ -69,7 +93,15 @@ export function compileRules(raw) {
       focus: p.focus === true,
     };
   });
-  return { version: raw.version ?? 1, projects };
+  all.forEach((a, i) => {
+    for (const b of all.slice(i + 1)) {
+      if (a.key !== b.key) continue;
+      if (!a.dated || !b.dated) throw new Error(`rules: duplicate key '${a.key}'`);
+      if (overlaps(a, b)) throw new Error(`rules: the date ranges of '${a.key}' overlap`);
+    }
+  });
+  const now = Date.now();
+  return { version: raw.version ?? 1, all, projects: all.filter((p) => inRange(p, now)) };
 }
 
 /** Read, parse and compile a rules file. Every error names the file. */
@@ -87,11 +119,13 @@ export function loadProjectRules(file) {
   }
 }
 
-/** The project key for a lane ({id, track}). Never throws. */
-export function projectOf(lane, rules) {
+/** The project key for a lane ({id, track}). Never throws. With `at` (a Date or epoch ms), the rules in force then; without it, now. */
+export function projectOf(lane, rules, at) {
   const id = typeof lane?.id === 'string' ? lane.id : null;
   const track = typeof lane?.track === 'string' ? lane.track : null;
-  const list = Array.isArray(rules?.projects) ? rules.projects : [];
+  const ms = msOf(at);
+  const source = ms === undefined ? rules?.projects : (rules?.all ?? rules?.projects);
+  const list = (Array.isArray(source) ? source : []).filter((p) => ms === undefined || inRange(p, ms));
   if (id !== null) {
     for (const p of list) {
       if ((p?.re instanceof RegExp && p.re.test(id)) || (Array.isArray(p?.ids) && p.ids.includes(id))) return p.key;

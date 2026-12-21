@@ -3,16 +3,18 @@ import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
 import * as model from '../hooks/ctx-cycle/model'
+import { tableProblems } from './state-table'
+import type { Cell } from './state-table'
 
 // Card ctx-auto-cycle, plan v2 (.claudedocs/e2e-ctx-auto-cycle/08-plan-v2.md), stage 1: the ask and the tap. Each test names the failure it catches.
-// C1   an ask under 50 percent, or a second ask at one level
+// C1   an ask under 40 percent, or a second ask at one level
 // C2   an ask on a subagent turn.complete
 // C3   an ask while the guard is deferred, slow, non-zero, unparsable or throws
 // C4   "Not now", free text such as "Yes", or a dismiss starts the cycle
 // C11  a kill switch is on, yet the mod asks
 // C14  CCV3_CONTEXT_WINDOW is ignored
 // C18  a {drop} of the handoff text leaves the cycle stuck
-// C22  a session with isInteractive false (desktop, -p) asks or sets anything
+// C22  a session with isInteractive false and no desktop client (-p, SDK) asks or sets anything (a desktop session: D1-D8)
 // N1-N2 the mod sets no environment variable and writes no Stop-fallback record (the Stop-gate ask is gone)
 // H1   the handoff text goes out once, with consent, right after the tap
 
@@ -23,7 +25,7 @@ const YES = 'Yes, run the cycle (Recommended)'
 type Opts = {
   tokens?: number | null
   env?: Record<string, string>
-  guard?: 'clear' | 'deferred' | 'exit1' | 'junk' | 'throw'
+  guard?: 'clear' | 'deferred' | 'exit1' | 'junk' | 'throw' | 'timeout'
   answer?: string | 'dismiss'
   drop?: boolean
   // Card ctx-cycle-repo-root: the session folder after a Set-Location, what `git rev-parse --show-toplevel` answers ('' = it fails) and the session root.
@@ -31,6 +33,8 @@ type Opts = {
   top?: string
   root?: string
   store?: Record<string, unknown>
+  // What $.session.surfaces() answers (the engine's client roster).
+  surfaces?: string[]
   // Stage 3: the session state the idle poll reads, what the compact does, and what happens to the resume text.
   status?: 'idle' | 'busy' | 'waiting' | 'absent'
   compact?: 'ok' | 'skip' | 'throw' | 'hang'
@@ -65,6 +69,9 @@ const world = (on: On, o: Opts = {}) => {
   on('session.id', () => ({ value: SID }))
   on('session.cwd', () => ({ value: o.cwd ?? 'C:/r' }))
   on('session.root', () => ({ value: o.root ?? 'C:/r' }))
+  // The engine's client roster: empty in a -p run and at a desktop start; a reloaded copy in a desktop session sees 'desktop'.
+  const roster: string[] = [...(o.surfaces ?? [])]
+  ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', () => ({ value: [...roster] }))
   const sum = o.sum
   const factsDown = async (): Promise<void> => {
     if (sum?.hang === true) await new Promise(() => undefined)
@@ -168,6 +175,8 @@ const world = (on: On, o: Opts = {}) => {
     o.onGuard?.()
     const reply = live.guard
     if (reply === 'throw') throw new Error('spawn failed')
+    // A run that the engine ends at its limit rejects after the time has passed: the mod measures the time to name it.
+    if (reply === 'timeout') return clock.advance(20_000).then(() => { throw new Error('still running') })
     const out = (exitCode: number, stdout: string) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (reply === 'exit1') return out(1, '')
     if (reply === 'junk') return out(0, 'not json')
@@ -191,9 +200,10 @@ const world = (on: On, o: Opts = {}) => {
     return ((isResume ? o.dropResume === true : o.drop === true) ? { drop: 'refused' } : { text: e.text }) as never
   })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.attach', (_$, e) => ({ clientId: e.clientId }))
   on('turn.start', (_$, e) => ({ turnId: e.turnId }) as never)
   on('turn.complete', (_$, e) => ({ text: e.answer }))
-  return { clock, seen, env, kv, disk, live }
+  return { clock, seen, env, kv, disk, live, roster }
 }
 
 const start = ($: Engine, isInteractive = true) => $.session.start({ cwd: 'C:/r', surface: isInteractive ? 'terminal' : null, isInteractive } as never)
@@ -257,16 +267,16 @@ describe('ctx-cycle ask (engine)', () => {
     expect(w.seen.asks).toEqual([])
   })
 
-  test('C1 under 50 percent: no ask', async ($, on) => {
-    const w = world(on, { tokens: 499_000 })
+  test('C1 under 40 percent: no ask', async ($, on) => {
+    const w = world(on, { tokens: 399_000 })
     await start($)
     await turn($)
     await settle(w)
     expect(w.seen.asks).toEqual([])
   })
 
-  test('C1 at 50 percent: one ask; a second turn at the same level: no second ask', async ($, on) => {
-    const w = world(on, { tokens: 500_000, answer: 'Not now' })
+  test('C1 at 40 percent: one ask; a second turn at the same level: no second ask', async ($, on) => {
+    const w = world(on, { tokens: 400_000, answer: 'Not now' })
     await start($)
     await turn($)
     await settle(w)
@@ -276,8 +286,8 @@ describe('ctx-cycle ask (engine)', () => {
     expect(w.seen.asks.length).toBe(1)
   })
 
-  test('C14 CCV3_CONTEXT_WINDOW sets the window: 100k of 200k asks', async ($, on) => {
-    const w = world(on, { tokens: 100_000, env: { CCV3_CONTEXT_WINDOW: '200000' }, answer: 'Not now' })
+  test('C14 CCV3_CONTEXT_WINDOW sets the window: 80k of 200k asks', async ($, on) => {
+    const w = world(on, { tokens: 80_000, env: { CCV3_CONTEXT_WINDOW: '200000' }, answer: 'Not now' })
     await start($)
     await turn($)
     await settle(w)
@@ -594,7 +604,7 @@ describe('ctx-cycle compact and resume (engine)', () => {
   })
 
   test('C19 a reload while resuming with no resume sent fails the cycle and sends nothing', async ($, on) => {
-    const rec = { v: 2, sessionId: SID, lane: null, phase: 'resuming', level: 50, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffTurns: 0, compactAt: NOW }
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'resuming', level: 40, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffTurns: 0, compactAt: NOW }
     const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
     await start($)
     expect(phaseOf(w)).toBe('failed')
@@ -602,7 +612,7 @@ describe('ctx-cycle compact and resume (engine)', () => {
   })
 
   test('C20 a ready record older than 30 minutes at a reload fails and never compacts', async ($, on) => {
-    const rec = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 50, phaseAt: NOW - 40 * 60_000, loadToken: 'old', tapAt: NOW - 40 * 60_000, handoffTurns: 0, handoff: { path: FILE, notionUrl: null, yamlPending: false } }
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 40, phaseAt: NOW - 40 * 60_000, loadToken: 'old', tapAt: NOW - 40 * 60_000, handoffTurns: 0, handoff: { path: FILE, notionUrl: null, yamlPending: false } }
     const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
     await start($)
     await pollOnce(w)
@@ -611,7 +621,7 @@ describe('ctx-cycle compact and resume (engine)', () => {
   })
 
   test('C20 a ready record that is fresh at a reload resumes the poll and compacts', async ($, on) => {
-    const rec = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 50, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffTurns: 0, handoff: { path: FILE, notionUrl: 'https://app.notion.com/p/abc', yamlPending: false } }
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 40, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffTurns: 0, handoff: { path: FILE, notionUrl: 'https://app.notion.com/p/abc', yamlPending: false } }
     const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
     w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
     await start($)
@@ -652,7 +662,7 @@ describe('ctx-cycle review fixes (engine)', () => {
   })
 
   test('B a failed record at session.start goes back to idle with the level reset', async ($, on) => {
-    const w = world(on, { store: { [`ctx-cycle:${SID}`]: { ...OLD, phase: 'failed', level: 70, failReason: 'x' } } })
+    const w = world(on, { store: { [`ctx-cycle:${SID}`]: { ...OLD, phase: 'failed', level: 60, failReason: 'x' } } })
     await start($)
     expect(phaseOf(w)).toBe('idle')
     expect(levelOf(w)).toBe(0)
@@ -767,7 +777,7 @@ describe('ctx-cycle failures are shown to Dave (engine)', () => {
   })
 
   test('D5 ready: a stale record at a reload', async ($, on) => {
-    const rec = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 50, phaseAt: NOW - 40 * 60_000, loadToken: 'old', tapAt: NOW - 40 * 60_000, handoffTurns: 0, handoff: { path: FILE, notionUrl: null, yamlPending: false } }
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 40, phaseAt: NOW - 40 * 60_000, loadToken: 'old', tapAt: NOW - 40 * 60_000, handoffTurns: 0, handoff: { path: FILE, notionUrl: null, yamlPending: false } }
     const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
     await start($)
     await pollOnce(w)
@@ -816,7 +826,7 @@ describe('ctx-cycle failures are shown to Dave (engine)', () => {
   })
 
   test('D11 resuming: a reload with no resume sent', async ($, on) => {
-    const rec = { v: 2, sessionId: SID, lane: null, phase: 'resuming', level: 50, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffTurns: 0, compactAt: NOW }
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'resuming', level: 40, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffTurns: 0, compactAt: NOW }
     const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
     await start($)
     expect(phaseOf(w)).toBe('failed')
@@ -1015,7 +1025,7 @@ describe('ctx-cycle second request (engine)', () => {
   })
 
   test('B5 a reload after the retry was recorded sends nothing again', async ($, on) => {
-    const rec = { v: 2, sessionId: SID, lane: null, phase: 'handoff', level: 50, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffRetried: true }
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'handoff', level: 40, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffRetried: true }
     const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
     await start($)
     await turn($)
@@ -1089,14 +1099,14 @@ describe('ctx-cycle resume turn (engine)', () => {
 
 // Card ctx-cycle-failed-unmute (findings .claudedocs/coordination/ctx-ask-miss-2026-12-15.md). A failed cycle used to mute the mod until the next
 // session start, and an unanswered question used up its level. The rows below name the failure each one catches.
-// U1  a failed record at level 50 and a 71 percent turn: the question comes back at level 70 (the seat missed 71.9 and 70.1 percent for hours)
-// U2  a failed record is reset on the first later answer turn even when no ask follows: idle, reason cleared, level kept
+// U1  a failed record at level 40 and a 71 percent turn: the question comes back at level 60 (the seat missed 71.9 and 70.1 percent for hours)
+// U2  run 2: a failed record is reset on the first later answer turn and asks at the current level (a failed level 40 at 55 percent stayed silent for 5 hours, 12-17)
 // U3  a record that fails on THIS turn is not reset on the same turn (the failure stays shown until a later turn)
-// U4  an asking deadline at level 50 and a 55 percent turn: the question comes again
+// U4  an asking deadline at level 40 and a 55 percent turn: the question comes again
 // U5  "Not now" still keeps the level: no second question at the same level
 // L1-L5 one line per ask outcome in ~/.claude/state/ctx-cycle/<sid>.log.jsonl, with no question text
 describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () => {
-  const FAILED = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 50, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
+  const FAILED = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 40, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
   // The record fails during the session: set it after the start (a start of a later run resets it by design, test B).
   const failedWorld = async ($: Engine, w: ReturnType<typeof world>, rec: Record<string, unknown> = FAILED) => {
     await start($)
@@ -1105,36 +1115,55 @@ describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () =>
   const logOf = (w: ReturnType<typeof world>): Array<Record<string, unknown>> =>
     (w.disk.get(`C:/home/.claude/state/ctx-cycle/${SID}.log.jsonl`)?.text ?? '').split('\n').filter(l => l.trim() !== '').map(l => JSON.parse(l) as Record<string, unknown>)
 
-  test('U1 a failed record at level 50 and a 71 percent turn: the question comes at level 70', async ($, on) => {
+  test('U1 a failed record at level 40 and a 71 percent turn: the question comes at level 60', async ($, on) => {
     const w = world(on, { tokens: 710_000, answer: 'Not now' })
     await failedWorld($, w)
     await turn($)
     await settle(w)
     expect(w.seen.asks.length).toBe(1)
-    expect(levelOf(w)).toBe(70)
+    expect(levelOf(w)).toBe(60)
   })
 
-  test('U2 a failed record with no ask due goes to idle on the next answer turn: reason cleared, level kept', async ($, on) => {
+  test('U2 a failed record at level 40 and a 55 percent turn asks again: the kept level no longer mutes it', async ($, on) => {
     const w = world(on, { tokens: 550_000, answer: 'Not now' })
     await failedWorld($, w)
     await turn($)
     await settle(w)
-    expect(phaseOf(w)).toBe('idle')
-    expect(levelOf(w)).toBe(50)
+    expect(w.seen.asks.length).toBe(1)
+    expect(levelOf(w)).toBe(40)
     expect((recOf(w) as { failReason?: string }).failReason).toBeUndefined()
+  })
+
+  test('U2b a failed record that kept level 60 and a 45 percent turn asks at level 40, the current level', async ($, on) => {
+    const w = world(on, { tokens: 450_000, answer: 'Not now' })
+    await failedWorld($, w, { ...FAILED, level: 60 })
+    await turn($)
+    await settle(w)
+    expect(w.seen.asks.length).toBe(1)
+    expect(levelOf(w)).toBe(40)
+  })
+
+  test('U2c a failed record with no ask due goes to idle on the next answer turn with the level reset', async ($, on) => {
+    const w = world(on, { tokens: 350_000, answer: 'Not now' })
+    await failedWorld($, w, { ...FAILED, level: 60 })
+    await turn($)
+    await settle(w)
+    expect(phaseOf(w)).toBe('idle')
+    expect(levelOf(w)).toBe(0)
     expect(w.seen.asks).toEqual([])
   })
 
-  test('U3 a cycle that fails on this very turn stays failed until a later turn', async ($, on) => {
+  test('U3 a cycle that fails on this very turn stays failed until a later turn, which asks again', async ($, on) => {
     const w = world(on, { tokens: 710_000, answer: YES, drop: true })
     await start($)
     await turn($)
     await settle(w)
     expect(phaseOf(w)).toBe('failed')
     expect(w.seen.asks.length).toBe(1)
+    // Run 2: the later turn resets the failed record and asks again at the current percent (here the mock drops the handoff text again, so it fails again).
     await turn($, { turnId: 't2' })
     await settle(w)
-    expect(phaseOf(w)).not.toBe('failed')
+    expect(w.seen.asks.length).toBe(2)
   })
 
   test('U4 a question that nobody answers for 10 minutes comes again at the next answer turn', async ($, on) => {
@@ -1159,7 +1188,7 @@ describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () =>
     await turn($, { turnId: 't2' })
     await settle(w)
     expect(w.seen.asks.length).toBe(1)
-    expect(levelOf(w)).toBe(50)
+    expect(levelOf(w)).toBe(40)
   })
 
   test('L1 a question shown and answered Not now leaves asked, then not-now', async ($, on) => {
@@ -1168,7 +1197,7 @@ describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () =>
     await turn($)
     await settle(w)
     expect(logOf(w).map(l => l.outcome)).toEqual(['asked', 'not-now'])
-    expect(logOf(w)[0]).toMatchObject({ level: 50 })
+    expect(logOf(w)[0]).toMatchObject({ level: 40 })
   })
 
   test('L2 a deferred guard leaves one deferred line and asks nothing', async ($, on) => {
@@ -1215,4 +1244,422 @@ describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () =>
     expect(text).not.toContain(SID)
     expect(text.length).toBeGreaterThan(0)
   })
+})
+
+// Run 2 (12-17): 40 / 60 / 30, a stored level of the old table, and a deferral that never stays silent.
+// M1  a stored level 50 or 70 stays on the old table: a Not now at 50 is silent at 41 to 59 under the new one
+// V1  a deferral logs no reason: the guard's reasons, an exit, an unparsable answer and a failed run each name themselves
+// V2  three deferrals in a row reach Dave once, with the reason; a fourth says nothing more
+// V3  a deferral 30 minutes after the first reaches Dave
+// V4  the streak outlives a clear guard: the next run could never notify, or the notice repeats
+describe('ctx-cycle run 2: levels at 40, a deferral that is never silent (engine)', () => {
+  const logOf = (w: ReturnType<typeof world>): Array<Record<string, unknown>> =>
+    (w.disk.get(`C:/home/.claude/state/ctx-cycle/${SID}.log.jsonl`)?.text ?? '').split('\n').filter(l => l.trim() !== '').map(l => JSON.parse(l) as Record<string, unknown>)
+  const notices = (w: ReturnType<typeof world>): string[] => [...w.seen.toasts, ...w.seen.logs].filter(t => /held back/.test(t))
+  const streakOf = (w: ReturnType<typeof world>) => w.kv.get(`ctx-cycle:${SID}`)?.value as { deferCount?: number; deferSince?: number; deferNoticed?: boolean } | undefined
+
+  for (const [stored, want] of [[50, 40], [70, 60]] as const) {
+    test(`M1 a stored level ${stored} is level ${want} after the session starts`, async ($, on) => {
+      const w = world(on, { store: { [`ctx-cycle:${SID}`]: { ...OLD, level: stored } } })
+      await start($)
+      expect(levelOf(w)).toBe(want)
+    })
+  }
+
+  test('M1 an unanswered question restores the migrated level, not the old one', async ($, on) => {
+    const w = world(on, { tokens: 450_000, answer: 'hang', store: { [`ctx-cycle:${SID}`]: { ...OLD, level: 0 } } })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(levelOf(w)).toBe(40)
+    w.kv.set(`ctx-cycle:${SID}`, { value: { ...(w.kv.get(`ctx-cycle:${SID}`)?.value as object), prevLevel: 50 }, version: 20 })
+    await w.clock.advance(10 * 60_000 + 1000)
+    expect(levelOf(w)).toBe(40)
+  })
+
+  const reasons: Array<['deferred' | 'exit1' | 'junk' | 'throw', string]> = [
+    ['deferred', 'run-lock live'],
+    ['exit1', 'guard exit 1'],
+    ['junk', 'guard output unparsable'],
+    ['throw', 'guard run rejected or timed out'],
+  ]
+  for (const [guard, reason] of reasons) {
+    test(`V1 a ${guard} guard logs its reason: ${reason}`, async ($, on) => {
+      const w = world(on, { tokens: 550_000, guard })
+      await start($)
+      await turn($)
+      await settle(w)
+      expect(logOf(w)).toHaveLength(1)
+      expect(logOf(w)[0]).toMatchObject({ outcome: 'deferred', reason })
+    })
+  }
+
+  test('V1 the logged reason holds no session id', async ($, on) => {
+    const w = world(on, { tokens: 550_000, guard: 'deferred' })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(JSON.stringify(logOf(w))).not.toContain(SID)
+  })
+
+  test('V2 the third deferral in a row shows one notice naming the reason; the first two and the fourth show none', async ($, on) => {
+    const w = world(on, { tokens: 550_000, guard: 'deferred' })
+    await start($)
+    for (const id of ['t1', 't2']) {
+      await turn($, { turnId: id })
+      await settle(w)
+      expect(notices(w)).toEqual([])
+    }
+    await turn($, { turnId: 't3' })
+    await settle(w)
+    expect(w.seen.toasts.filter(t => /held back/.test(t))).toHaveLength(1)
+    expect(w.seen.logs.filter(t => /held back/.test(t))).toHaveLength(1)
+    expect(notices(w).every(t => t.includes('run-lock live'))).toBe(true)
+    await turn($, { turnId: 't4' })
+    await settle(w)
+    expect(notices(w)).toHaveLength(2)
+    expect(w.seen.asks).toEqual([])
+    expect(logOf(w).map(l => l.outcome)).toEqual(['deferred', 'deferred', 'deferred', 'deferred'])
+  })
+
+  test('V3 a second deferral 29 minutes after the first shows no notice', async ($, on) => {
+    const w = world(on, { tokens: 550_000, guard: 'deferred' })
+    await start($)
+    await turn($, { turnId: 't1' })
+    await settle(w)
+    await w.clock.advance(29 * 60_000)
+    await turn($, { turnId: 't2' })
+    await settle(w)
+    expect(streakOf(w)?.deferCount).toBe(2)
+    expect(notices(w)).toEqual([])
+  })
+
+  test('V3b defer once, wait 31 minutes, defer again: the notice comes on the second deferral, not the third', async ($, on) => {
+    const w = world(on, { tokens: 550_000, guard: 'deferred' })
+    await start($)
+    await turn($, { turnId: 't1' })
+    await settle(w)
+    expect(notices(w)).toEqual([])
+    await w.clock.advance(31 * 60_000)
+    await turn($, { turnId: 't2' })
+    await settle(w)
+    expect(streakOf(w)?.deferCount).toBe(2)
+    expect(w.seen.toasts.filter(t => /held back 2 times/.test(t))).toHaveLength(1)
+  })
+
+  test('V5 a timeout of the guard run is logged as "guard timed out"', async ($, on) => {
+    const w = world(on, { tokens: 550_000, guard: 'timeout' })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(logOf(w)[0]).toMatchObject({ outcome: 'deferred', reason: 'guard timed out' })
+  })
+
+  test('V6 a stale streak on the record is dropped at session start: no instant notice, a fresh notice after three new deferrals', async ($, on) => {
+    const stale = { ...OLD, deferCount: 9, deferSince: NOW - 5 * 3_600_000, deferNoticed: true }
+    const w = world(on, { tokens: 550_000, guard: 'deferred', store: { [`ctx-cycle:${SID}`]: stale } })
+    await start($)
+    expect(streakOf(w)?.deferCount).toBeUndefined()
+    expect(streakOf(w)?.deferSince).toBeUndefined()
+    expect(streakOf(w)?.deferNoticed).toBeUndefined()
+    for (const id of ['t1', 't2']) {
+      await turn($, { turnId: id })
+      await settle(w)
+    }
+    expect(notices(w)).toEqual([])
+    await turn($, { turnId: 't3' })
+    await settle(w)
+    expect(w.seen.toasts.filter(t => /held back 3 times/.test(t))).toHaveLength(1)
+  })
+
+  test('V4 a clear guard ends the streak: the question comes and no count is kept', async ($, on) => {
+    const w = world(on, { tokens: 550_000, guard: 'deferred', answer: 'Not now' })
+    await start($)
+    for (const id of ['t1', 't2']) {
+      await turn($, { turnId: id })
+      await settle(w)
+    }
+    expect(streakOf(w)?.deferCount).toBe(2)
+    w.live.guard = 'clear'
+    await turn($, { turnId: 't3' })
+    await settle(w)
+    expect(w.seen.asks.length).toBe(1)
+    expect(streakOf(w)?.deferCount).toBeUndefined()
+    expect(notices(w)).toEqual([])
+  })
+
+  test('V4 a reading that falls under the ask line ends the streak', async ($, on) => {
+    const opts = { tokens: 550_000, guard: 'deferred' as const }
+    const w = world(on, opts)
+    await start($)
+    await turn($, { turnId: 't1' })
+    await settle(w)
+    expect(streakOf(w)?.deferCount).toBe(1)
+    opts.tokens = 200_000
+    await turn($, { turnId: 't2' })
+    await settle(w)
+    expect(streakOf(w)?.deferCount).toBeUndefined()
+  })
+})
+
+// Run 2 review (12-17): the guard that holds the compact in ready. R6-R7 the reason is lost: the log shows nothing and the deadline blames the session.
+// H1r  a guard hold in ready logs one deferred line per reason change, not one per 2 s poll
+// H2r  the ready deadline names the last guard reason
+// H3r  a clear guard drops the hold and the compact runs
+describe('ctx-cycle run 2: the guard holds the compact in ready (engine)', () => {
+  const deferredLog = (w: ReturnType<typeof world>): Array<Record<string, unknown>> =>
+    (w.disk.get(`C:/home/.claude/state/ctx-cycle/${SID}.log.jsonl`)?.text ?? '').split('\n').filter(l => l.trim() !== '').map(l => JSON.parse(l) as Record<string, unknown>).filter(l => l.outcome === 'deferred')
+  const holdOf = (w: ReturnType<typeof world>) => (w.kv.get(`ctx-cycle:${SID}`)?.value as { guardHold?: string } | undefined)?.guardHold
+
+  test('H1r a held compact logs one deferred line for a reason however many polls run, and a new line when the reason changes', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    w.live.guard = 'deferred'
+    for (let i = 0; i < 3; i++) await pollOnce(w)
+    expect(deferredLog(w).map(l => l.reason)).toEqual(['run-lock live'])
+    expect(w.seen.events).toEqual([])
+    w.live.guard = 'exit1'
+    await pollOnce(w)
+    await pollOnce(w)
+    expect(deferredLog(w).map(l => l.reason)).toEqual(['run-lock live', 'guard exit 1'])
+    expect(phaseOf(w)).toBe('ready')
+  })
+
+  test('H2r the ready deadline names the last guard reason, not only the session state', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    w.live.guard = 'exit1'
+    await pollOnce(w)
+    await w.clock.advance(10 * 60_000 + 1000)
+    expect(phaseOf(w)).toBe('failed')
+    expect(recOf(w)?.failReason).toContain('guard exit 1')
+  })
+
+  test('H2r a ready deadline with no guard hold keeps its old text', async ($, on) => {
+    const w = world(on, { status: 'busy' })
+    await toReady($, w)
+    await w.clock.advance(10 * 60_000 + 1000)
+    expect(recOf(w)?.failReason).toContain('did not go idle')
+  })
+
+  test('H3r a guard that clears drops the hold and the compact runs', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    w.live.guard = 'deferred'
+    await pollOnce(w)
+    expect(holdOf(w)).toBe('run-lock live')
+    w.live.guard = 'clear'
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'resume'])
+    expect(holdOf(w)).toBeUndefined()
+  })
+})
+
+// The Claude desktop app opens a session with session.start (isInteractive false, surface null), then session.attach (surface desktop).
+// DA1  a desktop session never asks: the mod sets its interactive flag only at session.start
+// DA2  recovery of an old failed record does not run on the attach, so the record stays failed
+// DA3  an attach from another surface (web) turns the mod on
+// DA4  a kill switch is on, yet a desktop session asks
+// DA5  recovery runs twice (start and attach, or on a reconnect) and breaks a live cycle: compacting becomes failed
+// DA6  a reconnect (a second attach during a live cycle) runs the recovery again: compacting becomes failed
+// DA7  a reload in a desktop session (a non-interactive start, desktop already attached) leaves the new copy silent
+// DA8  an attach while a kill switch is on uses up the once-per-copy boot, so the mod never boots after the switch goes off
+// DA9  a later session.start of the same copy (an enable, a worker respawn) no longer recovers: the once flag must guard only the attach
+// DA10 a start whose roster holds another client (mobile), not the desktop, turns the mod on
+describe('ctx-cycle desktop attach (engine)', () => {
+  const desktop = async ($: Engine, attaches = 1, surface = 'desktop') => {
+    await $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
+    for (let i = 0; i < attaches; i++) await $.session.attach({ surface, clientId: `${surface}:default` } as never)
+  }
+
+  test('DA1 a desktop session and an answer turn at 40 percent: one ask', async ($, on) => {
+    const w = world(on, { tokens: 400_000, answer: 'Not now' })
+    await desktop($)
+    await turn($)
+    await settle(w)
+    expect(w.seen.asks.length).toBe(1)
+  })
+
+  test('DA2 a failed record of an earlier run is idle with level 0 after the attach', async ($, on) => {
+    const failed = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 40, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
+    const w = world(on, { store: { [`ctx-cycle:${SID}`]: failed } })
+    await desktop($)
+    await settle(w)
+    expect(phaseOf(w)).toBe('idle')
+    expect(levelOf(w)).toBe(0)
+  })
+
+  test('DA3 an attach with surface web after a non-interactive start: no ask', async ($, on) => {
+    const w = world(on, { tokens: 400_000, answer: 'Not now' })
+    await desktop($, 1, 'web')
+    await turn($)
+    await settle(w)
+    expect(w.seen.asks).toEqual([])
+  })
+
+  for (const off of ['CCV3_MODS_OFF', 'CCV3_MOD_CTX_CYCLE_OFF']) {
+    test(`DA4 ${off}=1: a desktop session asks nothing`, async ($, on) => {
+      const w = world(on, { tokens: 400_000, env: { [off]: '1' }, answer: 'Not now' })
+      await desktop($)
+      await turn($)
+      await settle(w)
+      expect(w.seen.asks).toEqual([])
+    })
+  }
+
+  test('DA5 recovery runs once per copy: a live compacting record survives a later desktop attach', async ($, on) => {
+    const w = world(on)
+    await start($)
+    const live = { v: 2, sessionId: SID, lane: null, phase: 'compacting', level: 40, phaseAt: NOW, loadToken: 'live', tapAt: NOW - 1000 }
+    w.kv.set(`ctx-cycle:${SID}`, { value: live, version: (w.kv.get(`ctx-cycle:${SID}`)?.version ?? 0) + 1 })
+    await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' } as never)
+    await settle(w)
+    expect(phaseOf(w)).toBe('compacting')
+  })
+
+  test('DA6 a reconnect attach does not recover again: a live compacting record survives the second attach', async ($, on) => {
+    const w = world(on, { tokens: 400_000, answer: 'Not now' })
+    await desktop($)
+    const live = { v: 2, sessionId: SID, lane: null, phase: 'compacting', level: 40, phaseAt: NOW, loadToken: 'live', tapAt: NOW - 1000 }
+    w.kv.set(`ctx-cycle:${SID}`, { value: live, version: (w.kv.get(`ctx-cycle:${SID}`)?.version ?? 0) + 1 })
+    await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' } as never)
+    await settle(w)
+    expect(phaseOf(w)).toBe('compacting')
+  })
+
+  test('DA7 a reload in a desktop session (start isInteractive false, desktop already in the roster): the new copy asks at 40 percent', async ($, on) => {
+    const w = world(on, { tokens: 400_000, answer: 'Not now', surfaces: ['desktop'] })
+    await $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
+    await turn($)
+    await settle(w)
+    expect(w.seen.asks.length).toBe(1)
+  })
+
+  test('DA8 an attach while a kill switch is on does not use up the boot: the next attach with the switch off recovers', async ($, on) => {
+    const failed = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 40, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
+    const w = world(on, { env: { CCV3_MOD_CTX_CYCLE_OFF: '1' }, store: { [`ctx-cycle:${SID}`]: failed } })
+    await desktop($)
+    await settle(w)
+    expect(phaseOf(w)).toBe('failed')
+    delete w.env.CCV3_MOD_CTX_CYCLE_OFF
+    await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' } as never)
+    await settle(w)
+    expect(phaseOf(w)).toBe('idle')
+  })
+
+  test('DA9 a later session.start of the same copy (an enable, a worker respawn) recovers again, as before the once flag', async ($, on) => {
+    const failed = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 40, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
+    const w = world(on)
+    await start($)
+    w.kv.set(`ctx-cycle:${SID}`, { value: failed, version: (w.kv.get(`ctx-cycle:${SID}`)?.version ?? 0) + 1 })
+    await start($)
+    await settle(w)
+    expect(phaseOf(w)).toBe('idle')
+  })
+
+  test('DA9b a second start in a desktop process (desktop in the roster) recovers again', async ($, on) => {
+    const failed = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 40, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
+    const w = world(on, { surfaces: ['desktop'] })
+    await desktop($)
+    w.kv.set(`ctx-cycle:${SID}`, { value: failed, version: (w.kv.get(`ctx-cycle:${SID}`)?.version ?? 0) + 1 })
+    await $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
+    await settle(w)
+    expect(phaseOf(w)).toBe('idle')
+  })
+
+  test('DA10 a non-interactive start with only a mobile client in the roster: no boot, no ask', async ($, on) => {
+    const w = world(on, { tokens: 400_000, answer: 'Not now', surfaces: ['mobile'] })
+    await $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
+    await turn($)
+    await settle(w)
+    expect(w.seen.asks).toEqual([])
+  })
+})
+
+// T2: the boot of one ctx-cycle copy as a state x event table (check C5).
+// States (what the copy holds before the event; each begins with a non-interactive start and an empty roster, as a desktop session does):
+//   fresh    not booted: nothing turned the mod on yet
+//   booted   a desktop attach booted it; then a live compacting record of this copy's cycle is in the store
+//   off      CCV3_MOD_CTX_CYCLE_OFF=1 and a failed record of an earlier run is in the store
+// Events: start-i (session.start isInteractive true), start-nd (isInteractive false, desktop in the roster: a reload),
+// start-n (isInteractive false, empty roster: -p or SDK), attach-d (session.attach desktop), attach-o (session.attach mobile).
+// Probe after the event: one answer turn at 40 percent; the cell asserts the number of asks or the record's phase.
+// Break it (the cell that goes red):
+//   the attach hook is missing:                                  fresh + attach-d
+//   the reload start hook is missing or ignores the roster:      fresh + start-nd, fresh + start-n
+//   a reconnect attach recovers again (no once flag):            booted + attach-d
+//   a start no longer recovers (the flag is not cleared):        booted + start-i, booted + start-nd
+//   a kill switch is ignored at boot:                            off + attach-d, off + start-i
+type Probe = { asks?: number; phase?: string }
+const CELL_EVENTS: Record<string, ($: Engine, w: ReturnType<typeof world>) => Promise<unknown>> = {
+  'start-i': $ => $.session.start({ cwd: 'C:/r', surface: 'terminal', isInteractive: true } as never),
+  'start-nd': ($, w) => {
+    w.roster.push('desktop')
+    return $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
+  },
+  'start-n': ($, w) => {
+    w.roster.length = 0
+    return $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
+  },
+  'attach-d': ($, w) => {
+    w.roster.push('desktop')
+    return $.session.attach({ surface: 'desktop', clientId: 'desktop:default' } as never)
+  },
+  'attach-o': ($, w) => {
+    w.roster.push('mobile')
+    return $.session.attach({ surface: 'mobile', clientId: 'mobile:default' } as never)
+  },
+}
+const T2_EVENTS = Object.keys(CELL_EVENTS)
+const T2_FAILED = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 40, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
+const T2_LIVE = { v: 2, sessionId: SID, lane: null, phase: 'compacting', level: 40, phaseAt: NOW, loadToken: 'live', tapAt: NOW - 1000 }
+const t2Cell = (state: string, event: string, want: Probe, expectText: string): Cell & { want: Probe } => ({ state, event, expect: expectText, want, run: true })
+const T2_CELLS: Array<Cell & { want?: Probe }> = [
+  t2Cell('fresh', 'start-i', { asks: 1 }, 'an interactive start boots: one ask at 40 percent'),
+  t2Cell('fresh', 'start-nd', { asks: 1 }, 'a reload with the desktop in the roster boots: one ask'),
+  t2Cell('fresh', 'start-n', { asks: 0 }, 'a -p start with an empty roster boots nothing: no ask'),
+  t2Cell('fresh', 'attach-d', { asks: 1 }, 'the desktop attach boots: one ask'),
+  t2Cell('fresh', 'attach-o', { asks: 0 }, 'a mobile attach boots nothing: no ask'),
+  t2Cell('booted', 'start-i', { phase: 'failed' }, 'every start recovers, as before: the live compacting record becomes failed'),
+  t2Cell('booted', 'start-nd', { phase: 'failed' }, 'a reload start recovers: compacting becomes failed'),
+  t2Cell('booted', 'start-n', { phase: 'compacting' }, 'a start with an empty roster does not boot: the record is untouched'),
+  t2Cell('booted', 'attach-d', { phase: 'compacting' }, 'a reconnect attach does not recover again: the record is untouched'),
+  t2Cell('booted', 'attach-o', { phase: 'compacting' }, 'a mobile attach does nothing: the record is untouched'),
+  t2Cell('off', 'start-i', { asks: 0, phase: 'failed' }, 'the switch stops the boot: no recovery, no ask'),
+  t2Cell('off', 'start-nd', { asks: 0, phase: 'failed' }, 'the switch stops the boot: no recovery, no ask'),
+  t2Cell('off', 'start-n', { asks: 0, phase: 'failed' }, 'nothing boots: no recovery, no ask'),
+  t2Cell('off', 'attach-d', { asks: 0, phase: 'failed' }, 'the switch stops the boot: no recovery, no ask'),
+  t2Cell('off', 'attach-o', { asks: 0, phase: 'failed' }, 'nothing boots: no recovery, no ask'),
+]
+const T2_KINDS = {
+  duplicate: ['attach-d'],
+  'second-entry': ['start-i', 'start-nd'],
+  'retained-flag': ['attach-d', 'start-i'],
+  'stale-read': { na: 'boot reads the record once and saves it with its version (compare-and-set); this change adds no new read' },
+  'timer-overlap': { na: 'boot arms timers only for a recovered handoff or ready record, as before; the deadline tests of this file cover the timers' },
+}
+
+describe('ctx-cycle boot as a state x event table (engine)', () => {
+  test('T2 the table is complete', () => {
+    expect(tableProblems({ states: ['fresh', 'booted', 'off'], events: T2_EVENTS, cells: T2_CELLS, kinds: T2_KINDS })).toEqual([])
+  })
+
+  for (const cell of T2_CELLS) {
+    test(`T2 ${cell.state} + ${cell.event}: ${cell.expect}`, async ($, on) => {
+      const w = world(on, { tokens: 400_000, answer: 'Not now', env: cell.state === 'off' ? { CCV3_MOD_CTX_CYCLE_OFF: '1' } : {}, store: cell.state === 'off' ? { [`ctx-cycle:${SID}`]: T2_FAILED } : {} })
+      await $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
+      if (cell.state === 'booted') {
+        await CELL_EVENTS['attach-d']!($, w)
+        w.kv.set(`ctx-cycle:${SID}`, { value: T2_LIVE, version: (w.kv.get(`ctx-cycle:${SID}`)?.version ?? 0) + 1 })
+      }
+      await CELL_EVENTS[cell.event]!($, w)
+      await settle(w)
+      if (cell.want?.phase !== undefined) expect(phaseOf(w)).toBe(cell.want.phase)
+      if (cell.want?.asks !== undefined) {
+        await turn($)
+        await settle(w)
+        expect(w.seen.asks.length).toBe(cell.want.asks)
+      }
+    })
+  }
 })

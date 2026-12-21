@@ -164,6 +164,21 @@ describe('listPending', () => {
     assert.equal(r.decisionLabel(brief.file, brief.sha256), a.NOT_YET_LABEL);
   });
 
+  it('A15 an Approve tap that the accept run would refuse (another session, a non-terminal entry) lists as ask, not accept; the seat tap lists as accept (aegis, step 2)', async () => {
+    const a = await ask();
+    const d = await decisions();
+    const SEAT = '45a61c13-7739-4f3e-b80f-55c082105b49';
+    const cases = [['same', SEAT, 'cli', 'accept'], ['other', '9f8e7d6c-1111-4222-8333-444455556666', 'cli', 'ask'], ['entry', SEAT, 'sdk-ts', 'ask'], ['noentry', SEAT, null, 'ask']];
+    for (const [name, session, entry, want] of cases) {
+      const ev = row({ id: 30 }, { file: adv(`a15-${name}`), sha256: sha('7') });
+      const brief = a.briefOfEvent(ev);
+      assert.equal(a.writeBriefOffer(brief).ok, true);
+      assert.equal(d.decisionRecord({ step: 't3-brief', key: brief.file, head: brief.sha256, label: a.APPROVE_LABEL, entry, session }).ok, true);
+      const out = a.listPending({ events: [ev], ...a.storeReaders(join(dir, 'primary'), SEAT) });
+      assert.deepEqual(out.map((x) => x.state), [want], name);
+    }
+  });
+
   it('A8 one row per file: the newest event wins and older hashes of the same file are dropped (counsel T7)', async () => {
     const a = await ask();
     const events = [
@@ -179,6 +194,50 @@ describe('listPending', () => {
     const a = await ask();
     const events = [row({ id: 20, to_session_id: 'an-older-seat-session' }, { file: adv('handover'), sha256: sha('d') })];
     assert.deepEqual(a.listPending({ events, ...readers() }).map((r) => r.state), ['ask']);
+  });
+});
+
+describe('a second ask after Dave tapped (step 2, item 1: the lost tap)', () => {
+  const SEAT = '45a61c13-7739-4f3e-b80f-55c082105b49';
+  const OTHER = '9f8e7d6c-1111-4222-8333-444455556666';
+  /** An offer for the row, then Dave's tap with the given label, session and entry. */
+  async function offerAndTap({ label, session = SEAT, entry = 'cli' }) {
+    const a = await ask();
+    const d = await decisions();
+    const brief = a.briefOfEvent(row());
+    assert.equal(a.writeBriefOffer(brief, { seatSessionId: SEAT }).ok, true);
+    if (label !== undefined) assert.equal(d.decisionRecord({ step: 't3-brief', key: brief.file, head: brief.sha256, label, entry, session }).ok, true);
+    return { a, d, brief };
+  }
+  const tapOf = (d, brief) => d.decisionRead({ step: 't3-brief', key: brief.file, head: brief.sha256 });
+
+  it('B1 the Approve tap of the live seat is kept: a second ask refuses and the tap stays for the accept run', async () => {
+    const { a, d, brief } = await offerAndTap({ label: 'Approve this brief (Recommended)' });
+    const second = a.writeBriefOffer(brief, { seatSessionId: SEAT });
+    assert.equal(second.ok, false, 'no new offer while an unused approval stands');
+    assert.equal(second.reason, 'already-approved');
+    assert.equal(tapOf(d, brief)?.label, 'Approve this brief (Recommended)', 'the tap is still on record');
+  });
+
+  it('B2 a "Not yet" tap is replaced: the seat may ask again, and the old tap is gone', async () => {
+    const { a, d, brief } = await offerAndTap({ label: 'Not yet' });
+    assert.equal(a.writeBriefOffer(brief, { seatSessionId: SEAT }).ok, true);
+    assert.equal(tapOf(d, brief), null);
+    assert.equal(d.offerList().filter((o) => o.open === true).length, 1);
+  });
+
+  it('B3 an Approve tap that the accept run would refuse (another session, or an entry that is not the terminal) is replaced, so a handover can ask again', async () => {
+    for (const over of [{ session: OTHER }, { entry: 'sdk-ts' }, { entry: null }]) {
+      const { a, d, brief } = await offerAndTap({ label: 'Approve this brief (Recommended)', ...over });
+      assert.equal(a.writeBriefOffer(brief, { seatSessionId: SEAT }).ok, true, JSON.stringify(over));
+      assert.equal(tapOf(d, brief), null, JSON.stringify(over));
+      process.env.CCV3_DECISIONS_FILE = join(dir, `decisions-${Math.random().toString(16).slice(2)}.json`);
+    }
+  });
+
+  it('B4 an offer that has no tap yet is written again without refusal (the seat lost the question, not a tap)', async () => {
+    const { a, brief } = await offerAndTap({});
+    assert.equal(a.writeBriefOffer(brief, { seatSessionId: SEAT }).ok, true);
   });
 });
 
@@ -203,5 +262,34 @@ describe('the Seat Disposition table', () => {
     }
     assert.equal(lib.tableState(`${head}${header}\n`), 'filled', 'a header line with no separator is a line of text: the seat wrote something');
     assert.equal(lib.tableState(`${head}Ruled: accept.\n`), 'filled');
+  });
+
+  it('A12 a bare line of dashes is a horizontal rule, not a table separator (step 2, item 6): it never turns the line above it into a header', async () => {
+    const lib = await import(pathToFileURL(join(HERE, 't3-brief-lib.mjs')).href);
+    const head = 'File: x\n\n## Seat Disposition\n\n';
+    assert.equal(lib.tableState(`${head}| 1 | ACCEPT | Done. |\n---\n`), 'filled', 'a ruling row above a rule is a ruling');
+    assert.equal(lib.tableState(`${head}Ruled: accept.\n---\n`), 'filled', 'a text line above a rule is a ruling');
+    assert.equal(lib.tableState(`${head}---\n`), 'empty', 'a rule alone is no ruling');
+    for (const rule of ['----', '***', '___', '- - -', '* * *']) assert.equal(lib.tableState(`${head}${rule}\n`), 'empty', `a rule line is no ruling: ${rule}`);
+    assert.equal(lib.tableState(`${head}| ID | Verdict |\n| --- | --- |\n---\n`), 'empty', 'scaffolding and a rule stay empty');
+    assert.equal(lib.tableState(`${head}| ID | Verdict |\n| --- | --- |\n| 1 | ACCEPT |\n`), 'filled', 'a pipe separator still works');
+  });
+});
+
+describe('listPending: legacy rows (step 2, item 7)', () => {
+  const legacyRow = (id, file) => row({ id }, { file, sha256: undefined });
+  const readers = () => ({ offerOpen: () => false, decisionLabel: () => null, dispositionOf: () => null });
+  const adv = (n) => `.claudedocs/adversarial/${n}.md`;
+
+  it('A13 one legacy row per file: the newest legacy event wins; a hashed row of the same file always beats a legacy row, older or newer (aegis: a legacy DM must not hide the tap-gated row)', async () => {
+    const a = await ask();
+    const events = [
+      legacyRow(1, adv('one')), legacyRow(2, adv('one')), legacyRow(3, adv('one')),
+      legacyRow(4, adv('two')), row({ id: 5 }, { file: adv('two'), sha256: 'ab12'.repeat(16) }),
+      legacyRow(6, adv('three')),
+      row({ id: 7 }, { file: adv('four'), sha256: 'cd34'.repeat(16) }), legacyRow(8, adv('four')),
+    ];
+    const out = a.listPending({ events, ...readers() });
+    assert.deepEqual(out.map((r) => [r.id, r.file, r.state]), [[3, adv('one'), 'legacy'], [5, adv('two'), 'ask'], [6, adv('three'), 'legacy'], [7, adv('four'), 'ask']]);
   });
 });
