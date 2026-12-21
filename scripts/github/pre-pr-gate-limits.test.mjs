@@ -48,6 +48,15 @@ test('GL8: the sync-cursor-test gate allows 15 minutes (the test took 7.7 min al
   assert.equal(gate.timeoutMs, 15 * MIN, `sync-cursor-test limit is ${gate.timeoutMs / MIN} min`);
 });
 
+// Card prepr-test-scripts-limit. Way it can fail: the test-scripts gate keeps a limit below its run time. On 2026-12-21 the 88-file
+// Windows batch took 1258 s alone (load 52, 2034 pass, 0 fail) against a 10 minute limit, so every branch that selects the gate failed
+// pre-pr on time (.claudedocs/e2e-fable-pass-second-opinion/test-scripts-alone.txt). The limit is 40 minutes (Dave, 12-21), room for load.
+test('GL9: the test-scripts gate allows 40 minutes (the batch took 1258 s alone on 2026-12-21)', () => {
+  const gate = gateById('test-scripts');
+  assert.ok(gate, 'the gate exists');
+  assert.equal(gate.timeoutMs, 40 * MIN, `test-scripts limit is ${gate.timeoutMs / MIN} min`);
+});
+
 test('GL2: the gate runs every review-eval test file except the six git-heavy ones', () => {
   const gate = gateById('review-eval-tests');
   const args = gate.args.map((a) => a.replaceAll('\\', '/'));
