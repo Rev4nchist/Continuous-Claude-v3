@@ -19,6 +19,8 @@
 //   RT15 a run under node --test with no records seam makes a folder or a record, or says nothing
 //   RT16 the env does not name the real Temp, so a detached worker cannot go back to it
 //   RT17 a replacement folder put at the root path after the identity check is renamed and then removed (TIGER 6)
+//   RT18 a seam runs on a root in the real Temp
+//   RT21 a folder that was not the root stays at a tombstone path although the root path is free, or a taken root path loses its folder
 //   RT19 the rename to the tombstone replaces a file that already has that name (a Windows rename replaces a file)
 //   RT20 a run that dies between the rename and the next record write leaves a record that does not name the tombstone
 import { test } from 'node:test';
@@ -260,7 +262,7 @@ test('RT16: the env names the real Temp, so a detached worker can go back to it'
   run.close({ live: 0 });
 });
 
-test('RT17: a replacement that appears right after the identity check is never removed: both folders survive and the record names the tombstone (TIGER 6)', (t) => {
+test('RT17: a replacement that appears right after the identity check is never removed: it goes back to the root path (TIGER 6, aegis P2 2)', (t) => {
   const s = scratch();
   const events = [];
   const ino = (p) => String(lstatSync(p, { bigint: true }).ino);
@@ -285,17 +287,18 @@ test('RT17: a replacement that appears right after the identity check is never r
   const rec = recordOf(s, run);
   const moved = `${run.root}.moved`;
   t.diagnostic(`TIGER6 events: ${events.join(' | ')}`);
-  t.diagnostic(`TIGER6 identities (saved outside the folders): owned ino ${saved.owned}, replacement ino ${saved.replacement}; owned is now at ${basename(moved)} (ino ${ino(moved)}), replacement is now at ${basename(rec.tombstone ?? '')} (ino ${rec.tombstone ? ino(rec.tombstone) : 'none'})`);
-  t.diagnostic(`TIGER6 sentinels: owned.txt=${existsSync(join(moved, 'owned.txt'))}, replacement.txt=${rec.tombstone ? existsSync(join(rec.tombstone, 'replacement.txt')) : false}; record state=${rec.state}, tombstone=${rec.tombstone ? basename(rec.tombstone) : 'none'}`);
+  t.diagnostic(`TIGER6 identities (saved outside the folders): owned ino ${saved.owned}, replacement ino ${saved.replacement}; owned is now at ${basename(moved)} (ino ${ino(moved)}), replacement is now at ${basename(run.root)} (ino ${existsSync(run.root) ? ino(run.root) : 'none'})`);
+  t.diagnostic(`TIGER6 sentinels: owned.txt=${existsSync(join(moved, 'owned.txt'))}, replacement.txt=${existsSync(join(run.root, 'replacement.txt'))}; record state=${rec.state}`);
   assert.notEqual(state, 'removed');
   assert.equal(state, 'kept: identity');
   assert.equal(rec.state, 'kept: identity');
-  assert.ok(rec.tombstone, 'the record names where the folder went');
-  assert.notEqual(rec.tombstone, `${run.root}.rm`, 'the tombstone name is not a fixed suffix');
+  assert.equal(rec.tombstone, undefined, 'the folder is back, so no tombstone is named');
+  assert.equal(rec.tombstonePending, undefined);
+  assert.deepEqual(readdirSync(s.base).sort(), [basename(run.root), basename(moved)].sort(), 'no tombstone folder is left');
   assert.equal(ino(moved), saved.owned, 'the owned folder is where it was moved');
   assert.equal(readFileSync(join(moved, 'owned.txt'), 'utf8'), 'OWNED');
-  assert.equal(ino(rec.tombstone), saved.replacement, 'the record names the replacement folder');
-  assert.equal(readFileSync(join(rec.tombstone, 'replacement.txt'), 'utf8'), 'REPLACEMENT');
+  assert.equal(ino(run.root), saved.replacement, 'the replacement folder is at the root path again');
+  assert.equal(readFileSync(join(run.root, 'replacement.txt'), 'utf8'), 'REPLACEMENT');
 });
 
 test('RT17b: the control: with no replacement the owned folder and its record are removed', (t) => {
@@ -344,6 +347,32 @@ test('RT20: the record names the tombstone before the rename, marked pending (se
   assert.equal(basename(rec.tombstone), 'root');
   assert.equal(readFileSync(join(run.root, 'owned.txt'), 'utf8'), 'OWNED', 'the root is still at its path');
   assert.equal(existsSync(rec.tombstone), false);
+});
+
+test('RT21: when the root path is taken again, the other folder stays at the tombstone and the record names it', () => {
+  const s = scratch();
+  let taken = 0;
+  let run;
+  run = open(s, {
+    seams: {
+      afterIdentity() {
+        renameSync(run.root, `${run.root}.moved`);
+        mkdirSync(run.root);
+        writeFileSync(join(run.root, 'first.txt'), 'FIRST');
+      },
+      afterRename() {
+        taken += 1;
+        mkdirSync(run.root);
+        writeFileSync(join(run.root, 'second.txt'), 'SECOND');
+      },
+    },
+  });
+  const state = run.close({ live: 0 });
+  assert.equal(taken, 1, 'the seam after the rename ran');
+  assert.equal(state, 'kept: identity');
+  const rec = recordOf(s, run);
+  assert.equal(readFileSync(join(run.root, 'second.txt'), 'utf8'), 'SECOND', 'the newest folder is untouched');
+  assert.equal(readFileSync(join(rec.tombstone, 'first.txt'), 'utf8'), 'FIRST', 'the record names the folder that was moved');
 });
 
 test('RT18: seams are for tests only: on the real Temp as base they are ignored (aegis P2 5)', () => {
