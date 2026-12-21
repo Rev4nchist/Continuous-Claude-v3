@@ -322,6 +322,7 @@ test('RT19: a file that already sits at a tombstone name survives the close (aeg
   writeFileSync(join(run.root, 'owned.txt'), 'OWNED');
   const bystander = `${run.root}.rm-00000000`;
   writeFileSync(bystander, 'NOT MINE');
+  // The tombstone now sits in its own new folder. This patch makes the case fail if the code goes back to a random name beside the root.
   const real = crypto.randomBytes;
   let state;
   crypto.randomBytes = (n) => Buffer.alloc(n);
@@ -422,10 +423,24 @@ test('RT24: under node --test with no records seam a nested keep writes no mark'
   assert.equal(parent.close({ live: 0 }), 'removed');
 });
 
+test('RT25: a nested keep mark never writes over a file that is already at its name (review F3)', () => {
+  const s = scratch();
+  const parent = open(s);
+  const mark = join(parent.root, `.ccv3-keep-${process.pid}`);
+  writeFileSync(mark, 'PLANTED');
+  openRunTemp({ label: 'nested', base: parent.root, recordsDir: s.rec, env: parent.env }).close({ keep: 'timeout' });
+  assert.equal(readFileSync(mark, 'utf8'), 'PLANTED');
+  assert.equal(parent.close({ live: 0 }), 'kept: nested', 'the root is kept all the same');
+});
+
 test('RT18: seams are for tests only: on the real Temp as base they are ignored (aegis P2 5)', () => {
   const s = scratch();
   let ran = false;
   const run = openRunTemp({ label: 'test', base: tmpdir(), recordsDir: s.rec, env: {}, seams: { afterIdentity() { ran = true; } } });
-  assert.equal(run.close({ live: 0 }), 'removed');
-  assert.equal(ran, false, 'a seam ran on a run root in the real Temp');
+  try {
+    assert.equal(run.close({ live: 0 }), 'removed');
+    assert.equal(ran, false, 'a seam ran on a run root in the real Temp');
+  } finally {
+    removeTree(run.root); // a failed close must not leave a folder in the real Temp
+  }
 });
