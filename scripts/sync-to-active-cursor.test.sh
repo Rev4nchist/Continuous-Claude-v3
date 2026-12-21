@@ -916,6 +916,12 @@ printf 'not an index\n' > "$REPO/.git/index"
 out="$(LIVE sync --changed)"
 chk "(r) a failing git status blocks a live sync" "$( [ ! -e "$ACT/rules/r1.md" ] && printf '%s' "$out" | grep -q 'Sync skipped: git status failed' && echo 1 || echo 0)"
 rm -f "$REPO/.git/index"; g reset -q --hard HEAD; sync --changed >/dev/null
+# (s) aegis finding: when git cannot read the checkout at all, the gate must not be skipped. A live sync is refused.
+printf 'broken\n' > "$REPO/.claude/rules-src/git-broken.md"; commit t22-s-git-broken; g push -q fork main
+cp "$REPO/.git/config" "$FIX/git-config.bak"; printf '[broken\n' >> "$REPO/.git/config"
+out="$(LIVE sync --changed)"; rc=$?
+chk "(s) git failing in a real checkout refuses a live sync" "$( [ "$rc" -eq 1 ] && [ ! -e "$ACT/rules/git-broken.md" ] && printf '%s' "$out" | grep -q 'Sync refused: git cannot read' && echo 1 || echo 0)"
+cp "$FIX/git-config.bak" "$REPO/.git/config"; sync --changed >/dev/null
 
 echo "=== T23: SYNC_ALLOW_BRANCH=1 syncs only into a temp HOME, never the live one (card main-sync-lock) ==="
 # The Windows gates run a real branch sync into a temp HOME (docs/ccv3-1/WINDOWS-GATES.md W2). A live HOME must refuse it.
@@ -937,6 +943,9 @@ GT="$FIX/getent-shim"; mkdir -p "$GT"; printf '#!/bin/sh\necho "acct:x:1000:1000
 out="$(PATH="$GT:$PATH" USERPROFILE="$OTHERTMP" TMPDIR="$HOMEDIR" TEMP="$HOMEDIR" TMP="$HOMEDIR" SYNC_ALLOW_BRANCH=1 sync --changed)"
 chk "live HOME: the passwd account home does not count as temp (USERPROFILE names another dir)" "$(printf '%s' "$out" | grep -q 'dry-run only' && echo 1 || echo 0)"
 chk "live HOME: r.md still NOT live after the passwd-home try" "$(not "$ACT/rules/r.md")"
+# aegis finding: a temp variable that names the root must not make every HOME temp.
+out="$(USERPROFILE="$OTHERTMP" TMPDIR=/ TEMP=/ TMP=/ SYNC_ALLOW_BRANCH=1 sync --changed)"
+chk "live HOME: TMPDIR=/ does not make it temp" "$(printf '%s' "$out" | grep -q 'dry-run only' && echo 1 || echo 0)"
 SYNC_ALLOW_BRANCH=1 sync --changed >/dev/null
 chk "temp HOME: SYNC_ALLOW_BRANCH=1 still copies (the W2 gate path)" "$(has "$ACT/rules/r.md")"
 g checkout -q main
