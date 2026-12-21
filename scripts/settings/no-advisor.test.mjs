@@ -10,6 +10,11 @@
 //   A4  the second-opinion skill is deleted, or stops naming plan-reviewer, critic or Opus high.
 //   A5  the model rule stops pointing at second-opinion. (It is path-scoped. The skill description, which every
 //       session's skill listing shows, carries the call points that the engine used to inject.)
+//   A7  card fable-pass-second-opinion (Dave, 2026-12-21): the Fable pass leaves the skill, loses its trigger words
+//       in the description, stops spawning a read-only agent with `model: fable`, or turns on by topic (spend).
+//   A8  the settings template stops allowing Skill(second-opinion). The skill declares allowed-tools, so without
+//       the rule every claude -p run refuses the load (probes 2026-12-21: second-opinion and sync-drift refused,
+//       recall loaded).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
@@ -113,4 +118,20 @@ test('A5 the model rule and the always-loaded CLAUDE.md template point at second
   // The template's "Skills to load first" list is loaded in every session, so it carries the call points.
   const skillsFirst = readFileSync(join(CLAUDE, 'templates', 'CLAUDE.md.template'), 'utf8').split(/^## /m).find((s) => s.startsWith('Skills to load first')) ?? '';
   assert.match(skillsFirst, /before the approach[\s\S]{0,40}before done[\s\S]{0,20}`second-opinion`/, 'CLAUDE.md template "Skills to load first" does not route multi-step work to second-opinion');
+});
+
+test('A7 the second-opinion skill runs a read-only Fable pass on Dave\'s words only', () => {
+  const text = readFileSync(SKILL, 'utf8');
+  const description = text.match(/^description: (.*)$/m)?.[1] ?? '';
+  for (const words of ["'Fable pass'", "'Fable review'"]) assert.ok(description.includes(words), `the description lost the trigger ${words}`);
+  const section = text.split(/^## /m).find((s) => s.startsWith('Fable pass')) ?? '';
+  assert.ok(section, 'SKILL.md has no "## Fable pass" section');
+  assert.match(section, /`model: fable`/, 'the Fable pass does not spawn with `model: fable`');
+  assert.match(section, /`critic`/, 'the Fable pass does not name the read-only `critic` agent');
+  assert.match(section, /only when Dave says/i, 'the Fable pass is not limited to Dave\'s words (a topic trigger spends without an ask)');
+});
+
+test('A8 the settings template allows Skill(second-opinion), so -p runs can load it', () => {
+  const settings = JSON.parse(readFileSync(TEMPLATE, 'utf8'));
+  assert.ok((settings.permissions?.allow ?? []).includes('Skill(second-opinion)'), 'permissions.allow in .claude/settings.json.template lacks Skill(second-opinion)');
 });
