@@ -9,6 +9,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { run } from './reap-worktrees.mjs';
+import * as reaper from './reap-worktrees.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(HERE, 'reap-worktrees.mjs');
@@ -379,4 +380,71 @@ test('wP: no arguments in a copy with no .git ends with one fail-closed line, a 
   assert.equal(lines.length, 1, `one line on stderr, got: ${lines.join(' | ')}`);
   assert.match(lines[0], /^reap-worktrees: /);
   assert.ok(!existsSync(path.join(home, '.claude', 'logs', 'worktree-reaper.jsonl')), 'nothing was removed or logged');
+});
+
+// Card temp-reaper-apply-prep: the keep list (reaper-keep.json).
+function addTmpWt(p, tmpDir, name) {
+  const dir = path.join(tmpDir, name);
+  const r = git(p.root, 'worktree', 'add', '-q', '--detach', dir, 'main');
+  assert.equal(r.status, 0, r.err);
+  age(dir, 3);
+  return dir;
+}
+
+// wV: drop the keep-list check, or run it only at --apply -> a folder Dave listed is planned for removal (dry run) or removed.
+test('wV: a folder on the keep list is kept in a dry run and at apply; an unlisted one is not', () => {
+  const p = makePrimary(); const tmpDir = canary();
+  const listedDirs = ['blocklist-update-50848', 'blocklist-update-6588'].map((n) => addTmpWt(p, tmpDir, n));
+  addTmpWt(p, tmpDir, 'blocklist-update-1');
+  for (const apply of [false, true]) {
+    const res = run(opts(p, { tmpDir, apply, lanes: [] }));
+    for (const n of ['blocklist-update-50848', 'blocklist-update-6588']) {
+      assert.deepEqual([rowOf(res, n).action, rowOf(res, n).proof], ['keep', 'keep list: report only (Dave 12-20)'], `${n} apply=${apply}`);
+    }
+    assert.equal(rowOf(res, 'blocklist-update-1').action, apply ? 'removed' : 'would-remove');
+  }
+  for (const d of listedDirs) assert.equal(existsSync(d), true);
+});
+
+// wW: read a malformed or missing keep list as empty -> the listed folders lose their protection.
+test('wW: a malformed or missing keep list stops the run, in a dry run and at apply', () => {
+  const p = makePrimary(); const dir = addWt(p, 'wt-badkeep'); age(dir, 3);
+  const keepFile = path.join(p.home, 'keep.json');
+  const bad = ['{ not json', 'null', '{}', '{"keep":"x"}', '{"keep":["a"]}', '{"keep":[{"name":""}]}', '{"keep":[{"name":"a"}]}', '{"keep":[{"name":"a ","reason":"r"}]}', '{"keep":[{"name":"x/a","reason":"r"}]}', null];
+  for (const body of bad) {
+    rmSync(keepFile, { force: true });
+    if (body !== null) writeFileSync(keepFile, body);
+    for (const apply of [false, true]) assert.throws(() => run(opts(p, { keepFile, apply })), /keep list/, `${body} apply=${apply}`);
+    assert.equal(existsSync(dir), true, String(body));
+  }
+  writeFileSync(keepFile, '{"keep":[]}');
+  assert.equal(rowOf(run(opts(p, { keepFile, apply: false })), 'wt-badkeep').action, 'would-remove');
+});
+
+// wX: map a missing keep file to an empty list, or to the worktree-list exit 11 -> the run continues, or the failure reads as a git problem.
+test('wX: the CLI with no keep file ends with exit 1 and one line', () => {
+  const p = makePrimary(); const dir = addWt(p, 'wt-nokeep'); age(dir, 3);
+  const box = mkdtempSync(path.join(tmp, 'nokeep-'));
+  const keep = (src) => !/[\\/](node_modules|\.git)([\\/]|$)/.test(src);
+  for (const d of ['worktree', 'lib']) cpSync(path.join(HERE, '..', d), path.join(box, 'scripts', d), { recursive: true, filter: keep });
+  rmSync(path.join(box, 'scripts', 'worktree', 'reaper-keep.json'), { force: true });
+  const lanesFile = path.join(p.home, 'lanes.json'); writeFileSync(lanesFile, JSON.stringify({ board: 'continuous-claude', lanes: [{ id: 're-program', state: 'active' }] }));
+  const r = spawnSync(process.execPath, [path.join(box, 'scripts', 'worktree', 'reap-worktrees.mjs'), '--root', p.root, '--home', p.home, '--lanes-file', lanesFile], { encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr.trim(), /^reap-worktrees: keep list[^\n]*nothing was removed$/);
+  assert.equal(existsSync(dir), true);
+});
+
+// wY: leave reaper-keep.json out of the committed-code check -> an uncommitted edit that drops a name is honored at --apply.
+test('wY: an uncommitted keep-list edit makes the reaper code not committed', () => {
+  const p = makePrimary(); const to = path.join(p.root, 'scripts', 'worktree');
+  mkdirSync(to, { recursive: true });
+  for (const f of ['reap-worktrees.mjs', 'orphans.mjs', 'reaper-keep.json']) cpSync(path.join(HERE, f), path.join(to, f));
+  git(p.root, 'add', '-A'); git(p.root, 'commit', '-q', '-m', 'code');
+  assert.equal(reaper.codeIsCommitted(p.root), true);
+  writeFileSync(path.join(to, 'reaper-keep.json'), '{"keep":[]}\n');
+  const dir = addWt(p, 'wt-dirtykeep'); age(dir, 3);
+  const row = rowOf(run(opts(p, { keepFile: path.join(to, 'reaper-keep.json'), codeOk: reaper.codeIsCommitted(p.root) })), 'wt-dirtykeep');
+  assert.deepEqual([row.action, row.proof], ['keep', 'code'], JSON.stringify(row));
+  assert.equal(existsSync(dir), true);
 });

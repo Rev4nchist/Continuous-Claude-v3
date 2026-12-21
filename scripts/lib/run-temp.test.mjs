@@ -19,10 +19,21 @@
 //   RT15 a run under node --test with no records seam makes a folder or a record, or says nothing
 //   RT16 the env does not name the real Temp, so a detached worker cannot go back to it
 //   RT17 a replacement folder put at the root path after the identity check is renamed and then removed (TIGER 6)
+//   RT18 a seam runs on a root in the real Temp
+//   RT21 a folder that was not the root stays at a tombstone path although the root path is free, or a taken root path loses its folder
+//   RT22 a nested run that must keep the root cannot say so, and the parent removes it (ELEPHANT 1)
+//   RT23 the parent cannot read its root for a keep mark and removes it anyway
+//   RT24 a test that nests a run under node --test marks the real root of the gate run, which then stays in Temp
+//   RT19 the rename to the tombstone replaces a file that already has that name (a Windows rename replaces a file)
+//   RT20 a run that dies between the rename and the next record write leaves a record that does not name the tombstone
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { makeTempDir, registerTempCleanup, removeTree } from './temp-tracker.mjs';
 import * as RUN_TEMP from './run-temp.mjs';
@@ -88,6 +99,9 @@ test('RT3: a process that holds a folder of the root keeps the root whole: the r
     assert.deepEqual(readdirSync(run.root).sort(), ['a-evidence.txt', 'b-dir', 'held', 'z-after.txt'], 'nothing of the root is deleted');
     assert.equal(existsSync(join(run.root, 'b-dir', 'f.txt')), true);
     assert.equal(recordOf(s, run).state, 'kept: busy');
+    assert.equal(recordOf(s, run).tombstone, undefined, 'a failed rename names no tombstone');
+    assert.equal(recordOf(s, run).tombstonePending, undefined);
+    assert.deepEqual(readdirSync(s.base), [basename(run.root)], 'a failed rename leaves no empty tombstone folder');
   } finally {
     holder.kill();
     await new Promise((resolve) => holder.once('exit', resolve));
@@ -252,7 +266,7 @@ test('RT16: the env names the real Temp, so a detached worker can go back to it'
   run.close({ live: 0 });
 });
 
-test('RT17: a replacement that appears right after the identity check is never removed: both folders survive and the record names the tombstone (TIGER 6)', (t) => {
+test('RT17: a replacement that appears right after the identity check is never removed: it goes back to the root path (TIGER 6, aegis P2 2)', (t) => {
   const s = scratch();
   const events = [];
   const ino = (p) => String(lstatSync(p, { bigint: true }).ino);
@@ -277,17 +291,18 @@ test('RT17: a replacement that appears right after the identity check is never r
   const rec = recordOf(s, run);
   const moved = `${run.root}.moved`;
   t.diagnostic(`TIGER6 events: ${events.join(' | ')}`);
-  t.diagnostic(`TIGER6 identities (saved outside the folders): owned ino ${saved.owned}, replacement ino ${saved.replacement}; owned is now at ${basename(moved)} (ino ${ino(moved)}), replacement is now at ${basename(rec.tombstone ?? '')} (ino ${rec.tombstone ? ino(rec.tombstone) : 'none'})`);
-  t.diagnostic(`TIGER6 sentinels: owned.txt=${existsSync(join(moved, 'owned.txt'))}, replacement.txt=${rec.tombstone ? existsSync(join(rec.tombstone, 'replacement.txt')) : false}; record state=${rec.state}, tombstone=${rec.tombstone ? basename(rec.tombstone) : 'none'}`);
+  t.diagnostic(`TIGER6 identities (saved outside the folders): owned ino ${saved.owned}, replacement ino ${saved.replacement}; owned is now at ${basename(moved)} (ino ${ino(moved)}), replacement is now at ${basename(run.root)} (ino ${existsSync(run.root) ? ino(run.root) : 'none'})`);
+  t.diagnostic(`TIGER6 sentinels: owned.txt=${existsSync(join(moved, 'owned.txt'))}, replacement.txt=${existsSync(join(run.root, 'replacement.txt'))}; record state=${rec.state}`);
   assert.notEqual(state, 'removed');
   assert.equal(state, 'kept: identity');
   assert.equal(rec.state, 'kept: identity');
-  assert.ok(rec.tombstone, 'the record names where the folder went');
-  assert.notEqual(rec.tombstone, `${run.root}.rm`, 'the tombstone name is not a fixed suffix');
+  assert.equal(rec.tombstone, undefined, 'the folder is back, so no tombstone is named');
+  assert.equal(rec.tombstonePending, undefined);
+  assert.deepEqual(readdirSync(s.base).sort(), [basename(run.root), basename(moved)].sort(), 'no tombstone folder is left');
   assert.equal(ino(moved), saved.owned, 'the owned folder is where it was moved');
   assert.equal(readFileSync(join(moved, 'owned.txt'), 'utf8'), 'OWNED');
-  assert.equal(ino(rec.tombstone), saved.replacement, 'the record names the replacement folder');
-  assert.equal(readFileSync(join(rec.tombstone, 'replacement.txt'), 'utf8'), 'REPLACEMENT');
+  assert.equal(ino(run.root), saved.replacement, 'the replacement folder is at the root path again');
+  assert.equal(readFileSync(join(run.root, 'replacement.txt'), 'utf8'), 'REPLACEMENT');
 });
 
 test('RT17b: the control: with no replacement the owned folder and its record are removed', (t) => {
@@ -299,4 +314,133 @@ test('RT17b: the control: with no replacement the owned folder and its record ar
   assert.equal(state, 'removed');
   assert.deepEqual(readdirSync(s.base), []);
   assert.deepEqual(readdirSync(s.rec), []);
+});
+
+test('RT19: a file that already sits at a tombstone name survives the close (aegis P2 3)', () => {
+  const s = scratch();
+  const run = open(s);
+  writeFileSync(join(run.root, 'owned.txt'), 'OWNED');
+  const bystander = `${run.root}.rm-00000000`;
+  writeFileSync(bystander, 'NOT MINE');
+  // The tombstone now sits in its own new folder. This patch makes the case fail if the code goes back to a random name beside the root.
+  const real = crypto.randomBytes;
+  let state;
+  crypto.randomBytes = (n) => Buffer.alloc(n);
+  syncBuiltinESMExports();
+  try {
+    state = run.close({ live: 0 });
+  } finally {
+    crypto.randomBytes = real;
+    syncBuiltinESMExports();
+  }
+  assert.equal(existsSync(bystander) && readFileSync(bystander, 'utf8'), 'NOT MINE', 'the file is untouched');
+  assert.equal(state, 'removed');
+  assert.deepEqual(readdirSync(s.base), [basename(bystander)]);
+});
+
+test('RT20: the record names the tombstone before the rename, marked pending (seat ruling, for the reaper)', () => {
+  const s = scratch();
+  let seen = 0;
+  const run = open(s, { seams: { beforeRename() { seen += 1; throw new Error('the run stops here'); } } });
+  writeFileSync(join(run.root, 'owned.txt'), 'OWNED');
+  try { run.close({ live: 0 }); } catch { /* the stop */ }
+  assert.equal(seen, 1, 'the seam between the record write and the rename ran');
+  const rec = recordOf(s, run);
+  assert.equal(rec.tombstonePending, true);
+  assert.equal(dirname(dirname(rec.tombstone)), s.base);
+  assert.ok(basename(dirname(rec.tombstone)).startsWith(`${basename(run.root)}.rm-`), rec.tombstone);
+  assert.equal(basename(rec.tombstone), 'root');
+  assert.equal(readFileSync(join(run.root, 'owned.txt'), 'utf8'), 'OWNED', 'the root is still at its path');
+  assert.equal(existsSync(rec.tombstone), false);
+});
+
+test('RT21: when the root path is taken again, the other folder stays at the tombstone and the record names it', () => {
+  const s = scratch();
+  let taken = 0;
+  let run;
+  run = open(s, {
+    seams: {
+      afterIdentity() {
+        renameSync(run.root, `${run.root}.moved`);
+        mkdirSync(run.root);
+        writeFileSync(join(run.root, 'first.txt'), 'FIRST');
+      },
+      afterRename() {
+        taken += 1;
+        mkdirSync(run.root);
+        writeFileSync(join(run.root, 'second.txt'), 'SECOND');
+      },
+    },
+  });
+  const state = run.close({ live: 0 });
+  assert.equal(taken, 1, 'the seam after the rename ran');
+  assert.equal(state, 'kept: identity');
+  const rec = recordOf(s, run);
+  assert.equal(readFileSync(join(run.root, 'second.txt'), 'utf8'), 'SECOND', 'the newest folder is untouched');
+  assert.equal(readFileSync(join(rec.tombstone, 'first.txt'), 'utf8'), 'FIRST', 'the record names the folder that was moved');
+});
+
+test('RT22: a nested run that must keep the root leaves a mark, and the parent keeps it as kept: nested (ELEPHANT 1)', () => {
+  for (const opts of [{ keep: 'timeout' }, { keep: 'exit' }, { signal: true }, { live: 1 }]) {
+    const s = scratch();
+    const parent = open(s);
+    writeFileSync(join(parent.root, 'evidence.txt'), 'x');
+    const child = openRunTemp({ label: 'nested', base: parent.root, recordsDir: s.rec, env: parent.env });
+    assert.equal(child.close(opts), 'reused');
+    assert.equal(parent.close({ live: 0 }), 'kept: nested', JSON.stringify(opts));
+    assert.equal(existsSync(join(parent.root, 'evidence.txt')), true, 'nothing is removed');
+    assert.equal(recordOf(s, parent).state, 'kept: nested');
+  }
+});
+
+test('RT23: a root that cannot be read for a keep mark is kept', () => {
+  const s = scratch();
+  const run = open(s);
+  writeFileSync(join(run.root, 'evidence.txt'), 'x');
+  const real = fs.readdirSync;
+  let state;
+  fs.readdirSync = (path, ...rest) => {
+    if (path === run.root) throw Object.assign(new Error('not allowed'), { code: 'EPERM' });
+    return real(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    state = run.close({ live: 0 });
+  } finally {
+    fs.readdirSync = real;
+    syncBuiltinESMExports();
+  }
+  assert.equal(state, 'kept: nested');
+  assert.equal(existsSync(join(run.root, 'evidence.txt')), true);
+});
+
+test('RT24: under node --test with no records seam a nested keep writes no mark', () => {
+  const s = scratch();
+  const parent = open(s);
+  const child = openRunTemp({ label: 'nested', base: parent.root, env: { ...parent.env, NODE_TEST_CONTEXT: 'child-v8' } });
+  child.close({ keep: 'timeout' });
+  assert.deepEqual(readdirSync(parent.root), []);
+  assert.equal(parent.close({ live: 0 }), 'removed');
+});
+
+test('RT25: a nested keep mark never writes over a file that is already at its name (review F3)', () => {
+  const s = scratch();
+  const parent = open(s);
+  const mark = join(parent.root, `.ccv3-keep-${process.pid}`);
+  writeFileSync(mark, 'PLANTED');
+  openRunTemp({ label: 'nested', base: parent.root, recordsDir: s.rec, env: parent.env }).close({ keep: 'timeout' });
+  assert.equal(readFileSync(mark, 'utf8'), 'PLANTED');
+  assert.equal(parent.close({ live: 0 }), 'kept: nested', 'the root is kept all the same');
+});
+
+test('RT18: seams are for tests only: on the real Temp as base they are ignored (aegis P2 5)', () => {
+  const s = scratch();
+  let ran = false;
+  const run = openRunTemp({ label: 'test', base: tmpdir(), recordsDir: s.rec, env: {}, seams: { afterIdentity() { ran = true; } } });
+  try {
+    assert.equal(run.close({ live: 0 }), 'removed');
+    assert.equal(ran, false, 'a seam ran on a run root in the real Temp');
+  } finally {
+    removeTree(run.root); // a failed close must not leave a folder in the real Temp
+  }
 });
