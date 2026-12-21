@@ -380,3 +380,44 @@ test('wP: no arguments in a copy with no .git ends with one fail-closed line, a 
   assert.match(lines[0], /^reap-worktrees: /);
   assert.ok(!existsSync(path.join(home, '.claude', 'logs', 'worktree-reaper.jsonl')), 'nothing was removed or logged');
 });
+
+// Card temp-reaper-apply-prep: the keep list (reaper-keep.json).
+function addTmpWt(p, tmpDir, name) {
+  const dir = path.join(tmpDir, name);
+  const r = git(p.root, 'worktree', 'add', '-q', '--detach', dir, 'main');
+  assert.equal(r.status, 0, r.err);
+  age(dir, 3);
+  return dir;
+}
+
+// wV: drop the keep-list check, or run it only at --apply -> a folder Dave listed is planned for removal (dry run) or removed.
+test('wV: a folder on the keep list is kept in a dry run and at apply; an unlisted one is not', () => {
+  const p = makePrimary(); const tmpDir = canary();
+  const listedDirs = ['blocklist-update-50848', 'blocklist-update-6588'].map((n) => addTmpWt(p, tmpDir, n));
+  addTmpWt(p, tmpDir, 'blocklist-update-1');
+  for (const apply of [false, true]) {
+    const res = run(opts(p, { tmpDir, apply, lanes: apply ? [] : null }));
+    for (const n of ['blocklist-update-50848', 'blocklist-update-6588']) {
+      assert.deepEqual([rowOf(res, n).action, rowOf(res, n).proof], ['keep', 'keep-list'], `${n} apply=${apply}`);
+      assert.match(rowOf(res, n).reason, /keep list: Dave: report only/);
+    }
+    assert.equal(rowOf(res, 'blocklist-update-1').action, apply ? 'removed' : 'keep');
+  }
+  for (const d of listedDirs) assert.equal(existsSync(d), true);
+});
+
+// wW: read a malformed or missing keep list as empty -> the listed folders lose their protection.
+test('wW: a malformed or missing keep list keeps every folder', () => {
+  const p = makePrimary(); const dir = addWt(p, 'wt-badkeep'); age(dir, 3);
+  const keepFile = path.join(p.home, 'keep.json');
+  const bad = ['{ not json', 'null', '{}', '{"keep":"x"}', '{"keep":["a"]}', '{"keep":[{"name":""}]}', '{"keep":[{"name":"a"}]}', null];
+  for (const body of bad) {
+    rmSync(keepFile, { force: true });
+    if (body !== null) writeFileSync(keepFile, body);
+    const row = rowOf(run(opts(p, { keepFile })), 'wt-badkeep');
+    assert.deepEqual([row.action, row.proof], ['keep', 'keep-list'], String(body));
+    assert.equal(existsSync(dir), true, String(body));
+  }
+  writeFileSync(keepFile, '{"keep":[]}');
+  assert.equal(rowOf(run(opts(p, { keepFile, apply: false })), 'wt-badkeep').action, 'would-remove');
+});

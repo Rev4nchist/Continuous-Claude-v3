@@ -33,6 +33,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { main } from './reap-temp.mjs';
+import * as reap from './reap-temp.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, 'reap-temp.mjs');
@@ -483,5 +484,250 @@ test('T22 a prior run of a root that differs only in case is the same root on Wi
     const prior = lastRun(s).prior;
     if (process.platform === 'win32') assert.notEqual(prior, null, 'one folder on Windows');
     else assert.equal(prior, null, 'two folders on a case-sensitive file system');
+  } finally { cleanup(); }
+});
+
+// ---- card temp-reaper-apply-prep: owned run roots, identity check, verified result, dry run with a second read ----
+//   R1 a folder swapped at the same path passes the identity check
+//   R2 a junction at the path is followed or passes
+//   R3 two ino strings that differ only past 2^53 count as equal
+//   R4 no record, a malformed record or a wrong record leaf is thrown or passes
+//   R5 a wrong prefix or a path outside the root passes
+//   R6 a state, a live pid or a young record does not keep the folder
+//   R7 a tombstone with no `tombstone` field, or the <root>.rm-XXXXXX/root layout, is not found
+//   R8/R9 the verified result says gone when the folder (or an unreadable path) is still there
+//   R10 the dry-run list and the second read do not match by count
+//   R11 a change between the two reads is not reported
+//   R12 a partial run leaves a signable list
+//   R13 the dry run changes the tree or a record
+
+const HOUR = 3600 * 1000;
+const NOW = Date.parse('2026-12-20T12:00:00.000Z');
+const DEAD = () => false;
+const recordsDir = (s) => join(s.home, '.claude', 'state', 'temp-runs');
+const listFile = (s) => join(s.home, '.claude', 'state', 'temp-reaper', 'would-remove.json');
+const wouldRemove = (s) => JSON.parse(readFileSync(listFile(s), 'utf8'));
+const cfg = () => reap.loadPrefixes(join(HERE, 'temp-prefixes.json'));
+const idOf = (p) => { const st = lstatSync(p, { bigint: true }); return { dev: String(st.dev), ino: String(st.ino) }; };
+
+/** A run folder plus its owner record. `layout`: 'root' (as made), 'tomb' (<root>.rm-aa) or 'nested' (<root>.rm-bb/root). */
+function runRoot(s, { leaf = 'ccv3-run-101-abc123', layout = 'root', state = 'running', ageH = 48, over = {} } = {}) {
+  const root = join(s.root, leaf);
+  const path = layout === 'root' ? root : layout === 'tomb' ? `${root}.rm-0a1b2c3d` : join(`${root}.rm-XyZ123`, 'root');
+  mkdirSync(path, { recursive: true });
+  const record = { pid: 101, label: 'pre-pr', startedAt: new Date(NOW - ageH * HOUR).toISOString(), root, realRoot: root, ...idOf(path), state, ...over };
+  touch(join(recordsDir(s), `${leaf}.json`), JSON.stringify(record));
+  return { leaf, root, path, record, recordFile: join(recordsDir(s), `${leaf}.json`) };
+}
+const check = (s, r, over = {}) => reap.checkIdentity({ path: r.path, recordFile: r.recordFile }, { root: s.root, cfg: cfg(), now: NOW, isAlive: DEAD, ...over });
+const rewrite = (r, over) => writeFileSync(r.recordFile, JSON.stringify({ ...r.record, ...over }));
+const dry = (s, deps = {}) => main(args(s), { freeMem: okMem, now: () => NOW, isAlive: DEAD, ...deps });
+
+test('R1 a folder swapped for another at the same path is kept: identity', () => {
+  const s = scratch();
+  try {
+    const r = runRoot(s);
+    assert.equal(check(s, r).ok, true, JSON.stringify(check(s, r)));
+    rmdirSync(r.path);
+    mkdirSync(join(s.root, 'filler'));
+    mkdirSync(r.path);
+    // A file system may hand the new folder the old ino: then the record is moved off it, so the case still holds.
+    if (idOf(r.path).ino === r.record.ino) rewrite(r, { ino: `${r.record.ino}1` });
+    assert.deepEqual(check(s, r), { ok: false, reason: 'identity' });
+  } finally { cleanup(); }
+});
+
+test('R2 a junction at the path is kept: link and its target is not touched', { skip: process.platform !== 'win32' }, () => {
+  const s = scratch();
+  try {
+    const r = runRoot(s);
+    rmdirSync(r.path);
+    touch(join(s.outside, 'keep.txt'));
+    symlinkSync(s.outside, r.path, 'junction');
+    assert.deepEqual(check(s, r), { ok: false, reason: 'link' });
+    assert.equal(readFileSync(join(s.outside, 'keep.txt'), 'utf8'), 'x');
+    rmdirSync(r.path);
+  } finally { cleanup(); }
+});
+
+test('R3 ino compares as a string: two values that differ only past 2^53 are not equal', () => {
+  const s = scratch();
+  try {
+    const r = runRoot(s);
+    const lstat = () => ({ isSymbolicLink: () => false, isDirectory: () => true, dev: 0n, ino: 9007199254740993n });
+    rewrite(r, { dev: '0', ino: '9007199254740992' });
+    assert.deepEqual(check(s, r, { lstat }), { ok: false, reason: 'identity' });
+    rewrite(r, { dev: '0', ino: '9007199254740993' });
+    assert.equal(check(s, r, { lstat }).ok, true);
+  } finally { cleanup(); }
+});
+
+test('R4 no record, a malformed record and a wrong record leaf are each kept, never thrown', () => {
+  const s = scratch();
+  try {
+    const r = runRoot(s);
+    assert.deepEqual(check(s, { ...r, recordFile: join(recordsDir(s), 'none.json') }), { ok: false, reason: 'no owner record' });
+    writeFileSync(r.recordFile, '{ not json');
+    assert.deepEqual(check(s, r), { ok: false, reason: 'record malformed' });
+    writeFileSync(r.recordFile, 'null');
+    assert.deepEqual(check(s, r), { ok: false, reason: 'record malformed' });
+    const wrong = join(recordsDir(s), 'ccv3-run-999-zzz.json');
+    writeFileSync(wrong, JSON.stringify(r.record));
+    assert.deepEqual(check(s, { ...r, recordFile: wrong }), { ok: false, reason: 'record leaf does not match its root' });
+  } finally { cleanup(); }
+});
+
+test('R5 a wrong prefix, a record root outside the reaper root and a path that is not its root are each kept', () => {
+  const s = scratch();
+  try {
+    const odd = runRoot(s, { leaf: 'prepr-odd' });
+    assert.deepEqual(check(s, odd), { ok: false, reason: 'not a run root name' });
+    const r = runRoot(s);
+    const away = join(s.outside, r.leaf);
+    mkdirSync(away);
+    rewrite(r, { root: away, ...idOf(away) });
+    assert.deepEqual(check(s, { ...r, path: away }), { ok: false, reason: 'outside the root' });
+    rewrite(r, {});
+    assert.deepEqual(check(s, { ...r, path: odd.path }), { ok: false, reason: 'not a path of this record' });
+  } finally { cleanup(); }
+});
+
+test('R6 state, live pid and age floor each keep the folder', () => {
+  const s = scratch();
+  try {
+    const r = runRoot(s);
+    for (const state of ['running', 'kept: live', 'kept: signal', 'kept: exit', 'kept: error', 'kept: timeout', 'kept: busy', 'kept: nested']) {
+      rewrite(r, { state });
+      assert.equal(check(s, r).ok, true, state);
+    }
+    for (const state of ['kept: identity', 'kept: other', undefined]) {
+      rewrite(r, { state });
+      assert.deepEqual(check(s, r), { ok: false, reason: `state ${state}` }, String(state));
+    }
+    rewrite(r, {});
+    assert.deepEqual(check(s, r, { isAlive: () => true }), { ok: false, reason: 'owner pid is alive' });
+    for (const pid of [0, -1, 1.5, '101', undefined]) {
+      rewrite(r, { pid });
+      assert.deepEqual(check(s, r), { ok: false, reason: 'record has no usable pid' }, String(pid));
+    }
+    rewrite(r, { startedAt: new Date(NOW - 24 * HOUR + 1000).toISOString() });
+    assert.deepEqual(check(s, r), { ok: false, reason: 'younger than 24 h' });
+    rewrite(r, { startedAt: new Date(NOW - 24 * HOUR).toISOString() });
+    assert.equal(check(s, r).ok, true, 'exactly 24 h old passes');
+    rewrite(r, { startedAt: 'soon' });
+    assert.deepEqual(check(s, r), { ok: false, reason: 'record has no usable start time' });
+  } finally { cleanup(); }
+});
+
+test('R7 the dry run finds a tombstone with no tombstone field and the <root>.rm-XXXXXX/root layout', () => {
+  const s = scratch();
+  try {
+    const tomb = runRoot(s, { leaf: 'ccv3-run-1-aaa', layout: 'tomb' });
+    const nested = runRoot(s, { leaf: 'ccv3-run-2-bbb', layout: 'nested', state: 'kept: nested' });
+    const r = dry(s);
+    assert.equal(r.code, 0, r.line);
+    assert.deepEqual(wouldRemove(s).candidates.map((c) => c.path).sort(), [tomb.path, nested.path].sort());
+  } finally { cleanup(); }
+});
+
+test('R8 and R9 the verified result: gone, still there, identity, unreadable', () => {
+  const s = scratch();
+  try {
+    const r = runRoot(s);
+    const cand = { path: r.path, dev: r.record.dev, ino: r.record.ino };
+    assert.equal(reap.verifyOutcome(cand), 'kept: still there');
+    assert.equal(reap.verifyOutcome({ ...cand, ino: `${cand.ino}1` }), 'kept: identity');
+    const eperm = () => { throw Object.assign(new Error('denied'), { code: 'EPERM' }); };
+    assert.equal(reap.verifyOutcome(cand, { lstat: eperm }), 'kept: unreadable');
+    rmdirSync(r.path);
+    assert.equal(reap.verifyOutcome(cand), 'gone');
+  } finally { cleanup(); }
+});
+
+test('R10 two candidates and three kept roots give a list of 2 that the second read matches', () => {
+  const s = scratch();
+  try {
+    runRoot(s, { leaf: 'ccv3-run-1-aaa' });
+    runRoot(s, { leaf: 'ccv3-run-2-bbb' });
+    runRoot(s, { leaf: 'ccv3-run-3-young', ageH: 1 });
+    runRoot(s, { leaf: 'ccv3-run-4-id', state: 'kept: identity' });
+    mkdirSync(join(s.root, 'ccv3-run-5-norecord'));
+    mkdirSync(join(s.root, 'prepr-legacy'));
+    const r = dry(s);
+    assert.equal(r.code, 0, r.line);
+    const list = wouldRemove(s);
+    assert.deepEqual(list.counts, { first: 2, second: 2 });
+    assert.equal(list.countMatch, true);
+    assert.equal(list.vacuous, false);
+    assert.equal(list.signable, true);
+    assert.equal(list.candidates.length, 2);
+    assert.deepEqual(list.kept.map((k) => k.reason).sort(), ['no owner record', 'state kept: identity', 'younger than 24 h']);
+    assert.deepEqual(lastRun(s).wouldRemove, { first: 2, second: 2, countMatch: true, vacuous: false });
+    assert.match(r.line, /would-remove=2 second-read=2/);
+  } finally { cleanup(); }
+});
+
+test('R10b a list of zero is marked vacuous and is not signable', () => {
+  const s = scratch();
+  try {
+    mixed(s.root);
+    assert.equal(dry(s).code, 0);
+    const list = wouldRemove(s);
+    assert.deepEqual([list.counts.first, list.countMatch, list.vacuous, list.signable], [0, true, true, false]);
+  } finally { cleanup(); }
+});
+
+test('R11 a change between the two reads gives countMatch false and exit 1', () => {
+  const s = scratch();
+  try {
+    const a = runRoot(s, { leaf: 'ccv3-run-1-aaa' });
+    runRoot(s, { leaf: 'ccv3-run-2-bbb' });
+    const r = dry(s, { betweenReads: () => rmdirSync(a.path) });
+    assert.equal(r.code, 1, r.line);
+    const list = wouldRemove(s);
+    assert.deepEqual(list.counts, { first: 2, second: 1 });
+    assert.equal(list.countMatch, false);
+    assert.equal(list.signable, false);
+    assert.match(r.line, /MISMATCH/);
+  } finally { cleanup(); }
+});
+
+test('R11b the same count over a different folder is a mismatch', () => {
+  const s = scratch();
+  try {
+    const a = runRoot(s, { leaf: 'ccv3-run-1-aaa' });
+    const b = runRoot(s, { leaf: 'ccv3-run-2-bbb', ageH: 1 });
+    const r = dry(s, { betweenReads: () => { rmdirSync(a.path); rewrite(b, { startedAt: a.record.startedAt }); } });
+    assert.equal(r.code, 1, r.line);
+    assert.deepEqual(wouldRemove(s).counts, { first: 1, second: 1 });
+    assert.equal(wouldRemove(s).countMatch, false);
+  } finally { cleanup(); }
+});
+
+test('R12 a partial run replaces an older list with one that is not signable and names no folder', () => {
+  const s = scratch();
+  try {
+    runRoot(s, { leaf: 'ccv3-run-1-aaa' });
+    runRoot(s, { leaf: 'ccv3-run-2-bbb' });
+    assert.equal(dry(s).code, 0);
+    assert.equal(wouldRemove(s).signable, true);
+    let t = NOW;
+    dry(s, { now: () => (t += 100 * HOUR) });
+    assert.equal(lastRun(s).partial, true);
+    assert.equal(wouldRemove(s).signable, false);
+    assert.deepEqual(wouldRemove(s).candidates, []);
+  } finally { cleanup(); }
+});
+
+test('R13 the dry run leaves the tree and the records byte for byte', () => {
+  const s = scratch();
+  try {
+    runRoot(s, { leaf: 'ccv3-run-1-aaa', layout: 'tomb' });
+    runRoot(s, { leaf: 'ccv3-run-2-bbb', layout: 'nested' });
+    mixed(s.root);
+    const before = [snapshot(s.root), snapshot(recordsDir(s))];
+    assert.equal(dry(s).code, 0);
+    assert.equal(wouldRemove(s).candidates.length, 2);
+    assert.deepEqual([snapshot(s.root), snapshot(recordsDir(s))], before);
   } finally { cleanup(); }
 });
