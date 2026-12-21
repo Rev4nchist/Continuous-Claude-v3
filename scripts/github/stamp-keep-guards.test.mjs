@@ -105,7 +105,8 @@ test('SK27b: --carry alone is not refused as a flag (it fails later, for the fol
   assert.match(r.out, /not a git checkout|no stamp/i);
 });
 
-const holdStampLock = (s) => { const lockFile = `${stampPath(s.dir)}.lock`; writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: new Date().toISOString() })); return lockFile; };
+// The held lock, written the way file-lock.mjs writes one ("<pid> <token>"). A live pid keeps it held however old it is (file-lock.mjs staleContent).
+const holdStampLock = (s) => { const lockFile = `${stampPath(s.dir)}.lock`; writeFileSync(lockFile, `${process.pid} held-by-test`); return lockFile; };
 
 test('SK28: the stamp lock is held by another process: the carry returns lock and writes nothing', async () => {
   const { s, store } = await carrySetup();
