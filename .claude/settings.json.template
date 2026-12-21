@@ -988,5 +988,10 @@
         "path": "{{CLAUDE_HOME}}/plugins/ccv3-mods"
       }
     }
+  },
+  "permissions": {
+    "allow": [
+      "Skill(second-opinion)"
+    ]
   }
 }

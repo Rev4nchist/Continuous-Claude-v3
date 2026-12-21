@@ -1,6 +1,6 @@
 ---
 name: second-opinion
-description: "Gets an Opus-high reviewer's check at a decision point. Use when the user says 'second opinion' or 'advisor pass', or on multi-step work before an approach, after a repeated error, or before a done claim."
+description: "Gets an Opus-high reviewer's check at a decision point. Use when the user says 'second opinion' or 'advisor pass', or on multi-step work before an approach, after a repeated error, or before a done claim. 'Fable pass' or 'Fable review' runs the check on Fable."
 allowed-tools: [Read, Grep, Glob, Agent, "Write(.claude/cache/e2e/**)", "Edit(.claude/cache/e2e/**)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git status:*)"]
 ---
 
@@ -24,6 +24,15 @@ All three are `model: opus`, `effort: high` (`.claude/agents/<name>.md`). Only `
 by its tools (Read, Grep, Glob). `plan-reviewer` has Bash; `debug-agent` has Bash and Write. Tell each
 one in the prompt: "Review only. Do not edit, write or commit."
 Skip the check on a short task where the next step comes straight from a tool result.
+
+## Fable pass
+
+Run it only when Dave says "Fable pass" or "Fable review". A topic alone never starts it.
+Spawn `critic` with `model: fable`: the Agent tool `model` parameter, or in a Workflow script
+`agent(prompt, { agentType: 'critic', model: 'fable', effort: 'high' })`. `critic` is read-only (Read, Grep, Glob)
+and has `effort: high`. A probe ran it as claude-fable-5-2 at effort high.
+Use the same brief, prompt and steps as below. Before the approach, put the plan question in the brief.
+Fable bills to plan limits. A pass costs more than an Opus `critic` (median about 2.57 USD against 1.24 USD).
 
 ## Steps
 
