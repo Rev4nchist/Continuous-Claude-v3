@@ -103,7 +103,8 @@ function moveToTombstone(ctx) {
   return { holder, tomb };
 }
 
-/** Put a folder that is not the root back at the root path, when nothing is there (lstat: a link counts). False when it stays at the tombstone. */
+/** Put a folder that is not the root back at the root path, when nothing is there (lstat: a link counts). False when it stays at the tombstone.
+ * Known limit: a file made at the root path between the check and the rename is replaced on Windows. */
 function putBack(ctx, { holder, tomb }) {
   if (linkOrFolderExists(ctx.root)) return false;
   try { renameSync(tomb, ctx.root); } catch { return false; }
