@@ -39,6 +39,14 @@ test('GL1: the review-eval-tests gate allows 10 minutes (the suite took 385 s al
   assert.equal(gate.timeoutMs, 10 * MIN, `review-eval-tests limit is ${gate.timeoutMs / MIN} min`);
 });
 
+// Card prepr-sync-gate-limit. Way it can fail: the sync-cursor-test gate keeps a limit below its run time. On 2026-12-17 the test took
+// 7.7 min alone on main at load 47 against a 5 minute limit, so every branch that touched scripts/sync-to-active* failed pre-pr.
+test('GL8: the sync-cursor-test gate allows 12 minutes (the test took 7.7 min alone on 2026-12-17)', () => {
+  const gate = gateById('sync-cursor-test');
+  assert.ok(gate, 'the gate exists');
+  assert.equal(gate.timeoutMs, 12 * MIN, `sync-cursor-test limit is ${gate.timeoutMs / MIN} min`);
+});
+
 test('GL2: the gate runs every review-eval test file except the six git-heavy ones', () => {
   const gate = gateById('review-eval-tests');
   const args = gate.args.map((a) => a.replaceAll('\\', '/'));
