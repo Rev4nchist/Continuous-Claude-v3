@@ -649,3 +649,17 @@ test('R22: with a run root, the pytest home and junit folders stay for the run o
   runOne(plain, 30, {}, timedOut);
   assert.equal(existsSync(plain.env.HOME), false, 'with no run root the check removes its home folder, as before');
 });
+
+test('R23: runOne ignores a spawn seam outside node --test (aegis P2 5)', () => {
+  const s = scratch();
+  const driver = join(s.work, 'seam.mjs');
+  writeFileSync(driver, [
+    `import { runOne } from ${JSON.stringify(pathToFileURL(LAND_CHECK).href)};`,
+    'let faked = false;',
+    "const one = runOne({ argv: [process.execPath, '-e', '0'], cwd: process.cwd() }, 30, {}, () => { faked = true; return { status: 1, stdout: '', stderr: '' }; });",
+    'process.stdout.write(JSON.stringify({ faked, ok: one.ok }));',
+  ].join('\n'));
+  const r = run([driver], { cwd: s.work, env: envOf(s) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { faked: false, ok: true });
+});
