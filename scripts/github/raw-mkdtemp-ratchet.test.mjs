@@ -12,7 +12,7 @@
 //   R9h  a PR that raises its own baseline passes: the base baseline is not compared
 //   R9i  the base has no baseline file (the PR that adds the ratchet) and the run fails, or says nothing
 //   R9k  an unresolvable base ref passes
-//   R9l  an async mkdtemp( is not counted
+//   R9l  an async mkdtemp call is not counted
 //   R9m  a space or a line break before the opening parenthesis hides a raw call (TIGER 5)
 //   R9n  an edit of the ratchet alone does not run its regression tests (TIGER 8)
 //   R9j  the gate is not selected by a test file change, or does not get the base ref

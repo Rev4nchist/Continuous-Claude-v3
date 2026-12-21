@@ -10,9 +10,13 @@
  * with no list line, and the pre-pr shards that import pre-pr.cases.mjs are among them), and the local files that each of these imports
  * (a static import, a dynamic import() or a require of a relative path; one level only). It is not a *.test.mjs glob: a .cases.mjs file counts when a test imports it.
  *
- * What it counts: a call of mkdtemp( or mkdtempSync( (white space or a line break may sit before the parenthesis) whose text up to the first semicolon names tmpdir. It is a text match. Limits: a call whose base
+ * What it counts: a call of mkdtemp( or mkdtempSync( (white space or a line break may sit before the parenthesis) whose text up to its closing parenthesis names tmpdir. It is a text match. Limits: a call whose base
  * sits in a variable (const base = os.tmpdir(); mkdtempSync(join(base, ...))) is missed; a call inside a string or a comment is counted; a file
  * that no listed test imports within one level is not read.
+ *
+ * Scope decision (card temp-run-owned-followups, seat ruling 2026-12-20): not repo-wide. At 51292029 a repo-wide scan added 618 calls in
+ * 377 files that are not in the baseline; the no-growth check refuses new files, and counting them fixes no leak. A gate run gives its
+ * children a run Temp, so those calls leak only in a run outside a gate.
  *
  * It also prints one NOTE line for each bash script that a gate runs and that holds a literal /tmp/ path: Git Bash maps /tmp to the real Temp,
  * so a gate's TMPDIR does not reach it (mktemp does follow TMPDIR). The gate scripts are the .sh files that scripts/github/pre-pr.mjs names
@@ -76,9 +80,20 @@ function filesToRead() {
   return out;
 }
 
-/** How many mkdtemp( and mkdtempSync( calls in `text` make a folder on tmpdir(): the call, up to its first semicolon, names tmpdir. */
+/** The text of one call, from its name to the parenthesis that closes it. A text match: a parenthesis in a string counts too. */
+function callText(text, match) {
+  let depth = 1;
+  let end = match.index + match[0].length;
+  for (; end < text.length && depth; end += 1) {
+    if (text[end] === '(') depth += 1;
+    else if (text[end] === ')') depth -= 1;
+  }
+  return text.slice(match.index, end);
+}
+
+/** How many mkdtemp( and mkdtempSync( calls in `text` make a folder on tmpdir(): the call names tmpdir. */
 function rawCalls(text) {
-  return [...text.matchAll(RAW_CALL)].filter((m) => /tmpdir/.test(text.slice(m.index, m.index + 240).split(';')[0])).length;
+  return [...text.matchAll(RAW_CALL)].filter((m) => /tmpdir/.test(callText(text, m))).length;
 }
 
 /** The bash scripts that a gate runs: the .sh paths between quotes in pre-pr.mjs. */
