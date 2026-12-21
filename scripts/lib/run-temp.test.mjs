@@ -19,9 +19,13 @@
 //   RT15 a run under node --test with no records seam makes a folder or a record, or says nothing
 //   RT16 the env does not name the real Temp, so a detached worker cannot go back to it
 //   RT17 a replacement folder put at the root path after the identity check is renamed and then removed (TIGER 6)
+//   RT19 the rename to the tombstone replaces a file that already has that name (a Windows rename replaces a file)
+//   RT20 a run that dies between the rename and the next record write leaves a record that does not name the tombstone
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -89,6 +93,9 @@ test('RT3: a process that holds a folder of the root keeps the root whole: the r
     assert.deepEqual(readdirSync(run.root).sort(), ['a-evidence.txt', 'b-dir', 'held', 'z-after.txt'], 'nothing of the root is deleted');
     assert.equal(existsSync(join(run.root, 'b-dir', 'f.txt')), true);
     assert.equal(recordOf(s, run).state, 'kept: busy');
+    assert.equal(recordOf(s, run).tombstone, undefined, 'a failed rename names no tombstone');
+    assert.equal(recordOf(s, run).tombstonePending, undefined);
+    assert.deepEqual(readdirSync(s.base), [basename(run.root)], 'a failed rename leaves no empty tombstone folder');
   } finally {
     holder.kill();
     await new Promise((resolve) => holder.once('exit', resolve));
@@ -300,6 +307,43 @@ test('RT17b: the control: with no replacement the owned folder and its record ar
   assert.equal(state, 'removed');
   assert.deepEqual(readdirSync(s.base), []);
   assert.deepEqual(readdirSync(s.rec), []);
+});
+
+test('RT19: a file that already sits at a tombstone name survives the close (aegis P2 3)', () => {
+  const s = scratch();
+  const run = open(s);
+  writeFileSync(join(run.root, 'owned.txt'), 'OWNED');
+  const bystander = `${run.root}.rm-00000000`;
+  writeFileSync(bystander, 'NOT MINE');
+  const real = crypto.randomBytes;
+  let state;
+  crypto.randomBytes = (n) => Buffer.alloc(n);
+  syncBuiltinESMExports();
+  try {
+    state = run.close({ live: 0 });
+  } finally {
+    crypto.randomBytes = real;
+    syncBuiltinESMExports();
+  }
+  assert.equal(existsSync(bystander) && readFileSync(bystander, 'utf8'), 'NOT MINE', 'the file is untouched');
+  assert.equal(state, 'removed');
+  assert.deepEqual(readdirSync(s.base), [basename(bystander)]);
+});
+
+test('RT20: the record names the tombstone before the rename, marked pending (seat ruling, for the reaper)', () => {
+  const s = scratch();
+  let seen = 0;
+  const run = open(s, { seams: { beforeRename() { seen += 1; throw new Error('the run stops here'); } } });
+  writeFileSync(join(run.root, 'owned.txt'), 'OWNED');
+  try { run.close({ live: 0 }); } catch { /* the stop */ }
+  assert.equal(seen, 1, 'the seam between the record write and the rename ran');
+  const rec = recordOf(s, run);
+  assert.equal(rec.tombstonePending, true);
+  assert.equal(dirname(dirname(rec.tombstone)), s.base);
+  assert.ok(basename(dirname(rec.tombstone)).startsWith(`${basename(run.root)}.rm-`), rec.tombstone);
+  assert.equal(basename(rec.tombstone), 'root');
+  assert.equal(readFileSync(join(run.root, 'owned.txt'), 'utf8'), 'OWNED', 'the root is still at its path');
+  assert.equal(existsSync(rec.tombstone), false);
 });
 
 test('RT18: seams are for tests only: on the real Temp as base they are ignored (aegis P2 5)', () => {
