@@ -170,6 +170,9 @@ sync_home_is_temp() {
     fi
     [[ "$SYNC_HOME_TEMP" == yes ]]
 }
+# The commit the gate approved. Empty when no gate ran; never taken from the environment.
+# Every later read of "the commit to sync" uses it: HEAD can move after the gate.
+SYNC_GATE_HEAD=""
 if ! $SYNC_ON_MAIN && [[ "${SYNC_ALLOW_BRANCH:-0}" == "1" ]] && ! $DRY_RUN && ! sync_home_is_temp; then
     echo "Sync refused: SYNC_ALLOW_BRANCH=1 is dry-run only on a live HOME ($HOME). Merge to main, then run scripts/sync-to-active.sh --changed. A temp HOME under TMPDIR, TEMP or TMP still accepts it." >&2
     exit 1
@@ -197,12 +200,13 @@ if $SYNC_ON_MAIN && ! $DRY_RUN && git -C "$REPO_ROOT" rev-parse --git-dir >/dev/
         exit 0
     fi
     # The copy reads files from the working tree, not from HEAD. On a live HOME, uncommitted or untracked files
-    # under the synced dirs would go live with a clean-looking HEAD (critic and aegis round). land-pr.ps1 syncs
+    # that the sync copies or runs would go live with a clean-looking HEAD (critic and aegis round). The paths are
+    # the copy sources (.claude, project_memory.py, machine) and scripts, which the sync runs. land-pr.ps1 syncs
     # from a clean temp worktree, so it never sees this. A temp HOME is harmless and skips the check.
     if ! sync_home_is_temp; then
-        gh_dirty="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all -- .claude scripts docs 2>/dev/null | head -5)"
+        gh_dirty="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all -- .claude scripts machine opc/scripts/core/project_memory.py 2>/dev/null | head -5)"
         if [[ -n "$gh_dirty" ]]; then
-            echo "Sync skipped: uncommitted changes under .claude, scripts or docs would go live with HEAD. Commit or remove them, or sync from a clean worktree of main. First lines:"
+            echo "Sync skipped: uncommitted changes in a path the sync copies or runs would go live with HEAD. Commit or remove them, or sync from a clean worktree of main. First lines:"
             printf '%s\n' "$gh_dirty"
             exit 0
         fi
@@ -978,11 +982,11 @@ if $CHANGED; then
     # the cursor file is missing). A cursor that is NOT an ancestor (main was reset
     # or rewritten) means the diff cannot be trusted, so fall back to the full
     # mirror below instead of guessing.
-    sync_target="$(repo_head)"
+    sync_target="${SYNC_GATE_HEAD:-$(repo_head)}"
     sync_base=""
     if [[ -s "$CURSOR_FILE" ]]; then
         sync_cursor="$(tr -d '\r\n ' < "$CURSOR_FILE")"
-        if git -C "$REPO_ROOT" merge-base --is-ancestor "$sync_cursor" HEAD 2>/dev/null; then
+        if git -C "$REPO_ROOT" merge-base --is-ancestor "$sync_cursor" "$sync_target" 2>/dev/null; then
             sync_base="$sync_cursor"
         else
             echo "  Sync cursor $sync_cursor is not an ancestor of HEAD; running the full mirror instead."
@@ -990,7 +994,7 @@ if $CHANGED; then
             CHANGED=false
         fi
     else
-        sync_base="HEAD^1"
+        sync_base="$sync_target^1"
     fi
 fi
 
@@ -999,7 +1003,9 @@ if $CHANGED; then
 
     # Commits that landed while we held the lock left a pending marker. Sync them
     # now rather than dropping them (the old lock-contention loss).
-    while [[ -e "$PENDING_FILE" ]] && ! $DRY_RUN && pending_consumable; do
+    # A gated run whose HEAD moved leaves the marker: finish_sync starts a fresh run, and that run is gated.
+    while [[ -e "$PENDING_FILE" ]] && ! $DRY_RUN && pending_consumable \
+        && [[ -z "$SYNC_GATE_HEAD" || "$(repo_head)" == "$SYNC_GATE_HEAD" ]]; do
         rm -f "$PENDING_FILE"
         next_target="$(repo_head)"
         [[ -z "$next_target" || "$next_target" == "$sync_target" ]] && break
@@ -1036,7 +1042,7 @@ fi
 # being copied queues itself (pending marker) and is synced by finish_sync's re-run;
 # recording HEAD at the END would mark that commit synced when some of its files
 # were visited before it landed.
-FULL_START="$(repo_head)"
+FULL_START="${SYNC_GATE_HEAD:-$(repo_head)}"
 
 # Regenerate .json sidecars from .md frontmatter before copying agents.
 # This ensures any .md edits are reflected in the .json files that claude_spawn.py reads.
