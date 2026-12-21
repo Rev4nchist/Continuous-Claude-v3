@@ -11,6 +11,7 @@
 // replace the file by a rename. Reads take no lock and never throw: a missing or corrupt file reads as empty (fail closed: no decision).
 // Corrupt includes a section that is not a plain object (an array, a string, null): the whole store reads as empty and the next write repairs it.
 // Entries older than a week are dropped at the next write.
+// One exception to "never throw": in a vitest run with no CCV3_DECISIONS_FILE every reader and writer throws on purpose (decisionsPath).
 //
 // THE DECISION LOG (card decision-append-log, design note .claudedocs/e2e-decision-append-log/01-design-note.md): the store above forgets a tap when it is
 // used, replaced, dropped or aged out. decisionRecord therefore appends ONE line to decision-log.jsonl (beside the store file) for every tap that matches an
