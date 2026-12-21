@@ -139,30 +139,32 @@ fi
 #     a clone that never added it) warns and goes on. A dry run changes nothing and skips the check.
 # -----------------------------------------------------------------------------
 sync_home_temp_calc() {
-    local h t norm roots=()
-    norm() { local d; d="$(cd "$1" 2>/dev/null && { pwd -W 2>/dev/null || pwd -P; })" || return 1; printf '%s' "${d,,}" | tr '\\' '/'; }
-    h="$(norm "$HOME")" || return 1
+    local h t p acct="" roots=()
+    # One fork: the physical path of HOME. Every other test is a builtin: -ef is true when two paths name one directory,
+    # whatever their case, slashes or mount name (/tmp and C:\...\Temp).
+    h="$(cd -P -- "$HOME" 2>/dev/null && pwd -P)" || return 1
+    [[ -n "$h" ]] || return 1
     # The account's own profile is never temp, whatever TMPDIR, TEMP or TMP say (TMPDIR=$HOME is a lie).
     # (`~user` is no help here: in Git Bash it follows the HOME variable, so it names the temp HOME.)
     # POSIX has no USERPROFILE: read the account home from the user database, never from HOME. No getent (Git Bash): skipped.
-    local acct=""
-    acct="$(getent passwd "$(id -u 2>/dev/null)" 2>/dev/null | cut -d: -f6)" || acct=""
+    if command -v getent >/dev/null 2>&1; then acct="$(getent passwd "$EUID" 2>/dev/null | cut -d: -f6)" || acct=""; fi
     for t in "${USERPROFILE:-}" "$acct"; do
-        [[ -n "$t" && "$t" != "~"* ]] || continue
-        command -v cygpath >/dev/null 2>&1 && t="$(cygpath -u "$t" 2>/dev/null || echo "$t")"
-        t="$(norm "$t")" || continue
-        [[ "$h" == "$t" ]] && return 1
+        [[ -n "$t" && "$t" != "~"* && "$h" -ef "$t" ]] && return 1
     done
     for t in "${TMPDIR:-}" "${TEMP:-}" "${TMP:-}"; do [[ -n "$t" ]] && roots+=("$t"); done
     [[ ${#roots[@]} -eq 0 ]] && roots=(/tmp)
     for t in "${roots[@]}"; do
-        command -v cygpath >/dev/null 2>&1 && t="$(cygpath -u "$t" 2>/dev/null || echo "$t")"
-        t="$(norm "$t")" || continue
-        [[ -n "$t" && ( "$h" == "$t" || "$h" == "$t"/* ) ]] && return 0
+        p="$h"
+        while [[ -n "$p" ]]; do
+            [[ "$p" -ef "$t" ]] && return 0
+            [[ "$p" == / ]] && break
+            p="${p%/*}"
+            [[ -n "$p" ]] || p=/
+        done
     done
     return 1
 }
-# Each call forks several processes (about 0.7 s in Git Bash), so the answer is computed once per run.
+# It runs on every sync: keep it cheap in new processes (each one is slow in Git Bash). The answer is kept per run.
 SYNC_HOME_TEMP=""
 sync_home_is_temp() {
     if [[ -z "$SYNC_HOME_TEMP" ]]; then
@@ -209,7 +211,12 @@ if $SYNC_ON_MAIN && ! $DRY_RUN && git -C "$REPO_ROOT" rev-parse --git-dir >/dev/
             .claude/commands-src .claude/plugins/claude-hud .claude/plugins/ccv3-mods .claude/templates
             ':(glob).claude/hooks/*' .claude/hooks/dist ':(glob).claude/*.md' .claude/project-registry.json
             scripts machine opc/scripts/core/project_memory.py)
-        gh_dirty="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all -- "${gh_paths[@]}" 2>/dev/null | head -5)"
+        # Not piped: a pipe would report head's status, and a failing git status would read as a clean tree.
+        if ! gh_status="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all -- "${gh_paths[@]}")"; then
+            echo "Sync skipped: git status failed, so the copy sources cannot be checked."
+            exit 0
+        fi
+        gh_dirty="$(printf '%s\n' "$gh_status" | head -5)"
         if [[ -n "$gh_dirty" ]]; then
             echo "Sync skipped: uncommitted changes in a path the sync copies or runs would go live with HEAD. Commit or remove them, or sync from a clean worktree of main. First lines:"
             printf '%s\n' "$gh_dirty"
