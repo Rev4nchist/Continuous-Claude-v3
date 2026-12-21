@@ -385,9 +385,9 @@ function landIsRunning(home, env = process.env) {
   if (!m) return true; // a lock file with no readable pid: fail closed
   try { process.kill(Number(m[1]), 0); return true; } catch (err) { return err.code === 'EPERM'; }
 }
-function codeIsCommitted() {
-  const branch = git(OWN_CHECKOUT, ['branch', '--show-current']).out;
-  return branch === 'main' && git(OWN_CHECKOUT, ['diff', '--quiet', 'HEAD', '--', 'scripts/worktree/reap-worktrees.mjs', 'scripts/worktree/orphans.mjs']).ok;
+export function codeIsCommitted(checkout = OWN_CHECKOUT) {
+  const branch = git(checkout, ['branch', '--show-current']).out;
+  return branch === 'main' && git(checkout, ['diff', '--quiet', 'HEAD', '--', 'scripts/worktree/reap-worktrees.mjs', 'scripts/worktree/orphans.mjs', 'scripts/worktree/reaper-keep.json']).ok;
 }
 
 export function format(res, apply) {
