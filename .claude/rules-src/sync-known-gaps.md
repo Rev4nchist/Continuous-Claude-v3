@@ -59,11 +59,6 @@ Exception: the `modelSettings` entries for `claude-sonnet-5`, `claude-sonnet-5-5
 2026-09-30: Sonnet always runs at high; Opus 5.5 added 2026-10-08). Other `modelSettings` entries
 stay machine-local. `settings.json` is `NEVER_SYNC`, so Dave applies these to
 `~/.claude/settings.json` by hand.
-Exception: `permissions.allow` entry `Skill(second-opinion)` is policy and lives in the template
-(2026-12-21). A skill that declares `allowed-tools` asks before it loads, and `claude -p` turns the ask
-into a refusal. `render-settings.mjs --check` compares hooks only, so apply this rule to
-`~/.claude/settings.json` by Node read-modify-write after the land. The 16 other skills with
-`allowed-tools` keep this `-p` gap.
 Exception: a GitHub-sourced `extraKnownMarketplaces` entry that backs a plugin in the template's
 `enabledPlugins` lives in the template (`typesafe-ai`, `claude-hud`, 2026-10-01). Without it a new
 machine cannot resolve the plugin. A `directory` marketplace (a local path) stays machine-local.

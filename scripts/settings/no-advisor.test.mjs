@@ -12,9 +12,10 @@
 //       session's skill listing shows, carries the call points that the engine used to inject.)
 //   A7  card fable-pass-second-opinion (Dave, 2026-12-21): the Fable pass leaves the skill, loses its trigger words
 //       in the description, stops spawning a read-only agent with `model: fable`, or turns on by topic (spend).
-//   A8  the settings template stops allowing Skill(second-opinion). The skill declares allowed-tools, so without
-//       the rule every claude -p run refuses the load (probes 2026-12-21: second-opinion and sync-drift refused,
-//       recall loaded).
+//   A8  the skill declares allowed-tools again, or the template allows it with no prompt. A skill with
+//       allowed-tools is refused by claude -p (probes 2026-12-21: second-opinion and sync-drift refused, recall
+//       loaded), and an allow rule would hand its grants to any unattended -p run: aegis 2026-12-21 found that
+//       Bash(git log/diff:*) take --output=<any path> and --no-index (file write and read from injected text).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
@@ -137,9 +138,11 @@ test('A7 the second-opinion skill runs a read-only Fable pass on Dave\'s words o
   assert.ok(critic && !/\b(Bash|Write|Edit|PowerShell|NotebookEdit|Agent)\b/.test(critic), `critic is no longer read-only: tools ${critic}`);
 });
 
-test('A8 the settings template allows Skill(second-opinion), so -p runs can load it', () => {
+test('A8 the skill grants no tools and no settings rule pre-approves it, so -p loads it with its own permissions', () => {
+  const front = readFileSync(SKILL, 'utf8').split(/^---$/m)[1] ?? '';
+  assert.doesNotMatch(front, /^allowed-tools:/m, 'second-opinion declares allowed-tools: -p refuses the load, and an allow rule would hand the grants to unattended runs');
+  assert.doesNotMatch(readFileSync(SKILL, 'utf8'), /git diff --output=/, 'SKILL.md tells a session to run git diff --output (writes to any path)');
   const settings = JSON.parse(readFileSync(TEMPLATE, 'utf8'));
-  assert.ok((settings.permissions?.allow ?? []).includes('Skill(second-opinion)'), 'permissions.allow in .claude/settings.json.template lacks Skill(second-opinion)');
-  const denied = [...(settings.permissions?.deny ?? []), ...(settings.permissions?.ask ?? [])].filter((r) => /^Skill\b/.test(r));
-  assert.deepEqual(denied, [], `the template denies or asks for a skill: ${denied.join(', ')}`);
+  const rules = ['allow', 'ask', 'deny'].flatMap((k) => settings.permissions?.[k] ?? []).filter((r) => /^Skill\(second-opinion/.test(r));
+  assert.deepEqual(rules, [], `the template carries a rule for the skill: ${rules.join(', ')}`);
 });

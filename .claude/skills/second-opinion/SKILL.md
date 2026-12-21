@@ -1,7 +1,6 @@
 ---
 name: second-opinion
 description: "Gets a reviewer's check at a decision point (Opus high; Fable only on 'Fable pass' or 'Fable review'). Use when the user says 'second opinion', 'advisor pass', 'Fable pass' or 'Fable review', or on multi-step work before an approach, after a repeated error, or before a done claim."
-allowed-tools: [Read, Grep, Glob, Agent, "Write(.claude/cache/e2e/**)", "Edit(.claude/cache/e2e/**)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git status:*)"]
 ---
 
 # Second opinion
@@ -44,9 +43,9 @@ from 27 Fable subagent runs; source: the Fable proposal in `.claudedocs/e2e-advi
    own folder. That folder is gitignored, and `land-pr.ps1` copies it out before it removes a worktree.
    Use the form below. The reviewer reads the files you name. It does not see your transcript, so the
    brief must carry what you tried and dropped.
-   Before done: also run `git diff --output=.claude/cache/e2e/<date>-second-opinion-<slug>.diff <base>`
-   (base against the working tree, so work you were told not to commit is in it) and list that file under
-   "Files to read". Name each untracked file from `git status --short` there too: `git diff` leaves them out.
+   Before done: also run `git diff <base>` (base against the working tree, so work you were told not to
+   commit is in it). Save its output with the Write tool to `.claude/cache/e2e/<date>-second-opinion-<slug>.diff`
+   and list that file under "Files to read". Never use `git diff --output`: it writes to any path. Name each untracked file from `git status --short` there too: `git diff` leaves them out.
    `critic` has no Bash: never name a command for it to run.
 3. Spawn the agent for the point (table above). Prompt: "Review only. Do not edit, write or commit.
    Read the brief at <full path>. Read the files it names. Answer the question in it. Give findings
