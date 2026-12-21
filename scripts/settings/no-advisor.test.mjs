@@ -139,7 +139,7 @@ test('A7 the second-opinion skill runs a read-only Fable pass on Dave\'s words o
 });
 
 /** A told-to-run git diff --output, in the = form or the space form (both write to any path). */
-const GIT_OUTPUT = /git diff --output=/;
+const GIT_OUTPUT = /git diff --output(=|\s+\S)/;
 
 test('A8 the skill grants no tools and no settings rule pre-approves it, so -p loads it with its own permissions', () => {
   const front = readFileSync(SKILL, 'utf8').split(/^---$/m)[1] ?? '';
