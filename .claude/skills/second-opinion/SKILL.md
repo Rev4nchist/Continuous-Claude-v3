@@ -1,7 +1,7 @@
 ---
 name: second-opinion
 description: "Gets an Opus-high reviewer's check at a decision point. Use when the user says 'second opinion' or 'advisor pass', or on multi-step work before an approach, after a repeated error, or before a done claim."
-allowed-tools: [Read, Grep, Glob, Agent, "Write(.claude/cache/e2e/**)", "Edit(.claude/cache/e2e/**)", "Bash(git diff:*)", "Bash(git log:*)"]
+allowed-tools: [Read, Grep, Glob, Agent, "Write(.claude/cache/e2e/**)", "Edit(.claude/cache/e2e/**)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git status:*)"]
 ---
 
 # Second opinion
@@ -32,8 +32,10 @@ Skip the check on a short task where the next step comes straight from a tool re
    own folder. That folder is gitignored, and `land-pr.ps1` copies it out before it removes a worktree.
    Use the form below. The reviewer reads the files you name. It does not see your transcript, so the
    brief must carry what you tried and dropped.
-   Before done: also run `git diff --output=.claude/cache/e2e/<date>-second-opinion-<slug>.diff <base>..HEAD`
-   and list that file under "Files to read". `critic` has no Bash: never name a command for it to run.
+   Before done: also run `git diff --output=.claude/cache/e2e/<date>-second-opinion-<slug>.diff <base>`
+   (base against the working tree, so work you were told not to commit is in it) and list that file under
+   "Files to read". Name each untracked file from `git status --short` there too: `git diff` leaves them out.
+   `critic` has no Bash: never name a command for it to run.
 3. Spawn the agent for the point (table above). Prompt: "Review only. Do not edit, write or commit.
    Read the brief at <full path>. Read the files it names. Answer the question in it. Give findings
    with file:line, most severe first."

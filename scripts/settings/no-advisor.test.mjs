@@ -61,7 +61,15 @@ const ADVISOR_USE = new RegExp([
  * The 1-based line numbers in `text` where ADVISOR_USE matches: a line alone, or a sentence wrapped over a line and the next one
  * (joined by one space; reported at its first line, only when neither line matches alone, so a hit is never counted twice).
  */
-const scanText = (text) => text.split(/\r?\n/).flatMap((line, i) => (ADVISOR_USE.test(line) ? [i + 1] : []));
+const scanText = (text) => {
+  const lines = text.split(/\r?\n/);
+  const alone = lines.map((l) => ADVISOR_USE.test(l));
+  return lines.flatMap((line, i) => {
+    if (alone[i]) return [i + 1];
+    const next = lines[i + 1];
+    return next !== undefined && !alone[i + 1] && ADVISOR_USE.test(`${line.trim()} ${next.trim()}`) ? [i + 1] : [];
+  });
+};
 
 test('A1 the settings template does not set advisorModel', () => {
   const settings = JSON.parse(readFileSync(TEMPLATE, 'utf8'));
