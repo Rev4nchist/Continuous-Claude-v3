@@ -213,3 +213,10 @@ test('R9q: the base-baseline scratch folder is removed when the write into it th
   assert.notEqual(r.status, 0);
   assert.deepEqual(readdirSync(temp), [], 'the scratch folder stayed');
 });
+
+test('R9r: a require with white space before the parenthesis is followed (CLI minor)', () => {
+  const files = { 'scripts/a.test.mjs': "require ('./fx.cases.cjs');\n", 'scripts/fx.cases.cjs': `const d = ${RAW}` };
+  const r = check(fixture(files, {}));
+  assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stderr, /GREW: scripts\/fx\.cases\.cjs/);
+});
