@@ -17,7 +17,6 @@
 // that closes clean removes everything inside, also a part that a nested run would have kept.
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { randomBytes } from 'node:crypto';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { removeTree } from './temp-tracker.mjs';
 
@@ -72,11 +71,40 @@ function linkOrFolderExists(path) {
   try { lstatSync(path); return true; } catch { return false; }
 }
 
+/** Remove the empty folder that holds a tombstone. rmdir only: a folder with content stays. */
+function dropHolder(holder) {
+  try { rmdirSync(holder); } catch { /* not empty, or already gone */ }
+}
+
+/**
+ * Move the root to its tombstone. The record names it BEFORE the rename (tombstonePending until the rename returns), so a run that dies here
+ * never leaves a folder that no record names; a reader checks that the path exists. A record that cannot be written does not stop the move.
+ * Returns { holder, tomb }, or null when the folder cannot be moved: the record then names no tombstone and no empty folder stays.
+ */
+function moveToTombstone(ctx) {
+  let holder;
+  try { holder = mkdtempSync(`${ctx.root}.rm-`); } catch { return null; }
+  const tomb = join(holder, 'root');
+  ctx.record.tombstone = tomb;
+  ctx.record.tombstonePending = true;
+  writeRecord(ctx, 'running');
+  ctx.seams.beforeRename?.(ctx.root); // a test seam: the run stops between the record write and the rename
+  try { renameSync(ctx.root, tomb); } catch {
+    delete ctx.record.tombstone;
+    delete ctx.record.tombstonePending;
+    dropHolder(holder);
+    return null;
+  }
+  delete ctx.record.tombstonePending;
+  writeRecord(ctx, 'running');
+  return { holder, tomb };
+}
+
 /**
  * The clean close: remove the root, and its record with it.
  * A root that is a link now, or another folder than the one made, is never touched (kept: identity).
- * The root is renamed to a UNIQUE tombstone beside it first (<root>.rm-<random>). A rename that fails means a process holds a part of the tree:
- * kept: busy, and NOTHING is deleted. After the rename the tombstone's dev and ino are checked against the record: a folder that is not the one made
+ * The root is moved into a new folder of its own beside it first (<root>.rm-XXXXXX/root): a Windows rename replaces a file, so the target never
+ * exists before. A rename that fails means a process holds a part of the tree: kept: busy, and NOTHING is deleted. After the rename the tombstone's dev and ino are checked against the record: a folder that is not the one made
  * (a replacement that came after the first check) is kept: identity, the record names it, and nothing is removed.
  * A tombstone that will not go away completely is kept: busy too, and the record names it.
  */
@@ -89,11 +117,13 @@ function finish(ctx) {
   }
   if (st.isSymbolicLink() || !sameIdentity(st, ctx.record)) return writeRecord(ctx, 'kept: identity');
   ctx.seams.afterIdentity?.(ctx.root); // a test seam: the pause between the first identity check and the rename
-  const tomb = `${ctx.root}.rm-${randomBytes(4).toString('hex')}`;
-  try { renameSync(ctx.root, tomb); } catch { return writeRecord(ctx, 'kept: busy'); }
-  if (!tombstoneIsOurs(tomb, ctx.record)) { ctx.record.tombstone = tomb; return writeRecord(ctx, 'kept: identity'); }
+  const moved = moveToTombstone(ctx);
+  if (!moved) return writeRecord(ctx, 'kept: busy');
+  const { holder, tomb } = moved;
+  if (!tombstoneIsOurs(tomb, ctx.record)) return writeRecord(ctx, 'kept: identity');
   removeTree(tomb);
-  if (linkOrFolderExists(tomb)) { ctx.record.tombstone = tomb; return writeRecord(ctx, 'kept: busy'); }
+  if (linkOrFolderExists(tomb)) return writeRecord(ctx, 'kept: busy');
+  dropHolder(holder);
   dropRecord(ctx);
   return 'removed';
 }
@@ -148,7 +178,7 @@ function makeRoot({ label, base, dir, seams }) {
  *  - reused: this process already runs inside a parent's root (the marker names the current Temp). One root per run tree; close does nothing.
  *  - close: keeps the root for a live child, a signal, an exit, an error, a timeout, a changed identity or a folder a process still holds.
  *    Otherwise it removes the root and its record.
- * `base`, `env`, `recordsDir` and `seams` ({ afterIdentity(root) }, called between the identity check and the rename of a clean close) are seams for tests (the defaults are the real Temp, the real environment and the real state folder).
+ * `base`, `env`, `recordsDir` and `seams` ({ afterIdentity(root) } after the identity check, { beforeRename(root) } after the record names the tombstone) are seams for tests (the defaults are the real Temp, the real environment and the real state folder).
  * `seams` are ignored when `base` is the real Temp.
  */
 export function openRunTemp({ label = 'run', base = tmpdir(), env = process.env, recordsDir, seams } = {}) {
