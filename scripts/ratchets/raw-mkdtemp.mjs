@@ -42,7 +42,7 @@ const baselineFile = resolve(valueOf('--baseline', join(root, 'scripts', 'ratche
 const posix = (p) => p.replace(/\\/g, '/');
 const rel = (p) => posix(relative(root, p));
 
-const IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g;
+const IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g;
 const RAW_CALL = /\bmkdtemp(?:Sync)?\s*\(/g; // white space or a line break may come before the parenthesis
 
 function notChecked(message) {
