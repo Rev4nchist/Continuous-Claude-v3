@@ -48,6 +48,15 @@ test('GL8: the sync-cursor-test gate allows 15 minutes (the test took 7.7 min al
   assert.equal(gate.timeoutMs, 15 * MIN, `sync-cursor-test limit is ${gate.timeoutMs / MIN} min`);
 });
 
+// Card stamp-keep-carry-flake. Way it can fail: the github-lib-tests gate keeps a limit below its run time. On 2026-12-21 the gate passed
+// 189 of 189 in 121.6 s inside a pre-pr against a 2 minute limit and failed on time; alone it took 104 s
+// (.claudedocs/e2e-stamp-keep-carry-flake/lib-tests-alone.txt). The limit is 5 minutes, room for load.
+test('GL10: the github-lib-tests gate allows 5 minutes (189 tests took 121.6 s in a pre-pr on 2026-12-21)', () => {
+  const gate = gateById('github-lib-tests');
+  assert.ok(gate, 'the gate exists');
+  assert.equal(gate.timeoutMs, 5 * MIN, `github-lib-tests limit is ${gate.timeoutMs / MIN} min`);
+});
+
 test('GL2: the gate runs every review-eval test file except the six git-heavy ones', () => {
   const gate = gateById('review-eval-tests');
   const args = gate.args.map((a) => a.replaceAll('\\', '/'));
