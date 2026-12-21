@@ -138,10 +138,17 @@ test('A7 the second-opinion skill runs a read-only Fable pass on Dave\'s words o
   assert.ok(critic && !/\b(Bash|Write|Edit|PowerShell|NotebookEdit|Agent)\b/.test(critic), `critic is no longer read-only: tools ${critic}`);
 });
 
+/** A told-to-run git diff --output, in the = form or the space form (both write to any path). */
+const GIT_OUTPUT = /git diff --output=/;
+
 test('A8 the skill grants no tools and no settings rule pre-approves it, so -p loads it with its own permissions', () => {
   const front = readFileSync(SKILL, 'utf8').split(/^---$/m)[1] ?? '';
   assert.doesNotMatch(front, /^allowed-tools:/m, 'second-opinion declares allowed-tools: -p refuses the load, and an allow rule would hand the grants to unattended runs');
-  assert.doesNotMatch(readFileSync(SKILL, 'utf8'), /git diff --output=/, 'SKILL.md tells a session to run git diff --output (writes to any path)');
+  assert.doesNotMatch(readFileSync(SKILL, 'utf8'), GIT_OUTPUT, 'SKILL.md tells a session to run git diff --output (writes to any path)');
+  // CLI review of ac6dd5a2: both forms of the option write a file; the prohibition line must stay allowed.
+  for (const bad of ['run `git diff --output=.claude/cache/e2e/x.diff <base>`', 'Run git diff --output /tmp/review.diff <base>'])
+    assert.match(bad, GIT_OUTPUT, `missed: ${bad}`);
+  assert.doesNotMatch('Never use `git diff --output`: it writes to any path.', GIT_OUTPUT, 'false hit on the prohibition line');
   const settings = JSON.parse(readFileSync(TEMPLATE, 'utf8'));
   const rules = ['allow', 'ask', 'deny'].flatMap((k) => settings.permissions?.[k] ?? []).filter((r) => /^Skill\(second-opinion/.test(r));
   assert.deepEqual(rules, [], `the template carries a rule for the skill: ${rules.join(', ')}`);
