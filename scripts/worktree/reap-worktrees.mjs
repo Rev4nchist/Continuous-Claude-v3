@@ -213,7 +213,8 @@ export function readKeepList(file) {
   let rows;
   try { rows = JSON.parse(readFileSync(file, 'utf8')).keep; } catch (err) { throw new KeepListError(`keep list ${file} cannot be read (${err.code ?? 'not valid JSON'})`); }
   const text = (v) => typeof v === 'string' && v.trim() !== '';
-  if (!Array.isArray(rows) || !rows.every((r) => text(r?.name) && text(r?.reason))) throw new KeepListError(`keep list ${file} is malformed: "keep" must be a list of { name, reason }`);
+  const folder = (v) => text(v) && v === v.trim() && !/[\\/]/.test(v); // a padded name or a path would protect nothing
+  if (!Array.isArray(rows) || !rows.every((r) => folder(r?.name) && text(r?.reason))) throw new KeepListError(`keep list ${file} is malformed: "keep" must be a list of { name, reason }`);
   return new Map(rows.map((r) => [r.name.toLowerCase(), r.reason]));
 }
 

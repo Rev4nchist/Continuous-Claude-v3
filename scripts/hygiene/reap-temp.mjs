@@ -26,7 +26,7 @@
  * Refuses (exit 2): --apply or any other unknown flag, a missing or unparsable prefixes file, a root that is not a folder, a prefixes file that lists a prefix twice, a state or log folder that is the root, inside it (links resolved)
  * or holds it.
  * Skips (exit 10, a warn exit): free memory under 3 GiB. A skip leaves last-run.json as it was.
- * Exit 1: the folder could not be read to the end (partial:true) or the state could not be written.
+ * Exit 1: the folder could not be read to the end (partial:true), the two reads of the would-remove list differ, or the state could not be written.
  *
  * It writes nothing inside the root. State: <home>/.claude/state/temp-reaper/last-run.json, and one summary row in
  * <home>/.claude/logs/temp-reaper/<YYYY-MM-DD>.jsonl. A MODE file under that state folder changes nothing: this file never reads it.
@@ -130,10 +130,10 @@ const sameOrInside = (parent, child) => {
 
 /** Why an output file must not be written, or null. A link (symbolic or hard) or a file that resolves into the root would carry the write into the root. */
 function unsafeOutput(file, realRoot) {
-  let st;
-  try { st = lstatSync(file); } catch { return null; } // absent: the write creates a plain file
-  if (st.isSymbolicLink()) return `${file} is a link`;
-  if (st.nlink > 1) return `${file} has ${st.nlink} hard links`;
+  let st = null;
+  try { st = lstatSync(file); } catch { /* absent: the write creates a plain file, but its folder can still lead into the root */ }
+  if (st?.isSymbolicLink()) return `${file} is a link`;
+  if (st && st.nlink > 1) return `${file} has ${st.nlink} hard links`;
   return sameOrInside(realRoot, realPath(file)) ? `${file} resolves inside the root` : null;
 }
 
@@ -243,15 +243,14 @@ function judgeAll(names, ctx) {
   return { candidates: rows.filter((r) => !r.reason), kept: rows.filter((r) => r.reason) };
 }
 
-/** The run-root names of a fresh listing, or { error } when it cannot be read to the end inside maxMs. */
-function listRuns(openDir, root, cfg, now, maxMs) {
+/** The run-root names of a fresh listing, or { error } when it cannot be read to the end before `deadline`: both reads share one time cap. */
+function listRuns(openDir, root, cfg, now, deadline) {
   const names = [];
-  const started = now();
   let dir;
   try { dir = openDir(root); } catch (err) { return { error: err.message }; }
   try {
     for (let ent = dir.readSync(); ent; ent = dir.readSync()) {
-      if (now() - started >= maxMs) return { error: `time cap ${maxMs} ms` };
+      if (now() >= deadline) return { error: 'time cap reached' };
       if (classify(ent, cfg) === `gate:${RUN_PREFIX}`) names.push(String(ent.name));
     }
   } catch (err) { return { error: err.message }; } finally {
@@ -276,7 +275,7 @@ function dryRun(names, again, ctx, partial, betweenReads) {
   const counts = { first: first.candidates.length, second: second.candidates.length };
   const countMatch = counts.first === counts.second && key(first.candidates) === key(second.candidates);
   const vacuous = counts.first === 0 && counts.second === 0;
-  return { candidates: first.candidates, kept: second.kept, counts, countMatch, vacuous, signable: countMatch && !vacuous, error: null };
+  return { candidates: countMatch ? first.candidates : [], kept: second.kept, counts, countMatch, vacuous, signable: countMatch && !vacuous, error: null };
 }
 
 /**
@@ -353,7 +352,7 @@ export function main(argv, deps = {}) {
 
   const sum = Object.values(reasons).reduce((a, b) => a + b, 0);
   const ctx = { root, cfg, now: now(), isAlive: deps.isAlive ?? pidAlive, recordsDir: path.join(home, '.claude', 'state', 'temp-runs') };
-  const list = dryRun(runNames, () => listRuns(openDir, root, cfg, now, maxMs), ctx, partial, deps.betweenReads ?? (() => {}));
+  const list = dryRun(runNames, () => listRuns(openDir, root, cfg, now, started + maxMs), ctx, partial, deps.betweenReads ?? (() => {}));
   const mismatch = !partial && !list.countMatch;
   const run = {
     at, root, total, reasons, partial, sumMatches: sum === total, elapsedMs: now() - started,
