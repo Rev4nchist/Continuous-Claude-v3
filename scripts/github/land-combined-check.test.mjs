@@ -27,6 +27,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runCombinedCheck, defaultChecks } from './land-combined-check.mjs';
 import * as helper from './land-combined-check.mjs';
+import { openRunTemp } from '../lib/run-temp.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, 'land-combined-check.mjs');
@@ -781,6 +782,42 @@ test('C58: primaryRoot of a linked worktree is the checkout that holds the commo
   assert.ok(same(helper.primaryRoot(wt), r.repo), 'from a linked worktree');
   assert.ok(same(helper.primaryRoot(r.repo), r.repo), 'from the checkout');
   assert.equal(helper.primaryRoot(join(r.dir, 'no-such-folder')), null);
+});
+
+test('C65: in a reused run root the pytest check removes its own folders after a clean child, and keeps them after a child that may still run (aegis P2 4)', () => {
+  const tree = treeWith({ 'opc/tests/test_x.py': 'def test_x():\n    pass\n' });
+  for (const [result, left] of [[{ status: 0 }, 0], [{ status: null, signal: 'SIGTERM' }, 2]]) {
+    const root = treeWith({});
+    const [check] = helper.planChecks(['opc/tests/test_x.py'], tree, { python: 'PY', tempRoot: root, tempReused: true, baselineAt: () => '{"failing":[]}' }).checks;
+    helper.runOne(check, 60, {}, () => result);
+    assert.equal(readdirSync(root).length, left, JSON.stringify(result));
+  }
+  const owned = treeWith({});
+  const [check] = helper.planChecks(['opc/tests/test_x.py'], tree, { python: 'PY', tempRoot: owned, baselineAt: () => '{"failing":[]}' }).checks;
+  helper.runOne(check, 60, {}, () => ({ status: 0 }));
+  assert.equal(readdirSync(owned).length, 2, 'a root this run owns goes away whole: the check removes nothing');
+});
+
+test('C66: runCombinedCheck tells the pytest check that the run root is reused', () => {
+  const r = opcRepo({ failing: [] }, OPC_TEST_FILES('def test_new():\n    assert True\n'));
+  const root = treeWith({});
+  let ran = 0;
+  runCombinedCheck(opts(r, { checkCmd: '', checks: undefined, python: 'PY', runTemp: { root, env: {}, reused: true } }), { spawn: () => { ran += 1; return { status: 0 }; } });
+  assert.equal(ran, 1, 'the pytest check ran');
+  assert.deepEqual(readdirSync(root), []);
+});
+
+test('C67: the real CLI, nested in a run root, keeps that root when its check times out (review P2, ELEPHANT 1)', () => {
+  const r = makeRepo();
+  const head = branch(r.repo, 'pr-b', 'main', { 'sleep.mjs': 'setTimeout(() => {}, 30000);\n' });
+  landOnMain(r.repo, { 'a.js': 'function foo() { return 2; }\n' });
+  const base = treeWith({ 'seed.txt': '' });
+  const rec = treeWith({});
+  const parent = openRunTemp({ label: 'parent', base, recordsDir: rec, env: {} });
+  const env = { ...process.env, ...parent.env, CCV3_TEMP_RUNS_DIR: rec };
+  const res = spawnSync(process.execPath, [SCRIPT, '--repo-path', r.repo, '--remote', 'fork', '--head', head, '--base', 'main', '--check-cmd', 'node sleep.mjs', '--timeout-sec', '1', '--log', join(r.dir, 'log.jsonl')], { encoding: 'utf8', env });
+  assert.match(res.stdout, /timed out/, res.stdout + res.stderr);
+  assert.equal(parent.close({ live: 0 }), 'kept: nested');
 });
 
 test('C41b: a missing pwsh in a real run is exit 2 "could not check": not a file failure and not a pass', () => {
