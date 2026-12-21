@@ -19,9 +19,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
 import { BASE_TOKEN, gatesFor, withBase } from './pre-pr.mjs';
 
@@ -195,4 +195,21 @@ test('R9p: a base ref with no merge base with HEAD is not checked (TIGER 7)', ()
   const r = check(root, '--base-ref', 'main');
   assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
   assert.match(r.stderr, /not checked: no merge base/);
+});
+
+test('R9q: the base-baseline scratch folder is removed when the write into it throws (ELEPHANT 3)', () => {
+  const root = gitFixture({ 'scripts/fx.cases.mjs': 2 }, { 'scripts/fx.cases.mjs': 2 });
+  const temp = makeTempDir('raw-mkdtemp-scratch-');
+  const preload = join(makeTempDir('raw-mkdtemp-preload-'), 'throw.mjs');
+  writeFileSync(preload, [
+    "import fs from 'node:fs';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    'const real = fs.writeFileSync;',
+    "fs.writeFileSync = (p, ...a) => { if (String(p).endsWith('base.json')) throw new Error('planted write failure'); return real(p, ...a); };",
+    'syncBuiltinESMExports();',
+  ].join('\n'));
+  const r = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, RATCHET, '--root', root, '--base-ref', 'main'], { encoding: 'utf8', windowsHide: true, timeout: 60_000, env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp } });
+  assert.match(r.stderr, /planted write failure/, 'the failure was planted');
+  assert.notEqual(r.status, 0);
+  assert.deepEqual(readdirSync(temp), [], 'the scratch folder stayed');
 });
