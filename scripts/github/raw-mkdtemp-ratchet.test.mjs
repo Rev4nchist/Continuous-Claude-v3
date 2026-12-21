@@ -177,3 +177,22 @@ test('R9n: an edit of only the ratchet or its baseline selects the ratchet regre
     assert.equal(gate.args[0], '--test');
   }
 });
+
+test('R9o: a failed git read of the base baseline is not checked, never "no baseline" (TIGER 7)', () => {
+  const root = gitFixture({ 'scripts/fx.cases.mjs': 2 }, { 'scripts/fx.cases.mjs': 2 });
+  const blob = git(root, 'rev-parse', 'main:scripts/ratchets/raw-mkdtemp-baseline.json');
+  rmSync(join(root, '.git', 'objects', blob.slice(0, 2), blob.slice(2)), { force: true });
+  const r = check(root, '--base-ref', 'main');
+  assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stderr, /not checked/);
+  assert.doesNotMatch(r.stdout, /has no baseline file/);
+});
+
+test('R9p: a base ref with no merge base with HEAD is not checked (TIGER 7)', () => {
+  const root = gitFixture({ 'scripts/fx.cases.mjs': 2 }, { 'scripts/fx.cases.mjs': 2 });
+  git(root, 'checkout', '-q', '--orphan', 'unrelated');
+  git(root, 'commit', '-q', '-m', 'unrelated');
+  const r = check(root, '--base-ref', 'main');
+  assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stderr, /not checked: no merge base/);
+});
