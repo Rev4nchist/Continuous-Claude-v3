@@ -399,6 +399,18 @@ const watched = (...prs: number[]) => ({ [KEY]: { prs: prs.map(pr => ({ pr, stat
 const command = ($: Engine, name: string, args: string, origin: { kind: string } = { kind: 'composer' }) =>
   $.command.run({ command: name, args, origin: (origin.kind === 'plugin' ? { kind: 'plugin', name: 'other-mod' } : origin) as never, presentation: { isFullscreen: false, columns: 100 } })
 const ticksOf = (w: { seen: { slot: { argv: string[] }[] } }) => w.seen.slot.filter(run => run.argv[0] === 'tick')
+
+describe('slot: the tick stops with a headless start (desktop card)', () => {
+  test('DS4b a headless start after an interactive one runs no more ticks', async ($, on) => {
+    const w = loopWorld(on, { file: ACTIVE })
+    await startLoop($)
+    await w.clock.advance(TICK)
+    expect(ticksOf(w).length).toBe(1)
+    await startLoop($, false)
+    await w.clock.advance(TICK * 2)
+    expect(ticksOf(w).length).toBe(1)
+  })
+})
 const FAIL: Reply = { code: 2, out: '{"ok":false,"reason":"slot-queue: bad state file"}' }
 const NO_ACTIONS: Reply = { out: JSON.stringify({ ...JSON.parse(TICKS.queued), actions: [] }) }
 
