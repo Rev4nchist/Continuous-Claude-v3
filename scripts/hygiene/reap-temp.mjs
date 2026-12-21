@@ -200,7 +200,7 @@ function ownerProblem(record, now, isAlive) {
   return now - started < MIN_AGE_MS ? 'younger than 24 h' : null;
 }
 
-/** The full identity check of one folder against its owner record. Reads only, never throws: { ok: true } or { ok: false, reason }. */
+/** The full identity check of one folder against its owner record. Reads only, never throws: { ok: true, dev, ino } or { ok: false, reason }. */
 export function checkIdentity({ path: target, recordFile }, { root, cfg, now = Date.now(), isAlive = pidAlive, lstat = lstatSync }) {
   const no = (reason) => ({ ok: false, reason });
   const { record, reason } = readRecord(recordFile);
@@ -212,7 +212,7 @@ export function checkIdentity({ path: target, recordFile }, { root, cfg, now = D
   if (norm(realPath(path.dirname(record.root))) !== norm(realPath(root))) return no('outside the root');
   if (!isPathOfRecord(target, record.root)) return no('not a path of this record');
   const bad = diskProblem(target, record, lstat) ?? ownerProblem(record, now, isAlive);
-  return bad ? no(bad) : { ok: true };
+  return bad ? no(bad) : { ok: true, dev: record.dev, ino: record.ino };
 }
 
 /** What became of a listed folder: 'gone' or a 'kept: ...' reason. Reads only. An unreadable path is never 'gone'. */
@@ -234,9 +234,7 @@ function judge(name, ctx) {
     const deeper = checkIdentity({ path: inner, recordFile }, ctx);
     if (deeper.ok || (deeper.reason !== 'unreadable' && deeper.reason !== 'identity')) { res = deeper; target = inner; }
   }
-  if (!res.ok) return { path: target, reason: res.reason };
-  const { record } = readRecord(recordFile);
-  return record ? { path: target, dev: record.dev, ino: record.ino } : { path: target, reason: 'record changed during the read' };
+  return res.ok ? { path: target, dev: res.dev, ino: res.ino } : { path: target, reason: res.reason };
 }
 
 /** One read of the list: every name judged now. { candidates, kept }. */

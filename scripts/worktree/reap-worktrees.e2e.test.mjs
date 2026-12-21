@@ -424,7 +424,8 @@ test('wW: a malformed or missing keep list stops the run, in a dry run and at ap
 test('wX: the CLI with no keep file ends with exit 1 and one line', () => {
   const p = makePrimary(); const dir = addWt(p, 'wt-nokeep'); age(dir, 3);
   const box = mkdtempSync(path.join(tmp, 'nokeep-'));
-  for (const d of ['worktree', 'lib']) cpSync(path.join(HERE, '..', d), path.join(box, 'scripts', d), { recursive: true });
+  const keep = (src) => !/[\\/](node_modules|\.git)([\\/]|$)/.test(src);
+  for (const d of ['worktree', 'lib']) cpSync(path.join(HERE, '..', d), path.join(box, 'scripts', d), { recursive: true, filter: keep });
   rmSync(path.join(box, 'scripts', 'worktree', 'reaper-keep.json'), { force: true });
   const lanesFile = path.join(p.home, 'lanes.json'); writeFileSync(lanesFile, JSON.stringify({ board: 'continuous-claude', lanes: [{ id: 're-program', state: 'active' }] }));
   const r = spawnSync(process.execPath, [path.join(box, 'scripts', 'worktree', 'reap-worktrees.mjs'), '--root', p.root, '--home', p.home, '--lanes-file', lanesFile], { encoding: 'utf8', windowsHide: true, timeout: 120000 });
