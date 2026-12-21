@@ -861,10 +861,11 @@ chk "live HOME: a dry run with SYNC_ALLOW_BRANCH=1 still works" "$(printf '%s' "
 out="$(USERPROFILE="$HOMEDIR" TMPDIR="$HOMEDIR" TEMP="$HOMEDIR" TMP="$HOMEDIR" SYNC_ALLOW_BRANCH=1 sync --changed)"
 chk "live HOME: TMPDIR=\$HOME (HOME is the account profile) does not make it temp" "$(printf '%s' "$out" | grep -q 'dry-run only' && echo 1 || echo 0)"
 chk "live HOME: r.md still NOT live after the TMPDIR=\$HOME try" "$(not "$ACT/rules/r.md")"
-# POSIX: USERPROFILE is unset there. The account home comes from the passwd entry (a getent shim here), never from HOME (CLI round 1, minor).
+# POSIX has no USERPROFILE: the account home comes from the passwd entry (a getent shim here), never from HOME (CLI round 1, minor).
+# USERPROFILE names another dir, so only the passwd branch can match. An empty one breaks node's homedir() on Windows.
 GT="$FIX/getent-shim"; mkdir -p "$GT"; printf '#!/bin/sh\necho "acct:x:1000:1000::%s:/bin/sh"\n' "$HOMEDIR" > "$GT/getent"; chmod +x "$GT/getent"
-out="$(PATH="$GT:$PATH" USERPROFILE="" TMPDIR="$HOMEDIR" TEMP="$HOMEDIR" TMP="$HOMEDIR" SYNC_ALLOW_BRANCH=1 sync --changed)"
-chk "live HOME: the passwd account home does not count as temp (USERPROFILE unset)" "$(printf '%s' "$out" | grep -q 'dry-run only' && echo 1 || echo 0)"
+out="$(PATH="$GT:$PATH" USERPROFILE="$OTHERTMP" TMPDIR="$HOMEDIR" TEMP="$HOMEDIR" TMP="$HOMEDIR" SYNC_ALLOW_BRANCH=1 sync --changed)"
+chk "live HOME: the passwd account home does not count as temp (USERPROFILE names another dir)" "$(printf '%s' "$out" | grep -q 'dry-run only' && echo 1 || echo 0)"
 chk "live HOME: r.md still NOT live after the passwd-home try" "$(not "$ACT/rules/r.md")"
 SYNC_ALLOW_BRANCH=1 sync --changed >/dev/null
 chk "temp HOME: SYNC_ALLOW_BRANCH=1 still copies (the W2 gate path)" "$(has "$ACT/rules/r.md")"
