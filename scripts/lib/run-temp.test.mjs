@@ -23,6 +23,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { makeTempDir, registerTempCleanup, removeTree } from './temp-tracker.mjs';
 import * as RUN_TEMP from './run-temp.mjs';
@@ -299,4 +300,12 @@ test('RT17b: the control: with no replacement the owned folder and its record ar
   assert.equal(state, 'removed');
   assert.deepEqual(readdirSync(s.base), []);
   assert.deepEqual(readdirSync(s.rec), []);
+});
+
+test('RT18: seams are for tests only: on the real Temp as base they are ignored (aegis P2 5)', () => {
+  const s = scratch();
+  let ran = false;
+  const run = openRunTemp({ label: 'test', base: tmpdir(), recordsDir: s.rec, env: {}, seams: { afterIdentity() { ran = true; } } });
+  assert.equal(run.close({ live: 0 }), 'removed');
+  assert.equal(ran, false, 'a seam ran on a run root in the real Temp');
 });
