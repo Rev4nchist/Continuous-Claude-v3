@@ -220,3 +220,10 @@ test('R9r: a require with white space before the parenthesis is followed (CLI mi
   assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
   assert.match(r.stderr, /GREW: scripts\/fx\.cases\.cjs/);
 });
+
+test('R9s: a long call does not hide its tmpdir (CLI minor)', () => {
+  const long = `const d = ${'mkdtemp'}Sync(path.join('${'p'.repeat(300)}', os.tmpdir()));\n`;
+  const r = check(fixture({ 'scripts/a.test.mjs': A_IMPORTS_FX, 'scripts/fx.cases.mjs': long }, {}));
+  assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stderr, /GREW: scripts\/fx\.cases\.mjs/);
+});
