@@ -898,6 +898,17 @@ mkdir -p "$REPO/docs"; printf 'note\n' > "$REPO/docs/untracked-note.md"
 LIVE sync --changed >/dev/null
 chk "(p) an untracked file under top-level docs does not block (the sync never copies it)" "$(has "$ACT/rules/p1.md")"
 rm -f "$REPO/docs/untracked-note.md"; sync --changed >/dev/null
+# (q) seat finding: a rotated log under .claude is untracked and not ignored. The sync never copies it, so it must not block.
+printf 'q1\n' > "$REPO/.claude/rules-src/q1.md"; commit t22-q-logs; g push -q fork main
+mkdir -p "$REPO/.claude/logs" "$REPO/.claude/cache"
+printf 'old\n' > "$REPO/.claude/logs/intel-bus.jsonl.1"; printf 'c\n' > "$REPO/.claude/cache/x.tmp"
+LIVE sync --changed >/dev/null
+chk "(q) untracked files under .claude/logs and .claude/cache do not block a live sync" "$(has "$ACT/rules/q1.md")"
+printf 'q2\n' > "$REPO/.claude/rules-src/q2.md"; commit t22-q-copied; g push -q fork main
+mkdir -p "$REPO/.claude/hooks"; printf 'dirty\n' > "$REPO/.claude/hooks/dirty-hook.sh"   # copied by the sync: still blocks
+out="$(LIVE sync --changed)"
+chk "(q) an untracked file the sync copies still blocks" "$( [ ! -e "$ACT/rules/q2.md" ] && printf '%s' "$out" | grep -q 'Sync skipped: uncommitted' && echo 1 || echo 0)"
+rm -rf "$REPO/.claude/hooks/dirty-hook.sh" "$REPO/.claude/logs" "$REPO/.claude/cache"; sync --changed >/dev/null
 
 echo "=== T23: SYNC_ALLOW_BRANCH=1 syncs only into a temp HOME, never the live one (card main-sync-lock) ==="
 # The Windows gates run a real branch sync into a temp HOME (docs/ccv3-1/WINDOWS-GATES.md W2). A live HOME must refuse it.

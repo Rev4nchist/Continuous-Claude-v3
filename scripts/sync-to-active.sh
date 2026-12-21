@@ -200,11 +200,16 @@ if $SYNC_ON_MAIN && ! $DRY_RUN && git -C "$REPO_ROOT" rev-parse --git-dir >/dev/
         exit 0
     fi
     # The copy reads files from the working tree, not from HEAD. On a live HOME, uncommitted or untracked files
-    # that the sync copies or runs would go live with a clean-looking HEAD (critic and aegis round). The paths are
-    # the copy sources (.claude, project_memory.py, machine) and scripts, which the sync runs. land-pr.ps1 syncs
-    # from a clean temp worktree, so it never sees this. A temp HOME is harmless and skips the check.
+    # that the sync copies or runs would go live with a clean-looking HEAD (critic and aegis round). The list names
+    # the copy sources, not all of .claude: a rotated log in .claude/logs is untracked and not ignored, and would
+    # skip every live sync (seat finding). A new copy source below must be added here. scripts is listed because
+    # the sync runs it. land-pr.ps1 syncs from a clean temp worktree, so it never sees this. A temp HOME skips it.
     if ! sync_home_is_temp; then
-        gh_dirty="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all -- .claude scripts machine opc/scripts/core/project_memory.py 2>/dev/null | head -5)"
+        gh_paths=(.claude/agents .claude/skills .claude/scripts .claude/docs .claude/rules-ondemand .claude/rules-src
+            .claude/commands-src .claude/plugins/claude-hud .claude/plugins/ccv3-mods .claude/templates
+            ':(glob).claude/hooks/*' .claude/hooks/dist ':(glob).claude/*.md' .claude/project-registry.json
+            scripts machine opc/scripts/core/project_memory.py)
+        gh_dirty="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all -- "${gh_paths[@]}" 2>/dev/null | head -5)"
         if [[ -n "$gh_dirty" ]]; then
             echo "Sync skipped: uncommitted changes in a path the sync copies or runs would go live with HEAD. Commit or remove them, or sync from a clean worktree of main. First lines:"
             printf '%s\n' "$gh_dirty"
