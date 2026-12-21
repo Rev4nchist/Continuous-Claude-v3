@@ -21,12 +21,16 @@
 //   RT17 a replacement folder put at the root path after the identity check is renamed and then removed (TIGER 6)
 //   RT18 a seam runs on a root in the real Temp
 //   RT21 a folder that was not the root stays at a tombstone path although the root path is free, or a taken root path loses its folder
+//   RT22 a nested run that must keep the root cannot say so, and the parent removes it (ELEPHANT 1)
+//   RT23 the parent cannot read its root for a keep mark and removes it anyway
+//   RT24 a test that nests a run under node --test marks the real root of the gate run, which then stays in Temp
 //   RT19 the rename to the tombstone replaces a file that already has that name (a Windows rename replaces a file)
 //   RT20 a run that dies between the rename and the next record write leaves a record that does not name the tombstone
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -373,6 +377,49 @@ test('RT21: when the root path is taken again, the other folder stays at the tom
   const rec = recordOf(s, run);
   assert.equal(readFileSync(join(run.root, 'second.txt'), 'utf8'), 'SECOND', 'the newest folder is untouched');
   assert.equal(readFileSync(join(rec.tombstone, 'first.txt'), 'utf8'), 'FIRST', 'the record names the folder that was moved');
+});
+
+test('RT22: a nested run that must keep the root leaves a mark, and the parent keeps it as kept: nested (ELEPHANT 1)', () => {
+  for (const opts of [{ keep: 'timeout' }, { keep: 'exit' }, { signal: true }, { live: 1 }]) {
+    const s = scratch();
+    const parent = open(s);
+    writeFileSync(join(parent.root, 'evidence.txt'), 'x');
+    const child = openRunTemp({ label: 'nested', base: parent.root, recordsDir: s.rec, env: parent.env });
+    assert.equal(child.close(opts), 'reused');
+    assert.equal(parent.close({ live: 0 }), 'kept: nested', JSON.stringify(opts));
+    assert.equal(existsSync(join(parent.root, 'evidence.txt')), true, 'nothing is removed');
+    assert.equal(recordOf(s, parent).state, 'kept: nested');
+  }
+});
+
+test('RT23: a root that cannot be read for a keep mark is kept', () => {
+  const s = scratch();
+  const run = open(s);
+  writeFileSync(join(run.root, 'evidence.txt'), 'x');
+  const real = fs.readdirSync;
+  let state;
+  fs.readdirSync = (path, ...rest) => {
+    if (path === run.root) throw Object.assign(new Error('not allowed'), { code: 'EPERM' });
+    return real(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    state = run.close({ live: 0 });
+  } finally {
+    fs.readdirSync = real;
+    syncBuiltinESMExports();
+  }
+  assert.equal(state, 'kept: nested');
+  assert.equal(existsSync(join(run.root, 'evidence.txt')), true);
+});
+
+test('RT24: under node --test with no records seam a nested keep writes no mark', () => {
+  const s = scratch();
+  const parent = open(s);
+  const child = openRunTemp({ label: 'nested', base: parent.root, env: { ...parent.env, NODE_TEST_CONTEXT: 'child-v8' } });
+  child.close({ keep: 'timeout' });
+  assert.deepEqual(readdirSync(parent.root), []);
+  assert.equal(parent.close({ live: 0 }), 'removed');
 });
 
 test('RT18: seams are for tests only: on the real Temp as base they are ignored (aegis P2 5)', () => {
