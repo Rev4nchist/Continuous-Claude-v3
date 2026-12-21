@@ -1,6 +1,6 @@
 ---
 name: second-opinion
-description: "Gets an Opus-high reviewer's check at a decision point. Use when the user says 'second opinion' or 'advisor pass', or on multi-step work before an approach, after a repeated error, or before a done claim. 'Fable pass' or 'Fable review' runs the check on Fable."
+description: "Gets a reviewer's check at a decision point (Opus high; Fable only on 'Fable pass' or 'Fable review'). Use when the user says 'second opinion', 'advisor pass', 'Fable pass' or 'Fable review', or on multi-step work before an approach, after a repeated error, or before a done claim."
 allowed-tools: [Read, Grep, Glob, Agent, "Write(.claude/cache/e2e/**)", "Edit(.claude/cache/e2e/**)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git status:*)"]
 ---
 
@@ -10,7 +10,7 @@ The Claude Code advisor tool is deprecated and turns off for this account. This 
 three call points. A read-only reviewer at Opus high effort checks the work from an evidence brief.
 
 The `/advisor` command is built in. It does not load this skill. Dave's words for this skill are
-"second opinion" or "advisor pass".
+"second opinion" or "advisor pass", and "Fable pass" or "Fable review" for the Fable pass below.
 
 ## When
 
@@ -28,11 +28,14 @@ Skip the check on a short task where the next step comes straight from a tool re
 ## Fable pass
 
 Run it only when Dave says "Fable pass" or "Fable review". A topic alone never starts it.
-Spawn `critic` with `model: fable`: the Agent tool `model` parameter, or in a Workflow script
+Spawn `critic` with `model: fable` at every point: the Agent tool `model` parameter, or in a Workflow script
 `agent(prompt, { agentType: 'critic', model: 'fable', effort: 'high' })`. `critic` is read-only (Read, Grep, Glob)
 and has `effort: high`. A probe ran it as claude-fable-5-2 at effort high.
-Use the same brief, prompt and steps as below. Before the approach, put the plan question in the brief.
-Fable bills to plan limits. A pass costs more than an Opus `critic` (median about 2.57 USD against 1.24 USD).
+A Fable pass never uses `plan-reviewer` or `debug-agent`: they have Bash. Put the point's question in the brief
+instead: the plan question before the approach, the root-cause question after a repeated error.
+Follow steps 1, 2, 4 and 5 below. In step 3 the table and the opus form do not apply.
+Fable bills to plan limits. A pass costs more than an Opus `critic` (median about 2.57 USD against 1.24 USD,
+from 27 Fable subagent runs; source: the Fable proposal in `.claudedocs/e2e-advisor-replacement/`).
 
 ## Steps
 

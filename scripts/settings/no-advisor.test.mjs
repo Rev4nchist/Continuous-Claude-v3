@@ -123,15 +123,23 @@ test('A5 the model rule and the always-loaded CLAUDE.md template point at second
 test('A7 the second-opinion skill runs a read-only Fable pass on Dave\'s words only', () => {
   const text = readFileSync(SKILL, 'utf8');
   const description = text.match(/^description: (.*)$/m)?.[1] ?? '';
-  for (const words of ["'Fable pass'", "'Fable review'"]) assert.ok(description.includes(words), `the description lost the trigger ${words}`);
+  // The only Fable clause in the description: a topic added to it (spend with no ask) changes this exact text.
+  assert.ok(description.includes("(Opus high; Fable only on 'Fable pass' or 'Fable review')"), 'the description changed the Fable trigger clause');
+  // 5 = "Fable only on" plus the two trigger phrases in the clause and again in "Use when".
+  assert.equal(description.match(/fable/gi)?.length, 5, 'the description names Fable outside the trigger clause and the trigger words');
   const section = text.split(/^## /m).find((s) => s.startsWith('Fable pass')) ?? '';
   assert.ok(section, 'SKILL.md has no "## Fable pass" section');
-  assert.match(section, /`model: fable`/, 'the Fable pass does not spawn with `model: fable`');
-  assert.match(section, /`critic`/, 'the Fable pass does not name the read-only `critic` agent');
-  assert.match(section, /only when Dave says/i, 'the Fable pass is not limited to Dave\'s words (a topic trigger spends without an ask)');
+  assert.match(section, /^Run it only when Dave says "Fable pass" or "Fable review"\. A topic alone never starts it\.$/m, 'the Fable pass is not limited to Dave\'s words (a topic trigger spends without an ask)');
+  assert.match(section, /^Spawn `critic` with `model: fable` at every point/m, 'the Fable pass does not spawn `critic` with `model: fable`');
+  assert.match(section, /agentType: 'critic', model: 'fable', effort: 'high'/, 'the Workflow form does not run critic on fable at high effort');
+  // critic must stay read-only: a Fable pass inherits whatever tools the agent has.
+  const critic = readFileSync(join(CLAUDE, 'agents', 'critic.md'), 'utf8').match(/^tools: (.*)$/m)?.[1] ?? '';
+  assert.ok(critic && !/\b(Bash|Write|Edit|PowerShell|NotebookEdit|Agent)\b/.test(critic), `critic is no longer read-only: tools ${critic}`);
 });
 
 test('A8 the settings template allows Skill(second-opinion), so -p runs can load it', () => {
   const settings = JSON.parse(readFileSync(TEMPLATE, 'utf8'));
   assert.ok((settings.permissions?.allow ?? []).includes('Skill(second-opinion)'), 'permissions.allow in .claude/settings.json.template lacks Skill(second-opinion)');
+  const denied = [...(settings.permissions?.deny ?? []), ...(settings.permissions?.ask ?? [])].filter((r) => /^Skill\b/.test(r));
+  assert.deepEqual(denied, [], `the template denies or asks for a skill: ${denied.join(', ')}`);
 });
