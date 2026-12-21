@@ -45,7 +45,9 @@ from 27 Fable subagent runs; source: the Fable proposal in `.claudedocs/e2e-advi
    brief must carry what you tried and dropped.
    Before done: also run `git diff <base>` (base against the working tree, so work you were told not to
    commit is in it). Save its output with the Write tool to `.claude/cache/e2e/<date>-second-opinion-<slug>.diff`
-   and list that file under "Files to read". Never use `git diff --output`: it writes to any path. Name each untracked file from `git status --short` there too: `git diff` leaves them out.
+   and list that file under "Files to read". Never use `git diff --output`: it writes to any path.
+   If a write under `.claude/` is refused (a protected folder in a `claude -p` run), put the brief and
+   the diff text in the reviewer's prompt instead, and say so in your report. Name each untracked file from `git status --short` there too: `git diff` leaves them out.
    `critic` has no Bash: never name a command for it to run.
 3. Spawn the agent for the point (table above). Prompt: "Review only. Do not edit, write or commit.
    Read the brief at <full path>. Read the files it names. Answer the question in it. Give findings
