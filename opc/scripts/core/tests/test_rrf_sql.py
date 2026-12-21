@@ -62,8 +62,14 @@ def test_build_rrf_sql_substitutes_parameter_indices():
         limit_param=6,
     )
 
-    # FTS uses text query parameter
-    assert "plainto_tsquery('english', $3)" in sql
+    # FTS uses text query parameter, with OR semantics (QW-06 Fix B in build_rrf_sql:
+    # plainto_tsquery ANDs every lexeme, so a multi-word query matched ~0 rows)
+    expected = (
+        "to_tsquery('english', array_to_string("
+        "tsvector_to_array(to_tsvector('english', $3)), ' | '))"
+    )
+    assert expected in sql
+    assert "plainto_tsquery" not in sql
     # Vector uses embedding param (twice: in <=> distance for fts and vector CTEs)
     assert "$4::vector" in sql
     # RRF score uses rrf_k_param

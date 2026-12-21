@@ -446,6 +446,15 @@ function landLockLive(mtimeMs, nowMs) {
 }
 
 // src/ctx-cycle-guard.ts
+var LANE_BOARD_TIMEOUT_MS = 1e4;
+var GuardReasonError = class extends Error {
+  constructor(reason) {
+    super(reason);
+    this.reason = reason;
+    this.name = "GuardReasonError";
+  }
+  reason;
+};
 async function evaluateGuard(deps, args, now) {
   try {
     const sid8 = args.sessionId.slice(0, 8);
@@ -462,7 +471,15 @@ async function evaluateGuard(deps, args, now) {
     const offers = deps.offers(args.cwd ?? "", now);
     if (offers === "pending") reasons.push("ship-ask offer pending");
     else if (offers === "error") reasons.push("offers unreadable");
-    const start = await deps.startWithoutEnd(args.sessionId);
+    if (reasons.length > 0) return { deferred: true, reasons };
+    let start;
+    try {
+      start = await deps.startWithoutEnd(args.sessionId);
+    } catch (e) {
+      if (!(e instanceof GuardReasonError)) throw e;
+      reasons.push(e.reason);
+      return { deferred: true, reasons };
+    }
     if (start === true) reasons.push("start word without an end");
     else if (start === null) reasons.push("lane board unreadable");
     return { deferred: reasons.length > 0, reasons };
@@ -472,7 +489,7 @@ async function evaluateGuard(deps, args, now) {
 }
 var PUBLISH_LOCK_MAX_AGE_MS = 20 * 60 * 1e3;
 var isMissing = (e) => e?.code === "ENOENT";
-function realGuardDeps(home, env = process.env) {
+function realGuardDeps(home, env = process.env, laneTimeoutMs = LANE_BOARD_TIMEOUT_MS, laneMaxBuffer = 32 * 1024 * 1024) {
   const state = (...p) => path2.join(home, ".claude", "state", ...p);
   const laneCli = path2.join(home, ".claude", "scripts", "lane.mjs");
   return {
@@ -516,13 +533,22 @@ function realGuardDeps(home, env = process.env) {
       }
     },
     startWithoutEnd: (sessionId) => new Promise((resolve2, reject) => {
-      execFile("node", [laneCli, "board", "--json"], { timeout: 4e3, windowsHide: true, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, CLAUDE_CODE_SESSION_ID: sessionId } }, (err, stdout) => {
+      execFile("node", [laneCli, "board", "--json"], { timeout: laneTimeoutMs, windowsHide: true, maxBuffer: laneMaxBuffer, env: { ...process.env, CLAUDE_CODE_SESSION_ID: sessionId } }, (err, stdout) => {
         if (err) {
-          reject(err);
+          const e = err;
+          const reason = e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "lane-board output too large" : e.killed === true ? "lane-board read timed out" : "lane-board read failed";
+          reject(new GuardReasonError(reason));
+          return;
+        }
+        let board;
+        try {
+          board = JSON.parse(stdout);
+        } catch {
+          reject(new GuardReasonError("lane-board output unparsable"));
           return;
         }
         try {
-          resolve2(startWithoutEnd(JSON.parse(stdout), sessionId));
+          resolve2(startWithoutEnd(board, sessionId));
         } catch (e) {
           reject(e);
         }
@@ -556,6 +582,8 @@ if (isMain) {
   });
 }
 export {
+  GuardReasonError,
+  LANE_BOARD_TIMEOUT_MS,
   evaluateGuard,
   main,
   realGuardDeps

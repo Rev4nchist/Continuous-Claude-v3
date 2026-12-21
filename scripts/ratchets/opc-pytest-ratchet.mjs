@@ -10,6 +10,10 @@
  * baseline fails, and a lower minExecuted fails (the floor may only rise).
  * The baseline holds minExecuted, the fewest tests that must run (skipped ones do not count): a truncated or
  * mass-skipped run fails.
+ * Whole files that skip (card opc-pytest-core-collect, E2-13): with CI's dead database url every database test skips, so a file can start to skip
+ * whole and the run still meets minExecuted. A test file whose every case is skipped fails the gate (SKIPPED WHOLE) unless the baseline lists it in
+ * "skippedWhole" with a reason. A listed file that now runs a test fails too (STALE: it would hide a later re-skip). With --prev a new entry fails
+ * (the list may only shrink).
  *
  * Usage: node scripts/ratchets/opc-pytest-ratchet.mjs --report <junit.xml> --baseline <baseline.json> [--prev <base-baseline.json>]
  *        node scripts/ratchets/opc-pytest-ratchet.mjs --report <junit.xml> --record <out.json>
@@ -32,7 +36,7 @@ export function decodeEntities(s) {
     .replace(/&amp;/g, '&');
 }
 
-/** Every test case of a junit report: { id, bad, skipped }. bad is true for a <failure> or <error> child, skipped for a <skipped> child. */
+/** Every test case of a junit report: { id, cls, bad, skipped }. bad is true for a <failure> or <error> child, skipped for a <skipped> child. */
 export function parseJunit(xml) {
   const cases = [];
   const re = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g;
@@ -42,7 +46,7 @@ export function parseJunit(xml) {
     const name = attrs.name ?? '';
     const id = attrs.classname ? `${attrs.classname}::${name}` : name;
     const body = m[2] ?? '';
-    cases.push({ id, bad: /<(failure|error)\b/.test(body), skipped: /<skipped\b/.test(body) });
+    cases.push({ id, cls: attrs.classname ?? '', bad: /<(failure|error)\b/.test(body), skipped: /<skipped\b/.test(body) });
   }
   return cases;
 }
@@ -52,13 +56,33 @@ export const FLOOR_SHARE = 0.9;
 /** Tests that really ran: a skipped test did not. A failing test ran. */
 export const executedOf = (cases) => cases.filter((c) => !c.skipped).length;
 
+/** The test file of a case, as a dotted module name: the classname up to and including its first `test_*` segment (a class name after it is dropped). */
+export function moduleOf(cls) {
+  const parts = String(cls).split('.');
+  const at = parts.findIndex((p) => p.startsWith('test_'));
+  return at < 0 ? String(cls) : parts.slice(0, at + 1).join('.');
+}
+
+/** The modules whose every case is skipped (at least one case): Map module -> number of cases. */
+export function skippedWhole(cases) {
+  const by = new Map();
+  for (const c of cases) {
+    const m = moduleOf(c.cls);
+    const e = by.get(m) ?? { total: 0, skipped: 0 };
+    e.total += 1;
+    if (c.skipped) e.skipped += 1;
+    by.set(m, e);
+  }
+  return new Map([...by].filter(([, e]) => e.total > 0 && e.skipped === e.total).map(([m, e]) => [m, e.total]));
+}
+
 /** Read and check a baseline. Returns { ids: Set, minExecuted, problems: string[] }. */
-export function readBaseline(text) {
+export function readBaseline(text, { requireWhole = false } = {}) {
   const problems = [];
   let doc;
-  try { doc = JSON.parse(text); } catch (e) { return { ids: new Set(), minExecuted: 0, problems: [`baseline is not JSON: ${e.message}`] }; }
+  try { doc = JSON.parse(text); } catch (e) { return { ids: new Set(), minExecuted: 0, whole: new Map(), problems: [`baseline is not JSON: ${e.message}`] }; }
   const list = Array.isArray(doc?.failing) ? doc.failing : null;
-  if (!list) return { ids: new Set(), minExecuted: 0, problems: ['baseline has no "failing" list'] };
+  if (!list) return { ids: new Set(), minExecuted: 0, whole: new Map(), problems: ['baseline has no "failing" list'] };
   if (doc.count !== list.length) problems.push(`baseline count ${doc.count} does not match its list of ${list.length}`);
   const minExecuted = Number.isInteger(doc.minExecuted) && doc.minExecuted >= 1 ? doc.minExecuted : 0;
   if (!minExecuted) problems.push(`baseline needs "minExecuted", a whole number of 1 or more: the fewest tests that must run (got ${JSON.stringify(doc.minExecuted ?? null)})`);
@@ -71,7 +95,23 @@ export function readBaseline(text) {
     const reason = typeof e.reason === 'string' ? e.reason.trim() : '';
     if (!reason || /^unclassified/i.test(reason)) problems.push(`baseline entry ${id} needs a reason (got ${JSON.stringify(e.reason ?? null)})`);
   }
-  return { ids, minExecuted, problems };
+  const whole = new Map();
+  // The baseline in the pull request must declare the list, an empty one included: with the key optional, one pull request could delete it (a shrink)
+  // and the next could "add the first list" with no growth check (CLI run 2 major). The base copy (--prev) may lack the key: that is the first list.
+  if (requireWhole && doc.skippedWhole === undefined) problems.push('baseline needs "skippedWhole", a list of { module, reason } (an empty list is fine): without the key a later pull request could add the first list with no growth check');
+  const wholeList = doc.skippedWhole === undefined ? [] : doc.skippedWhole;
+  if (!Array.isArray(wholeList)) problems.push('baseline "skippedWhole" must be a list of { module, reason }');
+  else {
+    for (const e of wholeList) {
+      const module = typeof e?.module === 'string' ? e.module.trim() : '';
+      const reason = typeof e?.reason === 'string' ? e.reason.trim() : '';
+      if (!module) { problems.push('baseline skippedWhole entry with no module'); continue; }
+      if (whole.has(module)) problems.push(`baseline skippedWhole lists ${module} twice`);
+      if (!reason || /^unclassified/i.test(reason)) problems.push(`baseline skippedWhole entry ${module} needs a reason (got ${JSON.stringify(e.reason ?? null)})`);
+      whole.set(module, reason);
+    }
+  }
+  return { ids, minExecuted, whole, wholeDeclared: doc.skippedWhole !== undefined, problems };
 }
 
 function argsOf(argv) {
@@ -97,7 +137,7 @@ function main(argv) {
 
   if (args.record) {
     const executed = executedOf(cases);
-    const doc = { count: failed.length, minExecuted: Math.max(1, Math.floor(executed * FLOOR_SHARE)), failing: failed.map((id) => ({ id, reason: 'unclassified' })) };
+    const doc = { count: failed.length, minExecuted: Math.max(1, Math.floor(executed * FLOOR_SHARE)), failing: failed.map((id) => ({ id, reason: 'unclassified' })), skippedWhole: [...skippedWhole(cases).keys()].sort().map((module) => ({ module, reason: 'unclassified' })) };
     writeFileSync(args.record, `${JSON.stringify(doc, null, 2)}\n`);
     console.log(`opc-pytest-ratchet: recorded ${failed.length} failing of ${cases.length} tests (${executed} executed, floor ${doc.minExecuted}) to ${args.record}. Set a reason on each entry: the gate refuses "unclassified".`);
     return 0;
@@ -105,7 +145,7 @@ function main(argv) {
 
   let baselineText;
   try { baselineText = readFileSync(args.baseline, 'utf8'); } catch (e) { console.error(`opc-pytest-ratchet: cannot read the baseline ${args.baseline}: ${e.code ?? e.message}`); return 1; }
-  const base = readBaseline(baselineText);
+  const base = readBaseline(baselineText, { requireWhole: true });
   if (base.problems.length) { for (const p of base.problems) console.error(`BASELINE: ${p}`); return 1; }
 
   let bad = 0;
@@ -117,6 +157,12 @@ function main(argv) {
       const added = [...base.ids].filter((id) => !prev.ids.has(id));
       if (added.length) { for (const id of added) console.error(`BASELINE GREW: ${id} is new to the baseline (the baseline may only shrink)`); bad++; }
       // The floor may only rise: with the same ids a lower minExecuted would let a mass-skipped run pass (CodeRabbit CLI finding on 6d974bb8).
+      // A base baseline with no "skippedWhole" key at all is from before the list existed: this pull request writes the first list (like a missing base file).
+      // An explicit list on the base, also an empty one, is compared: it may only shrink.
+      if (prev.wholeDeclared) {
+        const wholeAdded = [...base.whole.keys()].filter((m) => !prev.whole.has(m));
+        for (const m of wholeAdded) { console.error(`SKIPPED-WHOLE LIST GREW: ${m} is new to the skippedWhole list (the list may only shrink)`); bad++; }
+      } else console.log('opc-pytest-ratchet: the base baseline has no skippedWhole list: this baseline holds the first list, so the list growth check is skipped (first run of the list)');
       if (base.minExecuted < prev.minExecuted) { console.error(`FLOOR LOWERED: minExecuted fell from ${prev.minExecuted} on the base branch to ${base.minExecuted} (the floor may only rise)`); bad++; }
     }
   }
@@ -128,6 +174,18 @@ function main(argv) {
   const seen = new Map(cases.map((c) => [c.id, c]));
   const fresh = failed.filter((id) => !base.ids.has(id));
   for (const id of fresh) { console.error(`NEW FAILURE: ${id}`); bad++; }
+  // E2-13: a file that skips whole must be on the list; a listed file that ran a test is STALE.
+  const whole = skippedWhole(cases);
+  for (const [m, n] of [...whole].sort()) {
+    if (!base.whole.has(m)) { console.error(`SKIPPED WHOLE: ${m} skipped all ${n} of its tests and is not on the baseline skippedWhole list. Fix the skip, or list it with a reason.`); bad++; }
+  }
+  const moduleCases = new Map();
+  for (const c of cases) moduleCases.set(moduleOf(c.cls), (moduleCases.get(moduleOf(c.cls)) ?? 0) + 1);
+  for (const m of [...base.whole.keys()].sort()) {
+    if (whole.has(m)) continue;
+    console.error(`STALE: ${m} is on the skippedWhole list but ${moduleCases.has(m) ? 'it ran a test now' : 'it is not in the report'}. Remove it from opc-pytest-baseline.json in this pull request.`);
+    bad++;
+  }
   // FIXED and GONE fail the gate: an id left in the baseline would let that test break again unseen (counsel T2).
   const fixed = [];
   const gone = [];
