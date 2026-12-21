@@ -2,6 +2,7 @@
   "_note": "Worktree folders that scripts/worktree/reap-worktrees.mjs always keeps, in a dry run and at --apply. One row per folder: the folder name and why. A malformed or missing file stops the run with exit 1. Card temp-reaper-apply-prep (Dave, 12-20: 'Not yet: add a skip list').",
   "keep": [
     { "name": "blocklist-update-50848", "reason": "report only (Dave 12-20)" },
-    { "name": "blocklist-update-6588", "reason": "report only (Dave 12-20)" }
+    { "name": "blocklist-update-6588", "reason": "report only (Dave 12-20)" },
+    { "name": "combined-check-surfaces", "reason": "held lane, change A open (seat 12-21)" }
   ]
 }
