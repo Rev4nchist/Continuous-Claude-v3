@@ -13,6 +13,10 @@ import * as Fixture from './stamp-keep-fixture.mjs';
 test('SK-L1: the carry helpers give the in-lock phase a load-safe deadline, and a row can still set its own', async () => {
   assert.ok((Fixture.TEST_IN_LOCK_DEADLINE_MS ?? 0) >= 60_000, `the fixture in-lock deadline is ${Fixture.TEST_IN_LOCK_DEADLINE_MS} ms`);
   const { s } = await carrySetup();
+  // CLI review of 103ed633: check the deadline the helpers really pass, not only the constant. Both helpers build their seams with carryDeps.
+  assert.equal(Fixture.carryDeps?.(s).inLockDeadlineMs, Fixture.TEST_IN_LOCK_DEADLINE_MS, 'carryDeps does not pass the load-safe deadline');
+  assert.equal(Fixture.carryDeps(s, { inLockDeadlineMs: 1 }).inLockDeadlineMs, 1, 'a row value must win over the default');
+  for (const helper of [Fixture.carry, Fixture.dcall]) assert.match(String(helper), /deps: carryDeps\(s, deps\)/, `a helper builds its seams without carryDeps: ${String(helper).slice(0, 120)}`);
   const r = await carry(s, { inLockDeadlineMs: 1 });
   assert.equal(r.ok, false, 'an own 1 ms deadline must still win');
   assert.match(String(r.why), /deadline/);
