@@ -892,6 +892,17 @@ test('B82: a neighbour of a new tap entry is not forced', () => {
   }
 });
 
+// aegis on 53dc962e5: GitHub, git and Task Scheduler run these files whatever their name says, so a test marker must not hide one.
+test('B84: a test marker in the name of a workflow, git hook or scheduled wrapper does not lower its band', () => {
+  for (const p of ['.github/workflows/nightly.test.yml', '.github/workflows/a.spec.yaml', '.githooks/pre-commit.test.', '.claude/scripts/scheduled/x.test.ps1']) {
+    const b = bandOf([p], LIVE);
+    assert.equal(b.band, 'HIGH', p);
+    assert.deepEqual(b.forceHighFiles, [p], p);
+  }
+  // elsewhere a test file still forces nothing
+  assert.equal(bandOf(['scripts/github/ship-ask.test.mjs'], LIVE).forcedHigh, false);
+});
+
 test('B83: a tap file beside a CRITICAL path stays CRITICAL', () => {
   const b = bandOf(['.github/workflows/ccv3-checks.yml', 'scripts/github/lib/proc.mjs'], LIVE);
   assert.deepEqual([b.band, b.forcedHigh], ['CRITICAL', false]);

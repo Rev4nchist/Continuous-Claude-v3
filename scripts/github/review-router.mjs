@@ -188,15 +188,18 @@ export function bandOf(files, config, { labels = [], r = 0 } = {}) {
   const K = entries.some((names) => hit(names, isLogic)) ? 1 : 0;
   const labelHigh = labels.includes('risk:high');
   const trustFiles = entries.map((names) => hit(names, inTrust)).filter(Boolean);
+  // GitHub, git and Task Scheduler run these by location, so a test marker in the name does not make one a test (aegis on 53dc962e5).
+  const runsByPlace = anyGlob(['.github/workflows/*', '.githooks/*', '.claude/scripts/scheduled/*', 'scripts/scheduled/tasks.json']);
+  const hitTap = (names, match) => names.find((p) => (!isTest(p) || runsByPlace(p)) && match(p));
   const inTap = anyGlob([...TRUST_BOUNDARY.engine, ...TRUST_BOUNDARY.tap]);
-  const tapFiles = entries.map((names) => hit(names, inTap)).filter(Boolean);
+  const tapFiles = entries.map((names) => hitTap(names, inTap)).filter(Boolean);
   const L = labelHigh || classify(entries.flat(), config).class === 'r3' || trustFiles.length > 0;
   const gate = m.gate_score.reduce((best, [min, score]) => (G >= min && score > best ? score : best), 0);
   const score = gate + m.weights.config * C + m.weights.code * K + (Number.isFinite(r) && r > 0 ? r : 0);
   const byScore = L ? 'CRITICAL' : score >= m.bands.high ? 'HIGH' : score >= m.bands.elevated ? 'ELEVATED' : score >= m.bands.mid ? 'MID' : 'LOW';
   // A PR cannot weaken a gate by its own score: a security_tier file or a tap file is HIGH at least.
   const inForce = anyGlob(TRUST_BOUNDARY.tap);
-  const forceHighFiles = entries.map((names) => hit(names, inForce)).filter(Boolean);
+  const forceHighFiles = entries.map((names) => hitTap(names, inForce)).filter(Boolean);
   const forcedHigh = (securityTier.length > 0 || forceHighFiles.length > 0) && ['LOW', 'MID', 'ELEVATED'].includes(byScore);
   const band = forcedHigh ? 'HIGH' : byScore;
   return { band, score, G, C, K, L, labelHigh, trustFiles, tapFiles, gateFiles, securityTier, forceHighFiles, forcedHigh };
