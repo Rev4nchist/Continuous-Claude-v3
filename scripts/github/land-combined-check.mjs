@@ -37,6 +37,8 @@
  * Exit: 0 = pass, skipped, or a warn-mode finding. 1 = refused (conflict, a failed or hung check, a code file with no check).
  *       2 = could not check (a git error, a missing tool or baseline, a usage error). In enforce mode the land stops on 2 as well; in warn mode it only warns.
  *
+ * The CLI makes one Temp folder for the run (TEMP, TMP, TMPDIR; card temp-run-owned) and removes it at the end. The pytest junit and home folders live
+ * in it, and every check gets it as its Temp. A caller of runCombinedCheck that passes no opts.runTemp keeps the system Temp, as before.
  * The temp worktree lives in <repo>/.claude/worktrees/_land-combined-*, so the shared store link (node_modules) serves it.
  * It is removed with git worktree remove. A link inside it keeps it (a link must never be followed by a remove).
  */
@@ -47,6 +49,7 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'no
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { executedOf, parseJunit, skippedWhole } from '../ratchets/opc-pytest-ratchet.mjs';
+import { openRunTemp } from '../lib/run-temp.mjs';
 
 const CODE_PREFIXES = ['.claude/hooks/', 'scripts/', '.githooks/', '.claude/scripts/', '.claude/skills/', '.claude/plugins/', '.claude/servers/'];
 // Code is judged by EXTENSION inside a code folder (card combined-check-all-surfaces, seat ruling round 2): test-scripts.list, .jsonl, .html, .css, .sql, .xml, .state, .gitignore, docs
@@ -267,8 +270,9 @@ function opcChecks(changed, tree, deps) {
   let baseline;
   try { baseline = JSON.parse(deps.baselineAt()); } catch (err) { throw new Error(`the opc baseline at the base sha cannot be read (${String(err.message).split('\n')[0]})`); }
   const id = randomBytes(4).toString('hex');
-  const reportDir = join(tmpdir(), `land-combined-junit-${id}`);
-  const homeDir = join(tmpdir(), `land-combined-home-${id}`);
+  const tempBase = deps.tempRoot ?? tmpdir(); // the run Temp when the CLI made one
+  const reportDir = join(tempBase, `land-combined-junit-${id}`);
+  const homeDir = join(tempBase, `land-combined-home-${id}`);
   const report = join(reportDir, 'opc-junit.xml');
   return {
     checks: [{
@@ -276,11 +280,12 @@ function opcChecks(changed, tree, deps) {
       argv: [python, '-m', 'pytest', '-o', 'addopts=', '--maxfail=0', '-p', 'no:cacheprovider', `--junitxml=${report}`, ...tests.map((f) => f.replace(/^opc\//i, ''))],
       cwd: join(tree, 'opc'),
       cleanEnv: true, // an allowlist env: nothing of the caller (token, session id) reaches the PR's tests
-      env: { ...OPC_ENV, HOME: homeDir, USERPROFILE: homeDir, APPDATA: homeDir, LOCALAPPDATA: homeDir },
+      env: { ...OPC_ENV, ...(deps.tempRoot ? { TEMP: tempBase, TMP: tempBase, TMPDIR: tempBase } : {}), HOME: homeDir, USERPROFILE: homeDir, APPDATA: homeDir, LOCALAPPDATA: homeDir },
       // An empty .env at the tree root and in opc/ replaces any .env the PR carries, so a dotenv loader finds no value.
       prepare: () => { mkdirSync(reportDir, { recursive: true }); mkdirSync(homeDir, { recursive: true }); writeFileSync(join(tree, '.env'), ''); writeFileSync(join(tree, 'opc', '.env'), ''); },
       judge: (res) => judgeOpcRun(res, report, baseline),
-      cleanup: () => { rmSync(reportDir, { recursive: true, force: true }); rmSync(homeDir, { recursive: true, force: true }); },
+      // With a run root the run owner owns both folders: they go with the root, or stay with it when it is kept (a grandchild may still use them).
+      ...(deps.tempRoot ? {} : { cleanup: () => { rmSync(reportDir, { recursive: true, force: true }); rmSync(homeDir, { recursive: true, force: true }); } }),
     }],
     covered: tests,
   };
@@ -355,16 +360,22 @@ function removeTempTree(repoPath, tree) {
   return '';
 }
 
-/** Run one check. A check may carry prepare() (made just before the run), judge(res) (its own verdict) and cleanup() (after the run). */
-export function runOne(check, timeoutSec) {
+/**
+ * Run one check. A check may carry prepare() (made just before the run), judge(res) (its own verdict) and cleanup() (after the run).
+ * runEnv (TEMP, TMP, TMPDIR of the run Temp) is added to the child env, also for a check with an allowlist env; the check's own env wins.
+ * `doubt` is true when the child ended by a time-out, a signal, a spawn error or with no exit status: a descendant may still write to the run Temp. It never changes `ok`.
+ * `spawn` replaces spawnSync (tests only).
+ */
+export function runOne(check, timeoutSec, runEnv = {}, spawn = spawnSync) {
   const [cmd, ...args] = check.argv;
   try { check.prepare?.(); } catch (err) {
     try { check.cleanup?.(); } catch { /* a half-made temp folder left behind is harmless */ }
     return { ok: false, timedOut: false, status: null, tail: '', error: `prepare failed: ${String(err.message).split('\n')[0]}` };
   }
   const base = check.cleanEnv ? Object.fromEntries(ALLOWED_ENV.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])) : process.env;
-  const res = spawnSync(cmd, args, { cwd: check.cwd, env: { ...base, ...CHILD_ENV, ...(check.env ?? {}) }, encoding: 'utf8', timeout: timeoutSec * 1000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
+  const res = spawn(cmd, args, { cwd: check.cwd, env: { ...base, ...CHILD_ENV, ...runEnv, ...(check.env ?? {}) }, encoding: 'utf8', timeout: timeoutSec * 1000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
   const timedOut = res.error?.code === 'ETIMEDOUT' || (res.signal === 'SIGKILL' && res.status === null);
+  const doubt = Boolean(timedOut || res.error || res.signal || res.status === null || res.status === undefined);
   const tail = `${res.stdout ?? ''}${res.stderr ?? ''}`.trim().split('\n').slice(-6).join(' | ').slice(0, 400);
   let verdict = null;
   if (check.judge && !timedOut && !res.error) {
@@ -372,8 +383,8 @@ export function runOne(check, timeoutSec) {
     try { verdict = check.judge(res); } catch (err) { verdict = { ok: false, tail: `the verdict could not be read: ${String(err.message).split('\n')[0]}` }; }
   }
   try { check.cleanup?.(); } catch { /* a temp folder left behind is harmless */ }
-  if (verdict) return { ok: verdict.ok, timedOut: false, status: res.status, tail: verdict.tail || tail, error: '' };
-  return { ok: !timedOut && res.status === 0 && !res.error, timedOut, status: res.status, tail, error: res.error && !timedOut ? res.error.message : '' };
+  if (verdict) return { ok: verdict.ok, timedOut: false, status: res.status, tail: verdict.tail || tail, error: '', doubt };
+  return { ok: !timedOut && res.status === 0 && !res.error, timedOut, status: res.status, tail, error: res.error && !timedOut ? res.error.message : '', doubt };
 }
 
 /** The files the merge changes, read the way git hands them over safely: NUL-separated, no quoting of non-ASCII names. */
@@ -440,7 +451,7 @@ export function runCombinedCheck(opts, deps = {}) {
     else if (!changed.some(isCode)) return (result = finish({ ok: true, code: 0, skipped: true, message: `combined check: skipped (no code in the PR: ${changed.length} file(s) outside the code folders, or only config, data and doc files)` }));
     else {
       const roots = [...new Set([opts.repoRoot, repoPath, primaryRoot(repoPath)].filter(Boolean))];
-      const plan = planChecks(changed, tree, { python: opts.python, which: deps.which, repoRoots: roots, baselineAt: () => git(repoPath, ['show', `${baseSha}:scripts/ratchets/opc-pytest-baseline.json`]) });
+      const plan = planChecks(changed, tree, { python: opts.python, which: deps.which, tempRoot: opts.runTemp?.root ?? undefined, repoRoots: roots, baselineAt: () => git(repoPath, ['show', `${baseSha}:scripts/ratchets/opc-pytest-baseline.json`]) });
       if (plan.unchecked.length) return (result = refuse(`${plan.checks.length ? '' : 'checks_run 0: '}the PR changes code and no check applies to ${plan.unchecked.length} file(s) (code files: ${plan.unchecked.slice(0, 5).join(', ')}). A pass with nothing run on a file is not a pass`, { checksRun: 0 }));
       if (!plan.checks.length) return (result = finish({ ok: true, code: 0, skipped: true, message: `combined check: skipped (no checkable code: ${plan.deleted.length} deletion(s), nothing left to parse)` }));
       checks = plan.checks;
@@ -448,10 +459,10 @@ export function runCombinedCheck(opts, deps = {}) {
     if (!checks.length) return (result = refuse(`checks_run 0: the PR changes code and no check applies, so no check ran (code files: ${changed.filter(isCode).slice(0, 5).join(', ')}). A pass with nothing run is not a pass`, { checksRun: 0 }));
     let run = 0;
     for (const check of checks) {
-      const one = runOne(check, timeoutSec);
+      const one = runOne(check, timeoutSec, opts.runTemp?.env ?? {}, deps.spawn);
       run += 1;
-      if (one.timedOut) return (result = refuse(`check "${check.name}" timed out after ${timeoutSec} s on the merged tree of ${short(baseSha)} and ${short(headFull)}`, { checksRun: run }));
-      if (!one.ok) return (result = refuse(`check failed on the merged tree of ${remote}/${base} ${short(baseSha)} and the PR head ${short(headFull)}: "${check.name}" (exit ${one.status ?? one.error}) ${one.tail}`.trim(), { checksRun: run }));
+      if (one.timedOut) return (result = refuse(`check "${check.name}" timed out after ${timeoutSec} s on the merged tree of ${short(baseSha)} and ${short(headFull)}`, { checksRun: run, tempDoubt: true })); // a grandchild may still write to the run Temp
+      if (!one.ok) return (result = refuse(`check failed on the merged tree of ${remote}/${base} ${short(baseSha)} and the PR head ${short(headFull)}: "${check.name}" (exit ${one.status ?? one.error}) ${one.tail}`.trim(), { checksRun: run, ...(one.doubt ? { tempDoubt: true } : {}) }));
     }
     return (result = finish({ ok: true, code: 0, checksRun: run, message: `combined check: PASS (${run} check(s) on the merged tree of ${remote}/${base} ${short(baseSha)} and ${short(headFull)})` }));
   } catch (err) {
@@ -492,7 +503,14 @@ if (isMain) {
     console.error(`land-combined-check: ${err.message}\nusage: node scripts/github/land-combined-check.mjs --repo-path <dir> --remote <name> --head <sha> [--base main] [--mode enforce|warn] [--precheck] [--check-cmd "<cmd>"] [--timeout-sec N] [--log <file>]`);
     process.exit(2);
   }
-  const out = runCombinedCheck({ log: join(homedir(), '.claude', 'logs', 'land-combined.log'), ...opts });
+  const runTemp = openRunTemp({ label: 'land-combined-check' });
+  if (runTemp.note) console.error(`land-combined-check: ${runTemp.note}`);
+  let out;
+  try {
+    out = runCombinedCheck({ log: join(homedir(), '.claude', 'logs', 'land-combined.log'), ...opts, runTemp });
+  } finally {
+    try { runTemp.close(out?.tempDoubt || !out ? { keep: out ? 'timeout' : 'error' } : { live: 0 }); } catch { /* a folder that stays is reported by the Temp report; it never changes the verdict */ }
+  }
   console.log(out.message);
   process.exit(out.code);
 }
