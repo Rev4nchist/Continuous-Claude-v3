@@ -142,6 +142,7 @@ sync_home_temp_calc() {
     local h t p acct="" roots=()
     # One fork: the physical path of HOME. Every other test is a builtin: -ef is true when two paths name one directory,
     # whatever their case, slashes or mount name (/tmp and C:\...\Temp).
+    [[ -n "${HOME:-}" ]] || return 1   # `cd ""` succeeds and would name the current folder
     h="$(cd -P -- "$HOME" 2>/dev/null && pwd -P)" || return 1
     [[ -n "$h" ]] || return 1
     # The account's own profile is never temp, whatever TMPDIR, TEMP or TMP say (TMPDIR=$HOME is a lie).
