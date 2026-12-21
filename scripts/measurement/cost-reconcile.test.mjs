@@ -46,13 +46,13 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   checkPriceRow, evaluateBands, foldTranscripts, groupLedger, isClean, ledgerModelRows, loadPrices, median, priceCounts, priceStep,
-  priceUsage, quantile, replayBands, singleSessionLevel, stat, updateWindow, windowSig,
+  priceUsage, quantile, readLedger, replayBands, singleSessionLevel, stat, updateWindow, windowSig,
 } from './cost-reconcile-lib.mjs';
 import { reconcile } from './cost-reconcile.mjs';
 
@@ -300,6 +300,28 @@ test('T3 the last row of each startTime is kept and the groups are summed', () =
   assert.deepEqual(groups.map((g) => [g.startTime, g.row.totalCostUSD]), [[T0, 2], [T0 + 9000, 5]]);
   const rows = ledgerModelRows(groups);
   assert.deepEqual(rows.map((r) => [r.startTime, r.model, r.costUSD]), [[T0, 'm', 2], [T0 + 9000, 'm', 5]]);
+});
+
+// A transcript can pass the V8 string limit (about 512 MiB). The nightly task died on one: ERR_STRING_TOO_LONG at the whole-file read.
+// The file is 540 MiB: a record, 540 padding lines of 1 MiB that carry no record type, then a record and a ledger row.
+test('T4 a transcript over the V8 string limit is read: records before and after the padding are found, no crash', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ccv3-cost-reconcile-big-'));
+  roots.push(root);
+  const file = join(root, 'big.jsonl');
+  const pad = Buffer.alloc(1024 * 1024, 'x');
+  pad[pad.length - 1] = 10;
+  const fd = openSync(file, 'w');
+  try {
+    writeSync(fd, `${JSON.stringify(asst('first', 'claude-sonnet-5-5', usage({ o: 1000 }), T0 + 1000))}\n`);
+    for (let i = 0; i < 540; i += 1) writeSync(fd, pad);
+    writeSync(fd, `${JSON.stringify(asst('last', 'claude-sonnet-5-5', usage({ o: 1000 }), T0 + 2000))}\n`);
+    writeSync(fd, `${JSON.stringify(costState(SID(1), T0, 0.02, { 'claude-sonnet-5-5': mu({ o: 2000, cost: 0.02 }) }))}\n`);
+  } finally { closeSync(fd); }
+  assert.ok(statSync(file).size > 536_870_888, 'the fixture must be over the V8 string limit');
+  const fold = foldTranscripts(prices, [file], { minMs: 0 });
+  assert.equal(fold.models['claude-sonnet-5-5'].c.n, 2);
+  closeTo(fold.models['claude-sonnet-5-5'].usd, 0.02);
+  assert.equal(readLedger(file).length, 1);
 });
 
 // ---- CLEAN AND STATS ------------------------------------------------------------------------------------------------

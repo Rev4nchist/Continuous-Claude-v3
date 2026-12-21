@@ -26,7 +26,7 @@ You are tasked with writing a handoff document to hand off your work to another 
 
 ## Auto mode (context ask, card context-ask-50)
 
-Use this mode only when Dave tapped "Yes, run the cycle (Recommended)" on the `Ctx handoff` question that the ctx-cycle mod asks at 50% or 70% of the 1M window (its text then starts `Context handoff (code-sent by ctx-cycle`). The old Stop-gate question "Write handoff?" no longer exists (Dave, 12-12). Run the normal steps below, with these changes:
+Use this mode only when Dave tapped "Yes, run the cycle (Recommended)" on the `Ctx handoff` question that the ctx-cycle mod asks at 40% or 60% of the 1M window (its text then starts `Context handoff (code-sent by ctx-cycle`). The old Stop-gate question "Write handoff?" no longer exists (Dave, 12-12). Run the normal steps below, with these changes:
 
 - Skip step 0c `/rename`, step 3 (artifact refresh) and the step 4 outcome tap. Pick the outcome yourself and give one reason in the row's Summary.
 - Notion down: put the YAML path in the url slot and keep `notion: pending`.
