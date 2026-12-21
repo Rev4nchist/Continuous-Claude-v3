@@ -881,3 +881,52 @@ test('C64: the PowerShell parse stops on its first error, and a parse of a file 
   rmSync(join(tree, 'scripts', 'gone.ps1'));
   assert.equal(helper.runOne(checks[0], 60).ok, false);
 });
+
+/** A PR cut from main that moves `from` to `to` with git mv (same text, so git sees a rename), with main moved on after it. */
+function renamePr(from, to, text) {
+  const r = makeRepo();
+  landOnMain(r.repo, { [from]: text }, 'add the file');
+  const base = git(r.repo, 'rev-parse', 'HEAD');
+  git(r.repo, 'checkout', '-q', '-b', 'pr-mv', base);
+  mkdirSync(dirname(join(r.repo, to)), { recursive: true });
+  git(r.repo, 'mv', from, to);
+  git(r.repo, 'commit', '-q', '-m', 'move');
+  const head = git(r.repo, 'rev-parse', 'HEAD');
+  git(r.repo, 'push', '-q', 'fork', 'pr-mv');
+  git(r.repo, 'checkout', '-q', 'main');
+  landOnMain(r.repo, { 'a.js': 'function foo() { return 4; }\n' });
+  return { ...r, head };
+}
+
+test('C68: a rename keeps its source path in the changed list: moving an agentic-os .ts out of the code folders still runs tsc (CLI major 1 of PR 1144; breaks if a rename lists only its new path)', () => {
+  const r = renamePr('apps/agentic-os/src/gone.ts', 'docs/gone.ts', 'export const gone = 1;\n');
+  const out = runCombinedCheck({ ...defaults(r), repoRoot: fakePrimary(true) });
+  assert.equal(out.ok, true, out.message);
+  assert.doesNotMatch(out.message, /no code in the PR/i, 'the source path of the rename is code: the PR is not "no code"');
+  assert.equal(out.checksRun, 1, `the stub tsc ran once: ${out.message}`);
+});
+
+test('C69: a rename of a script out of the code folders counts its source as a deletion, not as "no code" (CLI major 1 of PR 1144)', () => {
+  const r = renamePr('scripts/old.mjs', 'docs/old.mjs', 'export const o = 1;\n');
+  const out = runCombinedCheck(defaults(r));
+  assert.equal(out.ok, true, out.message);
+  assert.match(out.message, /deletion/i, `the source path is a deleted code file: ${out.message}`);
+});
+
+test('C70: a hook .mjs gets its own node --check beside the hooks build, since the build does not read every .mjs under .claude/hooks; a hook .test.mjs runs under node --test only (CLI major 3 of PR 1144)', () => {
+  const files = { '.claude/hooks/scripts/tool.mjs': 'export const t = 1;\n', '.claude/hooks/scripts/tool.test.mjs': 'export const u = 1;\n' };
+  const tree = treeWith(files);
+  const plan = helper.planChecks(Object.keys(files), tree, { which: STUB_WHICH });
+  const names = plan.checks.map((c) => c.name);
+  assert.ok(names.includes('hooks build'), names.join(', '));
+  assert.ok(names.includes('node --check .claude/hooks/scripts/tool.mjs'), `a hook .mjs is parsed: ${names.join(', ')}`);
+  assert.ok(!names.includes('node --check .claude/hooks/scripts/tool.test.mjs'), 'a hook .test.mjs is run by node --test, not parsed again');
+  assert.deepEqual(plan.unchecked, []);
+});
+
+test('C71: a hook .mjs with a syntax error fails its node --check (CLI major 3 of PR 1144; breaks if the hooks build alone stands for a .mjs it never reads)', () => {
+  const tree = treeWith({ '.claude/hooks/scripts/bad.mjs': 'export const = ;\n' });
+  const check = helper.planChecks(['.claude/hooks/scripts/bad.mjs'], tree, { which: STUB_WHICH }).checks.find((c) => /^node --check/.test(c.name));
+  assert.ok(check, 'a node --check is planned for the hook .mjs');
+  assert.equal(helper.runOne(check, 60).ok, false);
+});
