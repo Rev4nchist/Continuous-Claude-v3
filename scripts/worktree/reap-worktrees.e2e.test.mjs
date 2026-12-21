@@ -398,8 +398,7 @@ test('wV: a folder on the keep list is kept in a dry run and at apply; an unlist
   for (const apply of [false, true]) {
     const res = run(opts(p, { tmpDir, apply, lanes: apply ? [] : null }));
     for (const n of ['blocklist-update-50848', 'blocklist-update-6588']) {
-      assert.deepEqual([rowOf(res, n).action, rowOf(res, n).proof], ['keep', 'keep-list'], `${n} apply=${apply}`);
-      assert.match(rowOf(res, n).reason, /keep list: Dave: report only/);
+      assert.deepEqual([rowOf(res, n).action, rowOf(res, n).proof], ['keep', 'keep list: report only (Dave 12-20)'], `${n} apply=${apply}`);
     }
     assert.equal(rowOf(res, 'blocklist-update-1').action, apply ? 'removed' : 'keep');
   }
@@ -407,17 +406,29 @@ test('wV: a folder on the keep list is kept in a dry run and at apply; an unlist
 });
 
 // wW: read a malformed or missing keep list as empty -> the listed folders lose their protection.
-test('wW: a malformed or missing keep list keeps every folder', () => {
+test('wW: a malformed or missing keep list stops the run, in a dry run and at apply', () => {
   const p = makePrimary(); const dir = addWt(p, 'wt-badkeep'); age(dir, 3);
   const keepFile = path.join(p.home, 'keep.json');
   const bad = ['{ not json', 'null', '{}', '{"keep":"x"}', '{"keep":["a"]}', '{"keep":[{"name":""}]}', '{"keep":[{"name":"a"}]}', null];
   for (const body of bad) {
     rmSync(keepFile, { force: true });
     if (body !== null) writeFileSync(keepFile, body);
-    const row = rowOf(run(opts(p, { keepFile })), 'wt-badkeep');
-    assert.deepEqual([row.action, row.proof], ['keep', 'keep-list'], String(body));
+    for (const apply of [false, true]) assert.throws(() => run(opts(p, { keepFile, apply })), /keep list/, `${body} apply=${apply}`);
     assert.equal(existsSync(dir), true, String(body));
   }
   writeFileSync(keepFile, '{"keep":[]}');
   assert.equal(rowOf(run(opts(p, { keepFile, apply: false })), 'wt-badkeep').action, 'would-remove');
+});
+
+// wX: map a missing keep file to an empty list, or to the worktree-list exit 11 -> the run continues, or the failure reads as a git problem.
+test('wX: the CLI with no keep file ends with exit 1 and one line', () => {
+  const p = makePrimary(); const dir = addWt(p, 'wt-nokeep'); age(dir, 3);
+  const box = mkdtempSync(path.join(tmp, 'nokeep-'));
+  for (const d of ['worktree', 'lib']) cpSync(path.join(HERE, '..', d), path.join(box, 'scripts', d), { recursive: true });
+  rmSync(path.join(box, 'scripts', 'worktree', 'reaper-keep.json'), { force: true });
+  const lanesFile = path.join(p.home, 'lanes.json'); writeFileSync(lanesFile, JSON.stringify({ board: 'continuous-claude', lanes: [{ id: 're-program', state: 'active' }] }));
+  const r = spawnSync(process.execPath, [path.join(box, 'scripts', 'worktree', 'reap-worktrees.mjs'), '--root', p.root, '--home', p.home, '--lanes-file', lanesFile], { encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr.trim(), /^reap-worktrees: keep list[^\n]*nothing was removed$/);
+  assert.equal(existsSync(dir), true);
 });
