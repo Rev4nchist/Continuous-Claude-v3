@@ -123,9 +123,9 @@ function writeBaseline(counts, total) {
 
 const git = (args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
 
-/** The base baseline as a file: --base, or the baseline at the merge base of --base-ref and HEAD, in a scratch folder. { file, scratch } or null. */
+/** The base baseline: --base as a file ({ file }), or the text of the baseline at the merge base of --base-ref and HEAD ({ text }). Null: no check. */
 function baseBaseline() {
-  if (argv.includes('--base')) return { file: valueOf('--base'), scratch: null };
+  if (argv.includes('--base')) return { file: valueOf('--base') };
   if (!argv.includes('--base-ref')) return null;
   const ref = valueOf('--base-ref', '');
   if (!ref || ref.startsWith('-')) return notChecked(`--base-ref needs a ref (got ${JSON.stringify(ref)})`);
@@ -141,20 +141,24 @@ function baseBaseline() {
   if (!listed.stdout.trim()) { console.log(`NOTE: the base ${ref} has no baseline file: the growth check against the base did not run`); return null; }
   const shown = git(['show', '--end-of-options', `${at}:${path}`]);
   if (shown.status !== 0) return notChecked(`cannot read ${path} at ${at}: ${shown.stderr.trim().split('\n')[0]}`);
-  const scratch = mkdtempSync(join(tmpdir(), 'raw-mkdtemp-base-'));
-  writeFileSync(join(scratch, 'base.json'), shown.stdout);
-  return { file: join(scratch, 'base.json'), scratch };
+  return { text: shown.stdout };
 }
 
 /** True when the own baseline grew against the base baseline (baseline-no-growth.mjs decides). */
 function grewAgainstBase() {
   const base = baseBaseline();
   if (!base) return false;
-  const own = spawnSync(process.execPath, [join(here, 'baseline-no-growth.mjs'), '--base', base.file, '--own', baselineFile], { encoding: 'utf8', windowsHide: true });
-  process.stdout.write(own.stdout ?? '');
-  process.stderr.write(own.stderr ?? '');
-  if (base.scratch) removeTree(base.scratch);
-  return own.status !== 0;
+  const scratch = base.file ? null : mkdtempSync(join(tmpdir(), 'raw-mkdtemp-base-'));
+  try {
+    const file = base.file ?? join(scratch, 'base.json');
+    if (scratch) writeFileSync(file, base.text);
+    const own = spawnSync(process.execPath, [join(here, 'baseline-no-growth.mjs'), '--base', file, '--own', baselineFile], { encoding: 'utf8', windowsHide: true });
+    process.stdout.write(own.stdout ?? '');
+    process.stderr.write(own.stderr ?? '');
+    return own.status !== 0;
+  } finally {
+    if (scratch) removeTree(scratch);
+  }
 }
 
 function main() {
