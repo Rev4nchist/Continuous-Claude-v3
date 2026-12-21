@@ -909,6 +909,13 @@ mkdir -p "$REPO/.claude/hooks"; printf 'dirty\n' > "$REPO/.claude/hooks/dirty-ho
 out="$(LIVE sync --changed)"
 chk "(q) an untracked file the sync copies still blocks" "$( [ ! -e "$ACT/rules/q2.md" ] && printf '%s' "$out" | grep -q 'Sync skipped: uncommitted' && echo 1 || echo 0)"
 rm -rf "$REPO/.claude/hooks/dirty-hook.sh" "$REPO/.claude/logs" "$REPO/.claude/cache"; sync --changed >/dev/null
+# (r) CLI finding: when git status itself fails, the dirty check knows nothing, so a live sync must skip.
+printf 'r1\n' > "$REPO/.claude/rules-src/r1.md"; commit t22-r-status-fails; g push -q fork main
+printf 'uncommitted\n' >> "$REPO/.claude/rules-src/r1.md"
+printf 'not an index\n' > "$REPO/.git/index"
+out="$(LIVE sync --changed)"
+chk "(r) a failing git status blocks a live sync" "$( [ ! -e "$ACT/rules/r1.md" ] && printf '%s' "$out" | grep -q 'Sync skipped: git status failed' && echo 1 || echo 0)"
+rm -f "$REPO/.git/index"; g reset -q --hard HEAD; sync --changed >/dev/null
 
 echo "=== T23: SYNC_ALLOW_BRANCH=1 syncs only into a temp HOME, never the live one (card main-sync-lock) ==="
 # The Windows gates run a real branch sync into a temp HOME (docs/ccv3-1/WINDOWS-GATES.md W2). A live HOME must refuse it.
