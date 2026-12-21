@@ -26,13 +26,13 @@
 //   the none option says READY needs CI and proof only next to the RF line        -> B31, B32
 //   an engine trust-boundary file is not CRITICAL, or a prompt-tuning file is  -> B40
 //   checkpoint.critical alone (not a trust-boundary file) becomes CRITICAL      -> B40
-// Card force-high-security-tier (Dave 2026-11-22, "Wide: 102 of 651"): a security_tier file or one of FORCE_HIGH_FILES is HIGH at least.
+// Card force-high-security-tier (Dave 2026-11-22, "Wide: 102 of 651"): a security_tier file or a TRUST_BOUNDARY.tap file is HIGH at least.
 //   a security_tier file below HIGH stays below HIGH                           -> B1, B31, B50
-//   each FORCE_HIGH_FILES file (router, config, READY, land step) stays ELEVATED -> B32, B40, B51
+//   each land-path file (router, config, READY, land step) stays ELEVATED -> B32, B40, B51
 //   a rename into or out of the force list or tier does not force HIGH        -> B52
 //   a test file named like a force or tier path forces HIGH                    -> B53
 //   CRITICAL (risk:high, r3, engine file) drops to HIGH, or forcedHigh is true on a score-HIGH PR -> B54
-//   the force list is not one named constant of tap files, or a forced file also forces CRITICAL -> B55
+//   a land-path file leaves the tap list, or a forced file also forces CRITICAL -> B55
 //   the rule changes the band of a PR with no tier and no force file            -> B56, B12
 //   a review:none pick at a forced band is not held for Dave (the land gate reads the base config) -> B57
 import { test } from 'node:test';
@@ -53,9 +53,9 @@ const BACKTEST = JSON.parse(readFileSync(path.join(HERE, 'fixtures', 'band-backt
 const NO_MATRIX = { ...LIVE, matrix: undefined };
 const HEAD = 'a'.repeat(40);
 
-// Five control-plane files outside FORCE_HIGH_FILES and the security tier: their band comes from the score alone. (Until 2026-11-22 this list held
+// Five control-plane files outside the tap list and the security tier: their band comes from the score alone. (Until 2026-11-22 this list held
 // review-status.mjs and review-router.mjs, which are forced HIGH now; B32, B40 and B51 test those two by name.)
-const GATE = ['scripts/github/cr-paid.mjs', '.claude/plugins/ccv3-mods/hooks/pr-loop/model.ts', 'scripts/github/pre-pr.mjs', 'scripts/github/cr-fix.mjs', 'scripts/github/pr-checkpoint.mjs'];
+const GATE = ['scripts/eval/review-eval/cli.mjs', '.claude/plugins/ccv3-mods/hooks/pr-loop/index.ts', 'scripts/github/pre-pr.mjs', 'scripts/eval/review-eval/judge.mjs', '.claude/hooks/src/shared/guard-log.ts'];
 const LAND_STEP = 'scripts/github/' + ['land', 'pr'].join('-') + '.ps1';
 // The four of card force-high-security-tier, then the land path of card force-high-land-path (Dave 2026-11-22: "17 of 654: all 11 files").
 const FORCED = [
@@ -66,7 +66,7 @@ const FORCED = [
   // card coord-force-high-followups: the core of the none check (the entry imports it after the base-code check)
   'scripts/github/land-none-core.mjs',
 ];
-// Folder globs of FORCE_HIGH_FILES (card coord-force-high-followups: a git hook of the checkout runs inside the land path). Tested by FH1 in force-high-followups.test.mjs.
+// Folder globs of the land path (card coord-force-high-followups: a git hook of the checkout runs inside the land path). Tested by FH1 in force-high-followups.test.mjs.
 const FORCED_GLOBS = ['.githooks/**'];
 
 test('B1: a control-plane file counts for G whatever its extension (a .json guard data file)', () => {
@@ -98,13 +98,13 @@ test('B4: a test-only PR and a docs-only PR are LOW (the spec text; the backtest
 
 test('B5: logic alone is MID, config alone is ELEVATED, one gate file is ELEVATED', () => {
   assert.equal(bandOf(['apps/x/src/a.ts'], LIVE).band, 'MID');
-  assert.equal(bandOf(['.coderabbit.yaml'], LIVE).band, 'ELEVATED');
+  assert.equal(bandOf(['.claude/rules-ondemand/manifest.json'], LIVE).band, 'ELEVATED');
   assert.equal(bandOf(['.github/workflows/ccv3-checks.yml'], LIVE).C, 1);
   assert.equal(bandOf([GATE[0]], LIVE).band, 'ELEVATED');
 });
 
 test('B6: G = 4 with a config file stays ELEVATED (static maximum 9); G = 5 is HIGH (option A edge)', () => {
-  const four = bandOf([...GATE.slice(0, 4), '.coderabbit.yaml'], LIVE);
+  const four = bandOf([...GATE.slice(0, 4), '.claude/rules-ondemand/manifest.json'], LIVE);
   assert.deepEqual([four.G, four.C, four.score, four.band], [4, 1, 9, 'ELEVATED']);
   const five = bandOf(GATE, LIVE);
   assert.deepEqual([five.G, five.score, five.band], [5, 11, 'HIGH']);
@@ -162,11 +162,12 @@ test('B12: the section 4 backtest rows get the documented band and G count (fixt
   let forcedRows = 0;
   for (const row of BACKTEST.prs) {
     const b = bandOf(row.files, LIVE);
-    // The documented band is the score band. A security_tier or FORCE_HIGH_FILES file lifts a band below HIGH to HIGH (card force-high-security-tier).
+    // The documented band is the score band. A security_tier or tap file lifts a band below HIGH to HIGH (card force-high-security-tier).
     // The expected value comes from the row's own paths and this file's lists (FORCED, the matrix globs), not from bandOf's outputs.
     const isTestPath = (p) => LIVE.matrix.test_markers.some((t) => `/${p}`.includes(t));
     const onTier = (p) => LIVE.matrix.control_plane.some((g) => matchGlob(g, p)) && LIVE.matrix.security_tier.some((g) => matchGlob(g, p));
-    const forced = row.files.some((p) => !isTestPath(p) && (FORCED.includes(p) || p.toLowerCase().startsWith('.githooks/') || onTier(p))) && BELOW.includes(row.band);
+    const onTap = (p) => TRUST_BOUNDARY.tap.some((g) => matchGlob(g, p));
+    const forced = row.files.some((p) => !isTestPath(p) && (onTap(p) || onTier(p))) && BELOW.includes(row.band);
     if (forced) forcedRows++;
     assert.equal(b.band, forced ? 'HIGH' : row.band, `#${row.pr} band`);
     assert.equal(b.forcedHigh, forced, `#${row.pr} forcedHigh`);
@@ -485,7 +486,7 @@ test('B40: an engine trust-boundary file forces CRITICAL; test files do not (car
 
 // ---------- prflow-trust-list (C0): one trust list for every D1 class (seat ruling D1; Dave 2026-11-17: only the named guards) ----------
 
-// Engine part: forces CRITICAL. Tap part: keeps Dave's tap (tapFiles) and forces no band (seat ruling 2026-11-17, option A).
+// Engine part: forces CRITICAL. Tap part: keeps Dave's tap (tapFiles), forces HIGH (card tap-files-force-high) and never CRITICAL (seat ruling 2026-11-17, option A).
 const ENGINE_CLASSES = {
   'engine backends': ['scripts/github/local-review/backends/cursor.mjs', 'scripts/github/local-review/backends/claude.mjs'],
   'decision store (lib/**)': ['scripts/github/lib/decisions.mjs'],
@@ -538,7 +539,7 @@ test('B42: test files and near-miss paths of the trust classes do not force CRIT
     'scripts/github/ship-ask.test.mjs', 'scripts/github/land-notes.mjs', '.claude/hooks/src/guardrail-report.ts',
     '.claude/hooks/src/decision-gate-helper.ts', '.claude/hooks/dist/lane-context.mjs', '.claude/hooks/src/lane-context.ts',
     'scripts/github/local-review/prompt.test.mjs', 'scripts/github/local-review/verify.test.mjs', 'scripts/github/local-review/notes.md', 'scripts/github/pre-pr.mjs',
-    '.github/workflows/ccv3-checks.yml', 'scripts/github/land-decision.test.mjs', '.claude/plugins/ccv3-mods/tests/plain.test.ts',
+    'scripts/github/land-decision.test.mjs', '.claude/plugins/ccv3-mods/tests/plain.test.ts',
     // near misses that pin the width of the plugin and agent globs (PR 642 delta critic)
     '.claude/plugins/ccv3-mods/hooks/pr-loop/index.ts', '.claude/plugins/a/b/hooks/pr-checkpoint/x.ts',
     '.claude/agents/scout.md', '.claude/agents/scout.json', 'machine/README.md', 'scripts/settings/apply-registrations.test.mjs',
@@ -583,15 +584,15 @@ test('B45: a tap file in a CRITICAL PR earns no paid CodeRabbit trigger (crTrigg
 });
 
 test('B40: checkpoint.critical alone does not force CRITICAL (it gives the floor, not the band)', () => {
-  assert.equal(bandOf(['scripts/github/cr-paid.mjs'], LIVE).band, 'ELEVATED');
+  assert.equal(bandOf([GATE[0]], LIVE).band, 'ELEVATED');
   const status = bandOf(['scripts/github/review-status.mjs'], LIVE);
-  assert.equal(status.band, 'HIGH', 'review-status.mjs is forced HIGH (FORCE_HIGH_FILES), not CRITICAL');
+  assert.equal(status.band, 'HIGH', 'review-status.mjs is forced HIGH (tap file), not CRITICAL');
   assert.equal(status.L, false);
   // card re-cr-trustlist: the local-review subtree is the one engine part that checkpoint.critical repeats (every other engine glob stays out).
   assert.ok(CRITICAL_TRUST_BOUNDARY.every((g) => !LIVE.checkpoint.critical.includes(g) || g.startsWith('scripts/github/local-review/')), 'no second critical list in the config, except the local-review subtree');
 });
 
-// ---------- card force-high-security-tier (Dave 2026-11-22, "Wide: 102 of 651"): a security_tier or FORCE_HIGH_FILES file is HIGH at least ----------
+// ---------- card force-high-security-tier (Dave 2026-11-22, "Wide: 102 of 651"): a security_tier or tap file is HIGH at least ----------
 
 const TIER_PATHS = LIVE.matrix.security_tier.map((g) => g.replaceAll('*', 'x'));
 
@@ -609,7 +610,7 @@ test('B50: every matrix.security_tier path alone is HIGH and forcedHigh; the sco
   assert.deepEqual([five.band, five.forcedHigh], ['HIGH', false]);
 });
 
-test('B51: each FORCE_HIGH_FILES file alone is HIGH, forcedHigh, not CRITICAL, and named in forceHighFiles', () => {
+test('B51: each land-path file alone is HIGH, forcedHigh, not CRITICAL, and named in forceHighFiles', () => {
   for (const p of FORCED) {
     const b = bandOf([p], LIVE);
     assert.equal(b.band, 'HIGH', p);
@@ -664,10 +665,9 @@ test('B54: CRITICAL stays CRITICAL beside a forced file, and a PR that is HIGH b
   assert.deepEqual([high.band, high.forcedHigh], ['HIGH', false]);
 });
 
-test('B55: FORCE_HIGH_FILES is one frozen constant: a subset of the tap list, no engine file, and every entry names a tracked file', () => {
-  assert.ok(Array.isArray(router.FORCE_HIGH_FILES) && Object.isFrozen(router.FORCE_HIGH_FILES), 'exported and frozen');
-  assert.deepEqual([...router.FORCE_HIGH_FILES].sort(), [...FORCED, ...FORCED_GLOBS].sort());
-  for (const p of router.FORCE_HIGH_FILES) {
+test('B55: every land-path file is on the frozen tap list, is no engine file and names a tracked file', () => {
+  assert.ok(Object.isFrozen(TRUST_BOUNDARY.tap), 'frozen');
+  for (const p of [...FORCED, ...FORCED_GLOBS]) {
     assert.ok(TRUST_BOUNDARY.tap.includes(p), `${p} is in TRUST_BOUNDARY.tap`);
     assert.ok(!CRITICAL_TRUST_BOUNDARY.includes(p), `${p} is not an engine file`);
     assert.ok(existsSync(path.join(ROOT, p.replace(/\/\*\*$/, ''))), `${p} exists (a dead entry hides a rename)`);
@@ -677,9 +677,8 @@ test('B55: FORCE_HIGH_FILES is one frozen constant: a subset of the tap list, no
 
 test('B56: a PR with no tier file and no forced file keeps its score band (the rule changes nothing else)', () => {
   const cases = [
-    [['docs/guide.md'], 'LOW'], [['apps/x/src/a.ts'], 'MID'], [['.coderabbit.yaml'], 'ELEVATED'], [[GATE[0]], 'ELEVATED'],
-    [['scripts/github/pre-pr.mjs'], 'ELEVATED'], [['scripts/github/cr-fix.mjs'], 'ELEVATED'], [['scripts/github/pr-checkpoint.mjs'], 'ELEVATED'],
-    [[...GATE.slice(0, 4), '.coderabbit.yaml'], 'ELEVATED'], [GATE, 'HIGH'],
+    [['docs/guide.md'], 'LOW'], [['apps/x/src/a.ts'], 'MID'], [['.claude/rules-ondemand/manifest.json'], 'ELEVATED'], [[GATE[0]], 'ELEVATED'],
+    [['scripts/github/pre-pr.mjs'], 'ELEVATED'], [[...GATE.slice(0, 4), '.claude/rules-ondemand/manifest.json'], 'ELEVATED'], [GATE, 'HIGH'],
   ];
   for (const [files, band] of cases) {
     const b = bandOf(files, LIVE);
@@ -745,10 +744,6 @@ test('B60: a test file in another case does not force HIGH, and a near-miss name
   for (const p of ['Scripts/GitHub/Review-Router.test.mjs', '.claude/hooks/src/__tests__/DECISION-GATE.test.ts', 'scripts/github/Fixtures/Land-Decision.mjs.bak', 'scripts/github/old/SHIP-ASK.mjs']) {
     assert.equal(bandOf([p], LIVE).forcedHigh, false, p);
   }
-});
-
-test('B61: TRUST_BOUNDARY.tap holds every FORCE_HIGH_FILES entry (one list, named in one place)', () => {
-  for (const p of router.FORCE_HIGH_FILES) assert.ok(TRUST_BOUNDARY.tap.includes(p), `${p} is in TRUST_BOUNDARY.tap`);
 });
 
 test('B62: the why line says the band was forced and names the file; a PR that is HIGH by score says nothing of the kind', async () => {
@@ -852,4 +847,52 @@ test('B74: the Semgrep rule pack, its runner and baselines, and the repo-shape r
   }
   // A test file never counts as a gate file, even next to a gate glob (B2).
   assert.deepEqual(bandOf(['scripts/ratchets/repo-shape.test.mjs'], LIVE).gateFiles, []);
+});
+
+// ---------- card tap-files-force-high (Dave 2026-12-17; scope adds 12-18 and 12-20): every TRUST_BOUNDARY.tap file is HIGH at least ----------
+//
+// How the unit can fail, and the test that catches it:
+//   a tap entry that only the old short list forced keeps a band below HIGH            -> B80
+//   a workflow, a ratchet baseline or a scheduled-task file is on no list              -> B81
+//   the new globs catch a neighbour file                                               -> B82
+//   the raise changes a CRITICAL result                                                -> B83
+
+test('B80: every tracked non-test file of TRUST_BOUNDARY.tap alone is HIGH or CRITICAL, and a forced one is named', () => {
+  const tracked = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+  const files = tracked.filter((p) => !LIVE.matrix.test_markers.some((t) => `/${p}`.includes(t)) && TRUST_BOUNDARY.tap.some((g) => matchGlob(g, p)));
+  assert.ok(files.length > 60, `git ls-files gave ${files.length} tap files`);
+  assert.deepEqual(files.filter((p) => !['HIGH', 'CRITICAL'].includes(bandOf([p], LIVE).band)), []);
+  for (const p of files) {
+    const b = bandOf([p], LIVE);
+    if (b.forcedHigh) assert.ok([...b.forceHighFiles, ...b.securityTier].includes(p), `${p} is not named`);
+  }
+});
+
+test('B81: workflows, ratchet baselines, scheduled-task files and the settings template are HIGH', () => {
+  for (const p of [
+    '.github/workflows/ccv3-checks.yml', '.github/workflows/gitleaks.yml', '.github/workflows/review-router.yml', '.github/workflows/new.yaml',
+    'scripts/ratchets/trivy-baseline.json', 'scripts/hooks/suite-baseline.json',
+    '.claude/scripts/scheduled/run-task.ps1', 'scripts/scheduled/tasks.json', '.claude/settings.json.template',
+  ]) {
+    const b = bandOf([p], LIVE);
+    assert.equal(b.band, 'HIGH', p);
+    assert.deepEqual(b.tapFiles, [p], p);
+    assert.deepEqual(b.forceHighFiles, [p], p);
+  }
+});
+
+test('B82: a neighbour of a new tap entry is not forced', () => {
+  for (const p of [
+    'docs/.github/workflows/a.yml', 'scripts/ratchets/other-baseline.json', '.claude/scripts/scheduled/notes.md',
+    '.claude/scripts/scheduled/sub/a.ps1', 'scripts/scheduled/other.json',
+  ]) {
+    const b = bandOf([p], LIVE);
+    assert.equal(b.forcedHigh, false, p);
+    assert.deepEqual(b.forceHighFiles, [], p);
+  }
+});
+
+test('B83: a tap file beside a CRITICAL path stays CRITICAL', () => {
+  const b = bandOf(['.github/workflows/ccv3-checks.yml', 'scripts/github/lib/proc.mjs'], LIVE);
+  assert.deepEqual([b.band, b.forcedHigh], ['CRITICAL', false]);
 });

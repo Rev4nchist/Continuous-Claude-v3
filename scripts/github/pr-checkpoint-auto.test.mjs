@@ -46,7 +46,7 @@ const GATE = ['.claude/hooks/src/pre-pr-gate.ts', 'scripts/github/review-status.
 const LOW = ['apps/x/README.txt'];
 const MID = ['apps/x/src/a.ts', 'apps/x/src/b.ts', 'apps/x/src/c.ts'];
 // cr-fix.mjs is a gate file outside matrix.security_tier and checkpoint.critical, so this ELEVATED PR has no floor (AC10, AC13 have one).
-const ELEVATED = ['scripts/github/cr-fix.mjs', 'scripts/a.mjs', 'scripts/b.mjs', 'scripts/c.mjs', 'scripts/d.mjs'];
+const ELEVATED = ['.claude/plugins/ccv3-mods/hooks/pr-loop/index.ts', 'scripts/a.mjs', 'scripts/b.mjs', 'scripts/c.mjs', 'scripts/d.mjs'];
 
 /** The live config with the switches pinned. The live autoConfirm value is part of the contract, so it is read, not pinned. */
 async function policy(over = {}) {
@@ -269,17 +269,18 @@ test('AC12: main with no config, or a config that is not JSON, counts as drift (
 });
 
 test('AC13: a PR below HIGH that touches a critical file but no security-tier file is never auto-eligible (the RF floor)', async () => {
-  // cr-paid.mjs is critical, not on the security tier and not on FORCE_HIGH_FILES, so the band stays ELEVATED and the floor text shows.
-  const r = await recommendFor([GATE[3]]);
+  // review-eval/cli.mjs is critical, not on the security tier and not on the tap list, so the band stays ELEVATED and the floor text shows.
+  const critical = 'scripts/eval/review-eval/cli.mjs';
+  const r = await recommendFor([critical]);
   assert.equal(r.band.band, 'ELEVATED');
-  assert.deepEqual(r.band.securityTier, [], 'cr-paid.mjs is critical, not security tier');
+  assert.deepEqual(r.band.securityTier, [], 'cli.mjs is critical, not security tier');
   assert.equal(r.recommended, 'none');
   assert.equal(r.auto.eligible, false);
   assert.match(r.auto.reason, /aegis \+ critic/);
-  assert.ok(r.auto.reason.includes(GATE[3]), 'the reason names the file');
+  assert.ok(r.auto.reason.includes(critical), 'the reason names the file');
 });
 
-test('AC13b: review-status.mjs, the router and the land step are forced HIGH (FORCE_HIGH_FILES): never auto-eligible, whatever the floor says', async () => {
+test('AC13b: review-status.mjs, the router and the land step are forced HIGH (tap files): never auto-eligible, whatever the floor says', async () => {
   for (const p of [GATE[1], GATE[2], GATE[4]]) {
     const r = await recommendFor([p]);
     assert.equal(r.band.band, 'HIGH', p);
@@ -303,13 +304,14 @@ test('AL1: under the live config a MID and an ELEVATED PR with no critical file 
 });
 
 test('AL2: under the live config a critical file in a MID or an ELEVATED PR still stops the auto record, with the floor text', async () => {
-  for (const paths of [[...MID, GATE[3]], [...ELEVATED, GATE[3]]]) {
+  const critical = 'scripts/eval/review-eval/cli.mjs';
+  for (const paths of [[...MID, critical], [...ELEVATED, critical]]) {
     const r = await liveAuto(paths);
-    assert.notEqual(r.band.band, 'HIGH', 'cr-paid.mjs is critical but not forced HIGH');
+    assert.notEqual(r.band.band, 'HIGH', 'cli.mjs is critical but not forced HIGH');
     assert.equal(r.recommended, 'none');
     assert.equal(r.auto.eligible, false);
     assert.match(r.auto.reason, /aegis \+ critic/, 'the floor stops it, not the band');
-    assert.ok(r.auto.reason.includes(GATE[3]), 'the reason names the file');
+    assert.ok(r.auto.reason.includes(critical), 'the reason names the file');
   }
 });
 
