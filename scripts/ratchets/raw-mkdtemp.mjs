@@ -22,8 +22,8 @@
  *   --root      the repo to read (default: this repo)
  *   --baseline  { "files": { "<path>": count } } (default: <root>/scripts/ratchets/raw-mkdtemp-baseline.json)
  *   --base      the baseline of the base branch as a file. The own baseline may not grow against it: scripts/ratchets/baseline-no-growth.mjs decides.
- *   --base-ref  a git ref (pre-pr gives its base): the baseline is read from the merge base of that ref and HEAD. A ref that does not resolve is
- *               "not checked" (exit 1). An existing ref with no baseline file (the PR that adds this ratchet) is one NOTE and no growth check.
+ *   --base-ref  a git ref (pre-pr gives its base): the baseline is read from the merge base of that ref and HEAD. A ref that does not resolve, a
+ *               missing merge base or a failed git read is "not checked" (exit 1). A base tree with no baseline file (the PR that adds this ratchet) is one NOTE and no growth check.
  *   --write     write the baseline from the counts of now (it can only be committed; the PR shows the diff)
  * Exit 0 = no count grew. Exit 1 = a count grew, a file is new, or nothing could be checked.
  */
@@ -132,9 +132,15 @@ function baseBaseline() {
   const verified = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
   if (verified.status !== 0) return notChecked(`the base ref ${ref} does not resolve to a commit`);
   const mb = git(['merge-base', '--end-of-options', ref, 'HEAD']);
-  const at = mb.status === 0 ? mb.stdout.trim() : verified.stdout.trim();
-  const shown = git(['show', '--end-of-options', `${at}:${posix(relative(root, baselineFile))}`]);
-  if (shown.status !== 0) { console.log(`NOTE: the base ${ref} has no baseline file: the growth check against the base did not run`); return null; }
+  if (mb.status !== 0) return notChecked(`no merge base of ${ref} and HEAD (git merge-base exit ${mb.status})`);
+  const at = mb.stdout.trim();
+  const path = posix(relative(root, baselineFile));
+  // Absent and unreadable differ: only a tree with no entry is "no baseline". Every git failure is "not checked".
+  const listed = git(['ls-tree', '--name-only', at, '--', path]);
+  if (listed.status !== 0) return notChecked(`git ls-tree ${at} failed: ${listed.stderr.trim().split('\n')[0]}`);
+  if (!listed.stdout.trim()) { console.log(`NOTE: the base ${ref} has no baseline file: the growth check against the base did not run`); return null; }
+  const shown = git(['show', '--end-of-options', `${at}:${path}`]);
+  if (shown.status !== 0) return notChecked(`cannot read ${path} at ${at}: ${shown.stderr.trim().split('\n')[0]}`);
   const scratch = mkdtempSync(join(tmpdir(), 'raw-mkdtemp-base-'));
   writeFileSync(join(scratch, 'base.json'), shown.stdout);
   return { file: join(scratch, 'base.json'), scratch };
