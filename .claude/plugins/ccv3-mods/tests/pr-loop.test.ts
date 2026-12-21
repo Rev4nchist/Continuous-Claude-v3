@@ -119,8 +119,8 @@ type Opts = {
   rejectCommands?: string[]
   /** What $.session.surfaces() answers (the engine's client roster). */
   surfaces?: string[]
-  /** The roster read answers only after the test calls `release`, with the roster as it was when asked. */
-  lateRoster?: boolean
+  /** This roster read (1 is the first) answers only after `release`, with the roster as it was when asked. 1 is pr-loop's start, 2 pr-checkpoint's. */
+  lateRoster?: number
 }
 
 const world = (on: On, opts: Opts = {}) => {
@@ -139,10 +139,12 @@ const world = (on: On, opts: Opts = {}) => {
   on('store.keys', () => ({ value: [...store.keys()] }))
   const roster: string[] = [...(opts.surfaces ?? [])]
   let release = (): void => undefined
-  const held = opts.lateRoster ? new Promise<void>(resolve => { release = resolve }) : Promise.resolve()
+  const held = new Promise<void>(resolve => { release = resolve })
+  let reads = 0
   ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', async () => {
     const seenAtCall = [...roster]
-    await held
+    reads += 1
+    if (reads === opts.lateRoster) await held
     return { value: seenAtCall }
   })
   on('session.attach', (_$, e) => ({ clientId: e.clientId }))
@@ -2306,8 +2308,12 @@ describe('pr-loop desktop session', () => {
   })
 
   test('DS6 an attach while the non-interactive start still reads the roster keeps its watcher', async ($, on) => {
-    const w = world(on, onePr({ lateRoster: true }))
+    const w = world(on, onePr({ lateRoster: 1 }))
     const starting = desktopStart($)
+    // Let the start reach pr-loop's roster read before the desktop attaches.
+    await w.clock.advance(1)
+    // The engine holds an attached client in the roster, so every later read sees it.
+    w.roster.push('desktop')
     await attach($)
     w.release()
     await starting
