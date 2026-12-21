@@ -9,6 +9,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { run } from './reap-worktrees.mjs';
+import * as reaper from './reap-worktrees.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(HERE, 'reap-worktrees.mjs');
@@ -431,5 +432,19 @@ test('wX: the CLI with no keep file ends with exit 1 and one line', () => {
   const r = spawnSync(process.execPath, [path.join(box, 'scripts', 'worktree', 'reap-worktrees.mjs'), '--root', p.root, '--home', p.home, '--lanes-file', lanesFile], { encoding: 'utf8', windowsHide: true, timeout: 120000 });
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stderr.trim(), /^reap-worktrees: keep list[^\n]*nothing was removed$/);
+  assert.equal(existsSync(dir), true);
+});
+
+// wY: leave reaper-keep.json out of the committed-code check -> an uncommitted edit that drops a name is honored at --apply.
+test('wY: an uncommitted keep-list edit makes the reaper code not committed', () => {
+  const p = makePrimary(); const to = path.join(p.root, 'scripts', 'worktree');
+  mkdirSync(to, { recursive: true });
+  for (const f of ['reap-worktrees.mjs', 'orphans.mjs', 'reaper-keep.json']) cpSync(path.join(HERE, f), path.join(to, f));
+  git(p.root, 'add', '-A'); git(p.root, 'commit', '-q', '-m', 'code');
+  assert.equal(reaper.codeIsCommitted(p.root), true);
+  writeFileSync(path.join(to, 'reaper-keep.json'), '{"keep":[]}\n');
+  const dir = addWt(p, 'wt-dirtykeep'); age(dir, 3);
+  const row = rowOf(run(opts(p, { keepFile: path.join(to, 'reaper-keep.json'), codeOk: reaper.codeIsCommitted(p.root) })), 'wt-dirtykeep');
+  assert.deepEqual([row.action, row.proof], ['keep', 'code'], JSON.stringify(row));
   assert.equal(existsSync(dir), true);
 });
