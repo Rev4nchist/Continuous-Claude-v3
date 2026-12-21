@@ -434,6 +434,8 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
   const tries = (rec.compactTries ?? 0) + 1
   if ((await save($, { ...rec, phase: 'compacting', phaseAt: now, compactTries: tries }, at.version)) === null) return
   armDeadline($, sessionId, loadToken, 'compacting', now, now)
+  // This call still owns the cycle only while the record is the one it saved: a deadline or another copy moves it.
+  const stillOurs = (r: CycleRecord | null): r is CycleRecord => r !== null && r.phase === 'compacting' && r.loadToken === loadToken && r.phaseAt === now
   let result: CompactResult = {}
   let byCommand = false
   try {
@@ -449,11 +451,15 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
     } catch {
       // An unreadable session takes no command route: the refusal keeps its normal retry.
     }
-    if (byCommand) result = await compactByCommand($)
+    if (byCommand) {
+      // The reads above can outlast the deadline: a failed cycle has told Dave to run /compact, so send none.
+      if (!stillOurs((await load($, sessionId)).rec)) return
+      result = await compactByCommand($)
+    }
   }
   const after = await load($, sessionId)
   const cur = after.rec
-  if (cur === null || cur.phase !== 'compacting' || cur.loadToken !== loadToken || cur.phaseAt !== now) return
+  if (!stillOurs(cur)) return
   const t = await $.clock.now()
   if (result.error !== undefined) {
     // The command route runs once: its own refusal ends the cycle.
