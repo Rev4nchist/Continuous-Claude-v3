@@ -6,6 +6,9 @@
  * DRY RUN BY DEFAULT. Only --apply removes. Run by the hourly task CCv3-Worktree-Reaper; the task passes --apply only when
  * ~/.claude/state/reaper/MODE says "apply" (the seat checks a dry run and Dave gives the standing yes first).
  *
+ * A folder named in reaper-keep.json (next to this file) is always kept, before any proof. A missing or malformed file ends the run
+ * with exit 1, in a dry run and at --apply: it is never read as an empty list.
+ *
  * Every folder must pass every proof. The first failure keeps the folder and names the proof. The order runs the cheap checks first
  * (scope, lane, finished, clean) and walks the whole tree only for a folder that passed them (a tree can hold 100k files):
  *   code     --apply runs only committed reaper code on main (checked by the CLI; run() takes codeOk)
@@ -33,7 +36,8 @@
  * rmdir/unlink on one entry at a time. A dry run writes nothing except ~/.claude/state/reaper/last-run.json.
  *
  * Usage: node scripts/worktree/reap-worktrees.mjs [--apply] [--root <primary>] [--home <dir>] [--lanes-file <file>] [--json] | --help
- * Exit: 0 done, 10 an error row or a folder held for over 48 h, 11 the worktree list could not be read (nothing removed), 2 usage.
+ * Exit: 0 done, 10 an error row or a folder held for over 48 h, 11 the worktree list could not be read (nothing removed), 1 the keep list is missing
+ * or malformed (nothing removed), 2 usage.
  */
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -54,6 +58,8 @@ const ALLOWED_NAMES = /^(\.next-e2e.*|next-env\.d\.ts)$/;
 const NEXT_RULES_MARK = '<!-- BEGIN:nextjs-agent-rules -->'; // the first line of the AGENTS.md that Next.js generates in apps/agentic-os (gitignored there)
 const SETTINGS_LOCAL = '.claude/settings.local.json';
 const LOCAL_SETTINGS_DENY = 'mcp__claude_ai_Vercel';
+const KEEP_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'reaper-keep.json');
+class KeepListError extends Error {}
 
 const realOr = (p) => { try { return realpathSync.native(p); } catch { return path.resolve(p); } };
 const keyOf = (p) => { const k = realOr(p).replace(/[\\/]+$/, ''); return process.platform === 'win32' ? k.toLowerCase() : k; };
@@ -202,10 +208,21 @@ function ownDocs(dest) {
   return !isLink(path.dirname(dest)) && !isLink(dest);
 }
 
+/** Map of lower-cased folder name to reason. Throws KeepListError for a file that cannot be read or has any other shape. */
+export function readKeepList(file) {
+  let rows;
+  try { rows = JSON.parse(readFileSync(file, 'utf8')).keep; } catch (err) { throw new KeepListError(`keep list ${file} cannot be read (${err.code ?? 'not valid JSON'})`); }
+  const text = (v) => typeof v === 'string' && v.trim() !== '';
+  if (!Array.isArray(rows) || !rows.every((r) => text(r?.name) && text(r?.reason))) throw new KeepListError(`keep list ${file} is malformed: "keep" must be a list of { name, reason }`);
+  return new Map(rows.map((r) => [r.name.toLowerCase(), r.reason]));
+}
+
 /** One folder through the proofs. Returns a row. `ctx` carries everything read once per run. */
 function reapOne(ctx, c) {
   const row = { name: c.leaf, kind: c.entry ? 'worktree' : 'orphan', path: c.dir, branch: c.entry?.branch ?? null, head: c.entry?.head ?? null, action: 'keep', proof: null, reason: '' };
   const keep = (proof, reason) => Object.assign(row, { action: 'keep', proof, reason });
+  const listed = ctx.keepList.get(c.leaf.toLowerCase());
+  if (listed) return keep(`keep list: ${listed}`, 'listed in reaper-keep.json');
   if (ctx.apply && !ctx.codeOk) return keep('code', 'the reaper code is not committed on main: --apply is refused');
   // scope
   let lst;
@@ -325,6 +342,7 @@ export function run(o) {
     root, home, wtDir: path.join(root, '.claude', 'worktrees'), tmpDir: o.tmpDir ?? os.tmpdir(), apply: o.apply === true, codeOk: o.codeOk !== false,
     now: o.now ?? Date.now(), lanes: o.lanes ?? null, procLines: o.procLines === undefined ? null : o.procLines, landRunning: o.landRunning === true,
     deps: { rename: renameSync, unlink: unlinkOne, ...(o.deps ?? {}) },
+    keepList: readKeepList(o.keepFile ?? KEEP_FILE),
   };
   const wl = git(root, ['worktree', 'list', '--porcelain']);
   if (!wl.ok) throw new Error(`git worktree list failed in ${root}`);
@@ -398,7 +416,7 @@ export function main(argv = process.argv.slice(2)) {
   let res;
   // Fail closed: a root with no readable git worktree list (a copy with no .git, a broken checkout) removes nothing. One line, exit 11, no stack.
   try { res = run({ root, home, apply: o.apply, lanes, procLines: processLines(), landRunning: landIsRunning(home), codeOk: o.apply ? codeIsCommitted() : true }); }
-  catch (err) { console.error(`reap-worktrees: ${String(err?.message ?? err).split('\n')[0]}; nothing was removed`); return 11; }
+  catch (err) { console.error(`reap-worktrees: ${String(err?.message ?? err).split('\n')[0]}; nothing was removed`); return err instanceof KeepListError ? 1 : 11; }
   process.stdout.write(o.json ? `${JSON.stringify(res, null, 2)}\n` : format(res, o.apply));
   return res.alerts.length ? 10 : 0;
 }
