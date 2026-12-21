@@ -105,6 +105,7 @@ fi
 # A REPO_ROOT that is not a git checkout (a fixture, an unpacked copy) passes.
 # -----------------------------------------------------------------------------
 SYNC_ON_MAIN=true
+SYNC_GIT_BROKEN=false
 if git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
     sync_branch="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '')"
     sync_gitdir="$(git -C "$REPO_ROOT" rev-parse --git-dir 2>/dev/null || echo '')"
@@ -120,6 +121,8 @@ if git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
         sync_main_sha="$(git -C "$REPO_ROOT" rev-parse refs/heads/main 2>/dev/null || echo 'none')"
         [[ -n "$sync_head_sha" && "$sync_head_sha" == "$sync_main_sha" ]] && SYNC_ON_MAIN=true
     fi
+elif [[ -e "$REPO_ROOT/.git" ]]; then
+    SYNC_GIT_BROKEN=true   # a checkout that git cannot read: not the same as "not a git checkout"
 fi
 if ! $SYNC_ON_MAIN && [[ "${SYNC_ALLOW_BRANCH:-0}" != "1" ]] && ! $DRY_RUN; then
     echo "Sync skipped: '$sync_branch' is not main in the primary checkout. Merge to main, then run scripts/sync-to-active.sh --changed (override into a temp HOME only: SYNC_ALLOW_BRANCH=1)."
@@ -156,11 +159,10 @@ sync_home_temp_calc() {
     [[ ${#roots[@]} -eq 0 ]] && roots=(/tmp)
     for t in "${roots[@]}"; do
         p="$h"
-        while [[ -n "$p" ]]; do
+        # Never test / or a drive root (/c): TMPDIR=/ or TEMP=C:\ would make every HOME temp.
+        while [[ -n "$p" && "$p" != / && ! "$p" =~ ^/[A-Za-z]$ ]]; do
             [[ "$p" -ef "$t" ]] && return 0
-            [[ "$p" == / ]] && break
             p="${p%/*}"
-            [[ -n "$p" ]] || p=/
         done
     done
     return 1
@@ -173,6 +175,11 @@ sync_home_is_temp() {
     fi
     [[ "$SYNC_HOME_TEMP" == yes ]]
 }
+# git missing, a broken config or a refused owner: nothing below can be checked, so a live HOME takes no copy.
+if $SYNC_GIT_BROKEN && ! $DRY_RUN && ! sync_home_is_temp; then
+    echo "Sync refused: git cannot read $REPO_ROOT, so no check can run. Fix git there (git -C \"$REPO_ROOT\" status), then run scripts/sync-to-active.sh --changed." >&2
+    exit 1
+fi
 # The commit the gate approved. Empty when no gate ran; never taken from the environment.
 # Every later read of "the commit to sync" uses it: HEAD can move after the gate.
 SYNC_GATE_HEAD=""
@@ -180,7 +187,8 @@ if ! $SYNC_ON_MAIN && [[ "${SYNC_ALLOW_BRANCH:-0}" == "1" ]] && ! $DRY_RUN && ! 
     echo "Sync refused: SYNC_ALLOW_BRANCH=1 is dry-run only on a live HOME ($HOME). Merge to main, then run scripts/sync-to-active.sh --changed. A temp HOME under TMPDIR, TEMP or TMP still accepts it." >&2
     exit 1
 fi
-if $SYNC_ON_MAIN && ! $DRY_RUN && git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+# A checkout has .git, so it needs no second git call; a failing one must not skip this block.
+if $SYNC_ON_MAIN && ! $DRY_RUN && { [[ -e "$REPO_ROOT/.git" ]] || git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; }; then
     if git -C "$REPO_ROOT" remote get-url fork >/dev/null 2>&1; then
         gh_head="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo '')"
         gh_ok=false
