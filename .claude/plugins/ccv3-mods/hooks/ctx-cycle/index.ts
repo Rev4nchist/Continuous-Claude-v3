@@ -17,6 +17,7 @@ import {
   askQuestion,
   canRearm,
   clearDefer,
+  compactReason,
   decide,
   deferStep,
   guardReason,
@@ -90,7 +91,7 @@ const save = async ($: EngineInterface, rec: CycleRecord, version: number): Prom
 
 const OUTCOME_LOG_LINES = 200
 
-type Outcome = 'deferred' | 'asked' | 'yes' | 'not-now' | 'no-answer' | 'throw'
+type Outcome = 'deferred' | 'asked' | 'yes' | 'not-now' | 'no-answer' | 'throw' | 'compact-rejected'
 
 /**
  * One line per step of an ask in ~/.claude/state/ctx-cycle/<session id>.log.jsonl, the newest 200 kept (findings of 12-15: two misses could not be
@@ -403,6 +404,29 @@ const pollReady = async ($: EngineInterface, sessionId: string, loadToken: strin
   else startPoll($, sessionId, loadToken)
 }
 
+type CompactResult = { skip?: string; error?: string }
+
+/** What the session.compact event said while the mod's own /compact ran. `seen` stays null when no compaction happened. */
+type CommandWatch = { open: boolean; seen: CompactResult | null }
+const commandWatch: CommandWatch = { open: false, seen: null }
+
+/**
+ * The second route (probe 12-21, card ctx-cycle-desktop-abort): a desktop session refuses $.session.compact() and compacts on /compact.
+ * command.run answers only { text }, so the session.compact hook below is the proof that a compaction happened, or was skipped.
+ */
+const compactByCommand = async ($: EngineInterface): Promise<CompactResult> => {
+  commandWatch.seen = null
+  commandWatch.open = true
+  try {
+    await ($ as unknown as { command: { run: (a: { command: string }) => Promise<unknown> } }).command.run({ command: 'compact' })
+    return commandWatch.seen ?? { error: 'the /compact command did not compact' }
+  } catch (err) {
+    return { error: compactReason(err) }
+  } finally {
+    commandWatch.open = false
+  }
+}
+
 /** One compact per cycle. The compare-and-set to compacting comes before the call, so a second copy that lost the race stops here. */
 const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, loadToken: string): Promise<void> => {
   const sessionId = rec.sessionId
@@ -410,19 +434,27 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
   const tries = (rec.compactTries ?? 0) + 1
   if ((await save($, { ...rec, phase: 'compacting', phaseAt: now, compactTries: tries }, at.version)) === null) return
   armDeadline($, sessionId, loadToken, 'compacting', now, now)
-  let result: { skip?: string; error?: boolean } = {}
+  let result: CompactResult = {}
+  let byCommand = false
   try {
     result = (await $.session.compact()) as { skip?: string }
-  } catch {
-    result = { error: true }
+  } catch (err) {
+    result = { error: compactReason(err) }
+  }
+  if (result.error !== undefined) {
+    await logOutcome($, sessionId, 'compact-rejected', rec.level, null, now, result.error)
+    // Only a desktop session, and only while it is still idle: a /compact queued behind a running turn would compact over Dave's next work.
+    byCommand = (await $.session.surfaces()).includes('desktop') && (await sessionInfo($)).state?.status === 'idle'
+    if (byCommand) result = await compactByCommand($)
   }
   const after = await load($, sessionId)
   const cur = after.rec
   if (cur === null || cur.phase !== 'compacting' || cur.loadToken !== loadToken || cur.phaseAt !== now) return
   const t = await $.clock.now()
-  if (result.error === true) {
-    if (tries >= MAX_COMPACT_TRIES) {
-      await failCycle($, after, `the compact was rejected ${tries} times; run /compact yourself`, t)
+  if (result.error !== undefined) {
+    // The command route runs once: its own refusal ends the cycle.
+    if (byCommand || tries >= MAX_COMPACT_TRIES) {
+      await failCycle($, after, `the compact was rejected ${byCommand ? '' : `${tries} times `}(${result.error}); run /compact yourself`, t)
       return
     }
     if ((await save($, { ...cur, phase: 'ready', phaseAt: t }, after.version)) !== null) {
@@ -634,6 +666,13 @@ export const ctxCycle = (on: On) => {
       // A fault here skips the recovery for this copy; the turn hooks still run on the record as it is.
     }
     return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // The proof for compactByCommand. It reads the result and changes nothing; the direct call raises trigger plugin and is not watched.
+  on('session.compact', { trigger: 'manual' }, async ($, e, next) => {
+    const out = await next(e)
+    if (commandWatch.open && (e as { agentId?: unknown }).agentId === undefined) commandWatch.seen = { skip: (out as { skip?: string }).skip }
+    return out
   }).catch(($, e, next) => next(e))
 
   // The matcher narrows to the two prompts of this mod (another mod of this plugin holds the unmatched turn.start).
