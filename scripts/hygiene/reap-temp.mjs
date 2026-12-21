@@ -5,8 +5,13 @@
  * The name stays for the later apply step. Plan: .claudedocs/system-monitor/2026-12-18-storage-advisor/06-synthesis.md section 5, and the
  * review .claudedocs/adversarial/2026-12-18-system-monitor-review.md section 4 (caps, count each reason apart, refuse a partial result).
  *
- * It reads the top level of the root once, as a stream of directory entries (opendir). It never goes into a folder, never reads a file,
- * never follows a link or junction and never calls stat on an entry: the type comes from the entry itself.
+ * It reads the top level of the root as a stream of directory entries (opendir). It never follows a link or junction. The counts use the
+ * entry's own type only: no stat. Only the owned run roots (names that start with ccv3-run-) get the extra check below.
+ *
+ * WOULD-REMOVE LIST (card temp-reaper-apply-prep): a run root is listed only when its owner record (<home>/.claude/state/temp-runs)
+ * matches it by name, place, dev and ino, the run state is known, the owner pid is dead and the record is 24 h old or more. The
+ * records and the root are then read a second time. Both reads must name the same folders; if not, exit 1 and the list is not signable.
+ * The list goes to <home>/.claude/state/temp-reaper/would-remove.json. Nothing is done with it here.
  * Every entry gets exactly one reason:
  *   reparse     a symlink or junction (checked first: a junction named like a family is still a link)
  *   never       an exact name of the never list in temp-prefixes.json (Temp\claude, swap.vhdx, node-compile-cache)
@@ -39,6 +44,10 @@ export const DEFAULT_MAX_MS = 8 * 60 * 1000;
 export const DEFAULT_MIN_FREE_GIB = 3;
 const SAMPLE_LIMIT = 20;
 const HOLD = 'removal is on HOLD (Astra review and a new word from Dave); this is a report only';
+
+const RUN_PREFIX = 'ccv3-run-';
+const MIN_AGE_MS = 24 * 60 * 60 * 1000;
+const RUN_STATES = new Set(['running', ...['live', 'signal', 'exit', 'error', 'timeout', 'busy', 'nested'].map((s) => `kept: ${s}`)]);
 
 const refuse = (text) => ({ code: 2, line: `temp-reaper REFUSED: ${text}` });
 
@@ -148,8 +157,132 @@ function freeBytesOf(target, statfs) {
   try { const s = statfs(target); return Number(s.bavail) * Number(s.bsize); } catch { return null; }
 }
 
+/** A signal 0 probe. Only "no such process" counts as dead; every other answer (EPERM included) keeps the folder. */
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (err) { return err.code !== 'ESRCH'; }
+}
+
+/** { record } or { reason }. */
+function readRecord(file) {
+  let raw;
+  try { raw = readFileSync(file, 'utf8'); } catch (err) { return { reason: err.code === 'ENOENT' ? 'no owner record' : 'record malformed' }; }
+  try {
+    const record = JSON.parse(raw);
+    return typeof record?.root === 'string' && record.root.length > 0 ? { record } : { reason: 'record malformed' };
+  } catch { return { reason: 'record malformed' }; }
+}
+
+/** True for the record's root itself, a tombstone beside it (<leaf>.<suffix>) or the `root` folder inside such a tombstone. */
+function isPathOfRecord(target, recordRoot) {
+  const leaf = path.basename(recordRoot).toLowerCase();
+  const beside = (p) => norm(path.dirname(p)) === norm(path.dirname(recordRoot)) && path.basename(p).toLowerCase().startsWith(`${leaf}.`);
+  return norm(target) === norm(recordRoot) || beside(target) || (path.basename(target) === 'root' && beside(path.dirname(target)));
+}
+
+/** Why the folder on disk is not the one the record names, or null. A link is never followed, at the path or at its tombstone parent. */
+function diskProblem(target, record, lstat) {
+  let st;
+  try {
+    if (norm(path.dirname(target)) !== norm(path.dirname(record.root)) && lstat(path.dirname(target), { bigint: true }).isSymbolicLink()) return 'link';
+    st = lstat(target, { bigint: true });
+  } catch { return 'unreadable'; }
+  if (st.isSymbolicLink()) return 'link';
+  return st.isDirectory() && String(st.dev) === record.dev && String(st.ino) === record.ino ? null : 'identity';
+}
+
+/** Why the record does not allow the folder to be listed, or null. */
+function ownerProblem(record, now, isAlive) {
+  if (!RUN_STATES.has(record.state)) return `state ${record.state}`;
+  if (!Number.isInteger(record.pid) || record.pid <= 0) return 'record has no usable pid';
+  if (isAlive(record.pid)) return 'owner pid is alive';
+  const started = Date.parse(record.startedAt);
+  if (!Number.isFinite(started)) return 'record has no usable start time';
+  return now - started < MIN_AGE_MS ? 'younger than 24 h' : null;
+}
+
+/** The full identity check of one folder against its owner record. Reads only, never throws: { ok: true } or { ok: false, reason }. */
+export function checkIdentity({ path: target, recordFile }, { root, cfg, now = Date.now(), isAlive = pidAlive, lstat = lstatSync }) {
+  const no = (reason) => ({ ok: false, reason });
+  const { record, reason } = readRecord(recordFile);
+  if (!record) return no(reason);
+  const leaf = path.basename(record.root);
+  if (path.basename(recordFile).toLowerCase() !== `${leaf}.json`.toLowerCase()) return no('record leaf does not match its root');
+  const asEntry = { name: leaf, isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false };
+  if (classify(asEntry, cfg) !== `gate:${RUN_PREFIX}`) return no('not a run root name');
+  if (norm(realPath(path.dirname(record.root))) !== norm(realPath(root))) return no('outside the root');
+  if (!isPathOfRecord(target, record.root)) return no('not a path of this record');
+  const bad = diskProblem(target, record, lstat) ?? ownerProblem(record, now, isAlive);
+  return bad ? no(bad) : { ok: true };
+}
+
+/** What became of a listed folder: 'gone' or a 'kept: ...' reason. Reads only. An unreadable path is never 'gone'. */
+export function verifyOutcome({ path: target, dev, ino }, { lstat = lstatSync } = {}) {
+  let st;
+  try { st = lstat(target, { bigint: true }); } catch (err) { return err.code === 'ENOENT' ? 'gone' : 'kept: unreadable'; }
+  if (st.isSymbolicLink()) return 'kept: link';
+  return st.isDirectory() && String(st.dev) === dev && String(st.ino) === ino ? 'kept: still there' : 'kept: identity';
+}
+
+/** One run-root name from a listing: checked at its own path, then (tombstone only) at its `root` subfolder. */
+function judge(name, ctx) {
+  const leaf = name.split('.')[0];
+  const recordFile = path.join(ctx.recordsDir, `${leaf}.json`);
+  let target = path.join(ctx.root, name);
+  let res = checkIdentity({ path: target, recordFile }, ctx);
+  if (!res.ok && res.reason === 'identity' && name !== leaf) {
+    const inner = path.join(target, 'root');
+    const deeper = checkIdentity({ path: inner, recordFile }, ctx);
+    if (deeper.ok || (deeper.reason !== 'unreadable' && deeper.reason !== 'identity')) { res = deeper; target = inner; }
+  }
+  if (!res.ok) return { path: target, reason: res.reason };
+  const { record } = readRecord(recordFile);
+  return record ? { path: target, dev: record.dev, ino: record.ino } : { path: target, reason: 'record changed during the read' };
+}
+
+/** One read of the list: every name judged now. { candidates, kept }. */
+function judgeAll(names, ctx) {
+  const rows = names.map((name) => judge(name, ctx));
+  return { candidates: rows.filter((r) => !r.reason), kept: rows.filter((r) => r.reason) };
+}
+
+/** The run-root names of a fresh listing, or { error } when it cannot be read to the end inside maxMs. */
+function listRuns(openDir, root, cfg, now, maxMs) {
+  const names = [];
+  const started = now();
+  let dir;
+  try { dir = openDir(root); } catch (err) { return { error: err.message }; }
+  try {
+    for (let ent = dir.readSync(); ent; ent = dir.readSync()) {
+      if (now() - started >= maxMs) return { error: `time cap ${maxMs} ms` };
+      if (classify(ent, cfg) === `gate:${RUN_PREFIX}`) names.push(String(ent.name));
+    }
+  } catch (err) { return { error: err.message }; } finally {
+    try { dir.closeSync(); } catch { /* nothing to do */ }
+  }
+  return { names };
+}
+
 /**
- * Runs the report. Never exits the process. deps (all for tests): now() ms clock, freeMem() bytes, statfs(path), openDir(path).
+ * The would-remove list from two reads. `names` are the run roots of the counting pass; `again()` lists the root a second time.
+ * A partial pass or a failed second read gives a list that names no folder and is not signable.
+ */
+function dryRun(names, again, ctx, partial, betweenReads) {
+  const none = (error) => ({ candidates: [], kept: [], counts: { first: 0, second: null }, countMatch: false, vacuous: false, signable: false, error });
+  if (partial) return none('the count was partial');
+  const first = judgeAll(names, ctx);
+  betweenReads();
+  const listing = again();
+  if (listing.error) return none(`second read: ${listing.error}`);
+  const second = judgeAll(listing.names, ctx);
+  const key = (rows) => rows.map((c) => `${c.path}|${c.dev}|${c.ino}`).sort().join('\n');
+  const counts = { first: first.candidates.length, second: second.candidates.length };
+  const countMatch = counts.first === counts.second && key(first.candidates) === key(second.candidates);
+  const vacuous = counts.first === 0 && counts.second === 0;
+  return { candidates: first.candidates, kept: second.kept, counts, countMatch, vacuous, signable: countMatch && !vacuous, error: null };
+}
+
+/**
+ * Runs the report. Never exits the process. deps (all for tests): now() ms clock, freeMem() bytes, statfs(path), openDir(path), isAlive(pid), betweenReads().
  * Returns { code, line }. 0 done (a time cap included), 1 read or write error, 2 refused, 10 skipped for low memory.
  */
 export function main(argv, deps = {}) {
@@ -197,6 +330,7 @@ export function main(argv, deps = {}) {
   const reasons = {};
   const samples = {};
   let total = 0;
+  const runNames = [];
   let partial = false;
   let readError = null;
   let capped = false;
@@ -210,6 +344,7 @@ export function main(argv, deps = {}) {
       if (now() - started >= maxMs) { capped = true; partial = true; break; }
       const key = classify(ent, cfg);
       total += 1;
+      if (key === `gate:${RUN_PREFIX}`) runNames.push(String(ent.name));
       reasons[key] = (reasons[key] ?? 0) + 1;
       const list = (samples[key] ??= []);
       if (list.length < SAMPLE_LIMIT) list.push(String(ent.name));
@@ -219,17 +354,23 @@ export function main(argv, deps = {}) {
   }
 
   const sum = Object.values(reasons).reduce((a, b) => a + b, 0);
+  const ctx = { root, cfg, now: now(), isAlive: deps.isAlive ?? pidAlive, recordsDir: path.join(home, '.claude', 'state', 'temp-runs') };
+  const list = dryRun(runNames, () => listRuns(openDir, root, cfg, now, maxMs), ctx, partial, deps.betweenReads ?? (() => {}));
+  const mismatch = !partial && !list.countMatch;
   const run = {
     at, root, total, reasons, partial, sumMatches: sum === total, elapsedMs: now() - started,
     freeBytes: freeBytesOf(root, statfs), prior: readPrior(lastFile, root),
+    wouldRemove: { first: list.counts.first, second: list.counts.second, countMatch: list.countMatch, vacuous: list.vacuous },
   };
   if (readError) run.error = readError;
   const logFile = path.join(logDir, `${localDay(now())}.jsonl`);
-  const unsafe = unsafeOutput(lastFile, realRoot) ?? unsafeOutput(logFile, realRoot);
+  const listFile = path.join(stateDir, 'would-remove.json');
+  const unsafe = unsafeOutput(lastFile, realRoot) ?? unsafeOutput(logFile, realRoot) ?? unsafeOutput(listFile, realRoot);
   if (unsafe) return refuse(`${unsafe}: the report writes nothing in the root`);
   try {
     mkdirSync(stateDir, { recursive: true });
     mkdirSync(logDir, { recursive: true });
+    writeFileSync(listFile, `${JSON.stringify({ at, root, ...list }, null, 2)}\n`);
     writeFileSync(lastFile, `${JSON.stringify({ ...run, samples }, null, 2)}\n`);
     const { prior: _prior, ...row } = run;
     appendFileSync(logFile, `${JSON.stringify(row)}\n`);
@@ -240,8 +381,8 @@ export function main(argv, deps = {}) {
   const parts = Object.entries(reasons).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${k}=${v}`).join(' ');
   const free = run.freeBytes === null ? 'unknown' : `${(run.freeBytes / GIB).toFixed(1)} GiB`;
   const flag = readError ? ` PARTIAL (read error: ${readError})` : capped ? ` PARTIAL (time cap ${maxMs} ms)` : '';
-  const line = `temp-reaper REPORT ONLY (removal on HOLD): root=${root} total=${total}${flag} sumMatches=${run.sumMatches} free=${free} elapsed=${run.elapsedMs} ms; ${parts || 'no entries'}`;
-  return { code: readError ? 1 : 0, line };
+  const line = `temp-reaper REPORT ONLY (removal on HOLD): root=${root} total=${total}${flag} sumMatches=${run.sumMatches} free=${free} elapsed=${run.elapsedMs} ms; would-remove=${list.counts.first} second-read=${list.counts.second ?? 'none'}${mismatch ? ` MISMATCH${list.error ? ` (${list.error})` : ''}` : ''}; ${parts || 'no entries'}`;
+  return { code: readError || mismatch ? 1 : 0, line };
 }
 
 const realOrResolved = (p) => { try { return realpathSync.native(p); } catch { return path.resolve(p); } };
