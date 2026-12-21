@@ -763,7 +763,7 @@ chk "(a) local-only main commit: 'Sync skipped' names GitHub main" "$(printf '%s
 chk "(a) local-only main commit: n.md NOT live" "$(not "$ACT/rules/n.md")"
 chk "(a) local-only main commit: cursor did not move to it" "$( [ "$(tr -d '\r\n' < "$ACT/state/sync-cursor")" != "$(git -C "$REPO" rev-parse HEAD)" ] && echo 1 || echo 0)"
 out="$(sync --changed --dry-run)"
-chk "(e) dry run of a local-only commit runs and copies nothing" "$( [ ! -e "$ACT/rules/n.md" ] && printf '%s' "$out" | grep -q 'Sync skipped' && echo 0 || echo 1)"
+chk "(e) dry run of a local-only commit runs and copies nothing" "$( [ ! -e "$ACT/rules/n.md" ] && printf '%s' "$out" | grep -q 'DRY RUN' && ! printf '%s' "$out" | grep -q 'Sync skipped' && echo 1 || echo 0)"
 g push -q fork main
 sync --changed >/dev/null
 chk "(b) once the commit is on fork/main it syncs" "$(has "$ACT/rules/n.md")"
@@ -846,6 +846,57 @@ chk "(k) fixture: the shim moved main during the copy" "$( [ -e "$SHK_DONE" ] &&
 chk "(k) a HEAD that moved during the copy prints a loud warning (no claim of a fix)" "$(printf '%s' "$out" | grep -q 'HEAD moved during the copy' && echo 1 || echo 0)"
 g update-ref refs/heads/main "$K0"; g reset -q --hard; rm -f "$ACT/.sync.pending"
 sync --changed >/dev/null
+
+# Pre-slot review (card main-sync-lock): the gate approved one sha, then the script read HEAD again.
+# move_shim NAME TOOL: a PATH shim that runs $MOVE once, at the script's first TOOL call after the gate, then runs TOOL.
+move_shim() {
+    local dir="$FIX/shim-$1"; mkdir -p "$dir"
+    printf '#!/usr/bin/env bash\nif [ ! -e "%s/done" ]; then : > "%s/done"; eval "$MOVE"; fi\nexec "%s" "$@"\n' "$dir" "$dir" "$(command -v "$2")" > "$dir/$2"
+    chmod +x "$dir/$2"; printf '%s' "$dir"
+}
+ADD='git -C "$MREPO" add -A >/dev/null 2>&1; git -C "$MREPO" -c user.name=f -c user.email=f@example.invalid commit -q -m moved >/dev/null 2>&1'
+cursor_is() { [ "$(tr -d '\r\n' < "$ACT/state/sync-cursor")" = "$1" ] && echo 1 || echo 0; }
+# (l) a local-only commit lands between the gate and the read of the copy range.
+printf 'l0\n' > "$REPO/.claude/rules-src/l0.md"; commit t22-l-reviewed; g push -q fork main; L0="$(git -C "$REPO" rev-parse HEAD)"
+SHL="$(move_shim l mkdir)"
+PATH="$SHL:$PATH" MREPO="$REPO" MOVE='printf "l1\n" > "$MREPO/.claude/rules-src/l1.md"; '"$ADD" sync --changed >/dev/null
+chk "(l) fixture: a local-only commit landed during the run" "$( [ "$(git -C "$REPO" rev-parse HEAD)" != "$L0" ] && echo 1 || echo 0)"
+chk "(l) the commit that landed after the gate is NOT live" "$(not "$ACT/rules/l1.md")"
+chk "(l) the cursor is the approved commit" "$(cursor_is "$L0")"
+g reset -q --hard "$L0"; rm -f "$ACT/.sync.pending"
+# (m) the same commit with a queued marker: the catch-up loop must not copy it.
+# (m) and (n) change an existing file: the copy hashes it, so the shim fires mid-copy.
+git -C "$REPO" rev-parse HEAD > "$ACT/state/sync-cursor"   # a valid cursor, so --changed runs (not the full mirror)
+printf 'm0\n' >> "$REPO/.claude/rules-src/seed.md"; commit t22-m-reviewed; g push -q fork main; M0="$(git -C "$REPO" rev-parse HEAD)"
+SHM="$(move_shim m sha256sum)"
+PATH="$SHM:$PATH" MREPO="$REPO" MACT="$ACT" MOVE='printf "m1\n" > "$MREPO/.claude/rules-src/m1.md"; '"$ADD"'; : > "$MACT/.sync.pending"' sync --changed >/dev/null
+chk "(m) queued local-only commit is NOT live" "$(not "$ACT/rules/m1.md")"
+chk "(m) the cursor is the approved commit" "$(cursor_is "$M0")"
+g reset -q --hard "$M0"; rm -f "$ACT/.sync.pending"
+# (n) a queued commit that IS on fork/main still syncs in the same invocation.
+git -C "$REPO" rev-parse HEAD > "$ACT/state/sync-cursor"   # a valid cursor, so --changed runs (not the full mirror)
+printf 'n0\n' >> "$REPO/.claude/rules-src/seed.md"; commit t22-n-reviewed; g push -q fork main
+SHN="$(move_shim n sha256sum)"
+PATH="$SHN:$PATH" MREPO="$REPO" MACT="$ACT" MOVE='printf "n1\n" > "$MREPO/.claude/rules-src/n1.md"; '"$ADD"'; git -C "$MREPO" push -q fork main >/dev/null 2>&1; : > "$MACT/.sync.pending"' sync --changed >/dev/null
+chk "(n) queued commit on fork/main syncs" "$(has "$ACT/rules/n1.md")"
+chk "(n) the cursor is the new commit" "$(cursor_is "$(git -C "$REPO" rev-parse HEAD)")"
+# (o) the land path on a live HOME: a clean detached worktree of main copies and moves the cursor.
+printf 'o1\n' > "$REPO/.claude/rules-src/o1.md"; commit t22-o-land-live; g push -q fork main
+WTO="$FIX/land-live"; g worktree add --detach "$WTO" main
+( cd "$WTO" && LIVE env HOME="$HOMEDIR" SYNC_MAIN_DETACHED=1 bash "$WTO/scripts/sync-to-active.sh" --changed >/dev/null 2>&1 )
+chk "(o) live HOME land path: the file arrives" "$(has "$ACT/rules/o1.md")"
+chk "(o) live HOME land path: the cursor is HEAD" "$(cursor_is "$(git -C "$REPO" rev-parse HEAD)")"
+g worktree remove --force "$WTO"
+# (p) the dirty check covers what the sync copies, no more.
+printf 'p1\n' > "$REPO/.claude/rules-src/p1.md"; commit t22-p-paths; g push -q fork main
+mkdir -p "$REPO/opc/scripts/core"; printf 'dirty\n' > "$REPO/opc/scripts/core/project_memory.py"
+out="$(LIVE sync --changed)"
+chk "(p) an uncommitted project_memory.py blocks a live sync" "$( [ ! -e "$ACT/rules/p1.md" ] && printf '%s' "$out" | grep -q 'Sync skipped: uncommitted' && echo 1 || echo 0)"
+rm -f "$REPO/opc/scripts/core/project_memory.py"
+mkdir -p "$REPO/docs"; printf 'note\n' > "$REPO/docs/untracked-note.md"
+LIVE sync --changed >/dev/null
+chk "(p) an untracked file under top-level docs does not block (the sync never copies it)" "$(has "$ACT/rules/p1.md")"
+rm -f "$REPO/docs/untracked-note.md"; sync --changed >/dev/null
 
 echo "=== T23: SYNC_ALLOW_BRANCH=1 syncs only into a temp HOME, never the live one (card main-sync-lock) ==="
 # The Windows gates run a real branch sync into a temp HOME (docs/ccv3-1/WINDOWS-GATES.md W2). A live HOME must refuse it.
