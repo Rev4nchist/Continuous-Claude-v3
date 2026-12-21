@@ -751,8 +751,8 @@ chk "(e) full mirror: a nested blocklist copy does not arrive" "$(not "$ACT/hook
 echo "=== T22: only code that is on GitHub main (the fork remote) syncs live (card main-sync-lock) ==="
 # Failure modes: (a) a local-only commit on primary main syncs live (the hole), (b) the same commit syncs once it is on fork/main,
 # (c) the remote-tracking ref is stale but the remote itself has the commit (ls-remote path), (d) a clone with no fork remote
-# is blocked for good (it must warn and sync), (e) a dry run is refused, (f) a commit that is only an ancestor of fork/main
-# (the cursor catch-up case: local main behind) is refused.
+# is blocked for good (it must warn and sync), (e) a dry run of a local-only commit copies something, (f) a local commit
+# ahead of fork/main syncs live. An ancestor of fork/main (local main behind: the cursor catch-up case) is accepted.
 FORKBARE="$FIX/fork.git"
 git init -q --bare -b main "$FORKBARE" >/dev/null 2>&1
 git -C "$REPO" remote add fork "$FORKBARE" >/dev/null 2>&1
@@ -870,6 +870,7 @@ git -C "$REPO" rev-parse HEAD > "$ACT/state/sync-cursor"   # a valid cursor, so 
 printf 'm0\n' >> "$REPO/.claude/rules-src/seed.md"; commit t22-m-reviewed; g push -q fork main; M0="$(git -C "$REPO" rev-parse HEAD)"
 SHM="$(move_shim m sha256sum)"
 PATH="$SHM:$PATH" MREPO="$REPO" MACT="$ACT" MOVE='printf "m1\n" > "$MREPO/.claude/rules-src/m1.md"; '"$ADD"'; : > "$MACT/.sync.pending"' sync --changed >/dev/null
+chk "(m) fixture: a local-only commit landed during the run" "$( [ -e "$SHM/done" ] && [ "$(git -C "$REPO" rev-parse HEAD)" != "$M0" ] && echo 1 || echo 0)"
 chk "(m) queued local-only commit is NOT live" "$(not "$ACT/rules/m1.md")"
 chk "(m) the cursor is the approved commit" "$(cursor_is "$M0")"
 g reset -q --hard "$M0"; rm -f "$ACT/.sync.pending"

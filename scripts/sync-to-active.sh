@@ -989,7 +989,7 @@ if $CHANGED; then
         if git -C "$REPO_ROOT" merge-base --is-ancestor "$sync_cursor" "$sync_target" 2>/dev/null; then
             sync_base="$sync_cursor"
         else
-            echo "  Sync cursor $sync_cursor is not an ancestor of HEAD; running the full mirror instead."
+            echo "  Sync cursor $sync_cursor is not an ancestor of the commit to sync; running the full mirror instead."
             echo "  The full mirror never deletes: files removed from main since that cursor may remain in ~/.claude. Run /sync-drift to find them."
             CHANGED=false
         fi
@@ -1007,7 +1007,7 @@ if $CHANGED; then
     while [[ -e "$PENDING_FILE" ]] && ! $DRY_RUN && pending_consumable \
         && [[ -z "$SYNC_GATE_HEAD" || "$(repo_head)" == "$SYNC_GATE_HEAD" ]]; do
         rm -f "$PENDING_FILE"
-        next_target="$(repo_head)"
+        next_target="${SYNC_GATE_HEAD:-$(repo_head)}"   # a gated run never takes a later commit, so it stops here
         [[ -z "$next_target" || "$next_target" == "$sync_target" ]] && break
         $VERBOSE && echo "Catching up queued commits: ${sync_target:0:7}..${next_target:0:7}" || true
         changed_sync_range "$sync_target" "$next_target"

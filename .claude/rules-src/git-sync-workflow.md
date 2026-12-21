@@ -41,8 +41,9 @@ The post-commit hook prints "Sync skipped" off `main` and logs the background sy
 equals `git rev-parse main`.
 
 `--changed` diffs from a cursor (`~/.claude/state/sync-cursor`, the last commit synced from main)
-to `HEAD`, so one run picks up every merged commit. A run that finds the lock held leaves
-`~/.claude/.sync.pending`, and the lock holder syncs those commits before it exits. A cursor that
+to the commit the GitHub-main gate approved (`HEAD` when no gate ran), so one run picks up every merged commit. A run
+that finds the lock held leaves `~/.claude/.sync.pending`, and the lock holder syncs those commits before it exits. If
+`HEAD` moved past the approved commit, the holder warns and starts a new run, which the gate checks again. A cursor that
 is not an ancestor of `HEAD` falls back to the full mirror. A real run also needs `HEAD` on `fork/main` (ancestor of the
 tracking ref, or equal to `git ls-remote fork main`); a local-only commit prints `Sync skipped`. pre-commit refuses a
 non-merge `git commit` on primary main (`ALLOW_MAIN_COMMIT=1`, Dave only; cherry-pick does not run the hook, and the
