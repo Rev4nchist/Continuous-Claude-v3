@@ -2320,6 +2320,18 @@ describe('pr-loop desktop session', () => {
     expect(await ticks(w)).toBe(1)
   })
 
+  test('DS7 with the checkpoint off, an attach during its start keeps the watcher', async ($, on) => {
+    const w = world(on, onePr({ lateRoster: 2, env: { CCV3_PR_CHECKPOINT_OFF: '1' } }))
+    const starting = desktopStart($)
+    // Let the start reach pr-checkpoint's roster read before the desktop attaches.
+    await w.clock.advance(1)
+    w.roster.push('desktop')
+    await attach($)
+    w.release()
+    await starting
+    expect(await ticks(w)).toBe(1)
+  })
+
   test('DS5 an attach under CCV3_MODS_OFF=1 does nothing', async ($, on) => {
     const w = world(on, onePr({ env: { CCV3_MODS_OFF: '1' } }))
     await desktopStart($)

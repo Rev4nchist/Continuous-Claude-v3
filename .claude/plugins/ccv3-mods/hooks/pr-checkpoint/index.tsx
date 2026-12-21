@@ -1242,8 +1242,9 @@ export const prCheckpoint = (on: On) => {
     const live = await hasDesktop($)
     if (live) copy.booted = true
     await start($, live)
-    // True here without `live`: the desktop attached while this start ran, and the start wrote headless over it.
-    if (copy.booted) await update($, mode, () => 'interactive')
+    // The desktop may have attached while this start ran, and the start wrote headless over it. The engine holds an attached client in
+    // the roster, so read it again: the kill switch keeps `booted` false, and pr-loop reads the same mode.
+    if (!live && (await hasDesktop($))) await update($, mode, () => 'interactive')
     return next(e)
   }).catch(($, e, next) => next(e))
 
