@@ -444,7 +444,11 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
   if (result.error !== undefined) {
     await logOutcome($, sessionId, 'compact-rejected', rec.level, null, now, result.error)
     // Only a desktop session, and only while it is still idle: a /compact queued behind a running turn would compact over Dave's next work.
-    byCommand = (await $.session.surfaces()).includes('desktop') && (await sessionInfo($)).state?.status === 'idle'
+    try {
+      byCommand = (await $.session.surfaces()).includes('desktop') && (await sessionInfo($)).state?.status === 'idle'
+    } catch {
+      // An unreadable session takes no command route: the refusal keeps its normal retry.
+    }
     if (byCommand) result = await compactByCommand($)
   }
   const after = await load($, sessionId)

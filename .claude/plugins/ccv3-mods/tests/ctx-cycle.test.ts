@@ -40,7 +40,8 @@ type Opts = {
   compact?: 'ok' | 'skip' | 'throw' | 'hang'
   // Card ctx-cycle-desktop-abort: a desktop session refuses the plugin's compact and takes /compact. 'busy' also leaves the session busy.
   refuse?: 'headless' | 'busy'
-  command?: 'ok' | 'skip' | 'throw' | 'silent'
+  // The kit cannot make command.run reject: a hook that throws is skipped. That branch of compactByCommand has no test here.
+  command?: 'ok' | 'skip' | 'silent'
   dropResume?: boolean
   onGuard?: () => void
   onList?: () => void
@@ -106,7 +107,6 @@ const world = (on: On, o: Opts = {}) => {
   const host: { manual: (() => Promise<unknown>) | null } = { manual: null }
   ;(on as unknown as (name: string, h: (_$: unknown, e: { command: string }) => unknown) => void)('command.run', async (_$, e) => {
     seen.events.push(`command:${e.command}`)
-    if (o.command === 'throw') throw new Error('command refused for 45a61c13-0000-4000-8000-000000000000')
     if (o.command !== 'silent') await host.manual?.()
     return { text: 'Compacted' }
   })
@@ -1704,15 +1704,6 @@ describe('ctx-cycle desktop compact through the command (engine)', () => {
     expectTold(w, /skipped/)
   })
 
-  test('DC3 a /compact that is refused fails the cycle at once, with a reason that holds no id', async ($, on) => {
-    const w = await desktop($, on, { command: 'throw' })
-    expect(phaseOf(w)).toBe('failed')
-    await pollOnce(w)
-    expect(w.seen.events).toEqual(['compact', 'command:compact'])
-    expectTold(w, /rejected \(.+\); run \/compact/)
-    expect(w.seen.toasts.join(' ')).not.toContain('45a61c13-0000')
-  })
-
   test('DC4 a /compact that returns with no compaction fails the cycle: no resume', async ($, on) => {
     const w = await desktop($, on, { command: 'silent' })
     expect(phaseOf(w)).toBe('failed')
@@ -1731,7 +1722,7 @@ describe('ctx-cycle desktop compact through the command (engine)', () => {
     expect(phaseOf(w)).toBe('ready')
   })
 
-  test('DC7 the log keeps the refusal reason', async ($, on) => {
+  test('DC7 the log keeps one line with a reason for the refusal', async ($, on) => {
     const w = await desktop($, on, {})
     const log = w.seen.writes.filter(x => x.path.endsWith('.log.jsonl')).at(-1)?.data ?? ''
     expect(log).toContain('"outcome":"compact-rejected"')
