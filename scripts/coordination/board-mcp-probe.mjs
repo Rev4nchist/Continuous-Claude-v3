@@ -25,10 +25,10 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TOKEN, countListed, maskLaneRows, readerView } from './board-mask.mjs';
 import { CAPS } from './board-read.mjs';
@@ -98,6 +98,7 @@ const CHECKS = [
   { name: 'read-only-role', from: 'section 5, J11', what: 'the server connects as agentic_os_app, and an insert as that role is denied', run: readOnlyRole },
   { name: 'one-connection', from: 'J9', what: 'a read holds one connection, and 0 are open after the answer', run: oneConnection },
   { name: 'twelve-readers', from: 'section 5, J9', what: '12 server processes read at once under a limit of 10 connections while a pool of 8 holds its own and still answers, and no read fails; when the limit never ends, the answer is busy after about 5 s', run: twelveReaders },
+  { name: 'shared-read', from: 'lead', what: 'three board tools called at once all answer when the first connection of their shared read meets the connection limit', run: sharedRead },
   { name: 'address', from: 'J10', what: 'no address stops the server; test mode stops at a live name or another host, and never opens an env file', run: address },
 
   { name: 'shim-start', from: 'lead', what: 'the server starts through .claude/scripts/board-mcp.mjs from another folder and lists the seven tools; a start that serves nothing never ends with exit 0', run: shimStart },
@@ -105,7 +106,8 @@ const CHECKS = [
 
   { name: 'skills-extension', from: '3b extra proof', what: 'server/discover lists io.modelcontextprotocol/skills; absent is a failure', run: skillsExtension },
   { name: 'skills-digests', from: '3b extra proof', what: 'skills/list and skills/get give the same digest for each file, and it is the sha256 of the bytes that resources/read gives, also for a guide with non-ASCII text', run: skillsDigests },
-  { name: 'skills-strict', from: '3b extra proof', what: 'the guide folder loads with strict: true' },
+  { name: 'skills-strict', from: '3b extra proof', what: 'the guide folder next to the server loads with strict: true, and the same folder with one bad guide does not', run: skillsStrict },
+  { name: 'directory-read', from: 'lead', what: 'discovery does not offer directoryRead, and resources/directory/read gets one fixed refusal that repeats neither the path nor a listed id', run: directoryRead },
   { name: 'skills-size', from: 'R4', what: 'a guide reaches the client with its digest and its size unchanged', run: skillsSize },
   { name: 'skills-planted', from: 'R4', what: 'a planted id in a guide: no skills, no guides, one fixed line on stderr, and the board tools still answer', run: skillsPlanted },
   { name: 'guide-old-client', from: '3b extra proof', what: 'a 2025-11-25 client gets the same text through guide_read as resources/read gives', run: guideOldClient },
@@ -644,8 +646,11 @@ async function plantedLog(ctx) {
   return problems;
 }
 
-/** A local TCP relay to the scratch server that counts connections. Over `limit` it answers as Postgres does at the connection limit of a role. */
-async function relay(ctx, limit = Infinity) {
+/**
+ * A local TCP relay to the scratch server that counts connections. Over `limit` open ones, and for the first `refuseFirst`, it answers as Postgres does at
+ * the connection limit of a role.
+ */
+async function relay(ctx, limit = Infinity, refuseFirst = 0) {
   const to = new URL(ctx.url);
   const count = { opened: 0, now: 0, most: 0, refused: 0 };
   const text = (code, value) => `${code}${value}\0`;
@@ -658,7 +663,7 @@ async function relay(ctx, limit = Infinity) {
     count.opened += 1;
     sockets.add(socket);
     socket.on('error', () => {}).on('close', () => sockets.delete(socket));
-    if (count.now >= limit) { count.refused += 1; socket.once('data', () => socket.end(full)); return; }
+    if (count.now >= limit || count.opened <= refuseFirst) { count.refused += 1; socket.once('data', () => socket.end(full)); return; }
     count.now += 1;
     count.most = Math.max(count.most, count.now);
     const up = connect(Number(to.port || 5432), to.hostname);
@@ -1043,6 +1048,22 @@ async function address(ctx) {
   return problems;
 }
 
+/** Calls that run at the same time share one board read. Each of them must get over a connection limit, not only the call that opened the read. */
+async function sharedRead(ctx) {
+  await seed(ctx, MIXED);
+  const db = await relay(ctx, Infinity, 1);
+  const names = ['board_list', 'board_next', 'board_whoami'];
+  try {
+    const { value } = await withServer(ctx, async (server) => {
+      await server.request('tools/list');
+      return Promise.all(names.map((name) => server.tool(name)));
+    }, { env: { AGENTIC_OS_DATABASE_URL: asReader(db.url) } });
+    const problems = value.flatMap((o, i) => (o.ok ? [] : [`${names[i]} was refused with rule ${o.rule}`]));
+    if (db.count.refused !== 1) problems.push(`the relay refused ${db.count.refused} connections, and not the first one`);
+    return problems;
+  } finally { await db.close(); }
+}
+
 /**
  * Decision J10: in normal use the address comes only from the .env.local of the app, so an inherited variable cannot send the server to another database.
  * No server starts here. boardConfig of board-mcp.mjs gets planted variables and a file reader that returns a made-up file.
@@ -1105,6 +1126,45 @@ const guideBytes = (dir, uri) => readFileSync(join(dir, ...uri.replace('skill://
 async function skillsExtension(ctx) {
   const { value } = await withServer(ctx, (server) => server.request('server/discover'));
   return value.result?.capabilities?.extensions?.[SKILLS] ? [] : [`server/discover does not list ${SKILLS}`];
+}
+
+async function skillsStrict(ctx) {
+  const { loadSkills } = await import('@modelcontextprotocol/server/ext/skills/node');
+  const folder = join(dirname(ctx.server), 'board-mcp-skills');
+  if (!existsSync(folder)) return ['there is no guide folder next to the server'];
+  const load = (dir, strict) => loadSkills(dir, { strict }).then(() => 'loads', (e) => `is refused: ${e.message.replace(/\s+/g, ' ')}`);
+  const problems = [];
+  const own = await load(folder, true);
+  if (own !== 'loads') problems.push(`the guide folder ${own}`);
+  // The same folder plus one guide whose name is not the name of its folder: the option must see it, or the line above proves nothing.
+  const copy = mkdtempSync(join(ctx.tmp, 'strict-'));
+  cpSync(folder, copy, { recursive: true });
+  mkdirSync(join(copy, 'zz-bad-guide'));
+  writeFileSync(join(copy, 'zz-bad-guide', 'SKILL.md'), '---\nname: another-name\ndescription: A guide with the wrong name.\n---\n\nText.\n');
+  if (await load(copy, true) === 'loads') problems.push('strict: true loads a folder with a bad guide');
+  return problems;
+}
+
+async function directoryRead(ctx) {
+  const uris = ['skill://board-guide', 'skill://', ctx.guides, pathToFileURL(ctx.guides).href, `skill://PR-${PR}`];
+  const problems = [];
+  const texts = new Set();
+  for (const version of VERSIONS) {
+    const { value, server } = await withServer(ctx, async (server) => {
+      const first = version === MODERN ? await server.request('server/discover') : server.messages[0];
+      const file = await server.request('resources/read', { uri: 'skill://board-guide/SKILL.md' });
+      const got = [];
+      for (const uri of uris) { const { id, ...rest } = await server.request('resources/directory/read', { uri }); got.push(rest); }
+      return { capabilities: first.result?.capabilities, file, got };
+    }, { version });
+    if (JSON.stringify(value.capabilities ?? {}).includes('directoryRead":true')) problems.push(`${version}: discovery offers directoryRead`);
+    if (!value.capabilities?.resources || !value.file.result?.contents?.length) problems.push(`${version}: the guide itself cannot be read, so a refusal proves nothing`);
+    value.got.forEach((m, i) => { if (!isRefusal(m)) problems.push(`${version}: form ${i + 1} of the folder gets an answer`); texts.add(JSON.stringify(m)); });
+    if ([...value.got.map((m) => JSON.stringify(m)), server.err].some((t) => t.includes('board-guide') || t.includes(basename(ctx.tmp)))) problems.push(`${version}: a refusal or stderr repeats the path`);
+    if (leaksIn(server) + hits(server.err)) problems.push(`${version}: an answer or stderr holds a listed id`);
+  }
+  if (texts.size !== 1) problems.push(`the refusal is not fixed: ${texts.size} different texts`);
+  return problems;
 }
 
 /** The entries of skills/list for a folder with a plain and a non-ASCII guide, each file with what skills/get and resources/read give for it. */
