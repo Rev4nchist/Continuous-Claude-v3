@@ -219,7 +219,7 @@ if $SYNC_ON_MAIN && ! $DRY_RUN && { [[ -e "$REPO_ROOT/.git" ]] || git -C "$REPO_
         gh_paths=(.claude/agents .claude/skills .claude/scripts .claude/docs .claude/rules-ondemand .claude/rules-src
             .claude/commands-src .claude/plugins/claude-hud .claude/plugins/ccv3-mods .claude/templates
             ':(glob).claude/hooks/*' .claude/hooks/dist ':(glob).claude/*.md' .claude/project-registry.json
-            scripts machine opc/scripts/core/project_memory.py)
+            scripts opc/scripts/core/project_memory.py machine)
         # Not piped: a pipe would report head's status, and a failing git status would read as a clean tree.
         if ! gh_status="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all -- "${gh_paths[@]}")"; then
             echo "Sync skipped: git status failed, so the copy sources cannot be checked."
