@@ -2,15 +2,16 @@
  * board-read -- the ONE module that reads a lane board for other programs: the board MCP server (contract K6) and the /board page (contract K7).
  * It holds the SQL. A caller adds only its policy, its paging and its view shape (decision J1 of the board build proposal, 2026-12-21).
  *
- * STATE: shapes only. Every read throws Error("not built"). Neon (K7) and Astra (K6) accept the shapes first; the SQL follows on the same card.
+ * STATE: built for migration 0006. With 0007 applied `schema` is 7, and the 0007 fields stay null until P3 and P5 fill them.
  *
  * RULES OF EVERY READ
  *   1. `db` is any object with query(sql, params) that resolves to { rows }: a pg Client or a pg Pool. The read opens and closes no connection, starts
  *      no transaction and runs its statements one after another. It never writes, and the SELECT-only role agentic_os_app is enough.
+ *      From about 500 open lanes Postgres compiles the lane query first (JIT): 40 ms for 3 ms of work. A caller can turn that off on its connection.
  *   2. One board. `project` is required and nothing falls back to a default board. No answer and no error text names another board or its cards.
  *      A card of another board reads as null, the same as a card that does not exist. readBoards is the one exception, and the MCP must not call it.
  *   3. Direct messages (lane_event.to_session_id IS NOT NULL) never leave this module: no row, no count, no text.
- *   4. No full session id leaves this module. A session is a label: "name #id8", or "#id8" with no name (session-label.mjs).
+ *   4. No field holds a full session id. A session is a label: "name #id8", or "#id8" with no name (session-label.mjs). A FREE text can quote one.
  *   5. Nothing here is masked, cut or wrapped. The caller runs maskDeep on the WHOLE result, then countDeep, and only then cuts a long text.
  *      Cut first and an id can lose its last digits and pass the mask.
  *   6. A key is only added, never renamed or removed. CONTRACT_VERSION goes up when a key changes its meaning. A caller that loads this file at run
@@ -72,12 +73,19 @@
  *   inboxUnacked = totals.unacked_notes; database and openPrTaps are not lane data: the page reads them itself.
  */
 
+import { ORDER_SQL, blockedReasonSql, isClaimable, orderFromEvent, orderLine, placeBoard } from './board-columns.mjs';
+import { DONE_DAYS, DONE_MAX, DONE_SQL, pickDone } from './board-done-view.mjs';
+import { splitScheduled } from './board-scheduled-view.mjs';
+import { landedShaSql, laneMetSql, waitsOnSql } from './lane-dep.mjs';
+import { laneOrderSql } from './lane-sort.mjs';
+import { label } from './session-label.mjs';
+
 /** Goes up when a key changes its meaning (rule 6). */
 export const CONTRACT_VERSION = 1;
 
-/** The caps of the reads. done_lanes and done_days equal DONE_MAX and DONE_DAYS of board-done-view.mjs. */
+/** The caps of the reads. */
 export const CAPS = Object.freeze({
-  open_lanes: 500, done_lanes: 30, done_days: 7, card_events: 30, card_thread: 20, activity: 100, activity_default: 30, boards: 50,
+  open_lanes: 500, done_lanes: DONE_MAX, done_days: DONE_DAYS, card_events: 30, card_thread: 20, activity: 100, activity_default: 30, boards: 50,
 });
 
 /**
@@ -263,7 +271,180 @@ export const CAPS = Object.freeze({
  * @typedef {(sessionId: string) => string|null} NameOf  The name of a session, or null. Not given: the identity files (session-label.mjs).
  */
 
-const NOT_BUILT = 'not built';
+// ---------------------------------------------------------------- rules that stand only inside lane.mjs
+// lane.mjs runs its command at import, so nothing can import from it. These lines mirror it. Change both in one commit.
+
+/** The master card of a program board: its holder is the seat. lane.mjs MASTER_CARD. */
+const MASTER_CARD = 're-program';
+/** A lane is parked when its lease ends more than this many minutes from now. lane.mjs laneLine: LEASE_MINUTES + 1. */
+const PARK_MINUTES = 91;
+
+/**
+ * SQL boolean: lane l has an owner and is not reclaimable (lane.mjs reclaimableSql and COLUMN_FIELDS_SQL). A lane is reclaimable when its lease has
+ * ended AND its owner gave no signal for 5 minutes.
+ */
+const HELD_NOW_SQL = `(l.owner_session_id IS NOT NULL AND NOT (
+    (l.lease_expires_at IS NULL OR l.lease_expires_at < now())
+    AND NOT EXISTS (SELECT 1 FROM public.sessions s WHERE s.id = l.owner_session_id
+      AND GREATEST(s.last_heartbeat, s.last_activity_at) > now() - interval '5 minutes')))`;
+
+/** SQL: state and idle minutes of the session row o (a LEFT JOIN). The ended rule is that of quietCount in lane.mjs. The columns hold UTC with no zone. */
+const SIGNAL_SQL = `CASE WHEN GREATEST(o.last_heartbeat, o.last_activity_at) IS NULL THEN 'unknown'
+      WHEN COALESCE(o.ended_at >= GREATEST(o.last_heartbeat, COALESCE(o.last_activity_at, o.last_heartbeat)), false) THEN 'ended'
+      WHEN GREATEST(o.last_heartbeat, o.last_activity_at) > now() - interval '5 minutes' THEN 'live' ELSE 'quiet' END AS owner_state,
+    floor(extract(epoch FROM (now() AT TIME ZONE 'UTC') - GREATEST(o.last_heartbeat, o.last_activity_at)) / 60)::int AS owner_idle_min`;
+
+// ---------------------------------------------------------------- input
+
+const KEY_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const ID_RE = /^[1-9][0-9]{0,17}$/;
+
+/** Rule 7: a fixed text and a code. The input is never repeated. */
+function badInput(text) {
+  return Object.assign(new Error(`board-read: ${text}`), { code: 'BAD_INPUT' });
+}
+
+/** @param {unknown} value @param {string} name */
+function checkKey(value, name) {
+  if (typeof value !== 'string' || !KEY_RE.test(value)) throw badInput(`${name} is not a valid key`);
+  return value;
+}
+
+// ---------------------------------------------------------------- values
+
+const iso = (v) => (v === null || v === undefined ? null : new Date(v).toISOString());
+
+/** Minutes since the last signal. null: no signal at all. A signal a moment ahead of the database clock counts as now. */
+const idleMin = (row) => (row.owner_idle_min === null ? null : Math.max(0, row.owner_idle_min));
+
+/** Labels for one read: each session is looked up once. label() keeps the one format "name #id8". */
+function labeller(nameOf) {
+  const seen = new Map();
+  const make = (id) => (nameOf ? label(id, /** @type {any} */ ({ get: (u) => ({ name: nameOf(u) }) })) : label(id));
+  return (id) => {
+    if (!seen.has(id)) seen.set(id, make(id));
+    return seen.get(id);
+  };
+}
+
+/** The database clock, and which tables exist. to_regclass gives NULL for a missing table, never an error. */
+const FACTS_SQL = `SELECT now() AS now, to_regclass('agentic_os.lane_dep') IS NOT NULL AS has_dep,
+  (to_regclass('agentic_os.dave_note') IS NOT NULL AND to_regclass('agentic_os.board_proposal') IS NOT NULL
+    AND to_regclass('agentic_os.card_comment') IS NOT NULL) AS has_0007`;
+
+async function readFacts(db) {
+  const r = (await db.query(FACTS_SQL)).rows[0];
+  return { now: new Date(r.now), hasDep: r.has_dep === true, schema: /** @type {6|7} */ (r.has_0007 === true ? 7 : 6) };
+}
+
+// ---------------------------------------------------------------- lanes
+
+/** The one SELECT list of a lane. note, blocked_reason and held_now feed the column rule. Without table lane_dep waits_on is NULL: unknown. */
+const laneSelect = (hasDep) => `SELECT l.id, l.title, l.track, l.state, l.band, l.priority, l.note, l.branch, l.fence, l.due_at, l.remind_state,
+    l.updated_at, l.owner_session_id, l.lease_expires_at, ${HELD_NOW_SQL} AS held_now, ${blockedReasonSql('l')} AS blocked_reason,
+    ${hasDep ? waitsOnSql('l') : 'NULL::text[]'} AS waits_on, ${SIGNAL_SQL}
+  FROM agentic_os.lane l LEFT JOIN public.sessions o ON o.id = l.owner_session_id
+  WHERE l.project_key = $1::text`;
+const openSql = (hasDep) => `${laneSelect(hasDep)} AND l.state <> 'done' ORDER BY ${laneOrderSql('l')}`;
+const byIdSql = (hasDep) => `${laneSelect(hasDep)} AND l.id = ANY($2::text[])`;
+const CARD_TEXT_SQL = `SELECT l.state, l.scope, l.note, l.rationale, l.done_when FROM agentic_os.lane l WHERE l.project_key = $1::text AND l.id = $2::text`;
+const DONE_LIST_SQL = `SELECT l.id, l.state, l.updated_at FROM agentic_os.lane l WHERE l.project_key = $1::text AND l.state = 'done'`;
+
+/** Seconds and minutes to the end of the lease; null with no owner or no lease. The minutes round as the CLI rounds them. */
+function leaseOf(row, now) {
+  if (!row.owner_session_id || row.lease_expires_at === null) return { left: null, parked: null };
+  const ms = new Date(row.lease_expires_at).getTime() - now.getTime();
+  return { left: Math.floor(ms / 1000), parked: Math.round(ms / 60000) > PARK_MINUTES ? iso(row.lease_expires_at) : null };
+}
+
+/** @returns {LaneCounts} A new object each time: a caller masks and may change its copy. */
+const noCounts = () => ({ open_notes: null, oldest_unacked_min: null, open_proposals: null, comments: null });
+
+/** @returns {LaneRow} The answer row. "place" holds what the column rule said about it. */
+function toLane(row, place, { now, name }) {
+  const lease = leaseOf(row, now);
+  return {
+    id: row.id, title: row.title, track: row.track, state: row.state, band: row.band, priority: row.priority,
+    column: place.column, column_why: place.why, order_place: place.order, deferred: place.deferred,
+    claimable: row.state !== 'done' && isClaimable(row, now.getTime()), held_now: row.held_now === true,
+    owner: row.owner_session_id ? { label: name(row.owner_session_id), state: row.owner_state, idle_min: idleMin(row) } : null,
+    lease_left_s: lease.left, parked_until: lease.parked, due_at: iso(row.due_at), remind_state: row.remind_state, branch: row.branch,
+    waits_on: row.state === 'done' ? [] : row.waits_on, counts: noCounts(), fence: row.fence, updated_at: iso(row.updated_at) ?? '', done_at: place.doneAt ?? null,
+  };
+}
+
+const donePlace = (at) => ({ column: 'done', why: '', order: null, deferred: false, doneAt: iso(at) });
+
+/**
+ * The column of every open lane, as withColumns in lane.mjs puts the parts together: the scheduled lanes come out first, placeBoard gets the rest.
+ * Returns { placeOf(id), columns, scheduled } over ALL rows, before any cut.
+ */
+function placeOpen(rows, order, now) {
+  const { scheduled, rest } = splitScheduled(rows, now);
+  const { columns, facts } = placeBoard(rest, order);
+  const placeOf = (id) => {
+    const f = facts.get(id);
+    if (!f) return { column: 'scheduled', why: '', order: null, deferred: false };
+    return { column: f.column, why: f.why, order: f.column === 'next' ? f.place : null, deferred: f.deferred };
+  };
+  return { placeOf, columns, scheduled: scheduled.map((e) => e.lane.id) };
+}
+
+/** The cut of CAPS AND PAGES: from the end of the order, and never a lane in progress or next. */
+function cutOpen(rows, placeOf) {
+  let over = rows.length - CAPS.open_lanes;
+  if (over <= 0) return rows;
+  const kept = [];
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const column = placeOf(rows[i].id).column;
+    if (over > 0 && column !== 'progress' && column !== 'next') over -= 1;
+    else kept.push(rows[i]);
+  }
+  return kept.reverse();
+}
+
+/** The newest done lanes (pickDone of board-done-view.mjs picks them), each as a full row. */
+async function readDone(db, project, ctx) {
+  const list = (await db.query(DONE_LIST_SQL, [project])).rows;
+  const doneAt = new Map((await db.query(DONE_SQL, [project])).rows.map((r) => [r.id, r.done_at]));
+  const { shown } = pickDone(list, doneAt, ctx.now);
+  if (!shown.length) return [];
+  const full = new Map((await db.query(byIdSql(ctx.hasDep), [project, shown.map((e) => e.lane.id)])).rows.map((r) => [r.id, r]));
+  // A lane that opened again between two statements is no longer done: it is left out.
+  return shown.filter((e) => full.get(e.lane.id)?.state === 'done').map((e) => toLane(full.get(e.lane.id), donePlace(e.at), ctx));
+}
+
+// ---------------------------------------------------------------- seat and run order
+
+const SEAT_SQL = `SELECT l.owner_session_id, ${SIGNAL_SQL}
+  FROM agentic_os.lane l LEFT JOIN public.sessions o ON o.id = l.owner_session_id
+  WHERE l.project_key = $1::text AND l.id = '${MASTER_CARD}'`;
+
+/** @returns {Promise<Seat>} */
+async function readSeat(db, project, name) {
+  const r = (await db.query(SEAT_SQL, [project])).rows[0];
+  if (!r || !r.owner_session_id) return { label: null, state: 'no_seat', idle_min: null };
+  return { label: name(r.owner_session_id), state: r.owner_state === 'live' ? 'live' : 'idle', idle_min: idleMin(r) };
+}
+
+const readOrder = async (db, project) => orderFromEvent((await db.query(ORDER_SQL, [project])).rows[0]);
+
+/** @returns {RunOrder|null} */
+function toRunOrder(order, now, name) {
+  if (!order) return null;
+  return { by: order.by ? name(order.by) : '#--------', at: order.at, stale: orderLine(order, now.getTime(), '').stale, reason: order.reason };
+}
+
+// ---------------------------------------------------------------- events
+
+/** The columns of a broadcast. detail is never selected (EventRow.body). The filter to_session_id IS NULL is rule 3: every event query has it. */
+const EVENT_SELECT = `SELECT e.id, e.lane_id, e.kind, e.occurred_at, e.session_id, e.body FROM agentic_os.lane_event e
+  WHERE e.project_key = $1::text AND e.to_session_id IS NULL`;
+
+/** @returns {(e: any) => EventRow} */
+const toEvent = (name) => (e) => ({ id: String(e.id), lane_id: e.lane_id, kind: e.kind, at: iso(e.occurred_at) ?? '', by: name(e.session_id), body: e.body });
+
+// ---------------------------------------------------------------- reads
 
 /**
  * One board: its open lanes, each with its column, the seat, the run order and the totals. A key with no lane gives empty lists, not an error.
@@ -273,7 +454,53 @@ const NOT_BUILT = 'not built';
  * @returns {Promise<BoardRead>}
  */
 export async function readBoard(db, opts) {
-  throw new Error(NOT_BUILT);
+  const project = checkKey(opts?.project, 'project');
+  const facts = await readFacts(db);
+  const ctx = { ...facts, name: labeller(opts.nameOf) };
+  const order = await readOrder(db, project);
+  const open = (await db.query(openSql(ctx.hasDep), [project])).rows;
+  const { placeOf, columns, scheduled } = placeOpen(open, order, ctx.now);
+  const lanes = cutOpen(open, placeOf);
+  const inAnswer = new Set(lanes.map((l) => l.id));
+  const keep = (ids) => ids.filter((id) => inAnswer.has(id));
+  const seat = await readSeat(db, project, ctx.name);
+  const doneTotal = (await db.query(`SELECT count(*)::int AS n FROM agentic_os.lane l WHERE l.project_key = $1::text AND l.state = 'done'`, [project])).rows[0].n;
+  const each = (fn) => /** @type {any} */ (Object.fromEntries(Object.entries(columns).map(([k, ids]) => [k, fn(ids)])));
+  return {
+    schema: ctx.schema, as_of: ctx.now.toISOString(), project, seat, run_order: toRunOrder(order, ctx.now, ctx.name),
+    lanes: lanes.map((l) => toLane(l, placeOf(l.id), ctx)), columns: each(keep), scheduled: keep(scheduled),
+    done: opts.done === true ? await readDone(db, project, ctx) : null,
+    totals: {
+      open: open.length, done: doneTotal, scheduled: scheduled.length, by_column: each((ids) => ids.length),
+      unacked_notes: null, open_proposals: null, needs_dave_proposals: null,
+    },
+    truncated: lanes.length < open.length,
+  };
+}
+
+/** The LaneRow of one card. An open card is placed among all open lanes, so its column and its place equal those of readBoard. */
+async function readCardLane(db, project, laneId, state, ctx) {
+  const one = async () => (await db.query(byIdSql(ctx.hasDep), [project, [laneId]])).rows[0];
+  if (state === 'done') {
+    const row = await one();
+    if (!row) return null;
+    const at = (await db.query(`SELECT d.done_at FROM (${DONE_SQL}) d WHERE d.id = $2::text`, [project, laneId])).rows[0]?.done_at;
+    return toLane(row, donePlace(at ?? row.updated_at), ctx);
+  }
+  const order = await readOrder(db, project);
+  const open = (await db.query(openSql(ctx.hasDep), [project])).rows;
+  const row = open.find((l) => l.id === laneId);
+  return row ? toLane(row, placeOpen(open, order, ctx.now).placeOf(laneId), ctx) : null;
+}
+
+const DEPS_SQL = `SELECT d.depends_on AS id, x.state, COALESCE(${laneMetSql('x')}, false) AS met, left(${landedShaSql('x')}, 8) AS sha8
+  FROM agentic_os.lane_dep d LEFT JOIN agentic_os.lane x ON x.id = d.depends_on AND x.project_key = d.project_key
+  WHERE d.lane_id = $2::text AND d.project_key = $1::text ORDER BY d.depends_on`;
+
+/** @returns {Promise<Dep[]|null>} */
+async function readDeps(db, project, laneId, hasDep) {
+  if (!hasDep) return null;
+  return (await db.query(DEPS_SQL, [project, laneId])).rows.map((d) => ({ id: d.id, met: d.met, sha8: d.met ? d.sha8 : null, state: d.state ?? null }));
 }
 
 /**
@@ -285,7 +512,30 @@ export async function readBoard(db, opts) {
  * @returns {Promise<CardRead|null>}
  */
 export async function readCard(db, opts) {
-  throw new Error(NOT_BUILT);
+  const project = checkKey(opts?.project, 'project');
+  const laneId = checkKey(opts.laneId, 'laneId');
+  const text = (await db.query(CARD_TEXT_SQL, [project, laneId])).rows[0];
+  if (!text) return null;
+  const facts = await readFacts(db);
+  const ctx = { ...facts, name: labeller(opts.nameOf) };
+  const lane = await readCardLane(db, project, laneId, text.state, ctx);
+  if (!lane) return null; // closed or removed between two statements: the next read has it
+  const deps = await readDeps(db, project, laneId, ctx.hasDep);
+  const events = (await db.query(`${EVENT_SELECT} AND e.lane_id = $2::text ORDER BY e.id DESC LIMIT $3::int`, [project, laneId, CAPS.card_events + 1])).rows;
+  return {
+    schema: ctx.schema, as_of: ctx.now.toISOString(), project, seat: await readSeat(db, project, ctx.name),
+    lane: { ...lane, scope: text.scope, note: text.note, rationale: text.rationale, done_when: text.done_when },
+    deps, events: events.slice(0, CAPS.card_events).map(toEvent(ctx.name)),
+    notes: null, notes_total: null, proposals: null, comments: null,
+    more: { events: events.length > CAPS.card_events, notes: false, proposals: false, comments: false },
+  };
+}
+
+/** The limit of readActivity: the default when it is not given, else a whole number from 1 to the cap. */
+function checkLimit(limit) {
+  if (limit === undefined) return CAPS.activity_default;
+  if (!Number.isInteger(limit) || limit < 1 || limit > CAPS.activity) throw badInput('limit must be a whole number from 1 to 100');
+  return limit;
 }
 
 /**
@@ -296,7 +546,17 @@ export async function readCard(db, opts) {
  * @returns {Promise<ActivityRead>}
  */
 export async function readActivity(db, opts) {
-  throw new Error(NOT_BUILT);
+  const project = checkKey(opts?.project, 'project');
+  const limit = checkLimit(opts.limit);
+  const after = opts.after;
+  if (after !== undefined && (typeof after !== 'string' || !ID_RE.test(after))) throw badInput('after is not a valid event id');
+  const { now } = await readFacts(db);
+  // With a cursor one more row is read, to know if the board has events above this page.
+  const rows = after === undefined
+    ? (await db.query(`${EVENT_SELECT} ORDER BY e.id DESC LIMIT $2::int`, [project, limit])).rows.reverse()
+    : (await db.query(`${EVENT_SELECT} AND e.id > $2::bigint ORDER BY e.id LIMIT $3::int`, [project, after, limit + 1])).rows;
+  const events = rows.slice(0, limit).map(toEvent(labeller(opts.nameOf)));
+  return { as_of: now.toISOString(), project, events, next_after: events.at(-1)?.id ?? after ?? null, more: rows.length > limit };
 }
 
 /**
@@ -306,7 +566,11 @@ export async function readActivity(db, opts) {
  * @returns {Promise<BoardsRead>}
  */
 export async function readBoards(db) {
-  throw new Error(NOT_BUILT);
+  const { now } = await readFacts(db);
+  const { rows } = await db.query(
+    `SELECT l.project_key AS project, count(*) FILTER (WHERE l.state <> 'done')::int AS open FROM agentic_os.lane l
+     GROUP BY l.project_key ORDER BY l.project_key LIMIT ${CAPS.boards}`);
+  return { as_of: now.toISOString(), boards: rows.map((r) => ({ project: r.project, open: r.open })) };
 }
 
 // Later cards add two reads here. Their rows are fixed above: readNotes (P3, NoteRow, newest first, 20 a page, before-id cursor) and
