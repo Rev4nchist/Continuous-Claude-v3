@@ -87,4 +87,5 @@ Events arrive in ascending ID order. Pass the last returned `event_id` as the ne
 Answer size can shorten a page. On a card, `more` means some detail is missing.
 A `cut: true` flag beside `untrusted_text` means the server shortened that field.
 The limit is 2000 characters, or fewer when the answer reaches its byte limit.
+The board limits `column_why` to 200 characters and session names to 16 without setting `cut`.
 Never report a shortened result as a complete history.

@@ -12,8 +12,9 @@
  *      A card of another board reads as null, the same as a card that does not exist. readBoards is the one exception, and the MCP must not call it.
  *   3. Direct messages (lane_event.to_session_id IS NOT NULL) never leave this module: no row, no count, no text.
  *   4. No field holds a full session id. A session is a label: "name #id8", or "#id8" with no name (session-label.mjs). A FREE text can quote one.
- *   5. Nothing here is masked, cut or wrapped. The caller runs maskDeep on the WHOLE result, then countDeep, and only then cuts a long text.
- *      Cut first and an id can lose its last digits and pass the mask.
+ *   5. The column and label rules cut reasons and session names here. Callers that publish board data must pass mask(text) to readBoard,
+ *      readCard and readActivity to mask those inputs before the cuts. Run maskDeep and countDeep on the whole result before further cuts.
+ *      Mask shortened text again and check the final answer.
  *   6. A key is only added, never renamed or removed. CONTRACT_VERSION goes up when a key changes its meaning. A caller that loads this file at run
  *      time (the app can run an older build) compares the number and stops when it differs.
  *   7. An input that breaks a rule below throws an Error with code 'BAD_INPUT' and a fixed text that never repeats the input.
@@ -76,7 +77,8 @@
  *   inboxUnacked = totals.unacked_notes; database and openPrTaps are not lane data: the page reads them itself.
  */
 
-import { ORDER_SQL, blockedReasonSql, isClaimable, orderFromEvent, orderLine, placeBoard } from './board-columns.mjs';
+import { TOKEN } from './board-mask.mjs';
+import { ORDER_SQL, blockedReasonSql, columnOf, isClaimable, orderFromEvent, orderLine, placeBoard } from './board-columns.mjs';
 import { DONE_DAYS, DONE_MAX, DONE_SQL, pickDone } from './board-done-view.mjs';
 import { splitScheduled } from './board-scheduled-view.mjs';
 import { landedShaSql, laneMetSql, waitsOnSql } from './lane-dep.mjs';
@@ -387,22 +389,27 @@ const donePlace = (at) => ({ column: 'done', why: '', order: null, deferred: fal
 
 /**
  * The column of every open lane, as withColumns in lane.mjs puts the parts together: the scheduled lanes come out first, placeBoard gets the rest.
- * Returns { placeOf(id), columns, scheduled } over ALL rows, before any cut.
+ * Returns { placeOf(row), columns, scheduled } over ALL rows, before any cut.
  */
 function placeOpen(rows, order, now, mask) {
   const { scheduled, rest } = splitScheduled(rows, now);
-  // The column rule clips reasons, including the joined dependency keys. Keep real keys for lookup.
-  const inputs = mask ? rest.map((row) => ({
-    ...row,
-    note: typeof row.note === 'string' ? mask(row.note) : row.note,
-    blocked_reason: typeof row.blocked_reason === 'string' ? mask(row.blocked_reason) : row.blocked_reason,
-    waits_on: row.waits_on?.map((id) => mask(id)) ?? null,
-  })) : rest;
-  const { columns, facts } = placeBoard(inputs, order);
-  const placeOf = (id) => {
-    const f = facts.get(id);
+  const { columns, facts } = placeBoard(rest, order);
+  const placeOf = (row, withReason = true) => {
+    const f = facts.get(row.id);
     if (!f) return { column: 'scheduled', why: '', order: null, deferred: false };
-    return { column: f.column, why: f.why, order: f.column === 'next' ? f.place : null, deferred: f.deferred };
+    let why = f.why;
+    if (mask && why && withReason) {
+      // A replacement can change which rule matches. Never change the actual column
+      // or quote a reason for another column. Mask before the rule clips its inputs.
+      const display = columnOf({
+        ...row,
+        note: typeof row.note === 'string' ? mask(row.note) : row.note,
+        blocked_reason: typeof row.blocked_reason === 'string' ? mask(row.blocked_reason) : row.blocked_reason,
+        waits_on: row.waits_on?.map((id) => mask(id)) ?? null,
+      }, order);
+      why = display.column === f.column ? display.why : TOKEN;
+    }
+    return { column: f.column, why, order: f.column === 'next' ? f.place : null, deferred: f.deferred };
   };
   return { placeOf, columns, scheduled: scheduled.map((e) => e.lane.id) };
 }
@@ -416,7 +423,7 @@ function cutOpen(rows, placeOf) {
   if (over <= 0) return rows;
   const kept = [];
   for (let i = rows.length - 1; i >= 0; i--) {
-    if (over > 0 && !KEPT.has(placeOf(rows[i].id).column)) over -= 1;
+    if (over > 0 && !KEPT.has(placeOf(rows[i], false).column)) over -= 1;
     else kept.push(rows[i]);
   }
   return kept.reverse();
@@ -487,7 +494,7 @@ export async function readBoard(db, opts) {
   const each = (fn) => /** @type {any} */ (Object.fromEntries(Object.entries(columns).map(([k, ids]) => [k, fn(ids)])));
   return {
     schema: ctx.schema, as_of: ctx.now.toISOString(), project, seat, run_order: toRunOrder(order, ctx.now, ctx.name),
-    lanes: lanes.map((l) => toLane(l, placeOf(l.id), ctx)), columns: each(keep), scheduled: keep(scheduled),
+    lanes: lanes.map((l) => toLane(l, placeOf(l), ctx)), columns: each(keep), scheduled: keep(scheduled),
     done: opts.done === true ? await readDone(db, project, ctx) : null,
     totals: {
       open: open.length, done: doneTotal, scheduled: scheduled.length, by_column: each((ids) => ids.length),
@@ -509,7 +516,7 @@ async function readCardLane(db, project, laneId, state, ctx) {
   const order = await readOrder(db, project);
   const open = (await db.query(openSql(ctx.hasDep), [project])).rows;
   const row = open.find((l) => l.id === laneId);
-  return row ? toLane(row, placeOpen(open, order, ctx.now, ctx.mask).placeOf(laneId), ctx) : null;
+  return row ? toLane(row, placeOpen(open, order, ctx.now, ctx.mask).placeOf(row), ctx) : null;
 }
 
 const DEPS_SQL = `SELECT d.depends_on AS id, x.state, COALESCE(${laneMetSql('x')}, false) AS met, left(${landedShaSql('x')}, 8) AS sha8
