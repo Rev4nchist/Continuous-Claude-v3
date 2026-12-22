@@ -114,6 +114,7 @@ const CHECKS = [
   { name: 'two-reads', from: 'review F6', what: '20 board_card calls at once all answer, over 2 connections at most', run: twoReads },
   { name: 'stuck-close', from: 'review N3', what: 'two connections whose close is ignored do not take the two read places: the next call gets its answer in a few seconds', run: stuckClose },
   { name: 'busy-last-try', from: 'review F7', what: 'after one refusal at the connection limit, a connection that never comes up gives busy', run: busyLastTry },
+  { name: 'slow-connect', from: 'lead', what: 'one connection that does not come up in 2 s is tried again, and the read answers; when none comes up, the answer is offline in 4 to 8 s', run: slowConnect },
   { name: 'cut-flag', from: 'review F8', what: 'a text over 2000 characters says cut: true, on a card and in a list; one of 2000 is whole and does not', run: cutFlag },
 
   { name: 'skills-extension', from: '3b extra proof', what: 'server/discover lists io.modelcontextprotocol/skills; absent is a failure', run: skillsExtension },
@@ -668,10 +669,10 @@ async function plantedLog(ctx) {
 
 /**
  * A local TCP relay to the scratch server that counts connections. Over `limit` open ones, and for the first `refuseFirst`, it answers as Postgres does at
- * the connection limit of a role. With `silent` it takes every other connection and never answers. The first `stuck` connections work, but the relay
+ * the connection limit of a role. It takes the next `silent` connections and never answers them. The first `stuck` connections work, but the relay
  * ignores that the client closes them.
  */
-async function relay(ctx, { limit = Infinity, refuseFirst = 0, silent = false, stuck = 0 } = {}) {
+async function relay(ctx, { limit = Infinity, refuseFirst = 0, silent = 0, stuck = 0 } = {}) {
   const to = new URL(ctx.url);
   const count = { opened: 0, now: 0, most: 0, refused: 0 };
   const text = (code, value) => `${code}${value}\0`;
@@ -688,7 +689,7 @@ async function relay(ctx, { limit = Infinity, refuseFirst = 0, silent = false, s
     if (count.now >= limit || count.opened <= refuseFirst) { count.refused += 1; socket.once('data', () => socket.end(full)); return; }
     count.now += 1;
     count.most = Math.max(count.most, count.now);
-    if (silent) { socket.on('data', () => {}).on('close', () => { count.now -= 1; }); return; }
+    if (count.opened <= refuseFirst + silent) { socket.on('data', () => {}).on('close', () => { count.now -= 1; }); return; }
     const up = connect(Number(to.port || 5432), to.hostname);
     socket.on('close', () => { count.now -= 1; up.destroy(); });
     if (ignoreClose) { socket.pipe(up, { end: false }); up.on('error', () => {}).pipe(socket, { end: false }); return; }
@@ -1390,13 +1391,38 @@ async function twoReads(ctx) {
 async function busyLastTry(ctx) {
   await oneCard(ctx);
   const ask = async (refuseFirst) => {
-    const db = await relay(ctx, { refuseFirst, silent: true });
+    const db = await relay(ctx, { refuseFirst, silent: Infinity });
     try { return (await withServer(ctx, (server) => server.tool('board_list'), { env: { AGENTIC_OS_DATABASE_URL: asReader(db.url) } })).value; } finally { await db.close(); }
   };
   const [met, never] = await Promise.all([ask(1), ask(0)]);
   const problems = [];
   if (never.ok || never.rule === 'busy') problems.push('control: a server that never answers gives busy with no sign of the limit');
   if (met.ok || met.rule !== 'busy') problems.push(`after one refusal at the limit and then silence the rule is ${met.rule}, and not busy`);
+  return problems;
+}
+
+/**
+ * A timeout of the connect is no proof that the database is away. A process that stood still for 2 s sees the same: its timer runs out before it reads the
+ * answer that waits. So one silent connection must not end the read. Silence to the end is "offline", and it takes the 5 s of the retry.
+ */
+async function slowConnect(ctx) {
+  await oneCard(ctx);
+  const ask = async (silent) => {
+    const db = await relay(ctx, { silent });
+    try {
+      return await withServer(ctx, async (server) => {
+        await server.request('tools/list');
+        const start = performance.now();
+        return { ...(await server.tool('board_list')), ms: performance.now() - start };
+      }, { env: { AGENTIC_OS_DATABASE_URL: asReader(db.url) } }).then(({ value }) => ({ ...value, opened: db.count.opened }));
+    } finally { await db.close(); }
+  };
+  const [once, never] = await Promise.all([ask(1), ask(Infinity)]);
+  const problems = [];
+  if (once.opened < 1 || never.opened < 1) problems.push('control: the relay saw no connection');
+  if (!once.ok) problems.push(`one silent connection ends the read with ${once.rule}, and the database is there`);
+  if (never.ok || never.rule !== 'offline') problems.push(`silence to the end gives ${never.ok ? 'an answer' : never.rule}, and not offline`);
+  if (never.ms < 4000 || never.ms > 8000) problems.push(`silence to the end takes ${Math.round(never.ms)} ms, and not 4 to 8 s`);
   return problems;
 }
 
