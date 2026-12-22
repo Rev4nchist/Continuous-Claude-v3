@@ -39,15 +39,23 @@ function checked(raw, ids) {
   return value;
 }
 
-function wrap(text, source, author = 'session', budget) {
+function wrap(text, source, author, budget) {
   if (text === null) return null;
+  const { limit, ids } = budget;
   // Bound the work even for a multi-megabyte note. Count Unicode code points.
-  const limit = budget?.limit ?? 2000;
-  const chars = Array.from(text.slice(0, 2 * limit + 1));
-  const cut = chars.length > limit;
-  if (cut && budget) budget.cut = true;
-  const untrusted_text = cut ? chars.slice(0, limit - 1).join('') + '…' : text;
-  return { untrusted_text, source, author };
+  let chars = Array.from(text.slice(0, 2 * limit + 1));
+  if (chars.length <= limit) return { untrusted_text: text, source, author };
+  budget.cut = true;
+  // A cut can create a listed number. If its replacement grows past the limit,
+  // cut again before the token, never through it.
+  do {
+    let prefix = chars.slice(0, limit - 1).join('');
+    const start = text.lastIndexOf(TOKEN, prefix.length);
+    if (start >= 0 && start + TOKEN.length > prefix.length) prefix = prefix.slice(0, start);
+    text = maskText(prefix, ids).text;
+    chars = Array.from(text);
+  } while (chars.length >= limit);
+  return { untrusted_text: text + '…', cut: true, source, author };
 }
 
 function laneView(row, budget) {
@@ -55,7 +63,7 @@ function laneView(row, budget) {
   return {
     id, title: wrap(row.title, 'title', 'session', budget), track: wrap(row.track, 'track', 'session', budget),
     state, band, priority, column, order_place, lease_left_s,
-    holder: owner && wrap(owner.label, 'owner_session_id'), live: owner?.state === 'live',
+    holder: owner && wrap(owner.label, 'owner_session_id', 'session', budget), live: owner?.state === 'live',
     waits_on: row.waits_on?.slice() ?? null,
     counts: { open_notes: counts.open_notes, open_proposals: counts.open_proposals, comments: counts.comments },
   };
@@ -64,17 +72,17 @@ function laneView(row, budget) {
 function eventView(row, budget) {
   return {
     event_id: row.id, lane_id: row.lane_id, at: row.at,
-    kind: wrap(row.kind, 'kind', 'system', budget), by: wrap(row.by, 'session_id'),
+    kind: wrap(row.kind, 'kind', 'system', budget), by: wrap(row.by, 'session_id', 'session', budget),
     body: wrap(row.body, 'body', 'session', budget),
   };
 }
 
 // The caller advances by the number actually returned. Never give an empty page with more=true.
-function page(rows, limit, view, base, id, more = false) {
+function page(rows, limit, view, base, id, budget, more = false) {
   const data = { ...base, items: [], more: false };
   for (const row of rows) {
     if (data.items.length >= limit) break;
-    data.items.push(view(row));
+    data.items.push(view(row, budget));
     if (answerBytes(success(data), id) > MAX_BYTES) {
       data.items.pop();
       break;
@@ -84,12 +92,12 @@ function page(rows, limit, view, base, id, more = false) {
   return data.more && !data.items.length ? refuse('too_large') : success(data);
 }
 
-function cardAnswer(card, id) {
+function cardAnswer(card, id, ids) {
   if (!card) return refuse('not-found');
   const deps = card.deps?.map(({ id, met }) => ({ id, met })) ?? null;
   // Preserve all five R9 fields and the newest event before spending bytes on older events.
   for (let limit = 2000; limit >= 1; limit = Math.floor(limit / 2)) {
-    const budget = { limit, cut: false };
+    const budget = { limit, cut: false, ids };
     const lane = laneView(card.lane, budget);
     for (const key of CARD_TEXT) lane[key] = wrap(card.lane[key], key, 'session', budget);
     const data = {
@@ -115,6 +123,7 @@ function cardAnswer(card, id) {
 /** now() returns milliseconds. A failed fill never poisons a subsequent request. */
 export function createBoardReads({ ids, actor, origin, now = Date.now, nameOf }) {
   const cache = new Map();
+  const pageBudget = () => ({ limit: 2000, ids });
   const options = { project: PROJECT, nameOf, mask: (text) => maskText(text, ids).text };
   async function board(db, done = false) {
     const key = PROJECT + '/' + done;
@@ -174,17 +183,18 @@ export function createBoardReads({ ids, actor, origin, now = Date.now, nameOf })
       const b = await board(db, all);
       const rows = b.lanes.concat(b.done ?? []);
       if (by === 'track') rows.sort((a, b) => a.track.localeCompare(b.track));
+      const budget = pageBudget();
       return page(rows.slice(offset), PAGE, laneView, {
-        seat: wrap(b.seat.label, 'owner_session_id', 'seat'), alive: b.seat.state === 'live',
+        seat: wrap(b.seat.label, 'owner_session_id', 'seat', budget), alive: b.seat.state === 'live',
         truncated: b.truncated, data_as_of: b.as_of,
-      }, id);
+      }, id, budget);
     }),
 
     board_next: tool(async (db, { n = 5 }, id) => {
       if (!Number.isInteger(n) || n < 1 || n > PAGE) return refuse('bad-input');
       const b = await board(db);
       return page(b.nextRows, n,
-        (row) => ({ ...laneView(row), claimable: row.claimable }), { data_as_of: b.as_of }, id);
+        (row, budget) => ({ ...laneView(row, budget), claimable: row.claimable }), { data_as_of: b.as_of }, id, pageBudget());
     }),
 
     board_card: tool(async (db, { lane_id }, id) => {
@@ -194,13 +204,13 @@ export function createBoardReads({ ids, actor, origin, now = Date.now, nameOf })
       if (typeof lane_id === 'string' && lane_id.includes(TOKEN)
           && (lane_id.length > 200 || (await board(db, true)).maskedKeys.includes(lane_id))) return refuse('not-found');
       const raw = await readCard(db, { ...options, laneId: lane_id, viewer: { actor, origin } });
-      return cardAnswer(checked(raw, ids), id);
+      return cardAnswer(checked(raw, ids), id, ids);
     }),
 
     board_activity: tool(async (db, { after_id, limit }, id) => {
       const raw = await readActivity(db, { ...options, after: after_id, limit });
       const feed = checked(raw, ids);
-      return page(feed.events, feed.events.length, eventView, { data_as_of: feed.as_of }, id, feed.more);
+      return page(feed.events, feed.events.length, eventView, { data_as_of: feed.as_of }, id, pageBudget(), feed.more);
     }),
   };
 }
