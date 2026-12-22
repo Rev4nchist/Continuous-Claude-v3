@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 import * as boardMask from '../../../scripts/coordination/board-mask.mjs';
 import {
-  COMMENT, GOLD_PR, IDS, PR, SHA, UNLISTED_NUMBER, VARIANTS, ZERO_WIDTH, listFiles, plant, skillEntry,
+  COMMENT, GOLD_PR, IDS, PR, SHA, UNLISTED_NUMBER, VARIANTS, WORD, ZERO_WIDTH, listFiles, plant, skillEntry,
 } from '../../../scripts/coordination/fixtures/leak-corpus.mjs';
 
 /**
@@ -24,7 +24,7 @@ type Options = { skills?: ReturnType<typeof skillEntry>[] };
 type MaskDeep = <T>(value: T, ids: unknown, options?: Options) => { value: T; masked: number };
 type CountDeep = (value: unknown, ids: unknown, options?: Options) => number;
 
-const { TOKEN, countListed, readerView, readIdList } = boardMask;
+const { TOKEN, countListed, maskListed, readerView, readIdList } = boardMask;
 const ids = [...IDS];
 
 /** The function under test, or the one error of the RED run. Read off the namespace, so a missing export fails its own rows and not the import. */
@@ -117,6 +117,32 @@ test.describe('object keys', () => {
     expect(out.value).toEqual({ counts: { [`PR ${TOKEN}`]: 'first', plain: 'second' } });
     expect(out.masked).toBe(1);
   });
+
+  const same = [`PR ${PR}`, `PR ${GOLD_PR}`, `PR ${WORD}`];
+
+  test('control: three different keys mask to one text', () => {
+    // Breaks when the keys stop colliding: the two rows below would then pass with no rule at all.
+    expect(new Set(same).size).toBe(3);
+    expect(same.map((key) => maskListed(key, ids).text)).toEqual(same.map(() => `PR ${TOKEN}`));
+  });
+
+  test('keeps every value when keys mask to the same text: the first keeps the text, the next get -2 and -3', () => {
+    // Breaks when a later key writes over an earlier one: a value is then lost with no word.
+    const out = need('maskDeep')({ counts: { [same[0]]: 'first', plain: 'between', [same[1]]: 'second', [same[2]]: 'third' } }, ids);
+    expect(Object.entries(out.value.counts)).toEqual([
+      [`PR ${TOKEN}`, 'first'], ['plain', 'between'], [`PR ${TOKEN}-2`, 'second'], [`PR ${TOKEN}-3`, 'third'],
+    ]);
+    expect(out.masked, 'the number after the token is not a second mask').toBe(3);
+  });
+
+  test('takes the next free number when the object already holds the key, before or after', () => {
+    // Breaks when the number is checked only against the keys written so far: a key that comes later is then overwritten, or overwrites.
+    const maskDeep = need('maskDeep');
+    const taken = `PR ${TOKEN}-2`;
+    const want = { [`PR ${TOKEN}`]: 'first', [taken]: 'own', [`PR ${TOKEN}-3`]: 'second' };
+    expect(maskDeep({ [taken]: 'own', [same[0]]: 'first', [same[1]]: 'second' }, ids).value, 'the key stands before').toEqual(want);
+    expect(maskDeep({ [same[0]]: 'first', [same[1]]: 'second', [taken]: 'own' }, ids).value, 'the key stands after').toEqual(want);
+  });
 });
 
 test.describe('numbers', () => {
@@ -167,8 +193,11 @@ test.describe('the size of a loaded skill entry', () => {
   test('countDeep does not count the size of a loaded entry, and still counts an id in its text', () => {
     // Breaks when the last check of an answer refuses every skills/list, or when the whole entry is left out of the count.
     const countDeep = need('countDeep');
+    for (const size of sizes) {
+      const entry = skillEntry('board-guide', size);
+      expect(countDeep({ skills: [structuredClone(entry)] }, ids, { skills: [entry] })).toBe(0);
+    }
     const loaded = skillEntry('board-guide', Number(COMMENT));
-    expect(countDeep({ skills: [structuredClone(loaded)] }, ids, { skills: [loaded] })).toBe(0);
     const dirty = { ...loaded, frontmatter: { ...loaded.frontmatter, description: `see #${PR}` } };
     expect(countDeep({ skills: [dirty] }, ids, { skills: [loaded] })).toBeGreaterThan(0);
   });
@@ -187,6 +216,23 @@ test.describe('the size of a loaded skill entry', () => {
 
 test.describe('the id list', () => {
   const bad: [string, unknown][] = [['undefined', undefined], ['null', null], ['an empty list', []], ['a string', PR]];
+  /** Each list also holds a good id, so only a check of every value can refuse it. */
+  const mixed: [string, unknown][] = [
+    ['a number', [PR, Number(COMMENT)]], ['an empty string', [PR, '']], ['null', [PR, null]], ['undefined', [PR, undefined]], ['a list', [PR, [COMMENT]]],
+  ];
+
+  /** Labels of the lists that `name` does not refuse with LISTED_IDS and a text with no listed id. */
+  function notRefused(name: 'maskDeep' | 'countDeep', lists: [string, unknown][]): string[] {
+    const fn = name === 'maskDeep' ? need('maskDeep') : need('countDeep');
+    return lists.filter(([, list]) => {
+      try {
+        fn({ note: `head ${SHA}` }, list);
+        return true;
+      } catch (error) {
+        return !(error instanceof Error) || (error as { code?: string }).code !== 'LISTED_IDS' || hits(error.message) > 0;
+      }
+    }).map(([label]) => label);
+  }
 
   test('control: the matcher answers 0 with no list, so a missing list looks clean', () => {
     // Breaks when the matcher itself starts to refuse: the rows below would then not be needed.
@@ -194,21 +240,22 @@ test.describe('the id list', () => {
     expect(countListed(`#${PR}`, ids)).toBeGreaterThan(0);
   });
 
+  test('control: the matcher skips a number in the list, and the good id next to it hides that', () => {
+    // Breaks when the matcher starts to read numbers: the mixed lists would then be safe.
+    const list = [PR, Number(COMMENT)] as string[];
+    expect(countListed(`#${PR}`, list)).toBe(1);
+    expect(countListed(`comment ${COMMENT}`, list)).toBe(0);
+  });
+
   for (const name of ['maskDeep', 'countDeep'] as const) {
     test(`${name} throws LISTED_IDS when the list is missing, empty or no list`, () => {
       // Breaks when a missing list gives an unmasked answer (fail open), or when the error text repeats board data.
-      const fn = name === 'maskDeep' ? need('maskDeep') : need('countDeep');
-      for (const [label, list] of bad) {
-        let caught: unknown = null;
-        try {
-          fn({ note: `head ${SHA}` }, list);
-        } catch (error) {
-          caught = error;
-        }
-        expect(caught, label).toBeInstanceOf(Error);
-        expect((caught as { code?: string }).code, label).toBe('LISTED_IDS');
-        expect(hits((caught as Error).message), label).toBe(0);
-      }
+      expect(notRefused(name, bad)).toEqual([]);
+    });
+
+    test(`${name} throws LISTED_IDS when the list holds a value that is not a non-empty string`, () => {
+      // Breaks when only the length of the list is checked: an id that arrives as a number is then never found.
+      expect(notRefused(name, mixed)).toEqual([]);
     });
   }
 });
@@ -232,11 +279,31 @@ test.describe('countDeep', () => {
     expect(places.filter(([, value]) => countDeep(value, ids) === 0).map(([label]) => label)).toEqual([]);
   });
 
+  const numbers: [string, unknown][] = [
+    ['a field', { pr: Number(PR) }], ['a nested list', { list: [{ deep: [Number(GOLD_PR)] }] }], ['a board field named size', { lane: { size: Number(PR) } }],
+  ];
+
+  test('control: the matcher finds nothing in a short listed number, so only a number rule can', () => {
+    // Breaks when the matcher starts to count a short number with no PR or # before it.
+    expect(numbers.filter(([, value]) => hitsIn(value) > 0).map(([label]) => label)).toEqual([]);
+    expect(ids).toEqual(expect.arrayContaining([PR, GOLD_PR]));
+  });
+
+  test('counts a short listed number, also next to a loaded skill entry, and no other number', () => {
+    // Breaks when countDeep leaves numbers to the matcher: maskDeep is then the only guard for them.
+    const countDeep = need('countDeep');
+    const skills = [skillEntry('board-guide', Number(PR))];
+    expect(numbers.filter(([, value]) => countDeep(value, ids) === 0).map(([label]) => label)).toEqual([]);
+    expect(numbers.filter(([, value]) => countDeep(value, ids, { skills }) === 0).map(([label]) => label)).toEqual([]);
+    expect(countDeep({ pr: UNLISTED_NUMBER, zero: 0 }, ids)).toBe(0);
+  });
+
   test('is 0 after maskDeep for every text, and 0 for clean data', () => {
     // Breaks when the two functions do not agree: one card would then block the whole board.
     const maskDeep = need('maskDeep');
     const countDeep = need('countDeep');
     for (const v of leaking) expect(countDeep(maskDeep(plant(v.text), ids).value, ids), v.label).toBe(0);
+    for (const [label, value] of numbers) expect(countDeep(maskDeep(value, ids).value, ids), label).toBe(0);
     for (const v of clean) expect(countDeep(plant(v.text), ids), v.label).toBe(0);
   });
 });
