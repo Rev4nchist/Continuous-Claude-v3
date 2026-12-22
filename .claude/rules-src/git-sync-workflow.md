@@ -41,10 +41,14 @@ The post-commit hook prints "Sync skipped" off `main` and logs the background sy
 equals `git rev-parse main`.
 
 `--changed` diffs from a cursor (`~/.claude/state/sync-cursor`, the last commit synced from main)
-to `HEAD`, so one run picks up every merged commit. A run that finds the lock held leaves
-`~/.claude/.sync.pending`, and the lock holder syncs those commits before it exits. A cursor that
-is not an ancestor of `HEAD` falls back to the full mirror. Override for a deliberate branch sync:
-`SYNC_ALLOW_BRANCH=1` (it never moves the cursor). `SYNC_MAIN_DETACHED=1` accepts a detached HEAD at
+to the commit the GitHub-main gate approved (`HEAD` when no gate ran), so one run picks up every merged commit. A run
+that finds the lock held leaves `~/.claude/.sync.pending`, and the lock holder syncs those commits before it exits. If
+`HEAD` moved past the approved commit, the holder warns and starts a new run, which the gate checks again. A cursor that
+is not an ancestor of `HEAD` falls back to the full mirror. A real run also needs `HEAD` on `fork/main` (ancestor of the
+tracking ref, or equal to `git ls-remote fork main`); a local-only commit prints `Sync skipped`. pre-commit refuses a
+non-merge `git commit` on primary main (`ALLOW_MAIN_COMMIT=1`, Dave only; cherry-pick does not run the hook, and the
+sync gate still refuses it). `SYNC_ALLOW_BRANCH=1` copies a branch into a temp HOME
+only (dry-run only on the live HOME; it never moves the cursor). `SYNC_MAIN_DETACHED=1` accepts a detached HEAD at
 exactly `main`'s commit and does move the cursor; `land-pr.ps1` uses it from a temp worktree. Test: `bash scripts/sync-to-active-cursor.test.sh`.
 
 ## Reverse Sync is MANUAL-ONLY (root-cause fix, 2026-06-01)

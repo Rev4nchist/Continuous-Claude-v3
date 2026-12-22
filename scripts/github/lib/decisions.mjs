@@ -11,6 +11,7 @@
 // replace the file by a rename. Reads take no lock and never throw: a missing or corrupt file reads as empty (fail closed: no decision).
 // Corrupt includes a section that is not a plain object (an array, a string, null): the whole store reads as empty and the next write repairs it.
 // Entries older than a week are dropped at the next write.
+// One exception to "never throw": in a vitest run with no CCV3_DECISIONS_FILE every reader and writer throws on purpose (decisionsPath).
 //
 // THE DECISION LOG (card decision-append-log, design note .claudedocs/e2e-decision-append-log/01-design-note.md): the store above forgets a tap when it is
 // used, replaced, dropped or aged out. decisionRecord therefore appends ONE line to decision-log.jsonl (beside the store file) for every tap that matches an
@@ -44,8 +45,16 @@ export const accountHome = () => {
   try { return os.userInfo().homedir || os.homedir(); } catch { return os.homedir(); }
 };
 
-/** The store file: $CCV3_DECISIONS_FILE, else <account home>/.claude/state/ccv3-mods/decisions.json. */
-export const decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.join(accountHome(), '.claude', 'state', 'ccv3-mods', 'decisions.json');
+/**
+ * The store file: $CCV3_DECISIONS_FILE, else <account home>/.claude/state/ccv3-mods/decisions.json.
+ * Card decision-store-test-leak, part 2: a vitest run (VITEST set) with no store override must never name Dave's live file. It throws, so a test that forgot the
+ * override fails loud and writes nothing. The vitest setup file sets the override (part 1); this is the second lock behind it.
+ */
+export const decisionsPath = (env = process.env) => {
+  if (env[DECISIONS_ENV]) return env[DECISIONS_ENV];
+  if (env.VITEST) throw new Error(`decisions store: ${DECISIONS_ENV} is not set in a vitest run. Refusing to use the live store file.`);
+  return path.join(accountHome(), '.claude', 'state', 'ccv3-mods', 'decisions.json');
+};
 
 /**
  * One spelling of a repo for a key (card pick-ledger-key-repo, finding c of PR 1057): GitHub reads owner/name in any case as one repo. The CCv3 repo keeps its

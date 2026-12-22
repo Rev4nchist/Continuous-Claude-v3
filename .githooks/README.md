@@ -2,7 +2,7 @@
 
 This directory is the repo-local Git `core.hooksPath`. It is separate from Claude Code hooks under `.claude/hooks/`.
 
-The `pre-commit` hook scans staged changes with gitleaks, then chains the build-forget guard. If the `gitleaks` binary is missing from `PATH`, the hook exits 1 before the guard runs. That fail-closed behavior is deliberate: install gitleaks, or bypass with a stated reason (humans only; see below).
+The `pre-commit` hook runs the main-sync-lock guard first (it refuses a plain commit on primary main), then scans staged changes with gitleaks, then chains the build-forget guard. If the `gitleaks` binary is missing from `PATH`, the hook exits 1 before the build-forget guard runs. That fail-closed behavior is deliberate: install gitleaks, or bypass with a stated reason (humans only; see below).
 
 ## Enable (one time per clone)
 
@@ -36,8 +36,9 @@ Expected output: `.githooks`.
 
 Git reads hooks from `.githooks` instead of `.git/hooks`. The same checks still run from this directory:
 
-- **pre-commit:** gitleaks on staged changes, then `scripts/precommit-build-guard.sh` (build-forget) when that file is present. Gitleaks stays fail-closed. A guard failure exits with the guard's status.
+- **pre-commit:** `scripts/precommit-main-guard.sh` (main-sync-lock) first, then gitleaks on staged changes, then `scripts/precommit-build-guard.sh` (build-forget) when that file is present. Gitleaks stays fail-closed. A guard failure exits with the guard's status.
 - **pre-merge-commit:** after a clean merge (no conflict), runs `node scripts/rules/context-budget-guard.mjs --repo --staged` on the merged tree. Git runs `pre-commit` only for a commit you make yourself, so two branches that are each under the always-loaded budget could merge over it (PR #303). On a fail the merge is left uncommitted; trim the text, then run `git commit`. A conflicted merge ends with `git commit`, and `pre-commit` covers that. It installs with the same one-time `core.hooksPath` setting above. `SKIP_RATCHETS=1` skips it, as it skips the ratchets in the pre-commit guard. The file needs the executable bit on Linux: `git update-index --chmod=+x .githooks/pre-merge-commit`. Proof: `.claude/cache/e2e/2026-11-04-prepr-fixes-pre-merge-hook.txt` (two branches at 25176 chars each alone, 25369 merged, merge blocked; a small merge passes).
+- **pre-commit, first check (card main-sync-lock):** `scripts/precommit-main-guard.sh` refuses a commit that is not a merge when it is made on `main` in the primary checkout. A feature branch and a linked worktree pass. The commit that finishes a conflicted merge (`MERGE_HEAD`) passes only when every merged-in commit is an ancestor of `refs/remotes/fork/main` (merging `fork/main` itself); a clone with no `fork` remote cannot check, so it passes. A commit on primary main starts the post-commit sync, so it needs a PR first. The sync skips a commit that is not on `fork/main`. Dave's bypass for one deliberate commit: `ALLOW_MAIN_COMMIT=1`. Agents never set it. The second lock is the GitHub-main check in `scripts/sync-to-active.sh`.
 - **post-commit:** `.githooks/post-commit` calls `scripts/post-commit-hook.sh` when that file is present (sync to `~/.claude`).
 - **post-checkout:** runs after `git worktree add` only (all-zero old sha, linked worktree). It calls `scripts/worktree/local-settings.mjs`, which writes `permissions.deny: ["mcp__claude_ai_Vercel"]` into the new worktree's `.claude/settings.local.json`. That removes the Vercel tool names from the context (about 6.9K tokens). It exits 0 on every path, makes no network call and writes no lane row. The file needs the executable bit on Linux: `git update-index --chmod=+x .githooks/post-checkout`. Existing worktrees and the primary checkout: `node scripts/worktree/local-settings.mjs --apply --all-worktrees`.
 

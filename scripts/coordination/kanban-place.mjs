@@ -1,77 +1,11 @@
 /**
- * kanban-place -- where each lane sits on the board's Priorities kanban.
+ * kanban-place -- the helpers of the board page's card form, shared by the server and the browser.
  *
- * ONE SOURCE, TWO SURFACES. render-board.mjs imports this to draw the first
- * frame on the server, and also inlines this function's source text into the
- * page, where it re-places the cards once the artifact db answers. The tests
- * import the very same function, so no copy of the logic exists anywhere.
- * For that reason the function must stay self-contained: no imports, no
- * outer-scope names, no modern-only syntax (it runs in a browser as-is).
+ * ONE SOURCE, TWO SURFACES. render-board.mjs imports these and also inlines their source text into the page; the tests import the
+ * very same functions, so no copy of the logic exists anywhere. For that reason each function must stay self-contained: no imports,
+ * no outer-scope names (they may call each other), plain ES5 (it runs in a browser as-is).
  *
- * doc   : the saved `kanban/board` value, { columns: { next, later, waiting } }.
- *         null, undefined or malformed means "nothing saved yet".
- *         An old doc may also hold columns.now (the Now column is retired). It is never read: its ids go to their default column.
- * lanes : [{ id, state, priority }] for every lane, done ones included.
- *
- * Returns { next, later, waiting, inProgress }, each a list of lane ids.
- *  - The three columns are Dave's order. Doc order wins, doc column wins.
- *  - Ids in the doc that match no open lane are dropped.
- *  - An active lane is never in the three columns: it is in `inProgress`.
- *  - A done lane is nowhere.
- *  - A lane the doc does not place goes to the END of its default column:
- *    state ready -> next, state blocked -> waiting, anything else -> later.
- *    Defaults sort by DB priority, then by input order. A saved doc always
- *    wins: a blocked lane the doc puts in later stays in later.
- *    Blocked <-> waiting is the same pairing kanban-apply.mjs uses when a
- *    lane moves into or out of the waiting column.
- */
-function placeLanes(doc, lanes) {
-  var names = ['next', 'later', 'waiting'];
-  var out = { next: [], later: [], waiting: [], inProgress: [] };
-  var byId = {};
-  var open = [];
-  var i;
-  var j;
-  for (i = 0; i < lanes.length; i++) {
-    if (lanes[i].state !== 'done') {
-      byId[lanes[i].id] = lanes[i];
-      open.push({ lane: lanes[i], at: i });
-    }
-  }
-  open.sort(function (a, b) {
-    var pa = typeof a.lane.priority === 'number' ? a.lane.priority : Infinity;
-    var pb = typeof b.lane.priority === 'number' ? b.lane.priority : Infinity;
-    if (pa !== pb) return pa < pb ? -1 : 1;
-    return a.at - b.at;
-  });
-
-  var placed = {};
-  var cols = doc && typeof doc === 'object' && doc.columns && typeof doc.columns === 'object' ? doc.columns : {};
-  for (i = 0; i < names.length; i++) {
-    var ids = Array.isArray(cols[names[i]]) ? cols[names[i]] : [];
-    for (j = 0; j < ids.length; j++) {
-      var id = ids[j];
-      if (typeof id !== 'string' || placed[id] || !Object.prototype.hasOwnProperty.call(byId, id)) continue;
-      if (byId[id].state === 'active') continue;
-      placed[id] = true;
-      out[names[i]].push(id);
-    }
-  }
-
-  for (i = 0; i < open.length; i++) {
-    var l = open[i].lane;
-    if (l.state === 'active') { out.inProgress.push(l.id); continue; }
-    if (placed[l.id]) continue;
-    out[l.state === 'ready' ? 'next' : l.state === 'blocked' ? 'waiting' : 'later'].push(l.id);
-  }
-  return out;
-}
-
-
-/**
- * The helpers below follow the same rule as placeLanes: each is self-contained
- * (they may call each other), plain ES5, and render-board.mjs inlines their
- * source text into the page. The tests import these same functions.
+ * Which column a card sits in is NOT here: board-columns.mjs decides that on the server, once.
  */
 
 /** Milliseconds for an ISO-ish string, NaN when it is not a date. */
@@ -214,10 +148,10 @@ function plainPrompt(lane, others) {
 }
 
 /**
- * Does the saved `kanban/board` doc belong to another board?
- * Every artifact has its own db, but a page published to the wrong artifact would find another board's order there, and its
- * first save would replace it. The page stamps `board` on every save and refuses a doc stamped with another board.
- * A doc with no `board` field is an old doc: allowed, and its next save adds the field.
+ * Does the page db belong to another board? The doc `kanban/board` carries the stamp.
+ * Every artifact has its own db, but a page published to the wrong artifact would find another board's card notes there and write
+ * into them. The page stamps `board` before its first save and refuses a db stamped with another board.
+ * A doc with no `board` field is an old doc: allowed, and the next save adds the field.
  * Fails closed: a stamp that is not exactly the page's board (null, a number, other case) counts as foreign.
  */
 function boardMismatch(doc, board) {
@@ -227,72 +161,10 @@ function boardMismatch(doc, board) {
 
 /**
  * How the page writes `kanban/board`: 'update' when the doc exists, 'set' only to create it.
- * `set` replaces the whole doc, so on an existing doc it would drop appliedColumns and syncedAt, which only the sync writes.
- * `update` merges top-level fields and leaves those two alone.
+ * `set` replaces the whole doc, so on an existing doc it would drop what the sync wrote there.
  */
 function boardWriteKind(doc) {
   return doc && typeof doc === 'object' ? 'update' : 'set';
-}
-
-/**
- * The columns the page saves: its own, plus the ids of the saved doc that the page does not know.
- * A device with an old page must not drop lanes it has never heard of. Each unknown id returns in the column the saved doc
- * had it in, after the page's own ids. An id the page knows is never merged back: the page placed it (or dropped it, when
- * the lane is done). Pruning ids of done or deleted lanes is the job of the kanban-sync write-back, not of this page.
- *
- * doc     : the saved `kanban/board` value, or null.
- * columns : { next, later, waiting }, the page's columns. Not changed.
- * lanes   : [{ id }] every lane the page knows, done ones included.
- *           A scheduled lane (board-scheduled-view.mjs) is not in this list, so its saved id returns in its saved column and the lane
- *           goes back to that place when its time passes. An id in the retired columns.now is dropped: the output has no `now` key.
- */
-function mergeUnknownColumns(doc, columns, lanes) {
-  var names = ['next', 'later', 'waiting'];
-  var known = Object.create(null);
-  var seen = Object.create(null);
-  var out = {};
-  var i;
-  var j;
-  for (i = 0; i < lanes.length; i++) known[lanes[i].id] = true;
-  for (i = 0; i < names.length; i++) {
-    out[names[i]] = Array.isArray(columns[names[i]]) ? columns[names[i]].slice() : [];
-    for (j = 0; j < out[names[i]].length; j++) seen[out[names[i]][j]] = true;
-  }
-  var saved = doc && typeof doc === 'object' && doc.columns && typeof doc.columns === 'object' ? doc.columns : {};
-  for (i = 0; i < names.length; i++) {
-    var ids = Array.isArray(saved[names[i]]) ? saved[names[i]] : [];
-    for (j = 0; j < ids.length; j++) {
-      var id = ids[j];
-      if (typeof id !== 'string' || id === '' || known[id] || seen[id]) continue;
-      seen[id] = true;
-      out[names[i]].push(id);
-    }
-  }
-  return out;
-}
-
-/**
- * How many open lanes stay above this lane in By band after a Do next: lanes with state other than done
- * whose band is better. P0 is best, then P1, then P2, then Unsorted (no band, or a band this page does not know).
- * An unknown id gives 0. A lane never counts itself, so Unsorted counts every banded open lane.
- *
- * lanes : [{ id, state, band }] every lane the page knows.
- */
-function bandAhead(lanes, id) {
-  var order = { P0: 0, P1: 1, P2: 2 };
-  var rankOf = function (band) { return Object.prototype.hasOwnProperty.call(order, band) ? order[band] : 3; };
-  if (!Array.isArray(lanes)) return 0;
-  var mine = -1;
-  var i;
-  for (i = 0; i < lanes.length; i++) {
-    if (lanes[i] && lanes[i].id === id) { mine = rankOf(lanes[i].band); break; }
-  }
-  if (mine < 0) return 0;
-  var n = 0;
-  for (i = 0; i < lanes.length; i++) {
-    if (lanes[i] && lanes[i].id !== id && lanes[i].state !== 'done' && rankOf(lanes[i].band) < mine) n++;
-  }
-  return n;
 }
 
 /**
@@ -303,4 +175,4 @@ function doneChip(doc, laneState) {
   return isPending(doc) && doc.status === 'done' && laneState !== 'done';
 }
 
-export { placeLanes, stampMs, isPending, syncState, fnv1a, hashFields, cardBase, cardDiff, plainPrompt, boardMismatch, boardWriteKind, mergeUnknownColumns, bandAhead, doneChip };
+export { stampMs, isPending, syncState, fnv1a, hashFields, cardBase, cardDiff, plainPrompt, boardMismatch, boardWriteKind, doneChip };
