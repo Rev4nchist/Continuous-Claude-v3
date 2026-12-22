@@ -154,10 +154,21 @@ describe('lane-board read (G7 to G9: a named reason, a safe timeout)', () => {
   }, 30_000);
 
   // Live 12-21: a session in a folder with no board deferred for ever, so it never asked. No board means no START word to wait for.
-  it('G12 a folder with no lane board is clear', async () => {
+  const noBoardHome = (registry: string): string => {
     const home = homeWith("console.error('no lane board for C:/x; register it: node lane.mjs project register C:/x');\nprocess.exit(1);\n");
-    const r = await evaluateGuard(board(home), { sessionId: SID, cwd: 'C:/x' }, NOW);
+    fs.writeFileSync(path.join(home, '.claude', 'project-registry.json'), registry);
+    return home;
+  };
+
+  it('G12 a folder with no lane board is clear', async () => {
+    const r = await evaluateGuard(board(noBoardHome('{"projects":[]}')), { sessionId: SID, cwd: 'C:/x' }, NOW);
     expect(r).toEqual({ deferred: false, reasons: [] });
+  }, 30_000);
+
+  // The resolver gives "no lane board" for every folder when the registry is corrupt: that is a failed read, not an answer.
+  it('G12c "no lane board" from a registry that does not parse stays "lane-board read failed"', async () => {
+    const r = await evaluateGuard(board(noBoardHome('{')), { sessionId: SID, cwd: 'C:/x' }, NOW);
+    expect(r).toEqual({ deferred: true, reasons: ['lane-board read failed'] });
   }, 30_000);
 
   it('G12b exit 1 with any other message stays "lane-board read failed"', async () => {

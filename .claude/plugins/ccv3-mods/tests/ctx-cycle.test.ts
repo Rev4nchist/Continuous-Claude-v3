@@ -121,6 +121,7 @@ const world = (on: On, o: Opts = {}) => {
     if (!manual && o.refuse !== undefined) {
       if (o.refuse === 'busy') live.status = 'busy'
       if (o.refuse === 'info-throws') live.infoThrow = true
+      // The kit skips a mock that throws and rejects with its own words: the mod sees a rejection, not this text.
       throw new Error('$.session.compact: not available in a headless (-p / SDK) session yet')
     }
     if (manual && o.command === 'skip') return { skip: 'a classic hook blocked it' } as never
@@ -1689,8 +1690,10 @@ describe('ctx-cycle boot as a state x event table (engine)', () => {
 
 // Card ctx-cycle-desktop-abort (probe 12-21): in a desktop session the engine refuses $.session.compact() and /compact run by the mod compacts.
 describe('ctx-cycle desktop compact through the command (engine)', () => {
+  // The measured desktop session (probe 12-22, 2d3e3521): the app's entrypoint mark, and an empty roster.
+  const APP = { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }
   const desktop = async ($: Engine, on: On, o: Opts) => {
-    const w = world(on, { surfaces: ['desktop'], refuse: 'headless', ...o })
+    const w = world(on, { surfaces: [], env: APP, refuse: 'headless', ...o })
     w.host.manual = () => $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'x', toolUses: [] }] } as never)
     await toReady($, w)
     await pollOnce(w)
@@ -1722,27 +1725,14 @@ describe('ctx-cycle desktop compact through the command (engine)', () => {
     expect(phaseOf(w)).toBe('ready')
   })
 
-  // Probe 12-22 (session 2d3e3521): a real desktop session answers surfaces() = [], so the roster cannot pick the route. The refusal does.
-  test('DC6 the headless refusal runs /compact when the roster is empty', async ($, on) => {
-    const w = await desktop($, on, { surfaces: [] })
-    expect(w.seen.events).toEqual(['compact', 'command:compact', 'compact:manual', 'resume'])
-    expect(phaseOf(w)).toBe('resuming')
-  })
-
-  test('DC11 a rejection that is not the headless refusal runs no /compact', async ($, on) => {
-    const w = await desktop($, on, { refuse: undefined, compact: 'throw' })
+  test('DC6 a terminal session never runs /compact', async ($, on) => {
+    const w = await desktop($, on, { env: { CLAUDE_CODE_ENTRYPOINT: 'cli' } })
     expect(w.seen.events).toEqual(['compact'])
     expect(phaseOf(w)).toBe('ready')
   })
 
   test('DC12 a state read that throws after the refusal runs no /compact: the poll tries again', async ($, on) => {
-    const w = await desktop($, on, { surfaces: [], refuse: 'info-throws' })
-    expect(w.seen.events).toEqual(['compact'])
-    expect(phaseOf(w)).toBe('ready')
-  })
-
-  test('DC13 an empty roster and a busy session queue no /compact', async ($, on) => {
-    const w = await desktop($, on, { surfaces: [], refuse: 'busy' })
+    const w = await desktop($, on, { refuse: 'info-throws' })
     expect(w.seen.events).toEqual(['compact'])
     expect(phaseOf(w)).toBe('ready')
   })
@@ -1765,7 +1755,7 @@ describe('ctx-cycle desktop compact through the command (engine)', () => {
 
   // Seat ruling 12-22: the next live refusal must show both values, so the cause is read from the log and not guessed.
   test('DC15 the refusal line carries the roster and the status', async ($, on) => {
-    const w = await desktop($, on, { surfaces: [] })
+    const w = await desktop($, on, {})
     const log = w.seen.writes.filter(x => x.path.endsWith('.log.jsonl')).at(-1)?.data ?? ''
     expect(log).toContain('"surfaces":[]')
     expect(log).toContain('"status":"idle"')
@@ -1786,7 +1776,7 @@ describe('ctx-cycle desktop compact through the command (engine)', () => {
 
   test('DC14 a copy that never booted sends no /compact, even with a ready record in the store', async ($, on) => {
     const ready = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 40, phaseAt: NOW, loadToken: 'old', tapAt: NOW - 1000 }
-    const w = world(on, { surfaces: [], refuse: 'headless', store: { [`ctx-cycle:${SID}`]: ready } })
+    const w = world(on, { surfaces: [], env: APP, refuse: 'headless', store: { [`ctx-cycle:${SID}`]: ready } })
     await $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
     await turn($)
     await w.clock.advance(60_000)
