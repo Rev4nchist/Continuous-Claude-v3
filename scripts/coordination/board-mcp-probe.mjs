@@ -161,6 +161,9 @@ function serverEnv(ctx, extra = {}) {
   return Object.fromEntries(Object.entries(all).filter(([, v]) => v !== null));
 }
 
+/** Every server of this run. A check that throws can leave one behind, and an open child keeps the probe itself alive after its last line. */
+const started = new Set();
+
 /** One server process and a small JSON-RPC client: one message a line. `out` and `err` keep everything that the process wrote. */
 class Server {
   constructor(ctx, { version = MODERN, env = {}, cwd = REPO } = {}) {
@@ -173,6 +176,7 @@ class Server {
     this.child = spawn(process.execPath, [ctx.server, '--actor', 'ext-code'], { cwd, env: serverEnv(ctx, env), stdio: 'pipe', windowsHide: true });
     this.child.stdout.setEncoding('utf8').on('data', (text) => this.read(text));
     this.child.stderr.setEncoding('utf8').on('data', (text) => { this.err += text; });
+    started.add(this.child);
     this.child.stdin.on('error', () => {}); // the process may close its input first; `ended` tells
     this.ended = new Promise((done) => { this.child.on('error', () => done(null)).on('close', (code) => done(code)); });
     this.ended.then(() => { for (const w of this.waiting.values()) w.fail(new Error(`the server stopped before it answered ${w.method}`)); });
@@ -1347,6 +1351,7 @@ async function main() {
     Object.assign(ctx, makeFolders(), { server: server ?? SERVER, shim: shim ?? SHIM });
     for (const c of checks) count[await runCheck(c, ctx)] += 1;
   } finally {
+    for (const child of started) child.kill('SIGKILL'); // nothing happens to one that has ended
     if (ctx.tmp) rmSync(ctx.tmp, { recursive: true, force: true });
     try { scratchDb(base, 'drop', ctx.url); dropped = true; } catch (e) { process.stdout.write(`FAIL      the scratch database ${ctx.name} was not dropped -- ${e.message}\n`); }
   }
