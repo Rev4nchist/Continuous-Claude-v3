@@ -104,7 +104,7 @@ const CHECKS = [
   { name: 'shim-start', from: 'lead', what: 'the server starts through .claude/scripts/board-mcp.mjs from another folder and lists the seven tools; a start that serves nothing never ends with exit 0', run: shimStart },
   { name: 'normal-mode', from: 'lead, 3b', what: 'boardConfig without AGENTIC_OS_E2E=1 takes the address from .env.local only, and ignores the address, id root and guide folder of the environment', run: normalMode },
 
-  { name: 'cut-ids', from: 'review F1', what: 'an id that stands across a cut of the column reason or of a session name leaves no part of it; a whole id before the cut is masked', run: cutIds },
+  { name: 'cut-ids', from: 'review F1', what: 'an id that stands across a cut of the column reason, of its list of dependencies or of a session name leaves no part of it; a whole id before the cut is masked', run: cutIds },
   { name: 'listed-lane-id', from: 'review F2', what: 'board_card with a lane id that holds a listed id answers as for an absent card, with no read, whether the card exists or not', run: listedLaneId },
   { name: 'cut-recheck', from: 'review F3', what: 'a number that becomes a listed one only by the cut of its text refuses neither the card nor the page', run: cutRecheck },
   { name: 'why-author', from: 'review F4', what: 'the reason of a column has the author session', run: whyAuthor },
@@ -1155,18 +1155,27 @@ async function cutIds(ctx) {
     { id: 'zz-cut-pr', state: 'blocked', note: `WAITS ON: ${across('Dave picks ', `PR ${PR}`, REASON_CUT, 6)}` },
     { id: 'zz-cut-name', ...held(CUT_NAMED, 60) },
     { id: 'zz-whole', state: 'blocked', note: `WAITS ON: Dave picks ${COMMENT} and PR ${PR} now` },
-  ] });
+    { id: 'zz-cut-deps', state: 'blocked' }, { id: 'zz-whole-dep', state: 'blocked' },
+  ],
+  // "Waits on a, b, c, d, e": the cut keeps 9 digits of the number in the fourth id.
+  deps: [...[`zz-a-${'x'.repeat(55)}`, `zz-b-${'x'.repeat(55)}`, `zz-c-${'x'.repeat(45)}`, `zz-d-${COMMENT}`, 'zz-e-more'].map((on) => ['zz-cut-deps', on]), ['zz-whole-dep', `zz-d-${COMMENT}`]],
+  events: [{ lane_id: 'zz-cut-name', body: 'zz text of the named session', session_id: CUT_NAMED }] });
   const { value, server } = await withServer(ctx, async (server) => {
     const cards = {};
-    for (const id of ['zz-cut-long', 'zz-cut-pr', 'zz-cut-name', 'zz-whole']) cards[id] = (await server.data('board_card', { lane_id: id })).lane;
+    for (const id of ['zz-cut-long', 'zz-cut-pr', 'zz-cut-name', 'zz-whole', 'zz-cut-deps', 'zz-whole-dep']) cards[id] = (await server.data('board_card', { lane_id: id })).lane;
     await allPages(server);
+    cards.events = (await server.data('board_activity')).items;
     return cards;
   });
   const why = (id) => value[id].column_why?.untrusted_text ?? '';
   const problems = [];
   if (why('zz-whole') !== `Dave picks ${TOKEN} and PR ${TOKEN} now`) problems.push('control: a whole id before the cut is not masked');
   if (!why('zz-cut-long').startsWith('Dave picks ') || !why('zz-cut-pr').startsWith('Dave picks ') || !value['zz-cut-name'].holder?.untrusted_text) problems.push('control: a reason or the name did not arrive');
+  if (why('zz-whole-dep') !== `Waits on zz-d-${TOKEN}`) problems.push('control: a whole id in a short list of dependencies is not masked');
+  if (!why('zz-cut-deps').startsWith('Waits on zz-a-') || !value.events.some((e) => e.body?.untrusted_text === 'zz text of the named session')) problems.push('control: the dependencies or the event did not arrive');
   if (/\d{4,}/.test(why('zz-cut-long'))) problems.push('the reason ends in a part of the comment id');
+  if (/\d{4,}/.test(why('zz-cut-deps'))) problems.push('the list of dependencies ends in a part of the comment id');
+  if (JSON.stringify(value.events).includes(COMMENT.slice(0, 4))) problems.push('board_activity shows a part of the comment id');
   if (/PR \d/.test(why('zz-cut-pr'))) problems.push('the reason ends in a part of the pull request number');
   if (/\d{4,}/.test(value['zz-cut-name'].holder?.untrusted_text)) problems.push('the session name shows a part of the comment id');
   if (server.out.includes(COMMENT.slice(0, 4))) problems.push('the transcript holds a part of the comment id');

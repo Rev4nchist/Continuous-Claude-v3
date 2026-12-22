@@ -549,14 +549,17 @@ describe('board-mcp-p1-read-core: the closed list of number fields in the board 
 });
 
 // Review of 2026-12-22, finding F1. The reads cut a long reason and a long name, and the caller masks only after that.
-describe('review F1: readBoard and readCard mask a text before a rule cuts it', () => {
+describe('review F1: the reads mask a text before a rule cuts it', () => {
   const COMMENT_ID = '9000000123';
   /** The cut after 199 characters keeps 9 of the 10 digits. */
   const text = `Dave picks ${'x'.repeat(178)} ${COMMENT_ID} and some more text after it`;
+  /** "Waits on a, b, c, d, e": the same cut keeps 9 digits of the number in the fourth id. */
+  const waits = [`zz-a-${'x'.repeat(55)}`, `zz-b-${'x'.repeat(55)}`, `zz-c-${'x'.repeat(45)}`, `zz-d-${COMMENT_ID}`, 'zz-e-more'];
   const mask = (t) => maskListed(t, IDS).text;
   const cases = [
     ['note', { state: 'blocked', note: `WAITS ON: ${text}` }, () => 'a session', (lane) => lane.column_why],
     ['blocked_reason', { state: 'blocked', note: null, blocked_reason: text }, () => 'a session', (lane) => lane.column_why],
+    ['the open dependencies', { state: 'blocked', note: null, waits_on: waits }, () => 'a session', (lane) => lane.column_why],
     ['the session name', {}, () => `fix PR ${COMMENT_ID}`, (lane) => lane.owner.label],
   ];
   /** The lane of readBoard and of readCard, and every other label of the two answers. */
@@ -580,4 +583,12 @@ describe('review F1: readBoard and readCard mask a text before a rule cuts it', 
       assert.doesNotMatch(JSON.stringify(labels), /\d{4,}/, 'a label of a session');
     });
   }
+
+  it('with the option mask, by in readActivity leaves no part of the number', async () => {
+    // Breaks when readActivity does not take the option: the /board page shows this name.
+    const opts = { project: 'zz-board', nameOf: () => `fix PR ${COMMENT_ID}` };
+    const by = async (more) => (await readActivity(fakeDb(), { ...opts, ...more })).events.map((e) => e.by);
+    assert.match((await by())[0], /900000012(?!3)/, 'control: with no mask the name is cut inside the number');
+    for (const name of await by({ mask })) assert.doesNotMatch(name, /\d{4,}/);
+  });
 });
