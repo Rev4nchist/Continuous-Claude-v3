@@ -19,7 +19,7 @@ async function verifiedText({ dir, resource }) {
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 }
 
-async function snapshot(root, ids) {
+async function snapshot(root) {
   const { entries } = await loadSkills(root, strict);
   const byUri = new Map();
   for (const skill of entries) {
@@ -29,18 +29,31 @@ async function snapshot(root, ids) {
         || skill.resources.length !== 1 || resource.uri !== skill.uri) throw new Error();
     const dir = join(root, name);
     const text = await verifiedText({ dir, resource });
-    if (countDeep({ skill, text }, ids) !== 0) throw new Error();
     byUri.set(skill.uri, { skill, resource, dir, text });
   }
-  if (!entries.length || countDeep(entries, ids) !== 0) throw new Error();
+  if (!entries.length) throw new Error();
   return { entries, byUri };
 }
 
-export async function loadGuides({ guidesDir, ids, log = (line) => process.stderr.write(line + '\n') }) {
+export async function loadGuides({ guidesDir, getIds, log = (line) => process.stderr.write(line + '\n') }) {
   let loaded;
+  let scanned;
+  let clean = false;
+  // A new id can revoke the entire catalog, even when it occurs only in a body.
+  function available() {
+    const ids = getIds();
+    if (!ids) return false;
+    if (ids !== scanned) {
+      clean = countDeep(loaded.entries, ids) === 0
+        && [...loaded.byUri.values()].every(({ text }) => countDeep(text, ids) === 0);
+      scanned = ids;
+    }
+    return clean;
+  }
   try {
-    countDeep(null, ids);
-    loaded = await snapshot(guidesDir, ids);
+    countDeep(null, getIds());
+    loaded = await snapshot(guidesDir);
+    if (!available()) throw new Error();
   } catch (error) {
     if (error?.code === 'LISTED_IDS') {
       const denied = () => ({ ok: false, kind: 'denied', rule: 'listed-id-list' });
@@ -52,19 +65,21 @@ export async function loadGuides({ guidesDir, ids, log = (line) => process.stder
   const { entries, byUri } = loaded;
   // No readDirectory method. The extension advertises no directory capability.
   const source = {
-    async list() { return { skills: entries }; },
-    async get(uri) { return byUri.get(uri)?.skill; },
+    async list() { return { skills: available() ? entries : [] }; },
+    async get(uri) { return available() ? byUri.get(uri)?.skill : undefined; },
     async listResources() {
+      if (!available()) return [];
       return entries.map(({ uri, frontmatter }) => ({ uri, name: frontmatter.name, mimeType: 'text/markdown' }));
     },
     async read(uri) {
       const entry = byUri.get(uri);
-      if (entry) return { text: entry.text, mimeType: 'text/markdown' };
+      if (entry && available()) return { text: entry.text, mimeType: 'text/markdown' };
     },
   };
   return {
     extensions: [new SkillsExtension({ ...strict, source })],
     guide_list() {
+      if (!available()) return refused();
       const guides = entries.map(({ frontmatter, uri, resources }) => ({
         name: frontmatter.name, description: frontmatter.description, uri, files: resources,
       }));
@@ -72,9 +87,10 @@ export async function loadGuides({ guidesDir, ids, log = (line) => process.stder
     },
     async guide_read({ uri }) {
       const entry = byUri.get(uri);
-      if (!entry) return refused();
+      if (!entry || !available()) return refused();
       try {
         await verifiedText(entry);
+        if (!available()) return refused();
         return { ok: true, data: { uri, text: entry.text, digest: entry.resource.digest } };
       } catch {
         return refused();

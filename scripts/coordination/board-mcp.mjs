@@ -111,17 +111,36 @@ function actorOf(args) {
   return args[1];
 }
 
+// All consumers share the same list. Keep its identity while the contents are
+// unchanged so a refresh cannot discard a pending board read or a guide scan.
+function idGetter(root) {
+  let until = 0;
+  let ids = null;
+  return () => {
+    const now = performance.now();
+    if (now >= until) {
+      until = now + 5000;
+      try {
+        const next = readIdList(root);
+        if (next.length !== ids?.length || next.some((id, i) => id !== ids[i])) ids = next;
+      } catch {
+        ids = null;
+      }
+    }
+    return ids;
+  };
+}
+
 export async function main() {
   try {
     const actor = actorOf(process.argv.slice(2));
     const config = boardConfig();
     const session = process.env.CLAUDE_CODE_SESSION_ID;
     const origin = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(session) ? session : randomUUID();
-    let ids;
-    try { ids = readIdList(config.idRoot); } catch { ids = null; }
+    const getIds = idGetter(config.idRoot);
     // Import here so an incomplete installation also gives one fixed ENV line.
     const { serveBoard } = await import('./board-mcp-tools.mjs');
-    await serveBoard({ config, actor, origin, ids, withBoardReader });
+    await serveBoard({ config, actor, origin, getIds, withBoardReader });
   } catch {
     process.stderr.write('ENV: board MCP could not start\n');
     process.exitCode = 2;

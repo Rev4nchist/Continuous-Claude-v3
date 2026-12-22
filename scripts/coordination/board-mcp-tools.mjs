@@ -35,7 +35,7 @@ function fixedError(id, code, message = 'Request refused') {
 }
 
 function failedTool(message, rule) {
-  const result = toolResult({ ok: false, kind: rule === 'listed-id' ? 'denied' : 'refused', rule });
+  const result = toolResult({ ok: false, kind: rule === 'listed-id' || rule === 'listed-id-list' ? 'denied' : 'refused', rule });
   if (message.result?.resultType === 'complete') {
     result.resultType = 'complete';
     result._meta = { 'io.modelcontextprotocol/serverInfo': SERVER_INFO };
@@ -50,16 +50,17 @@ function failure(message, rule) {
 // J17. Intercept before serveStdio queues an inbound request and after it decorates
 // the response. The only exempt field is a numeric JSON-RPC correlation id.
 class BoardTransport extends StdioServerTransport {
-  constructor(ids) {
+  constructor(getIds) {
     super(process.stdin, process.stdout, { maxBufferSize: 65536 });
-    this.ids = ids;
+    this.getIds = getIds;
     this.answered = false;
   }
 
   async start() {
     const dispatch = this.onmessage;
     this.onmessage = (message) => {
-      if (typeof message.id === 'string' && this.ids && countDeep(message.id, this.ids) !== 0) {
+      const ids = this.getIds();
+      if (typeof message.id === 'string' && ids && countDeep(message.id, ids) !== 0) {
         void this.close();
         return;
       }
@@ -76,45 +77,57 @@ class BoardTransport extends StdioServerTransport {
     process.exit(this.answered ? 0 : 2);
   }
 
-  unsafe(message) {
-    if (!this.ids) return false;
+  unsafe(message, ids) {
+    if (!ids) return false;
     const { id, ...body } = message;
-    return countDeep(typeof id === 'number' ? body : message, this.ids) !== 0;
+    return countDeep(typeof id === 'number' ? body : message, ids) !== 0;
   }
 
   async send(message) {
+    const ids = this.getIds();
     let safe = message;
     if (message.error) safe = fixedError(message.id, message.error.code);
-    else if (message.result?.isError && !message.result.content?.[0]?.text?.startsWith(WARNING + '\n')) {
+    else if (!ids && message.result?.content) safe = failedTool(message, 'listed-id-list');
+    else if (!ids && (message.result?.contents || message.result?.skills || message.result?.skill || message.result?.resources)) {
+      safe = fixedError(message.id, -32603, 'listed-id-list');
+    } else if (message.result?.isError && !message.result.content?.[0]?.text?.startsWith(WARNING + '\n')) {
       safe = failedTool(message, 'bad-input');
     }
     // The SDK can include optional properties with undefined values. Check exactly
     // the object it will serialize, including keys, metadata and error fallbacks.
     const json = JSON.stringify(safe);
     const rule = Buffer.byteLength(json) + 1 > MAX_BYTES ? 'too_large'
-      : this.unsafe(JSON.parse(json)) ? 'listed-id' : null;
+      : this.unsafe(JSON.parse(json), ids) ? 'listed-id' : null;
     if (rule) {
       if (message.id === undefined) return this.close();
       safe = failure(message, rule);
-      if (this.unsafe(safe) || Buffer.byteLength(JSON.stringify(safe)) + 1 > MAX_BYTES) return this.close();
+      if (this.unsafe(safe, ids) || Buffer.byteLength(JSON.stringify(safe)) + 1 > MAX_BYTES) return this.close();
     }
     await super.send(safe);
     this.answered = true;
   }
 }
 
-export async function serveBoard({ config, actor, origin, ids, withBoardReader }) {
-  const guides = await loadGuides({ guidesDir: config.guidesDir, ids });
-  const reads = createBoardReads({ ids, actor, origin });
-  const transport = new BoardTransport(ids);
+export async function serveBoard({ config, actor, origin, getIds, withBoardReader }) {
+  const guides = await loadGuides({ guidesDir: config.guidesDir, getIds });
+  const transport = new BoardTransport(getIds);
+  let cachedIds;
+  let reads;
+  function call(db, name, args, id) {
+    const ids = getIds();
+    if (!ids) return { ok: false, kind: 'denied', rule: 'listed-id-list' };
+    if (ids !== cachedIds) {
+      reads = createBoardReads({ ids, getIds, actor, origin });
+      cachedIds = ids;
+    }
+    return Object.hasOwn(reads, name) ? reads[name](db, args, id) : guides[name](args);
+  }
   return serveStdio(() => {
     const server = new McpServer(SERVER_INFO, { instructions, extensions: guides.extensions });
     for (const [name, [description, shape]] of Object.entries(tools)) {
       const inputSchema = z.strictObject(shape);
       server.registerTool(name, { description, inputSchema, annotations }, async (args, ctx) => {
-        const out = await withBoardReader(config.address, (db) => Object.hasOwn(reads, name)
-          ? reads[name](db, args, ctx.mcpReq.id)
-          : guides[name](args));
+        const out = await withBoardReader(config.address, (db) => call(db, name, args, ctx.mcpReq.id));
         return toolResult(out);
       });
     }

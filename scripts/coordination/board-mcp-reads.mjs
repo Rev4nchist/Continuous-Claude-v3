@@ -121,7 +121,7 @@ function cardAnswer(card, id, ids) {
 }
 
 /** now() returns milliseconds. A failed fill never poisons a subsequent request. */
-export function createBoardReads({ ids, actor, origin, now = Date.now, nameOf }) {
+export function createBoardReads({ ids, getIds = () => ids, actor, origin, now = Date.now, nameOf }) {
   const cache = new Map();
   const pageBudget = () => ({ limit: 2000, ids });
   const options = { project: PROJECT, nameOf, mask: (text) => maskText(text, ids).text };
@@ -160,7 +160,10 @@ export function createBoardReads({ ids, actor, origin, now = Date.now, nameOf })
       countDeep(null, ids);
       const out = await read(db, args, id);
       if (answerBytes(out, id) > MAX_BYTES) return refuse('too_large');
-      return countDeep(out, ids) === 0 ? out : deny('listed-id');
+      // A refresh can occur during SQL. Even a clean projection may contain a
+      // partial id clipped with the previous list, so discard that generation.
+      const current = getIds();
+      return countDeep(out, current) === 0 && current === ids ? out : deny('listed-id');
     } catch (error) {
       if (error?.code === 'LISTED_IDS') return deny('listed-id-list');
       if (error?.code === 'LISTED_ID') return deny('listed-id');
