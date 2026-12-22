@@ -16,7 +16,7 @@
 //   R9m  a space or a line break before the opening parenthesis hides a raw call (TIGER 5)
 //   R9n  an edit of the ratchet alone does not run its regression tests (TIGER 8)
 //   R9j  the gate is not selected by a test file change, or does not get the base ref
-//   R9t  a .cjs, .js, .ts or .claude helper change does not select the gate, or the wider selection hides an unowned NOTE
+//   R9t  a .claude .mjs helper does not select the gate, a file the ratchet never reads selects it (and voids stamps), or an unowned NOTE is hidden
 //   R9u  the gate gets the local base name, so a stale local main hides a grown baseline
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -230,11 +230,14 @@ test('R9s: a long call does not hide its tmpdir (CLI minor)', () => {
   assert.match(r.stderr, /GREW: scripts\/fx\.cases\.mjs/);
 });
 
-test('R9t: a .cjs, .js, .ts or .claude helper change selects the gate, and an unowned path keeps its NOTE', () => {
-  for (const p of ['scripts/x.cjs', 'scripts/x.ts', '.claude/scripts/helper.mjs', 'zz-unowned/a.js']) {
+test('R9t: a .claude .mjs helper selects the gate and keeps its NOTE; a folder or extension the ratchet does not read selects nothing', () => {
+  for (const p of ['.claude/scripts/helper.mjs', '.claude/zz-unowned/a.mjs', 'scripts/lib/helper.mjs']) {
     assert.equal(gatesFor([p]).some((g) => g.id === 'raw-mkdtemp'), true, `${p} selects the gate`);
   }
-  assert.deepEqual(unownedNotes(['zz-unowned/a.js'], {}).map((n) => n.step), ['unowned:zz-unowned/a.js']);
+  for (const p of ['scripts/zz/x.cjs', 'scripts/zz/x.ts', '.claude/hooks/src/a.ts', 'apps/x/a.js', 'apps/x/a.mjs']) {
+    assert.equal(gatesFor([p]).some((g) => g.id === 'raw-mkdtemp'), false, `${p} does not select the gate`);
+  }
+  assert.deepEqual(unownedNotes(['.claude/zz-unowned/a.mjs'], {}).map((n) => n.step), ['unowned:.claude/zz-unowned/a.mjs']);
 });
 
 test('R9u: the gate gets the pinned base commit, not the local base name (preflight)', async () => {
