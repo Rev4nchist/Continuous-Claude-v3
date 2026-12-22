@@ -29,6 +29,12 @@ import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
 import { BASE_COMMIT_TOKEN, gatesFor, runPrePr, runPreflight, unownedNotes, withBase } from './pre-pr.mjs';
 
 registerTempCleanup();
+// R9u runs the real runPrePr. Its gate log, decision store, run lock and review records go to temp paths, never to the live ~/.claude.
+const LIVE_NET = makeTempDir('raw-mkdtemp-live-net-');
+process.env.PRE_PR_GATE_LOG = join(LIVE_NET, 'pre-pr-gates.jsonl');
+process.env.CCV3_DECISIONS_FILE = join(LIVE_NET, 'decisions.json');
+process.env.RUN_LOCK_DIR = join(LIVE_NET, 'run-locks');
+process.env.LOCAL_REVIEW_STATE_DIR = join(LIVE_NET, 'records');
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const RATCHET = join(REPO, 'scripts', 'ratchets', 'raw-mkdtemp.mjs');
