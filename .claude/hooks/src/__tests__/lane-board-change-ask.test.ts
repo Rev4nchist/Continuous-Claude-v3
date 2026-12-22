@@ -14,6 +14,8 @@
  *   D8  a read that fails or never answers blocks, stamps, or holds the Stop       -> no cap on the read, or let the error out
  *   D9  a stamp that cannot be written still blocks (the block would repeat)       -> ignore the result of the write
  *   D10 the same change is asked again by the next session                         -> stamp nothing
+ *   D11 a change that was under 10 minutes old at an ask nobody followed is lost   -> start the range at the last ask, not 10 minutes before it
+ *   D12 two sessions that stop during one read both ask                            -> do not read the budget again after the database read
  * The SQL (which kinds count, the board, the time range) is proven end to end on a scratch database with the built hook.
  */
 import * as fs from 'node:fs';
@@ -81,7 +83,7 @@ describe('askFromDatabase', () => {
     expect(asked(SID)).toBe(NOW);
   });
 
-  it('D2 the range ends 10 minutes ago and starts at the newest of: 24 hours ago, the last publish minus 2 minutes, the last ask', async () => {
+  it('D2 the range ends 10 minutes ago and starts at the newest of: 24 hours ago, the last publish minus 2 minutes, the last ask minus 10 minutes', async () => {
     const range = async (pages: Record<string, number>, askedAt: Record<string, number>): Promise<unknown[]> => {
       budget(SID_B, { day: TODAY, n: 1, limit: false, pages, asked: askedAt });
       const changed = reader(false);
@@ -91,7 +93,7 @@ describe('askFromDatabase', () => {
     const until = NOW - 10 * MIN;
     expect(await range({}, {})).toEqual(['continuous-claude', NOW - 24 * HOUR, until]);
     expect(await range({ [PAGE]: NOW - 40 * MIN }, {})).toEqual(['continuous-claude', NOW - 42 * MIN, until]);
-    expect(await range({ [PAGE]: NOW - 40 * MIN }, { [PAGE]: NOW - 30 * MIN })).toEqual(['continuous-claude', NOW - 30 * MIN, until]);
+    expect(await range({ [PAGE]: NOW - 40 * MIN }, { [PAGE]: NOW - 30 * MIN })).toEqual(['continuous-claude', NOW - 40 * MIN, until]);
     expect(await range({ [PAGE]: NOW - 30 * HOUR }, {})).toEqual(['continuous-claude', NOW - 24 * HOUR, until]);
   });
 
@@ -161,7 +163,26 @@ describe('askFromDatabase', () => {
     const second = reader(false);
     expect((await ask(second, { payload: { session_id: SID_B }, now: NOW + MIN })).output).toBeNull();
     expect(second).not.toHaveBeenCalled();
+  });
+
+  it('D11 the range of the next ask starts where the range of the last ask ended: no change is asked twice and none is lost', async () => {
+    const first = reader();
+    expect((await ask(first)).output).not.toBeNull();
+    const second = reader(false);
     await ask(second, { payload: { session_id: SID_B }, now: NOW + 11 * MIN });
-    expect(second.mock.calls[0][1]).toBe(NOW);
+    expect(second.mock.calls[0][1]).toBe(first.mock.calls[0][2]);
+  });
+
+  it.each([
+    ['asked', { n: 1, asked: { [PAGE]: NOW } }],
+    ['published', { n: 1, pages: { [PAGE]: NOW } }],
+    ['reached the day cap', { n: 150 }],
+  ])('D12 another session %s during the read: no ask and no stamp', async (_name, day) => {
+    const changed: Changed = async () => {
+      budget(SID_B, { day: TODAY, limit: false, pages: {}, asked: {}, ...day });
+      return true;
+    };
+    expect((await ask(changed)).output).toBeNull();
+    expect(asked(SID)).toBeUndefined();
   });
 });
