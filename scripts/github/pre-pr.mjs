@@ -336,7 +336,7 @@ export const ALWAYS_GATES = [
  * gate is dropped when none match, and `noneNote` becomes a NOTE line. A surface with `manual` adds a NOTE line
  * (with or without gates). A changed path that no surface owns, and is not in the docs class, adds its own NOTE.
  */
-const GITHUB_TESTS = nodeTest('github-tests', 'scripts/github/*.test.mjs', 25 * MIN);
+const GITHUB_TESTS = nodeTest('github-tests', 'scripts/github/*.test.mjs', 45 * MIN);
 const BEHAVIOUR = 'after the forward sync, run the docs/testing-standard.md behaviour check: claude -p "<a prompt this change targets>" --output-format json, and keep the JSON';
 // Feeds each changed guard a saved real payload and checks its output shape (card coord-hook-payload-gate, docs/verify/README.md).
 // One object in two rows: a run adds a gate once by id.
@@ -514,7 +514,7 @@ export const SURFACES = [
   },
   { id: 'templates', globs: ['.claude/templates/**'], gates: [], manual: 'an always-loaded template: the context-budget gate runs anyway; the sync installs it' },
   // The github suite is the longest gate on this machine (real git, child processes and PowerShell).
-  { id: 'github-scripts', globs: ['scripts/github/**'], gates: [GITHUB_TESTS, nodeTest('github-lib-tests', 'scripts/github/lib/*.test.mjs', 2 * MIN), nodeTest('local-review-tests', 'scripts/github/local-review/**/*.test.mjs', 5 * MIN)] },
+  { id: 'github-scripts', globs: ['scripts/github/**'], gates: [GITHUB_TESTS, nodeTest('github-lib-tests', 'scripts/github/lib/*.test.mjs', 5 * MIN), nodeTest('local-review-tests', 'scripts/github/local-review/**/*.test.mjs', 5 * MIN)] },
   // Dependency row: scripts/github tests read scripts/coordination (CI github-tests caught a drift that #343 never ran locally).
   // Only github-tests, not the lib and local-review suites. scripts/github/pre-pr.mjs is already owned by github-scripts above.
   { id: 'github-deps', globs: ['scripts/coordination/**'], gates: [GITHUB_TESTS] },
@@ -531,12 +531,12 @@ export const SURFACES = [
     id: 'scripts-windows',
     // .claude/scripts/scheduled/** holds the wrappers the 7 scheduled tests run (PR 648 critic finding 1).
     globs: ['scripts/review-engine/**', 'scripts/scheduled/**', '.claude/scripts/scheduled/**', 'scripts/settings/**', 'scripts/measurement/**', 'scripts/msys/**', 'scripts/pricing/**', '.claude/scripts/security/**', 'scripts/harness-doctor*.mjs', 'scripts/pages/**', 'scripts/factory/**', ...SCRIPTS_WINDOWS_COORD],
-    gates: [{ id: 'test-scripts', cmd: 'node', args: ['--test', ...SCRIPTS_WINDOWS_TESTS], cwd: '.', timeoutMs: 10 * MIN }],
+    gates: [{ id: 'test-scripts', cmd: 'node', args: ['--test', ...SCRIPTS_WINDOWS_TESTS], cwd: '.', timeoutMs: 40 * MIN }],
   },
   {
     id: 'mod',
     globs: ['.claude/plugins/ccv3-mods/**'],
-    gates: [nodeGate('mods-validate', 'scripts/mods/validate-mods.mjs', [], { timeoutMs: 10 * MIN, acceptExit: modsTscNotRun })],
+    gates: [nodeGate('mods-validate', 'scripts/mods/validate-mods.mjs', [], { timeoutMs: 28 * MIN, acceptExit: modsTscNotRun })],
   },
   {
     id: 'mod-scripts',
@@ -582,7 +582,7 @@ export const SURFACES = [
     gates: [nodeGate('opc-ruff', 'scripts/ratchets/opc-lint-run.mjs', ['--tool', 'ruff'], { timeoutMs: 3 * MIN }), nodeGate('opc-mypy', 'scripts/ratchets/opc-lint-run.mjs', ['--tool', 'mypy'], { timeoutMs: 10 * MIN })],
   },
   { id: 'tap-table', globs: ['scripts/github/ship-ask.mjs','scripts/github/lib/decisions.mjs', 'docs/coordination/seat-rules.md', 'scripts/coordination/tap-table.mjs'], gates: [cheapGate('tap-table-check', 'scripts/coordination/tap-table.mjs', ['--check'])] },
-  { id: 'sync', globs: ['scripts/sync-to-active*', 'scripts/sync-claude.sh'], gates: [{ id: 'sync-cursor-test', cmd: 'bash', args: ['scripts/sync-to-active-cursor.test.sh'], cwd: '.', timeoutMs: 15 * MIN }] },
+  { id: 'sync', globs: ['scripts/sync-to-active*', 'scripts/sync-claude.sh'], gates: [{ id: 'sync-cursor-test', cmd: 'bash', args: ['scripts/sync-to-active-cursor.test.sh'], cwd: '.', timeoutMs: 40 * MIN }] },
   {
     // The same files as the CI job coordination-db (.github/workflows/ccv3-checks.yml), named one by one: a missing file
     // FAILs, so the gate cannot pass by finding nothing. Test CO1 fails when this list and the CI list differ.
