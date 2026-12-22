@@ -39,8 +39,9 @@ const LEVELS = ['FAIL', 'WARN', 'REVIEW'];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const FLAGS = { '--memory': 'memory', '--repo': 'repo', '--board': 'board', '--report-dir': 'reportDir', '--today': 'today', '--fresh': 'fresh', '--settle-ms': 'settleMs' };
 
-// The target of a link, without its optional title: "..." or '...' or (...).
-const LINK = /\]\(\s*<?([^()<>]+?)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)/g;
+// The target of a link: the text up to the first .md. What follows (an #anchor, a title in any form) is not read, but a ")" must come after it.
+// The target starts with a sign that is no space, so a long run of spaces costs one step for each space.
+const LINK = /\]\(\s*(?:<\s*)?([^()<>"'#\s][^()<>"'#]*?\.md)(?=(?:[#\s>].*)?\))/gi;
 const WIKILINK = /\[\[([^\]|#]+)[^\]]*\]\]/g;
 const UNTIL = /\buntil\s+(?:the\s+)?(card\s+|lane\s+)?`?([a-z][a-z0-9]*(?:-[a-z0-9]+)+)`?(\s+(?:(?:is|has)\s+)?(?:lands?|landed|done|merges?|merged|ships?|shipped)\b)?/gi;
 const FIXED = /\bfixed\s+(?:in|by|with)\s+(?:(?:the\s+|a\s+)?PR\b|#\d+)/i;
@@ -105,9 +106,9 @@ function checkSize(value, limit, code, over, found) {
   else if (reached(limit.warn)) found.add('WARN', code, INDEX);
 }
 
-/** The memory files that a line links: no code spans, no web links, and without a leading ./ or an #anchor. */
-const targetsOf = (line) => [...line.replace(/`[^`]*`/g, '').matchAll(LINK)].map(([, target]) => target.replace(/#.*$/, '').replace(/^\.\//, ''))
-  .filter((target) => /\.md$/i.test(target) && !/^[a-z]+:\/\//i.test(target));
+/** The memory files that a line links: no code spans, no web links, and without a leading ./ */
+const targetsOf = (line) => [...line.replace(/`[^`]*`/g, '').matchAll(LINK)].map(([, target]) => target.replace(/^\.\//, ''))
+  .filter((target) => !/^[a-z]+:\/\//i.test(target));
 
 /** The index: size, entries, broken links. Returns the names it links and the counts for the report. */
 function checkIndex(text, names, found) {
