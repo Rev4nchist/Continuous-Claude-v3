@@ -81,7 +81,7 @@ import { DONE_DAYS, DONE_MAX, DONE_SQL, pickDone } from './board-done-view.mjs';
 import { splitScheduled } from './board-scheduled-view.mjs';
 import { landedShaSql, laneMetSql, waitsOnSql } from './lane-dep.mjs';
 import { laneOrderSql } from './lane-sort.mjs';
-import { label } from './session-label.mjs';
+import { label, readIdentity } from './session-label.mjs';
 
 /** Goes up when a key changes its meaning (rule 6). */
 export const CONTRACT_VERSION = 1;
@@ -323,9 +323,14 @@ const iso = (v) => (v === null || v === undefined ? null : new Date(v).toISOStri
 const idleMin = (row) => (row.owner_idle_min === null ? null : Math.max(0, row.owner_idle_min));
 
 /** Labels for one read: each session is looked up once. label() keeps the one format "name #id8". */
-function labeller(nameOf) {
+function labeller(nameOf, mask) {
   const seen = new Map();
-  const make = (id) => (nameOf ? label(id, /** @type {any} */ ({ get: (u) => ({ name: nameOf(u) }) })) : label(id));
+  const make = (id) => {
+    if (!nameOf && !mask) return label(id);
+    const raw = nameOf ? nameOf(id) : readIdentity(id)?.name;
+    const name = mask && typeof raw === 'string' ? mask(raw) : raw;
+    return label(id, new Map([[id, { name }]]));
+  };
   return (id) => {
     if (!seen.has(id)) seen.set(id, make(id));
     return seen.get(id);
@@ -384,9 +389,16 @@ const donePlace = (at) => ({ column: 'done', why: '', order: null, deferred: fal
  * The column of every open lane, as withColumns in lane.mjs puts the parts together: the scheduled lanes come out first, placeBoard gets the rest.
  * Returns { placeOf(id), columns, scheduled } over ALL rows, before any cut.
  */
-function placeOpen(rows, order, now) {
+function placeOpen(rows, order, now, mask) {
   const { scheduled, rest } = splitScheduled(rows, now);
-  const { columns, facts } = placeBoard(rest, order);
+  // The column rule clips reasons, including the joined dependency keys. Keep real keys for lookup.
+  const inputs = mask ? rest.map((row) => ({
+    ...row,
+    note: typeof row.note === 'string' ? mask(row.note) : row.note,
+    blocked_reason: typeof row.blocked_reason === 'string' ? mask(row.blocked_reason) : row.blocked_reason,
+    waits_on: row.waits_on?.map((id) => mask(id)) ?? null,
+  })) : rest;
+  const { columns, facts } = placeBoard(inputs, order);
   const placeOf = (id) => {
     const f = facts.get(id);
     if (!f) return { column: 'scheduled', why: '', order: null, deferred: false };
@@ -457,16 +469,16 @@ const toEvent = (name) => (e) => ({ id: String(e.id), lane_id: e.lane_id, kind: 
  * One board: its open lanes, each with its column, the seat, the run order and the totals. A key with no lane gives empty lists, not an error.
  * Used by: K7 columns, list and Needs Dave; K6 board_list, board_next and board_whoami (schema only).
  * @param {Db} db
- * @param {{ project: string, done?: boolean, nameOf?: NameOf }} opts  project: ^[a-z0-9][a-z0-9-]{0,63}$. done: also fill `done` (default false).
+ * @param {{ project: string, done?: boolean, nameOf?: NameOf, mask?: (text: string) => string }} opts  project: ^[a-z0-9][a-z0-9-]{0,63}$. done: also fill `done` (default false).
  * @returns {Promise<BoardRead>}
  */
 export async function readBoard(db, opts) {
   const project = checkKey(opts?.project, 'project');
   const facts = await readFacts(db);
-  const ctx = { ...facts, name: labeller(opts.nameOf) };
+  const ctx = { ...facts, mask: opts.mask, name: labeller(opts.nameOf, opts.mask) };
   const order = await readOrder(db, project);
   const open = (await db.query(openSql(ctx.hasDep), [project])).rows;
-  const { placeOf, columns, scheduled } = placeOpen(open, order, ctx.now);
+  const { placeOf, columns, scheduled } = placeOpen(open, order, ctx.now, ctx.mask);
   const lanes = cutOpen(open, placeOf);
   const inAnswer = new Set(lanes.map((l) => l.id));
   const keep = (ids) => ids.filter((id) => inAnswer.has(id));
@@ -497,7 +509,7 @@ async function readCardLane(db, project, laneId, state, ctx) {
   const order = await readOrder(db, project);
   const open = (await db.query(openSql(ctx.hasDep), [project])).rows;
   const row = open.find((l) => l.id === laneId);
-  return row ? toLane(row, placeOpen(open, order, ctx.now).placeOf(laneId), ctx) : null;
+  return row ? toLane(row, placeOpen(open, order, ctx.now, ctx.mask).placeOf(laneId), ctx) : null;
 }
 
 const DEPS_SQL = `SELECT d.depends_on AS id, x.state, COALESCE(${laneMetSql('x')}, false) AS met, left(${landedShaSql('x')}, 8) AS sha8
@@ -514,7 +526,7 @@ async function readDeps(db, project, laneId, hasDep) {
  * One card with its texts, dependencies, broadcasts and threads. null when this board has no such card (rule 2).
  * Used by: K7 card detail; K6 board_card.
  * @param {Db} db
- * @param {{ project: string, laneId: string, viewer?: { actor: string, origin: string }, nameOf?: NameOf }} opts  laneId: the pattern of project, up to 200 characters.
+ * @param {{ project: string, laneId: string, viewer?: { actor: string, origin: string }, nameOf?: NameOf, mask?: (text: string) => string }} opts  laneId: the pattern of project, up to 200 characters.
  *   viewer: who asks, for ProposalRow.mine. It opens nothing.
  * @returns {Promise<CardRead|null>}
  */
@@ -524,7 +536,7 @@ export async function readCard(db, opts) {
   const text = (await db.query(CARD_TEXT_SQL, [project, laneId])).rows[0];
   if (!text) return null;
   const facts = await readFacts(db);
-  const ctx = { ...facts, name: labeller(opts.nameOf) };
+  const ctx = { ...facts, mask: opts.mask, name: labeller(opts.nameOf, opts.mask) };
   const lane = await readCardLane(db, project, laneId, text.state, ctx);
   if (!lane) return null; // closed or removed between two statements: the next read has it
   const deps = await readDeps(db, project, laneId, ctx.hasDep);
@@ -549,7 +561,7 @@ function checkLimit(limit) {
  * The broadcasts of one board, with a cursor. See CAPS AND PAGES.
  * Used by: K7 activity; K6 board_activity.
  * @param {Db} db
- * @param {{ project: string, after?: string, limit?: number, nameOf?: NameOf }} opts  after: an ID. limit: a whole number from 1 to 100, default 30.
+ * @param {{ project: string, after?: string, limit?: number, nameOf?: NameOf, mask?: (text: string) => string }} opts  after: an ID. limit: a whole number from 1 to 100, default 30.
  * @returns {Promise<ActivityRead>}
  */
 export async function readActivity(db, opts) {
@@ -562,7 +574,7 @@ export async function readActivity(db, opts) {
   const rows = after === undefined
     ? (await db.query(`${EVENT_SELECT} ORDER BY e.id DESC LIMIT $2::int`, [project, limit])).rows.reverse()
     : (await db.query(`${EVENT_SELECT} AND e.id > $2::bigint ORDER BY e.id LIMIT $3::int`, [project, after, limit + 1])).rows;
-  const events = rows.slice(0, limit).map(toEvent(labeller(opts.nameOf)));
+  const events = rows.slice(0, limit).map(toEvent(labeller(opts.nameOf, opts.mask)));
   return { as_of: now.toISOString(), project, events, next_after: events.at(-1)?.id ?? after ?? null, more: rows.length > limit };
 }
 

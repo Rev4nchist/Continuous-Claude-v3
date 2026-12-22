@@ -4,7 +4,7 @@
  * Only readBoard is shared. A card depends on the viewer and activity has its own cursor.
  */
 import { readActivity, readBoard, readCard } from './board-read.mjs';
-import { countDeep, maskDeep, TOKEN } from './board-mask.mjs';
+import { countDeep, maskDeep, maskText, TOKEN } from './board-mask.mjs';
 
 const PROJECT = 'continuous-claude';
 const PAGE = 20;
@@ -91,7 +91,7 @@ function cardAnswer(card, id) {
   for (let limit = 2000; limit >= 1; limit = Math.floor(limit / 2)) {
     const budget = { limit, cut: false };
     const lane = laneView(card.lane, budget);
-    for (const key of CARD_TEXT) lane[key] = wrap(card.lane[key], key, key === 'column_why' ? 'system' : 'session', budget);
+    for (const key of CARD_TEXT) lane[key] = wrap(card.lane[key], key, 'session', budget);
     const data = {
       lane, deps, events: [], notes: null, notes_total: card.notes_total, proposals: null, comments: null,
       more: Object.values(card.more).some(Boolean) || budget.cut,
@@ -115,7 +115,7 @@ function cardAnswer(card, id) {
 /** now() returns milliseconds. A failed fill never poisons a subsequent request. */
 export function createBoardReads({ ids, actor, origin, now = Date.now, nameOf }) {
   const cache = new Map();
-  const options = { project: PROJECT, nameOf };
+  const options = { project: PROJECT, nameOf, mask: (text) => maskText(text, ids).text };
   async function board(db, done = false) {
     const key = PROJECT + '/' + done;
     const hit = cache.get(key);
@@ -188,6 +188,7 @@ export function createBoardReads({ ids, actor, origin, now = Date.now, nameOf })
     }),
 
     board_card: tool(async (db, { lane_id }, id) => {
+      if (typeof lane_id === 'string' && countDeep(lane_id, ids) !== 0) return refuse('not-found');
       // A replacement can make a key longer than the input limit. A literal token alone
       // is legal, but never open a different card that shares a displayed masked key.
       if (typeof lane_id === 'string' && lane_id.includes(TOKEN)
