@@ -6,9 +6,9 @@ reliability"** section so tomorrow's health view is current. Everything else on 
 hand-maintained — leave it byte-for-byte.
 
 ## Steps
-1. **Get current task state.** From Bash, call PowerShell:
-   `powershell -NoProfile -Command "Get-ScheduledTask | Where-Object { $_.TaskName -match 'CCv3|AIWeeklyReport' } | ForEach-Object { $i = $_ | Get-ScheduledTaskInfo; [pscustomobject]@{ Name=$_.TaskName; State=$_.State; Last=$i.LastRunTime; Result=$i.LastTaskResult; Next=$i.NextRunTime } } | Sort-Object Name | Format-Table -Auto"`
-   Record State / LastRunTime / LastTaskResult / NextRunTime for each task. Note today's date.
+1. **Get current task state.** The task table is at the end of this prompt: the wrapper read it with
+   `Get-ScheduledTask` just before this run. You have no shell.
+   Record State / LastRunTime / LastTaskResult / NextRunTime for each task. Note today's date (the table heading).
 2. **Fetch the current page** (`notion-fetch` id `38f76fd7ac8280478e50dd2956ba6e8a`). It is your template.
 3. **PRESERVE, byte-for-byte** (do NOT touch — these are NOT scheduled-task data): the `# CCv3 Reporting Hub`
    intro + "Last reviewed" date, the **"📚 Reports & Dashboards"** ToC (all four tables), the

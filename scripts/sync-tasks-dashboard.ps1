@@ -1,6 +1,6 @@
 # CCv3 Scheduled-Tasks dashboard daily refresh.
-# Registered as the "CCv3-Dashboard-Sync" task (daily 20:00). Pipes the refresh prompt into a headless
-# claude -p that re-inventories the tasks (Get-ScheduledTask) and updates the Notion "Reports" dashboard
+# Registered as the "CCv3-Dashboard-Sync" task (daily 20:00). Reads the tasks (Get-ScheduledTask), then pipes
+# the refresh prompt and that table into a headless claude -p that updates the Notion "Reports" dashboard
 # (page 38f76fd7...) via the claude.ai Notion MCP -- reachability proven 2026-06-30.
 #
 # Manual run:  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sync-tasks-dashboard.ps1
@@ -103,10 +103,20 @@ $outFile = Join-Path $env:TEMP "ccv3-dash-out-$date.txt"
 $errFile = Join-Path $env:TEMP "ccv3-dash-err-$date.txt"
 $code = -1
 $syncTimedOut = $false
+# The wrapper reads the tasks, so claude needs no shell: this session reads Notion page text, and a bare Bash
+# rule approves every command. No table, no claude.
+$tasks = ''
 try {
+  $tasks = "$(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskName -match 'CCv3|AIWeeklyReport' } | ForEach-Object { $i = $_ | Get-ScheduledTaskInfo -ErrorAction Stop; [pscustomobject]@{ Name=$_.TaskName; State=$_.State; Last=$i.LastRunTime; Result=$i.LastTaskResult; Next=$i.NextRunTime } } | Sort-Object Name | Format-Table -Auto | Out-String -Width 200)".Trim()
+} catch { "[$(Get-Date -Format o)] could not read the scheduled tasks: $_" | Tee-Log }
+try {
+  if (-not $tasks) { throw 'no scheduled tasks to report' }
+  $inFile = Join-Path $env:TEMP "ccv3-dash-in-$date.txt"
+  # UTF-8 both ways: without -Encoding, powershell.exe 5.1 reads the prompt's emoji as CP1252.
+  [System.IO.File]::WriteAllText($inFile, "$(Get-Content -Raw -Encoding UTF8 $prompt)`n## Task table, captured $date`n`n$tasks`n", (New-Object System.Text.UTF8Encoding $false))
   $proc = Start-Process -FilePath (Join-Path $env:USERPROFILE '.local\bin\claude.exe') `
-    -ArgumentList '-p', '--model', $(if ($env:CCV3_HEADLESS_MODEL) { $env:CCV3_HEADLESS_MODEL } else { 'sonnet' }), '--allowedTools', 'Bash,ReadMcpResourceTool,mcp__claude_ai_Notion__notion-fetch,mcp__claude_ai_Notion__notion-update-page' `
-    -RedirectStandardInput $prompt -RedirectStandardOutput $outFile -RedirectStandardError $errFile `
+    -ArgumentList '-p', '--model', $(if ($env:CCV3_HEADLESS_MODEL) { $env:CCV3_HEADLESS_MODEL } else { 'sonnet' }), '--permission-mode', 'dontAsk', '--allowedTools', 'ReadMcpResourceTool,mcp__claude_ai_Notion__notion-fetch,mcp__claude_ai_Notion__notion-update-page' `
+    -RedirectStandardInput $inFile -RedirectStandardOutput $outFile -RedirectStandardError $errFile `
     -NoNewWindow -PassThru
   # Touch .Handle so .ExitCode remains readable after exit (PS -PassThru quirk).
   $null = $proc.Handle
@@ -208,8 +218,10 @@ if ($code -eq 0) {
 # so a healthy day still ends with exactly one row. A timeout is Failed, not Warn:
 # it produced no verified write at all, and defaulting to the worse state matches the
 # health-check wrapper's exit-code mapping convention (T6.1 #3).
-$status = if ($syncTimedOut) { 'Failed' } elseif ($code -eq 0 -and $verifyOk) { 'OK' } else { 'Warn' }
-$summary = if ($syncTimedOut) {
+$status = if ($syncTimedOut -or -not $tasks) { 'Failed' } elseif ($code -eq 0 -and $verifyOk) { 'OK' } else { 'Warn' }
+$summary = if (-not $tasks) {
+  'could not read the scheduled tasks; claude not started'
+} elseif ($syncTimedOut) {
   "claude -p exceeded the ${syncTimeoutSec}s timeout and was killed; no verified write"
 } else {
   "scheduled-tasks section refreshed (exit=$code); verify: $verifyReason"
@@ -237,5 +249,5 @@ try {
 # the scheduler's Last Run Result and the registry Status agree on the outcome.
 # A timeout normalizes to 1 rather than the -1 sentinel, so the scheduler shows a
 # plain failure instead of 0xFFFFFFFF.
-if ($syncTimedOut) { exit 1 }
+if ($syncTimedOut -or -not $tasks) { exit 1 }
 exit $code

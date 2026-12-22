@@ -17,12 +17,10 @@ Set-Location $repo
 Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue
 
 # Research-session scope guard [N3]: this unattended session writes ONLY to docs/self-improvement
-# (prompt-fenced) and its claude -p allowlist below excludes every Notion MCP tool. As defence in
-# depth, scrub NOTION_* from the environment so nothing downstream (including any ntn reached via the
-# allowed Bash tool) can pick up a Notion token. ntn is not on PATH in this context; its keychain
-# creds are deliberately left untouched but are unreachable without the absolute exe path, which the
-# prompt never provides. Any future digest push to Notion MUST run in THIS parent process AFTER
-# claude -p returns — never inside the subprocess.
+# (the claude -p allowlist below) and that allowlist has no shell and no Notion MCP tool. As defence in
+# depth, scrub NOTION_* from the environment so nothing downstream can pick up a Notion token. ntn is
+# not on PATH in this context; its keychain creds are deliberately left untouched. Any future digest
+# push to Notion MUST run in THIS parent process AFTER claude -p returns, never inside the subprocess.
 Get-ChildItem Env: | Where-Object { $_.Name -like 'NOTION_*' } | ForEach-Object { Remove-Item "Env:$($_.Name)" -ErrorAction SilentlyContinue }
 
 $date   = Get-Date -Format 'yyyy-MM-dd'
@@ -131,10 +129,12 @@ $prompt = $tpl.
 $promptFile = Join-Path $env:TEMP "ccv3-si-prompt-$date.txt"
 Set-Content -Path $promptFile -Value $prompt -Encoding utf8
 
-# 3) Headless CCv3 research session. --allowedTools is an explicit allowlist:
-#    read/search/write/bash/web/delegate/skill. Edit is intentionally EXCLUDED so the
-#    session cannot modify existing code; destructive Bash is still blocked by the
-#    destructive-command-guard hook. Prompt fences all writes to docs/self-improvement/.
+# 3) Headless CCv3 research session. It reads web text, so its permissions are pinned.
+#    --permission-mode dontAsk: a later defaultMode setting cannot widen the run.
+#    --allowedTools: read, search, web, delegate. Writes only under docs/self-improvement/ (Claude Code checks
+#    file writes against Edit(path) rules, not Write(path) rules), so existing code cannot change.
+#    Not listed on purpose: Bash (read-only git still runs without a rule) and Skill (the allowed-tools of a
+#    skill would give Bash back).
 
 # PESSIMISTIC PRE-EMIT (always-emit contract, see above). Written BEFORE the long
 # call so a hard kill during it still leaves a visible, self-explaining row.
@@ -166,7 +166,7 @@ try {
   # model was (Opus, then Fable) and competed with Dave's quota; 8 of ~28 runs produced nothing.
   $headlessModel = if ($env:CCV3_HEADLESS_MODEL) { $env:CCV3_HEADLESS_MODEL } else { 'sonnet' }
   $proc = Start-Process -FilePath (Join-Path $env:USERPROFILE '.local\bin\claude.exe') `
-    -ArgumentList '-p', '--model', $headlessModel, '--allowedTools', 'Read,Grep,Glob,Write,Bash,WebSearch,WebFetch,Task,Skill' `
+    -ArgumentList '-p', '--model', $headlessModel, '--permission-mode', 'dontAsk', '--allowedTools', 'Read,Grep,Glob,Edit(docs/self-improvement/**),WebSearch,WebFetch,Task' `
     -RedirectStandardInput $promptFile -RedirectStandardOutput $outFile -RedirectStandardError $errFile `
     -NoNewWindow -PassThru
   # Touch .Handle so .ExitCode stays readable after exit (long-standing PS quirk:
