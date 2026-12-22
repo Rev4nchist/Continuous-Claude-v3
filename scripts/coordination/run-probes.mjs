@@ -1,6 +1,6 @@
 /**
- * run-probes.mjs: one command for the six coordination probes of the multi-session system (lane coord-test-suite) and the
- * probe of the board MCP server (card board-mcp-p1-read-core).
+ * run-probes.mjs: one command for seven probes: the six coordination probes of the multi-session system (lane coord-test-suite) and
+ * the probe of the board MCP server (card board-mcp-p1-read-core).
  * No shebang and no top-level argv read, on purpose: scripts/checks/cli-smoke.mjs runs every candidate with no arguments, and a
  * bare run of this program makes scratch databases and runs every probe. Run it with `node`.
  *

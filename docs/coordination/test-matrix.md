@@ -31,9 +31,9 @@ This file answers one question: for each way the system can fail, which test pro
 
 Count: 0 COVERED, 10 PARTIAL, 2 NONE. Row 6 is the closest to COVERED. Its claim race is proven by three probes, and none of them is gated yet.
 
-## 2. The six probes `run-probes.mjs` will run
+## 2. The seven probes that `run-probes.mjs` runs
 
-All six read `CONTINUOUS_CLAUDE_DB_URL`, then `DATABASE_URL`, then `OPC_POSTGRES_URL`. All six refuse a non-scratch URL with exit 2. I checked the refusal lines in the files.
+All seven read `CONTINUOUS_CLAUDE_DB_URL`, then `DATABASE_URL`, then `OPC_POSTGRES_URL`. All seven refuse a non-scratch URL with exit 2. I checked the refusal lines in the files.
 
 | Probe | Covers mode | Refusal line | Needs |
 |---|---|---|---|
@@ -43,6 +43,7 @@ All six read `CONTINUOUS_CLAUDE_DB_URL`, then `DATABASE_URL`, then `OPC_POSTGRES
 | `degradation-probe.mjs` | 5 | `:33-41` | `docker exec` into `continuous-claude-postgres` (`:60`). Renames its own table and restores it. |
 | `session-lifecycle-probe.mjs` | 3 | `:81-91` | Default `docker exec` into the same container (`:75`). `--db-url` uses `pg`. |
 | `dm-delivery-probe.mjs` | 11 | `:57-60` | `pg`. `DM_PROBE_HOOK` for the repo dist. Check 6 prints SKIP and exits 0 without migration 0004. |
+| `board-mcp-probe.mjs` | none of the 12: it proves the board MCP server | `:1594-1602` | `pg`, and the root packages (`npm ci` at the root). Makes a second scratch database of its own and drops it. |
 
 ## 3. Gap list
 
@@ -54,14 +55,14 @@ All six read `CONTINUOUS_CLAUDE_DB_URL`, then `DATABASE_URL`, then `OPC_POSTGRES
 | G4 | Probes may leave rows that break the next probe. Not checked. | Order-dependent failures. | One scratch database for each probe. |
 | G5 | The fork has no server-side branch protection (`00-merged-plan.md:16`). | A red CI job blocks nothing on GitHub. | Not in this card. The local land hooks are the only fence. Dave or the seat decides. |
 | G6 | `pre-pr.mjs:410` only prints a "manual" text for probes. | The pre-pr probe step. | Waits on `re-prepr-bundle`. Left out of the first PR (seat ruling 15:31). |
-| G7 | `lane-race-probe.mjs` is not in the `GUARDED` list of `probe-scratch-guard.test.mjs`. | The refusal test T1 does not run it. T2 only greps for `assertScratchUrl`. | `run-probes.mjs` has a refusal check that runs all six with a refused URL and expects exit 2 from each. |
+| G7 | `lane-race-probe.mjs` is not in the `GUARDED` list of `probe-scratch-guard.test.mjs`. | The refusal test T1 does not run it. T2 only greps for `assertScratchUrl`. | `run-probes.mjs` has a refusal check that runs all seven with a refused URL and expects exit 2 from each. |
 | G8 | `docs/coordination/standard.md` O3.9 says other probes were not checked, and the readiness report calls it `[Speculation]` stale. | Wrong text. | Not in this card's write set. Tell the seat. |
 | G9 | Modes 2 and 7 have no test and no card that builds one. | Two failure modes stay NONE. | They belong to `coord-chaos-drill` (L4 rows c, d, h). Not built here. |
 
 ## 4. What this card builds
 
 1. This matrix.
-2. `scripts/coordination/run-probes.mjs`. One command: `node scripts/coordination/run-probes.mjs`. Add `--only lease,dm-delivery` for some probes, or `--refusal-only` to run just the refusal check (needs no database). It runs the refusal check (G7) on all six probes, then makes one scratch database for each probe, runs the probe, counts SKIP lines (G3), and drops the database in `finally`. Exit 0: all passed. Exit 1: a probe, a refusal check or a SKIP failed. Exit 2: no scratch database could be made (start Postgres). It needs the container `continuous-claude-postgres` for `lease`, `degradation` and `session-lifecycle` (G1).
+2. `scripts/coordination/run-probes.mjs`. One command: `node scripts/coordination/run-probes.mjs`. Add `--only lease,dm-delivery` for some probes, or `--refusal-only` to run just the refusal check (needs no database). It runs the refusal check (G7) on all seven probes, then makes one scratch database for each probe, runs the probe, counts SKIP lines (G3), and drops the database in `finally`. Exit 0: all passed. Exit 1: a probe, a refusal check or a SKIP failed. Exit 2: no scratch database could be made (start Postgres). It needs the container `continuous-claude-postgres` for `lease`, `degradation` and `session-lifecycle` (G1).
 3. A `coordination-probes` job in `.github/workflows/ccv3-checks.yml`. The `coordination-db` job (lines 268-288) holds a 15-minute budget, so this is a new job. `.github/workflows/ccv3-checks.yml` is a shared critical file: ask the seat before the push.
 
 ## 5. Not read
