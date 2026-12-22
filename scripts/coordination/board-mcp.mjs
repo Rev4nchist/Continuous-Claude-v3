@@ -52,7 +52,12 @@ async function attempt(address, read, connectionTimeoutMillis) {
       statement_timeout: 10000, query_timeout: 10000,
     });
     client.on('error', (error) => { failure ??= error; });
-    await client.connect();
+    try {
+      await client.connect();
+    } catch (error) {
+      if (error.message === 'timeout expired' || error.code === 'ETIMEDOUT') error.connectTimeout = true;
+      throw error;
+    }
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const { rows } = await client.query(
       "SELECT current_user = 'agentic_os_app' AND current_database() = $1 AS correct", [dbNameOf(address)]);
@@ -83,20 +88,64 @@ async function attempt(address, read, connectionTimeoutMillis) {
   }
 }
 
-/** J9. No pool or held connection during the retry wait. */
+const busy = () => ({ ok: false, kind: 'refused', rule: 'busy' });
+const waiting = new Set();
+let active = 0;
+
+// Transfer the slot directly to the oldest waiter. No connection exists in the queue.
+function acquire() {
+  if (active < 2) {
+    active++;
+    return true;
+  }
+  return new Promise((resolve) => {
+    const admit = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    const timer = setTimeout(() => {
+      waiting.delete(admit);
+      resolve(false);
+    }, 15000);
+    waiting.add(admit);
+  });
+}
+
+function release() {
+  const first = waiting.values().next().value;
+  if (!first) active--;
+  else {
+    waiting.delete(first);
+    first();
+  }
+}
+
 export async function withBoardReader(address, read) {
   if (!dbNameOf(address)) return offline();
+  if (!await acquire()) return busy();
+  try {
+    return await retryRead(address, read);
+  } finally {
+    release();
+  }
+}
+
+/** J9. Start the retry clock only after admission. Hold no connection between attempts. */
+async function retryRead(address, read) {
   const deadline = performance.now() + 5000;
+  let metLimit = false;
   for (;;) {
     const left = deadline - performance.now();
-    if (left <= 0) return { ok: false, kind: 'refused', rule: 'busy' };
+    if (left <= 0) return busy();
     try {
       return await attempt(address, read, Math.min(2000, Math.ceil(left)));
     } catch (error) {
       if (error?.code === '57014' || error?.message === 'Query read timeout') {
         return { ok: false, kind: 'error', rule: 'timeout' };
       }
+      if (metLimit && error?.connectTimeout) return busy();
       if (error?.code !== '53300') return offline();
+      metLimit = true;
     }
     const remaining = Math.ceil(deadline - performance.now());
     if (remaining > 0) await wait(Math.min(randomInt(100, 301), remaining));
