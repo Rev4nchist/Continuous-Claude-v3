@@ -11,8 +11,8 @@
  *     1.  agent-model-guard.mjs
  *     2.  explore-to-scout.mjs
  *     3.  no-haiku-enforcer.mjs
- *     4.  navigator-validate.mjs
- *     5.  task-router.mjs
+ *     4.  navigator-validate.mjs   (RETIRED 2026-12-17, unhobble-w0-agent-hooks: no longer registered; the dist still replays here)
+ *     5.  task-router.mjs          (RETIRED 2026-12-17, unhobble-w0-agent-hooks: no longer registered; the dist still replays here)
  *     6.  pre-tool-knowledge.mjs
  *     7.  tldr-context-inject.mjs
  *     8.  agent-recall-injector.mjs
