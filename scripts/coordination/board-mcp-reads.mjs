@@ -4,7 +4,7 @@
  * Only readBoard is shared. A card depends on the viewer and activity has its own cursor.
  */
 import { readActivity, readBoard, readCard } from './board-read.mjs';
-import { countDeep, maskDeep } from './board-mask.mjs';
+import { countDeep, maskDeep, TOKEN } from './board-mask.mjs';
 
 const PROJECT = 'continuous-claude';
 const PAGE = 20;
@@ -27,21 +27,10 @@ function checked(raw, ids) {
   const { value } = maskDeep(raw, ids);
   if (countDeep(value, ids) !== 0) throw Object.assign(new Error('masked answer refused'), { code: 'LISTED_IDS' });
 
-  // Never offer a changed key as the id of a different card or as a cursor.
-  const same = (a, b) => {
-    if (a !== b) throw Object.assign(new Error('identifier refused'), { code: 'LISTED_IDS' });
-  };
-  const checkLane = (lane, copy) => {
-    same(lane.id, copy.id);
-    lane.waits_on?.forEach((key, i) => same(key, copy.waits_on[i]));
-  };
-  for (const key of ['lanes', 'done']) raw?.[key]?.forEach((lane, i) => checkLane(lane, value[key][i]));
-  if (raw?.lane) checkLane(raw.lane, value.lane);
-  raw?.deps?.forEach((dep, i) => same(dep.id, value.deps[i].id));
-  raw?.events?.forEach((event, i) => {
-    same(event.id, value.events[i].id);
-    same(event.lane_id, value.events[i].lane_id);
-  });
+  // Lane keys remain displayable after masking. Only an event id must round-trip as a cursor.
+  if (raw?.events?.some((event, i) => event.id !== value.events[i].id)) {
+    throw Object.assign(new Error('event cursor refused'), { code: 'LISTED_IDS' });
+  }
   return value;
 }
 
@@ -129,6 +118,17 @@ export function createBoardReads({ ids, actor, origin, now = Date.now, nameOf })
     const entry = { pending: true };
     entry.promise = readBoard(db, { ...options, done }).then((raw) => {
       const value = checked(raw, ids);
+      // Two keys can mask to the same text. Resolve Next by original key while we still
+      // have both arrays in the same order. Cache only references to masked rows.
+      const lanes = new Map(raw.lanes.map((row, i) => [row.id, value.lanes[i]]));
+      value.nextRows = raw.columns.next.map((key) => lanes.get(key));
+      value.maskedKeys = [];
+      for (const group of ['lanes', 'done']) {
+        raw[group]?.forEach((row, i) => {
+          const shown = value[group][i].id;
+          if (shown !== row.id) value.maskedKeys.push(shown);
+        });
+      }
       entry.until = now() + 5000;
       entry.pending = false;
       return value;
@@ -175,12 +175,15 @@ export function createBoardReads({ ids, actor, origin, now = Date.now, nameOf })
     board_next: tool(async (db, { n = 5 }, id) => {
       if (!Number.isInteger(n) || n < 1 || n > PAGE) return refuse('bad-input');
       const b = await board(db);
-      const lanes = new Map(b.lanes.map((row) => [row.id, row]));
-      return page(b.columns.next.map((key) => lanes.get(key)), n,
+      return page(b.nextRows, n,
         (row) => ({ ...laneView(row), claimable: row.claimable }), { data_as_of: b.as_of }, id);
     }),
 
     board_card: tool(async (db, { lane_id }, id) => {
+      // A replacement can make a key longer than the input limit. A literal token alone
+      // is legal, but never open a different card that shares a displayed masked key.
+      if (typeof lane_id === 'string' && lane_id.includes(TOKEN)
+          && (lane_id.length > 64 || (await board(db, true)).maskedKeys.includes(lane_id))) return refuse('not-found');
       const raw = await readCard(db, { ...options, laneId: lane_id, viewer: { actor, origin } });
       return cardAnswer(checked(raw, ids), id);
     }),
