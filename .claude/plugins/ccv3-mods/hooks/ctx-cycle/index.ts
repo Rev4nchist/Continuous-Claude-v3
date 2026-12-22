@@ -91,21 +91,24 @@ const save = async ($: EngineInterface, rec: CycleRecord, version: number): Prom
 
 const OUTCOME_LOG_LINES = 200
 
-type Outcome = 'deferred' | 'asked' | 'yes' | 'not-now' | 'no-answer' | 'throw' | 'compact-rejected'
+type OutcomeFacts = { surfaces?: readonly string[]; status?: string; phase?: ActivePhase }
+
+type Outcome = 'deferred' | 'asked' | 'yes' | 'not-now' | 'no-answer' | 'throw' | 'compact-rejected' | 'deadline'
 
 /**
  * One line per step of an ask in ~/.claude/state/ctx-cycle/<session id>.log.jsonl, the newest 200 kept (findings of 12-15: two misses could not be
  * explained because nothing recorded why no question came). Fixed words and numbers only: no question text, no session id in a line. A deferral line carries its reason (model.ts guardReason: fixed words, cleaned, capped).
  * The fs API has no append, so two copies that write at one moment can lose a line: accepted. A failed write never touches the cycle.
+ * A refused compact also carries what the session said at that moment, and a deadline the phase it ended (`facts`: fixed words).
  */
-const logOutcome = async ($: EngineInterface, sessionId: string, outcome: Outcome, level: number, pct: number | null, at: number, reason?: string): Promise<void> => {
+const logOutcome = async ($: EngineInterface, sessionId: string, outcome: Outcome, level: number, pct: number | null, at: number, reason?: string, facts?: OutcomeFacts): Promise<void> => {
   try {
     const home = await homeOf($)
     if (home === '') return
     const path = `${home}/.claude/state/ctx-cycle/${safeName(sessionId)}.log.jsonl`
     const old = await $.fs.read(path).then(t => (typeof t === 'string' ? t : ''), () => '')
     const kept = old.split('\n').filter(l => l.trim() !== '').slice(-(OUTCOME_LOG_LINES - 1))
-    await $.fs.write(path, `${[...kept, JSON.stringify({ at, outcome, level, ...(pct === null ? {} : { pct: Math.round(pct * 10) / 10 }), ...(reason === undefined ? {} : { reason }) })].join('\n')}\n`)
+    await $.fs.write(path, `${[...kept, JSON.stringify({ at, outcome, level, ...(pct === null ? {} : { pct: Math.round(pct * 10) / 10 }), ...(reason === undefined ? {} : { reason }), ...facts })].join('\n')}\n`)
   } catch {
     // Diagnostics only.
   }
@@ -144,11 +147,12 @@ const runGuard = async ($: EngineInterface, sessionId: string): Promise<string |
 
 const hhmm = (ms: number): string => new Date(ms).toTimeString().slice(0, 5)
 
-/** The cycle ends in failed and Dave is told once (toast and transcript line). The old Stop-gate ask is gone, so nothing else asks. */
-const failCycle = async ($: EngineInterface, loaded: Loaded, reason: string, now: number): Promise<void> => {
+/** The cycle ends in failed and Dave is told once (toast and transcript line). The old Stop-gate ask is gone, so nothing else asks. True when this copy ended it. */
+const failCycle = async ($: EngineInterface, loaded: Loaded, reason: string, now: number): Promise<boolean> => {
   // A lost compare-and-set means another copy moved the record: it owns the ending, so this one clears and says nothing.
-  if (loaded.rec !== null && (await save($, { ...loaded.rec, phase: 'failed', phaseAt: now, failReason: reason }, loaded.version)) === null) return
+  if (loaded.rec !== null && (await save($, { ...loaded.rec, phase: 'failed', phaseAt: now, failReason: reason }, loaded.version)) === null) return false
   await tellDave($, `Ctx cycle stopped: ${reason}. If your lane note says WAITS ON: auto /compact, rewrite it.`)
+  return true
 }
 
 /** A failed cycle shows twice: a toast for the moment and a transcript line that stays (live run 1: Dave saw nothing for 15 minutes). ui.log is newer than the repo's copy of the types, so the call is typed loosely. */
@@ -254,7 +258,11 @@ const onDeadlineFire = async ($: EngineInterface, sessionId: string, loadToken: 
   if (onDeadline(phase) === 'idle') {
     // An unanswered question gives its level back, so the question comes again at the next answer turn (card ctx-cycle-failed-unmute).
     if ((await save($, afterNoAnswer(rec, now), at.version)) !== null) await logOutcome($, sessionId, 'no-answer', rec.level, null, now)
-  } else await failCycle($, at, phase === 'handoff' && rec.handoffTurnId === undefined ? NOT_STARTED_REASON : phase === 'ready' && rec.guardHold !== undefined ? `the guard held the compact for 10 minutes (${rec.guardHold}); nothing was compacted, run /compact yourself when ready` : DEADLINE_REASON[phase], now)
+  } else {
+    const reason = phase === 'handoff' && rec.handoffTurnId === undefined ? NOT_STARTED_REASON : phase === 'ready' && rec.guardHold !== undefined ? `the guard held the compact for 10 minutes (${rec.guardHold}); nothing was compacted, run /compact yourself when ready` : DEADLINE_REASON[phase]
+    // A deadline leaves no other row, so nobody could count it (seat ruling 12-22). A copy that lost the write logs nothing.
+    if (await failCycle($, at, reason, now)) await logOutcome($, sessionId, 'deadline', rec.level, null, now, reason, { phase })
+  }
 }
 
 const NOT_STARTED_REASON = 'the handoff turn did not start within 30 minutes of the tap; run /create_handoff yourself'
@@ -412,6 +420,7 @@ const commandWatch: CommandWatch = { open: false, seen: null }
 
 /**
  * The second route (probe 12-21, card ctx-cycle-desktop-abort): a desktop session refuses $.session.compact() and compacts on /compact.
+ * The app's entrypoint mark picks this route, not the roster: a real desktop session can answer surfaces() = [] (probe 12-22).
  * command.run answers only { text }, so the session.compact hook below is the proof that a compaction happened, or was skipped.
  */
 const compactByCommand = async ($: EngineInterface): Promise<CompactResult> => {
@@ -444,12 +453,29 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
     result = { error: compactReason(err) }
   }
   if (result.error !== undefined) {
-    await logOutcome($, sessionId, 'compact-rejected', rec.level, null, now, result.error)
-    // Only a desktop session, and only while it is still idle: a /compact queued behind a running turn would compact over Dave's next work.
+    // Both are read before the line is written, so a live refusal shows what the session said. A value that cannot be read is left out.
+    const facts: OutcomeFacts = {}
     try {
-      byCommand = (await $.session.surfaces()).includes('desktop') && (await sessionInfo($)).state?.status === 'idle'
+      facts.surfaces = await $.session.surfaces()
+    } catch {
+      // The roster is for the log only.
+    }
+    let isDesktop = false
+    try {
+      facts.status = (await sessionInfo($)).state?.status
+      isDesktop = (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) === 'claude-desktop'
     } catch {
       // An unreadable session takes no command route: the refusal keeps its normal retry.
+    }
+    await logOutcome($, sessionId, 'compact-rejected', rec.level, null, now, result.error, facts)
+    // Only a desktop session, and only while it is still idle: a /compact queued behind a running turn would compact over Dave's next work.
+    if (isDesktop && facts.status === 'idle') {
+      try {
+        // The log write takes time, so the state is read once more: a prompt typed meanwhile is not compacted over.
+        byCommand = (await sessionInfo($)).state?.status === 'idle'
+      } catch {
+        // An unreadable session takes no command route here either.
+      }
     }
     if (byCommand) {
       // The reads above can outlast the deadline: a failed cycle has told Dave to run /compact, so send none.
