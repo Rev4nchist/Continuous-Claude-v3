@@ -97,8 +97,11 @@ test('a broken link fails in each form it can be written in; a bullet with no li
   for (const bad of ['* [x](gone.md)', '- [x](gone file.md)', '- [x](gone.md#part)', '- [use [x] here](gone.md)', '- [x](<gone.md>)', '- [x](../beta.md)']) {
     assert.deepEqual(audit(fixture({ index: `${indexOf('alpha', 'beta')}${bad}\n` })).rows, ['FAIL BROKEN_LINK MEMORY.md:3'], bad);
   }
-  const noLink = audit(fixture({ index: `${indexOf('alpha', 'beta')}- [x](gone\n` }));
-  assert.deepEqual([noLink.code, ...noLink.rows], [0, 'WARN ENTRY_NO_LINK MEMORY.md:3']);
+  // The last one: 4,000 spaces. Breaks when the link pattern tries each way to split them: that takes longer than the 30 s limit of cli().
+  for (const none of ['- [x](gone', '- [x](alpha.md', '- [x](notes.txt "see gone.md now")', `- [x](${' '.repeat(4_000)}`]) {
+    const noLink = audit(fixture({ index: `${indexOf('alpha', 'beta')}${none}\n` }));
+    assert.deepEqual([noLink.code, ...noLink.rows], [0, 'WARN ENTRY_NO_LINK MEMORY.md:3'], none.slice(0, 40));
+  }
 });
 
 test('a good link in another form, a format shown as code and a web link give no row', () => {
@@ -111,7 +114,7 @@ test('a good link in another form, a format shown as code and a web link give no
 
 test('a link with a title counts: a good one is an entry, a broken one fails (CodeRabbit finding 3)', () => {
   // Breaks when: the title stays in the target. The target then has no .md end, so a broken link is not seen and an index of titled links looks empty.
-  const titles = ['"T"', "'T (x)'", '(T)'];
+  const titles = ['"T"', "'T (x)'", '(T)', '"a \\"b\\" c"', "'it\\'s'", '(a \\(b\\))', '"see beta.md now"'];
   for (const title of titles) {
     const good = audit(fixture({ index: `- [x](alpha.md ${title})\n- [x](<beta.md> ${title})\n` }));
     assert.deepEqual([good.code, ...good.rows], [0], title);
