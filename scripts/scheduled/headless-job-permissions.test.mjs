@@ -6,15 +6,17 @@
 // How a job can fail, one row or more each:
 //   P1 it runs with no explicit permission mode, so a later defaultMode setting applies
 //   P2 it pre-approves a shell: Bash, PowerShell, or Skill (the allowed-tools of a skill give Bash back)
-//   P3 the research job can write outside docs/self-improvement, or Start-Process splits a rule
+//   P3 an allow list gains a rule, so the research job can write outside proposals/ or read outside the repo
 //   P4 a settings file holds an allow rule for a shell, a skill or a Notion server, and the job does not deny it
+//   P5 a built-in tool that the job does not need exists in the run, so a settings allow rule can reach it
 //   D1 the dashboard job loses its task table, or the prompt's emoji are mangled
 //   D2 the task list or one task detail cannot be read, or the list is empty, and claude starts anyway or no Failed row is written
 //   D3 the prompt file is missing or empty, and claude starts with the task table as its whole instruction
+//   E1 claude rejects an argument, and the job does not stop with that error in its log and a Failed row
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
@@ -33,6 +35,8 @@ public static class StandIn {
     File.WriteAllLines(Environment.GetEnvironmentVariable("STUB_ARGV_FILE"), args);
     using (var input = Console.OpenStandardInput())
     using (var output = File.Create(Environment.GetEnvironmentVariable("STUB_STDIN_FILE"))) { input.CopyTo(output); }
+    var reject = Environment.GetEnvironmentVariable("STUB_REJECT");
+    if (!String.IsNullOrEmpty(reject)) { Console.Error.WriteLine(reject); return 1; }
     return 0;
   }
 }`;
@@ -91,36 +95,53 @@ function assertPinned(fx) {
   return allowed;
 }
 
-test('P1 P2 P3 the research job: explicit mode, no shell, no skill, writes only under docs/self-improvement', win, () => {
+// The allow lists are compared as whole lists: one more rule is one more thing the run can do without a prompt.
+// No Read rule: in dontAsk mode the file tools work inside the repo without one, and nowhere else.
+test('P1 P2 P3 the research job: explicit mode, no shell, writes only proposals, no rule that reads outside the repo', win, () => {
   const allowed = assertPinned(run(RESEARCH));
-  assert.deepEqual(allowed.filter((rule) => !/^[\w-]+(\([^()]*\))?$/.test(rule)), [], 'each rule reaches claude whole');
-  assert.deepEqual(allowed.filter((rule) => /^(Write|Edit|NotebookEdit)(\(\**\))?$/.test(rule)), [], 'no write rule without a folder');
-  for (const need of ['Read', 'WebSearch', 'WebFetch', 'Edit(docs/self-improvement/**)']) assert.ok(allowed.includes(need), `the job needs ${need}; got ${allowed.join(' ')}`);
+  assert.deepEqual(allowed, ['Edit(docs/self-improvement/proposals/**)', 'WebSearch', 'WebFetch', 'Task']);
 });
 
 test('P1 P2 D1 the dashboard job: explicit mode, no shell, the task table in stdin', win, () => {
   const fx = run(DASHBOARD);
   const allowed = assertPinned(fx);
-  for (const need of ['mcp__claude_ai_Notion__notion-fetch', 'mcp__claude_ai_Notion__notion-update-page']) assert.ok(allowed.includes(need), `the job needs ${need}`);
+  assert.deepEqual(allowed, ['ReadMcpResourceTool', 'mcp__claude_ai_Notion__notion-fetch', 'mcp__claude_ai_Notion__notion-update-page']);
   assert.match(fx.stdin, /CCv3-Stub-Task/);
   assert.doesNotMatch(fx.stdin, /Unrelated-Task/, 'the filter of the old step 1 stays');
   assert.match(fx.stdin, /task table is at the end of this prompt/i);
   assert.ok(fx.stdin.includes('\u{1F4CA}'), 'the section emoji must arrive as written');
 });
 
-// A deny wins over any allow rule in a settings file, so these names hold whatever those files say.
-for (const [job, script, names] of [
-  ['research', RESEARCH, ['PowerShell', 'Skill', 'mcp__notion', 'mcp__claude_ai_Notion']],
-  ['dashboard', DASHBOARD, ['Bash', 'PowerShell', 'Skill', 'mcp__notion']],
+// A deny wins over any allow rule in a settings file. --tools names every built-in tool that exists in the run.
+for (const [row, job, script, flag, names] of [
+  ['P4', 'research', RESEARCH, '--disallowedTools', ['PowerShell', 'Skill', 'mcp__notion', 'mcp__claude_ai_Notion']],
+  ['P4', 'dashboard', DASHBOARD, '--disallowedTools', ['Bash', 'PowerShell', 'Skill', 'mcp__notion']],
+  ['P5', 'research', RESEARCH, '--tools', ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash', 'WebSearch', 'WebFetch', 'Task', 'ToolSearch']],
+  ['P5', 'dashboard', DASHBOARD, '--tools', ['ReadMcpResourceTool', 'ToolSearch']],
 ]) {
-  test(`P4 the ${job} job: the deny list reaches claude whole`, win, () => {
+  test(`${row} the ${job} job: ${flag} reaches claude whole`, win, () => {
     const fx = run(script);
     assert.ok(fx.argv, `the job did not start claude: exit ${fx.status}; log:\n${fx.log}`);
-    assert.deepEqual(String(after(fx.argv, '--disallowedTools')).split(','), names, fx.argv.join(' '));
+    assert.deepEqual(String(after(fx.argv, flag)).split(','), names, fx.argv.join(' '));
   });
 }
 
-const PROMPT_COPY ="(Join-Path $env:USERPROFILE 'continuous-claude\\scripts\\sync-tasks-dashboard-prompt.md')";
+// What claude prints for an argument it does not know. It exits 1 and starts no session.
+const REJECT = "error: unknown option '--tools'";
+for (const [job, script, logDir] of [['research', RESEARCH, 'self-improvement'], ['dashboard', DASHBOARD, 'dashboard-sync']]) {
+  test(`E1 the ${job} job: claude rejects an argument, the log holds the error, the row says Failed, exit 1`, win, () => {
+    const fx = run(script, `${TASKS}\n$env:STUB_REJECT = "${REJECT}"`);
+    const dir = join(fx.root, 'continuous-claude', '.claude', 'logs', logDir);
+    const written = readdirSync(dir).map((f) => readFileSync(join(dir, f), 'utf8')).join('\n');
+    assert.ok(written.includes(REJECT), written);
+    const last = fx.rows.at(-1);
+    assert.equal(after(last ?? [], '--status'), 'Failed', JSON.stringify(last));
+    assert.match(after(last ?? [], '--summary') ?? '', /exit=1/, JSON.stringify(last));
+    assert.equal(fx.status, 1, fx.log);
+  });
+}
+
+const PROMPT_COPY = "(Join-Path $env:USERPROFILE 'continuous-claude\\scripts\\sync-tasks-dashboard-prompt.md')";
 // Write-Error, as the real cmdlet does: only -ErrorAction Stop in the wrapper turns it into a failure.
 const INFO_FAILS = "function Get-ScheduledTaskInfo { param([Parameter(ValueFromPipeline = $true)]$Task) process { Write-Error 'access denied' } }";
 
