@@ -16,13 +16,14 @@
 //   R9m  a space or a line break before the opening parenthesis hides a raw call (TIGER 5)
 //   R9n  an edit of the ratchet alone does not run its regression tests (TIGER 8)
 //   R9j  the gate is not selected by a test file change, or does not get the base ref
-//   R9t  a .claude .mjs helper does not select the gate, a file the ratchet never reads selects it (and voids stamps), or an unowned NOTE is hidden
+//   R9t  a .mjs helper does not select the gate, a file the ratchet never reads selects it (and voids stamps), or an unowned NOTE is hidden
 //   R9u  the gate gets the local base name, so a stale local main hides a grown baseline
+//   R9v  the ratchet starts to read a folder or an extension that does not select the gate (drift)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
 import { BASE_TOKEN, gatesFor, runPreflight, unownedNotes, withBase } from './pre-pr.mjs';
@@ -230,14 +231,38 @@ test('R9s: a long call does not hide its tmpdir (CLI minor)', () => {
   assert.match(r.stderr, /GREW: scripts\/fx\.cases\.mjs/);
 });
 
-test('R9t: a .claude .mjs helper selects the gate and keeps its NOTE; a folder or extension the ratchet does not read selects nothing', () => {
-  for (const p of ['.claude/scripts/helper.mjs', '.claude/zz-unowned/a.mjs', 'scripts/lib/helper.mjs']) {
+test('R9t: a .mjs helper under scripts, .claude/scripts or .claude/skills selects the gate; hook dist, apps and other extensions do not', () => {
+  for (const p of ['scripts/lib/helper.mjs', '.claude/scripts/zz-helper.mjs', '.claude/skills/zz/helper.mjs']) {
     assert.equal(gatesFor([p]).some((g) => g.id === 'raw-mkdtemp'), true, `${p} selects the gate`);
   }
-  for (const p of ['scripts/zz/x.cjs', 'scripts/zz/x.ts', '.claude/hooks/src/a.ts', 'apps/x/a.js', 'apps/x/a.mjs']) {
+  for (const p of ['.claude/hooks/dist/a.mjs', 'apps/x/a.mjs', 'apps/x/a.js', '.claude/hooks/src/a.ts', 'scripts/zz/x.cjs', 'scripts/zz/x.ts']) {
     assert.equal(gatesFor([p]).some((g) => g.id === 'raw-mkdtemp'), false, `${p} does not select the gate`);
   }
-  assert.deepEqual(unownedNotes(['.claude/zz-unowned/a.mjs'], {}).map((n) => n.step), ['unowned:.claude/zz-unowned/a.mjs']);
+  assert.deepEqual(unownedNotes(['.claude/scripts/zz-helper.mjs'], {}).map((n) => n.step), ['unowned:.claude/scripts/zz-helper.mjs']);
+});
+
+test('R9v: every code file the ratchet reads in this repo selects the gate', () => {
+  // The real ratchet runs; a preload records each file it reads. A new folder or extension in that list must join the selection in pre-pr.mjs.
+  const dir = makeTempDir('raw-mkdtemp-reads-');
+  const preload = join(dir, 'record.mjs');
+  const out = join(dir, 'reads.txt');
+  writeFileSync(preload, [
+    "import fs from 'node:fs';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    'const read = fs.readFileSync;',
+    'const seen = new Set();',
+    'fs.readFileSync = (p, ...rest) => { seen.add(String(p)); return read(p, ...rest); };',
+    'syncBuiltinESMExports();',
+    `process.on('exit', () => fs.writeFileSync(${JSON.stringify(out)}, [...seen].join('\\n')));`,
+    '',
+  ].join('\n'));
+  const r = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, RATCHET, '--root', REPO], { encoding: 'utf8', windowsHide: true, timeout: 60_000 });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  const files = readFileSync(out, 'utf8').split('\n').map((p) => relative(REPO, p).replace(/\\/g, '/'))
+    .filter((p) => /\.(mjs|cjs|js|ts)$/.test(p) && !p.startsWith('..') && !p.includes('node_modules'));
+  assert.ok(files.length > 300, `the record holds the files of the real run (${files.length})`);
+  const missed = files.filter((p) => !gatesFor([p]).some((g) => g.id === 'raw-mkdtemp'));
+  assert.deepEqual(missed, [], 'the ratchet reads these files and a change to them does not select it');
 });
 
 test('R9u: the gate gets the pinned base commit, not the local base name (preflight)', async () => {
