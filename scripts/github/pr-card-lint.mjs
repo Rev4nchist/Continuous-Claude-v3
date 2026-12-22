@@ -7,7 +7,7 @@
 //          risk: { band, score? }, notChecked, notIncluded, rollback, options: [{ label }] }
 // facts: { head, band, files: [{ path, additions, deletions }], checks: { total, green }, tests: { run, pass, fail }, listedIds: [] }
 // Result: { ok, fails: [{ rule, msg }] }. A fail names a rule and a count or a field, never a listed id.
-import { countIdsIn } from './holdout-ids.mjs';
+import { countIdsIn } from './lib/holdout-ids.mjs';
 
 export const MAX_WORDS = 150;
 
