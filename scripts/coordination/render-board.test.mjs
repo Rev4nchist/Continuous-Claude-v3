@@ -1452,7 +1452,7 @@ describe('render-board.mjs against a scratch database', () => {
       progress: ['cols-active'],
       next: ['cols-ready', 'cols-park1', 'cols-park2'],
       waiting: ['cols-ask'],
-      blocked: ['cols-gone', 'cols-why', 'cols-zero'],
+      blocked: ['cols-gone', 'cols-again', 'cols-why', 'cols-zero'],
       later: ['cols-can', 'cols-cut'],
       scheduled: ['cols-due'],
     };
@@ -1481,6 +1481,7 @@ describe('render-board.mjs against a scratch database', () => {
           ('cols-gone', 'nobody holds it', 'zz', 'active', 'P1', NULL, 'zz-rb-s-none', now() - interval '1 day', NULL, $1),
           ('cols-why', 'blocked with a reason', 'zz', 'blocked', 'P2', NULL, NULL, NULL, NULL, $1),
           ('cols-zero', 'blocked with no reason', 'zz', 'blocked', NULL, NULL, NULL, NULL, NULL, $1),
+          ('cols-again', 'deferred, reopened, then blocked by a card', 'zz', 'blocked', 'P2', NULL, NULL, NULL, NULL, $1),
           ('cols-cut', 'deferred', 'zz', 'blocked', 'P0', NULL, NULL, NULL, NULL, $1),
           ('cols-can', 'can start', 'zz', 'backlog', 'P2', NULL, NULL, NULL, NULL, $1),
           ('cols-due', 'due later', 'zz', 'backlog', 'P2', NULL, NULL, NULL, now() + interval '5 hours', $1),
@@ -1488,6 +1489,10 @@ describe('render-board.mjs against a scratch database', () => {
         const ev = (lane, detail) => c.query(`INSERT INTO agentic_os.lane_event (session_id, kind, lane_id, project_key, detail) VALUES ('s', 'state_changed', $1, $2, $3::jsonb)`, [lane, KEY, JSON.stringify(detail)]);
         await ev('cols-cut', { state: 'blocked', reason: 'an older reason' });
         await ev('cols-cut', { state: 'blocked', reason: CUT });
+        // The kanban sync logs a card status as kind 'kanban'. The reason of the older block must not come back.
+        await ev('cols-again', { state: 'blocked', reason: CUT });
+        await ev('cols-again', { state: 'backlog' });
+        await c.query(`INSERT INTO agentic_os.lane_event (session_id, kind, lane_id, project_key, detail) VALUES ('s', 'kanban', 'cols-again', $1, '{"kind":"state","from":"backlog","to":"blocked"}')`, [KEY]);
         await ev('cols-why', { state: 'blocked', reason: 'load <proof> not met' });
         await ev('cols-why', { state: 'blocked', parked: true, reason: 'a park is not a block' });
       });
@@ -1550,7 +1555,7 @@ describe('render-board.mjs against a scratch database', () => {
     });
 
     it('the header counts the Blocked column and the deferred cards apart, and claimable by the rule of lane.mjs next', () => {
-      assert.equal(counter(edit, 'blocked'), '3');
+      assert.equal(counter(edit, 'blocked'), '4');
       assert.equal(counter(edit, 'deferred'), '1');
       assert.equal(counter(edit, 'claimable'), '2', 'cols-ready and cols-can');
       assert.match(edit, /data-f="claim" aria-pressed="false">claimable 2</);

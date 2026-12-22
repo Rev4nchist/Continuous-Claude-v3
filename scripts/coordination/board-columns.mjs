@@ -6,8 +6,8 @@
  *   1. blocked and deferred (the later list)          -> later
  *   2. the note asks Dave                             -> waiting
  *   3. blocked                                        -> blocked, with one reason
- *   4. in the run order: `now`                        -> progress; `next` -> next, with its place
- *   5. active                                         -> progress; with no live holder -> blocked
+ *   4. `next` of the run order                       -> next, with its place (also when its session sleeps)
+ *   5. active with no live holder                     -> blocked; active, or `now` of the run order -> progress
  *   6. review (parked) or ready                       -> next
  *   7. anything else (backlog)                        -> later
  *
@@ -45,6 +45,9 @@ function after(note, marker) {
   return m ? note.slice(m.index + m[0].length).split(/\s(?:NEXT|THEN)\b[^:]{0,40}:/)[0].trim() : '';
 }
 
+/** "no", "none", "nothing" or "n/a" as the whole phrase. "No PR until you pick" is a phrase that says something. */
+const NOTHING = /^(?:no|none|nothing|n\/a)\s*(?:[.;,|]|$)/i;
+
 /** What Dave is asked for, or null. A wait for his /compact is not a decision, and "Needs Dave: no" is not an ask. */
 export function askOf(lane) {
   const note = currentNote(lane.note);
@@ -52,7 +55,7 @@ export function askOf(lane) {
   const waits = after(note, /\bWAITS ON:\s*(?=Dave\b)/);
   if (waits && !/^Dave\b[^.;,]{0,20}\/compact/.test(waits)) return cut(waits);
   const needs = after(note, /\bNeeds Dave:\s*/);
-  if (needs && !/^no(?:ne|thing)?\b/i.test(needs)) return cut(needs);
+  if (needs && !NOTHING.test(needs)) return cut(needs);
   return lane.remind_state === 'needs_dave' ? 'A reminder that needs Dave' : null;
 }
 
@@ -60,13 +63,16 @@ export function askOf(lane) {
 export function isDeferred(lane) {
   if (lane.state !== 'blocked') return false;
   const reason = typeof lane.blocked_reason === 'string' ? lane.blocked_reason : '';
-  return /2027 later list/i.test(reason) || /^\s*later:/i.test(reason) || /\bdeferred:/i.test(currentNote(lane.note));
+  if (/2027 later list/i.test(reason) || /^\s*later:/i.test(reason)) return true;
+  // The note marker starts the note or a "|" part, with at most a short name before it ("11-11 seat: deferred: ..."). A note that waits on something is not put aside.
+  const note = currentNote(lane.note);
+  return /(?:^|\|)\s*(?:[^|:.]{1,30}:\s*)?deferred:/i.test(note) && !/\bWAITS ON:/.test(note);
 }
 
 function blockedWhy(lane) {
   if (Array.isArray(lane.waits_on) && lane.waits_on.length) return cut(`Waits on ${lane.waits_on.join(', ')}`);
   const waits = after(currentNote(lane.note), /\bWAITS ON:\s*/);
-  return cut(waits || lane.blocked_reason || 'No reason recorded');
+  return cut((NOTHING.test(waits) ? '' : waits) || lane.blocked_reason || 'No reason recorded');
 }
 
 /** { column, why, deferred, place } of one open lane. `why` is '' where the column needs no reason. `place` is the raw 1-based place in the order. */
@@ -76,10 +82,10 @@ export function columnOf(lane, order = null) {
   const ask = askOf(lane);
   if (ask) return at('waiting', ask);
   if (lane.state === 'blocked') return at('blocked', blockedWhy(lane));
-  if (order && order.now.includes(lane.id)) return at('progress');
   const i = order ? order.next.indexOf(lane.id) : -1;
   if (i >= 0) return at('next', '', i + 1);
-  if (lane.state === 'active') return lane.held_now === false ? at('blocked', 'No live session holds it, and its lease has ended') : at('progress');
+  if (lane.state === 'active' && lane.held_now === false) return at('blocked', 'No live session holds it, and its lease has ended');
+  if (lane.state === 'active' || (order && order.now.includes(lane.id))) return at('progress');
   return at(lane.state === 'review' || lane.state === 'ready' ? 'next' : 'later');
 }
 
@@ -134,12 +140,14 @@ export const ORDER_SQL = `SELECT session_id, occurred_at, detail FROM agentic_os
   WHERE project_key = $1::text AND kind = 'order' ORDER BY id DESC LIMIT 1`;
 
 /**
- * SQL expression: why lane `alias` was last set to blocked (`state --reason`, `release --blocked`), NULL when no reason was given or the lane is not blocked.
- * A park of a blocked lane also writes state blocked; its reason is the park, not the block.
+ * SQL expression: why lane `alias` was set to blocked (`state --reason`, `release --blocked`), NULL when the block gave no reason or the lane is not blocked.
+ * It reads the NEWEST state change only: a kanban card can block a lane too (kind `kanban`, no reason), and the reason of an older block must not come back.
+ * A park of a blocked lane also writes state blocked; its reason is the park, not the block, so a park is skipped.
  */
 export function blockedReasonSql(alias) {
   if (!/^[a-z_][a-z0-9_]*$/.test(alias)) throw new Error(`blockedReasonSql: bad alias ${JSON.stringify(alias)}`);
-  return `(CASE WHEN ${alias}.state = 'blocked' THEN (SELECT be.detail->>'reason' FROM agentic_os.lane_event be
-     WHERE be.lane_id = ${alias}.id AND be.project_key = ${alias}.project_key AND be.kind = 'state_changed'
-       AND be.detail->>'state' = 'blocked' AND be.detail->>'parked' IS NULL ORDER BY be.id DESC LIMIT 1) END)`;
+  return `(CASE WHEN ${alias}.state = 'blocked' THEN (SELECT CASE WHEN be.detail->>'state' = 'blocked' THEN be.detail->>'reason' END FROM agentic_os.lane_event be
+     WHERE be.lane_id = ${alias}.id AND be.project_key = ${alias}.project_key
+       AND ((be.kind = 'state_changed' AND be.detail->>'state' IS NOT NULL AND be.detail->>'parked' IS NULL) OR (be.kind = 'kanban' AND be.detail->>'kind' = 'state'))
+     ORDER BY be.id DESC LIMIT 1) END)`;
 }

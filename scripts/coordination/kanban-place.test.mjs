@@ -92,6 +92,15 @@ test('deferred needs state blocked, and "later" inside a sentence is not the mar
   assert.equal(columnOf(L('k', 'backlog')).deferred, false);
 });
 
+test('a "deferred:" in the middle of a note is not the marker, and a note that waits on something now is not deferred', () => {
+  assert.equal(col(L('a', 'blocked', { note: 'Deferred: 2 low findings. WAITS ON: Dave picks A or B' })), 'waiting');
+  assert.equal(col(L('b', 'blocked', { note: 'WAITS ON: load proof. Fixes deferred: two' })), 'blocked');
+  assert.equal(col(L('c', 'blocked', { note: 'review done, two findings deferred: x and y' })), 'blocked');
+  assert.equal(col(L('d', 'blocked', { note: 'DEFERRED: Dave 2026-12-21 in session: later list. NEXT when he reopens it: resume' })), 'later');
+  assert.equal(col(L('e', 'blocked', { note: 'Needs Dave: Approve 60 runs. | 11-11 seat: deferred: the trigger' })), 'later', 'the review engine cards');
+  assert.equal(col(L('f', 'blocked', { note: 'WAITS ON: Dave picks', blocked_reason: CUT })), 'later', 'the cut list is a decision, a note is not');
+});
+
 test('Waiting on Dave: the ask is read from the note, cut before NEXT', () => {
   assert.equal(askOf(L('a', 'review', { note: "PR 1153 ready. WAITS ON: Dave's pick and Land tap. NEXT: land." })), "Dave's pick and Land tap.");
   assert.equal(askOf(L('b', 'blocked', { note: 'Needs Dave: Approve ~60 Cursor runs (P4).' })), 'Approve ~60 Cursor runs (P4).');
@@ -101,9 +110,14 @@ test('Waiting on Dave: the ask is read from the note, cut before NEXT', () => {
 });
 
 test('Waiting on Dave: a wait that is not an ask stays out', () => {
-  for (const note of ['WAITS ON: Dave /compact.', 'WAITS ON: Dave typing /compact', 'WAITS ON: seat SLOT word, then Dave', 'WAITS ON: auto /compact (ctx-cycle)', 'Needs Dave: no', 'Needs Dave: none.', 'Dave said yes 12-06', null]) {
+  for (const note of ['WAITS ON: Dave /compact.', 'WAITS ON: Dave typing /compact', 'WAITS ON: seat SLOT word, then Dave', 'WAITS ON: auto /compact (ctx-cycle)', 'Needs Dave: no', 'Needs Dave: none.', 'Needs Dave: n/a', 'Needs Dave: no; MS: x', 'Dave said yes 12-06', null]) {
     assert.equal(askOf(L('a', 'active', { note })), null, String(note));
   }
+});
+
+test('an ask that starts with "No" is an ask; a blocked "WAITS ON: nothing" shows the blocked reason', () => {
+  assert.equal(askOf(L('a', 'blocked', { note: 'Needs Dave: No PR until you pick A or B' })), 'No PR until you pick A or B');
+  assert.equal(columnOf(L('b', 'blocked', { note: 'WAITS ON: nothing. NEXT: x', blocked_reason: 'the real reason' })).why, 'the real reason');
 });
 
 test('Waiting on Dave: an ask in the text kept after a park or a kanban note is history', () => {
@@ -136,6 +150,13 @@ test('the run order wins over the state: a held card that waits its turn is in N
   assert.equal(columnOf(L('parked', 'review'), order).place, 2);
   assert.equal(col(L('idle', 'active', { held_now: false }), order), 'next', 'a planned card whose session sleeps is still planned');
   assert.equal(col(L('other', 'active'), order), 'progress', 'an active card that is not in the order stays');
+});
+
+test('a card marked now whose session is gone is Blocked, not current work; a parked card marked now has no lease test', () => {
+  const order = { now: ['dead', 'parked'], next: [] };
+  assert.equal(col(L('dead', 'active', { held_now: false }), order), 'blocked');
+  assert.match(columnOf(L('dead', 'active', { held_now: false }), order).why, /No live session/);
+  assert.equal(col(L('parked', 'review', { held_now: false }), order), 'progress');
 });
 
 test('the order never puts a blocked or a Dave card in Next, and never revives a done one', () => {
