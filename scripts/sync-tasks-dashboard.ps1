@@ -105,7 +105,7 @@ $code = -1
 $syncTimedOut = $false
 # The wrapper reads the tasks, so claude needs no shell: this session reads Notion page text, and a bare Bash
 # rule approves every command. No prompt or no table, no claude.
-# The deny list wins over any allow rule in a settings file.
+# The deny list wins over any allow rule in a settings file. --tools names the only built-in tools in the run.
 $tasks = ''
 try {
   $tasks = "$(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskName -match 'CCv3|AIWeeklyReport' } | ForEach-Object { $i = $_ | Get-ScheduledTaskInfo -ErrorAction Stop; [pscustomobject]@{ Name=$_.TaskName; State=$_.State; Last=$i.LastRunTime; Result=$i.LastTaskResult; Next=$i.NextRunTime } } | Sort-Object Name | Format-Table -Auto | Out-String -Width 200)".Trim()
@@ -119,7 +119,7 @@ try {
   $inFile = Join-Path $env:TEMP "ccv3-dash-in-$date.txt"
   [System.IO.File]::WriteAllText($inFile, "$promptText`n## Task table, captured $date`n`n$tasks`n", (New-Object System.Text.UTF8Encoding $false))
   $proc = Start-Process -FilePath (Join-Path $env:USERPROFILE '.local\bin\claude.exe') `
-    -ArgumentList '-p', '--model', $(if ($env:CCV3_HEADLESS_MODEL) { $env:CCV3_HEADLESS_MODEL } else { 'sonnet' }), '--permission-mode', 'dontAsk', '--allowedTools', 'ReadMcpResourceTool,mcp__claude_ai_Notion__notion-fetch,mcp__claude_ai_Notion__notion-update-page', '--disallowedTools', 'Bash,PowerShell,Skill,mcp__notion' `
+    -ArgumentList '-p', '--model', $(if ($env:CCV3_HEADLESS_MODEL) { $env:CCV3_HEADLESS_MODEL } else { 'sonnet' }), '--permission-mode', 'dontAsk', '--allowedTools', 'ReadMcpResourceTool,mcp__claude_ai_Notion__notion-fetch,mcp__claude_ai_Notion__notion-update-page', '--disallowedTools', 'Bash,PowerShell,Skill,mcp__notion', '--tools', 'ReadMcpResourceTool,ToolSearch' `
     -RedirectStandardInput $inFile -RedirectStandardOutput $outFile -RedirectStandardError $errFile `
     -NoNewWindow -PassThru
   # Touch .Handle so .ExitCode remains readable after exit (PS -PassThru quirk).
@@ -220,14 +220,16 @@ if ($code -eq 0) {
 # verify failure records Warn with the verify reason so a silent no-op doesn't
 # read as a healthy sync).
 # This UPDATES the pessimistic pre-emit row in place (same $runStamp => same runId),
-# so a healthy day still ends with exactly one row. A timeout is Failed, not Warn:
+# so a healthy day still ends with exactly one row. A timeout or a non-zero exit is Failed, not Warn:
 # it produced no verified write at all, and defaulting to the worse state matches the
 # health-check wrapper's exit-code mapping convention (T6.1 #3).
-$status = if ($syncTimedOut -or $noInput) { 'Failed' } elseif ($code -eq 0 -and $verifyOk) { 'OK' } else { 'Warn' }
+$status = if ($syncTimedOut -or $noInput -or $code -ne 0) { 'Failed' } elseif ($verifyOk) { 'OK' } else { 'Warn' }
 $summary = if ($noInput) {
   "$noInput; claude not started"
 } elseif ($syncTimedOut) {
   "claude -p exceeded the ${syncTimeoutSec}s timeout and was killed; no verified write"
+} elseif ($code -ne 0) {
+  "claude -p did not finish (exit=$code); no write. See .claude/logs/dashboard-sync/$date.log"
 } else {
   "scheduled-tasks section refreshed (exit=$code); verify: $verifyReason"
 }
