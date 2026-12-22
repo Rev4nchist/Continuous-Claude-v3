@@ -42,8 +42,8 @@ export const parseArgs = (args, defaultDir) => {
 };
 
 const { pluginDir, minGating } = parseArgs(process.argv.slice(2), join(repoRoot, '.claude/plugins/ccv3-mods'));
-/** The test step runs the suite in shards (see checkTest) on one clock that main starts before validate and tsc, under the 10 minutes pre-pr gives this gate (pre-pr.mjs, id 'mod'). */
-export const TEST_LIMIT_MS = 9 * 60_000;
+/** The test step runs the suite in shards (see checkTest) on one clock that main starts before validate and tsc, under the 28 minutes pre-pr gives this gate (pre-pr.mjs, gate 'mods-validate'). */
+export const TEST_LIMIT_MS = 25 * 60_000;
 export const SHARD_FILES = 11;
 const sh = (cmd, args, timeout = 280_000) => spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout });
 const firstLines = (text, n = 12) => text.trim().split(/\r?\n/).slice(0, n).join('\n');
