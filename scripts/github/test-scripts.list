@@ -79,6 +79,7 @@ scripts/scheduled/backup-drill.test.mjs
 scripts/scheduled/backup-notion.test.mjs
 scripts/scheduled/backup-state-lib.test.mjs
 scripts/scheduled/backup-state.test.mjs
+scripts/scheduled/headless-job-permissions.test.mjs
 scripts/scheduled/register-ccv3-tasks.test.mjs
 scripts/scheduled/scheduled-blocklist-update.test.mjs
 scripts/scheduled/scheduled-cost-reconcile.test.mjs
