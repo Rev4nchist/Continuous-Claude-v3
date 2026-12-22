@@ -14,6 +14,9 @@
  * cut), and finishPage stays the belt. Renderer rule: count listed ids on the display text (entities decoded, JSON strings parsed, fullwidth
  * and zero-width forms folded), not only on the escaped source; any count fails closed.
  *
+ * Card board-mcp-p1-read-core: maskDeep and countDeep cover a whole answer, any shape (the board MCP and the /board page). The caller runs maskDeep,
+ * then countDeep on the result, and sends nothing when the count is above 0. They use maskText and countText below: the same matcher, no second one.
+ *
  * Nothing here prints, returns in a message or logs an id. A caller gets counts (masked, left, bytes) and fixed texts. The token holds no digit and
  * no hex run, so the matcher never counts it, and it stays valid inside JSON strings, HTML attributes and link paths.
  */
@@ -174,6 +177,27 @@ const SESSION_LANE_TEXT = ['title', 'scope', 'note'];
 /** The text as a reader sees it: compatibility forms folded (fullwidth digits), invisible marks removed, each white-space run one space. */
 export const readerView = (s) => s.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/g, ' ');
 
+/** One private-use character that the text does not hold, or '' when it holds all of them. */
+const freeMark = (s) => { for (let c = 0xe000; c < 0xf8ff; c++) if (!s.includes(String.fromCharCode(c))) return String.fromCharCode(c); return ''; };
+
+/**
+ * One text, masked as a reader sees it. Two passes, composed: the raw text, then the reader view (white space collapsed, invisible marks gone, as the
+ * browser shows it) of the masked text (critic pass 2, item 1: "PR", 7 spaces, a number escapes the 8-character look-back of the matcher). Never "the
+ * bigger count": on equal counts that kept the raw text and left an id that only the reader view finds (CodeRabbit CLI run 1, agentic-os-listed-id-mask).
+ * The token ends in a hex letter, so before the second pass it is swapped for one private-use character that the text does not hold, and swapped back
+ * after: a folded fullwidth sha glued to the token must not make one long hex run (CodeRabbit CLI run 2, finding 1). With no free character the text
+ * becomes the token alone (fail closed). Returns { text, masked }.
+ */
+export function maskText(text, ids) {
+  const m = maskListed(text, ids);
+  const mark = freeMark(m.text);
+  if (mark === '') return { text: TOKEN, masked: 1 };
+  const swapped = m.text.split(TOKEN).join(mark);
+  const flat = readerView(swapped);
+  const f = flat === swapped ? { text: m.text, masked: 0 } : maskListed(flat, ids);
+  return { text: f.masked > 0 ? f.text.split(mark).join(TOKEN) : m.text, masked: m.masked + f.masked };
+}
+
 /**
  * Masks, in place, every lane text the page shows, at the source: right after the DB read, before any HTML escape, JSON.stringify or cut
  * (card coord-board-mask-ids; the kb-data JSON block and the cut session lines hid ids from a page-level mask). Fields: lane title, scope,
@@ -183,21 +207,10 @@ export const readerView = (s) => s.normalize('NFKC').replace(/\p{Default_Ignorab
 export function maskLaneRows({ lanes = [], sessions = [], events = [] } = {}, ids) {
   if (!Array.isArray(ids) || ids.length === 0) return 0;
   let n = 0;
-  // Two passes, composed: the raw text, then the reader view (white space collapsed, invisible marks gone, as the browser shows it) of the
-  // masked text (critic pass 2, item 1: "PR", 7 spaces, a number escapes the 8-character look-back of the matcher). Never "the bigger count":
-  // on equal counts that kept the raw text and left an id that only the reader view finds (CodeRabbit CLI run 1, agentic-os-listed-id-mask).
-  // The token ends in a hex letter, so before the second pass it is swapped for one private-use character that the text does not hold, and
-  // swapped back after: a folded fullwidth sha glued to the token must not make one long hex run (CodeRabbit CLI run 2, finding 1).
-  const freeMark = (s) => { for (let c = 0xe000; c < 0xf8ff; c++) if (!s.includes(String.fromCharCode(c))) return String.fromCharCode(c); return ''; };
   const field = (row, key) => {
     if (!row || typeof row[key] !== 'string' || row[key] === '') return;
-    const m = maskListed(row[key], ids);
-    const mark = freeMark(m.text);
-    if (mark === '') { row[key] = TOKEN; n += 1; return; } // no free character: fail closed, the field is the token alone
-    const swapped = m.text.split(TOKEN).join(mark);
-    const flat = readerView(swapped);
-    const f = flat === swapped ? { text: m.text, masked: 0 } : maskListed(flat, ids);
-    if (m.masked + f.masked > 0) { row[key] = f.masked > 0 ? f.text.split(mark).join(TOKEN) : m.text; n += m.masked + f.masked; }
+    const m = maskText(row[key], ids);
+    if (m.masked > 0) { row[key] = m.text; n += m.masked; }
   };
   for (const l of lanes) for (const k of LANE_TEXT) field(l, k);
   for (const s of sessions) {
@@ -206,6 +219,133 @@ export function maskLaneRows({ lanes = [], sessions = [], events = [] } = {}, id
   }
   for (const e of events) field(e, 'body');
   return n;
+}
+
+// ---------------------------------------------------------------- a whole answer
+
+/** Objects and lists inside each other, at most. JSON.stringify of a much deeper value ends in a stack error with no useful text. */
+const MAX_DEPTH = 200;
+const MSG_LIST = 'the listed id list is missing, empty or not a list of texts; the answer was not checked';
+const MSG_KIND = 'the answer holds a value that JSON cannot hold; it was not checked';
+const MSG_CYCLE = 'the answer holds itself (a cycle); it was not checked';
+const MSG_DEEP = 'the answer is too deep; it was not checked';
+
+const coded = (code, message) => Object.assign(new Error(message), { code });
+
+/** The list, or an Error with code LISTED_IDS. One value that is not a text is enough: countIdsIn skips such an id in silence. */
+function checkIds(ids) {
+  if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id) => typeof id === 'string' && id !== '')) throw coded('LISTED_IDS', MSG_LIST);
+  return ids;
+}
+
+const isPlain = (v) => { const p = Object.getPrototypeOf(v); return p === null || Object.getPrototypeOf(p) === null; };
+
+/** The key for `name` in `out`: itself, else "<name>-2", "-3" ... The first text that is neither in `out` nor a key of the source object. */
+function freeKey(name, out, source) {
+  if (!Object.hasOwn(out, name)) return name;
+  let n = 2;
+  while (Object.hasOwn(out, `${name}-${n}`) || Object.hasOwn(source, `${name}-${n}`)) n += 1;
+  return `${name}-${n}`;
+}
+
+/**
+ * A copy of `value` with `onText` on each string and each key, and `onNumber` on each number.
+ *   Two equal keys: both values stay (freeKey), in the order of the object. A key such as __proto__ is an ordinary key: it is defined, never assigned.
+ *   undefined stays, and JSON leaves it out as it always does. A value that JSON would change or drop in silence (a function, a symbol, a bigint, NaN,
+ *   Infinity, a Date, a Map, any class instance), a cycle, and more than MAX_DEPTH levels throw code MASK_INPUT with a fixed text. The same object in
+ *   two places is no cycle.
+ */
+function copyDeep(value, onText, onNumber) {
+  const open = new Set(); // the objects above the present one
+  const within = (v, make) => {
+    if (open.has(v)) throw coded('MASK_INPUT', MSG_CYCLE);
+    if (open.size >= MAX_DEPTH) throw coded('MASK_INPUT', MSG_DEEP);
+    open.add(v);
+    const out = make();
+    open.delete(v);
+    return out;
+  };
+  const copyObject = (v) => {
+    const out = {};
+    for (const [key, inner] of Object.entries(v)) {
+      Object.defineProperty(out, freeKey(onText(key), out, v), { value: walk(inner), enumerable: true, writable: true, configurable: true });
+    }
+    return out;
+  };
+  const walk = (v) => {
+    if (typeof v === 'string') return onText(v);
+    if (Number.isFinite(v)) return onNumber(v);
+    if (v === null || v === undefined || typeof v === 'boolean') return v;
+    if (Array.isArray(v)) return within(v, () => Array.from(v, walk));
+    if (typeof v !== 'object' || !isPlain(v)) throw coded('MASK_INPUT', MSG_KIND);
+    return within(v, () => copyObject(v));
+  };
+  return walk(value);
+}
+
+/** Listed ids in a text, as written plus as a reader sees it. Counts only: 0 means that neither view holds one. */
+function countText(text, ids) {
+  const flat = readerView(text);
+  return countListed(text, ids) + (flat === text ? 0 : countListed(flat, ids));
+}
+
+/**
+ * Stands between two texts that are checked in one call of the matcher. No id and no context word can reach across it: "|" is no digit, no hex letter,
+ * no ":" and no white space, and the line breaks keep it apart from the texts. So one call over many texts finds an id exactly when one of them has it.
+ */
+const BETWEEN = '\n|\n';
+const countTexts = (texts, ids) => countText(texts.join(BETWEEN), ids);
+
+/** The texts that hold a listed id: all of them in one call, then each half of a part that has a hit. One call for each text took 1.7 s on a board of 500. */
+function textsWithIds(texts, ids) {
+  if (texts.length === 0 || countTexts(texts, ids) === 0) return [];
+  if (texts.length === 1) return texts;
+  const half = texts.length >> 1;
+  return [...textsWithIds(texts.slice(0, half), ids), ...textsWithIds(texts.slice(half), ids)];
+}
+
+/** Every different string, key and number (as bare text) of a value. Throws as copyDeep does. */
+function textsOf(value) {
+  const texts = new Set();
+  copyDeep(value, (s) => { texts.add(s); return s; }, (n) => { texts.add(String(n)); return n; });
+  return [...texts];
+}
+
+/**
+ * A copy of `value` with every listed id replaced by TOKEN in each string and each key (maskText: both passes on one text). The input is not changed. A
+ * list that is missing, empty or holds a value that is no text throws code LISTED_IDS. Returns { value, masked }.
+ *
+ * A JSON number becomes the text TOKEN exactly when its digits as bare text count in countListed, so with 7 digits or more. Do not widen this: listed
+ * short numbers collide with lease seconds and counters, and holdout-ids.mjs states that a bare small number never matches (seat ruling, 2026-12-22).
+ */
+export function maskDeep(value, ids) {
+  checkIds(ids);
+  const texts = textsOf(value);
+  // A text that holds the token already goes to maskText too: a folded sha glued to the token is found only after the swap in it.
+  const glued = texts.filter((s) => s.includes(TOKEN));
+  const found = new Map([...glued, ...textsWithIds(texts.filter((s) => !s.includes(TOKEN)), ids)].map((s) => [s, maskText(s, ids)]));
+  let masked = 0;
+  const copy = copyDeep(value, (s) => {
+    const m = found.get(s);
+    if (m === undefined) return s;
+    masked += m.masked;
+    return m.text;
+  }, (n) => {
+    if (!found.has(String(n))) return n;
+    masked += 1;
+    return TOKEN;
+  });
+  return { value: copy, masked };
+}
+
+/**
+ * How many listed ids an answer still holds: in its strings, keys and numbers as they are, and in the whole JSON text (an id that two fields make
+ * together). Each view misses a case that the other finds: JSON writes a line break as two characters. Send nothing when it is above 0. An id can count
+ * more than once: only 0 has a meaning. Throws as maskDeep does.
+ */
+export function countDeep(value, ids) {
+  checkIds(ids);
+  return countTexts(textsOf(value), ids) + countText(JSON.stringify(value) ?? '', ids);
 }
 
 const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', middot: '·' };
