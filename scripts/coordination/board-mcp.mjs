@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /** The stdio entry point. No environment file, database or guide reads on import. */
-import { randomInt } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { randomInt, randomUUID } from 'node:crypto';
+import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
+import { readIdList } from './board-mask.mjs';
 import { assertLocalHost, assertScratchUrl, dbNameOf, loadPg } from './scratch-db.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -38,37 +39,50 @@ export function boardConfig(env = process.env, read = readFileSync) {
   }
 }
 
-/** One attempt. Disconnect also rolls back any transaction interrupted by a failure. */
+// One connection per actual read. The tool can finish without asking for a database
+// (guide, bad list, cache hit). A failed query stays visible to the retry policy even
+// when the caller has already translated its error to a fixed tool outcome.
 async function attempt(address, read, connectionTimeoutMillis) {
-  const client = new Reader({ connectionString: address, connectionTimeoutMillis });
+  let client;
   let failure;
-  client.on('error', (error) => { failure ??= error; });
-  try {
+  async function open() {
+    Reader ??= loadPg().Client;
+    client = new Reader({
+      connectionString: address, connectionTimeoutMillis,
+      statement_timeout: 10000, query_timeout: 10000,
+    });
+    client.on('error', (error) => { failure ??= error; });
     await client.connect();
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const { rows } = await client.query(
       "SELECT current_user = 'agentic_os_app' AND current_database() = $1 AS correct", [dbNameOf(address)]);
-    if (!rows[0]?.correct) return offline();
+    if (!rows[0]?.correct) throw new Error('reader unavailable');
+  }
 
-    // A tool can turn a failed query into a fixed outcome. Keep the SQLSTATE for the
-    // retry decision even then. The read only needs the query interface of board-read.
+  let ready;
+  try {
     const result = await read({
       async query(sql, params) {
-        try { return await client.query(sql, params); }
-        catch (error) { failure ??= error; throw error; }
+        try {
+          ready ??= open();
+          await ready;
+          return await client.query(sql, params);
+        } catch (error) {
+          failure ??= error;
+          throw error;
+        }
       },
     });
     if (failure) throw failure;
-    await client.query('COMMIT');
+    if (client) await client.query('COMMIT');
     return result;
   } finally {
-    await client.end();
+    // Closing also rolls back an interrupted read.
+    await client?.end();
   }
 }
 
-/** J9. Pass boardConfig().address and a read-only callback returning a K6 outcome.
- * Resolve pg on first use. Keep no pool and hold no connection during the retry wait.
- */
+/** J9. No pool or held connection during the retry wait. */
 export async function withBoardReader(address, read) {
   if (!dbNameOf(address)) return offline();
   const deadline = performance.now() + 5000;
@@ -76,9 +90,11 @@ export async function withBoardReader(address, read) {
     const left = deadline - performance.now();
     if (left <= 0) return { ok: false, kind: 'refused', rule: 'busy' };
     try {
-      Reader ??= loadPg().Client;
       return await attempt(address, read, Math.min(2000, Math.ceil(left)));
     } catch (error) {
+      if (error?.code === '57014' || error?.message === 'Query read timeout') {
+        return { ok: false, kind: 'error', rule: 'timeout' };
+      }
       if (error?.code !== '53300') return offline();
     }
     const remaining = Math.ceil(deadline - performance.now());
@@ -86,7 +102,34 @@ export async function withBoardReader(address, read) {
   }
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  process.stderr.write('ENV: board MCP server package is not ready\n');
-  process.exitCode = 2;
+function actorOf(args) {
+  if (!args.length) return 'ext-anon';
+  if (args.length !== 2 || args[0] !== '--actor' || !['ext-code', 'ext-desk', 'ext-t3cx', 'ext-anon'].includes(args[1])) {
+    throw new Error('invalid actor');
+  }
+  return args[1];
 }
+
+export async function main() {
+  try {
+    const actor = actorOf(process.argv.slice(2));
+    const config = boardConfig();
+    const session = process.env.CLAUDE_CODE_SESSION_ID;
+    const origin = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(session) ? session : randomUUID();
+    let ids;
+    try { ids = readIdList(config.idRoot); } catch { ids = null; }
+    // Import here so an incomplete installation also gives one fixed ENV line.
+    const { serveBoard } = await import('./board-mcp-tools.mjs');
+    await serveBoard({ config, actor, origin, ids, withBoardReader });
+  } catch {
+    process.stderr.write('ENV: board MCP could not start\n');
+    process.exitCode = 2;
+  }
+}
+
+// The home shim calls main explicitly. Resolve junctions and drive case for a direct start.
+function directStart() {
+  try { return realpathSync.native(process.argv[1]) === realpathSync.native(fileURLToPath(import.meta.url)); }
+  catch { return false; }
+}
+if (directStart()) await main();
