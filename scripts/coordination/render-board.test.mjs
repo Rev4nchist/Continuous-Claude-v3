@@ -1446,6 +1446,7 @@ describe('render-board.mjs against a scratch database', () => {
   //   - done lanes are back in the page data; a listed id in a blocked reason is not masked
   describe('columns', () => {
     const KEY = 'zz-rb-cols';
+    const HOLDER = 'aaaa1111-0000-4000-8000-000000000001';
     const CUT = '2027 later list (Dave cut list 12-17)';
     const EXPECT = {
       progress: ['cols-active'],
@@ -1472,10 +1473,10 @@ describe('render-board.mjs against a scratch database', () => {
     before(async () => {
       await sql(async (c) => {
         await c.query(`INSERT INTO agentic_os.lane (id, title, track, state, band, note, owner_session_id, lease_expires_at, due_at, project_key) VALUES
-          ('cols-active', 'held now', 'zz', 'active', 'P1', 'WAITS ON: nothing', 'zz-rb-s-a', now() + interval '60 minutes', NULL, $1),
+          ('cols-active', 'held now', 'zz', 'active', 'P1', 'WAITS ON: nothing', '${HOLDER}', now() + interval '60 minutes', NULL, $1),
           ('cols-ready', 'ready', 'zz', 'ready', 'P0', NULL, NULL, NULL, NULL, $1),
-          ('cols-park1', 'parked one', 'zz', 'review', 'P1', 'PARKED until Tue -- seat slot word', 'zz-rb-s-a', now() + interval '20 hours', NULL, $1),
-          ('cols-park2', 'parked two', 'zz', 'review', 'P2', NULL, 'zz-rb-s-a', now() + interval '20 hours', NULL, $1),
+          ('cols-park1', 'parked one', 'zz', 'review', 'P1', 'PARKED until Tue -- seat slot word', '${HOLDER}', now() + interval '20 hours', NULL, $1),
+          ('cols-park2', 'parked two', 'zz', 'review', 'P2', NULL, '${HOLDER}', now() + interval '20 hours', NULL, $1),
           ('cols-ask', 'asks', 'zz', 'review', 'P1', 'WAITS ON: Dave picks <A> or B. NEXT: go', NULL, NULL, NULL, $1),
           ('cols-gone', 'nobody holds it', 'zz', 'active', 'P1', NULL, 'zz-rb-s-none', now() - interval '1 day', NULL, $1),
           ('cols-why', 'blocked with a reason', 'zz', 'blocked', 'P2', NULL, NULL, NULL, NULL, $1),
@@ -1490,9 +1491,12 @@ describe('render-board.mjs against a scratch database', () => {
         await ev('cols-why', { state: 'blocked', reason: 'load <proof> not met' });
         await ev('cols-why', { state: 'blocked', parked: true, reason: 'a park is not a block' });
       });
+      fs.writeFileSync(path.join(E2E.identity, `${HOLDER}.json`), JSON.stringify({ uuid: HOLDER, name: 'Seat <one>' }));
       edit = page('cols-edit', ['--interactive']);
       ro = page('cols-ro');
     });
+
+    after(() => fs.rmSync(path.join(E2E.identity, `${HOLDER}.json`), { force: true }));
 
     const board = (html) => /<div class="kb-board"[\s\S]*?(?=<script type="application\/json"|<\/section>)/.exec(html)[0];
     const colOf = (html, key) => board(html).split('<div class="kcol"').find((c) => c.startsWith(` data-col="${key}"`)) ?? '';
@@ -1535,9 +1539,11 @@ describe('render-board.mjs against a scratch database', () => {
       }
     });
 
-    it('a parked card shows who holds it and when the park ends, not a countdown of minutes', () => {
+    it('a parked card says parked, not review, names the session that holds it, and says when the park ends', () => {
       for (const html of [edit, ro]) {
-        assert.match(card(html, 'cols-park1'), /kb-who mono/);
+        assert.match(card(html, 'cols-park1'), /<span class="pill p-warn">parked<\/span>/);
+        assert.match(card(html, 'cols-park1'), /<span class="kb-who mono">Seat &lt;one&gt; #aaaa1111<\/span>/);
+        assert.match(card(html, 'cols-active'), /<span class="kb-who mono">Seat &lt;one&gt; #aaaa1111<\/span>/);
         assert.match(card(html, 'cols-park1'), /parked until [A-Z][a-z]{2} \d+, \d+:\d{2}/);
         assert.doesNotMatch(card(html, 'cols-park1'), /\d+m left/);
       }
@@ -1564,7 +1570,7 @@ describe('render-board.mjs against a scratch database', () => {
     it('with no run order Next says so; with one it follows it, numbers it and says who set it; an old order is marked', async () => {
       assert.match(colOf(edit, 'next'), /No run order set\. Shows parked and ready\./);
       assert.doesNotMatch(colOf(edit, 'next'), /kb-rank/);
-      const put = (detail, age) => sql((c) => c.query(`INSERT INTO agentic_os.lane_event (session_id, kind, project_key, detail, occurred_at) VALUES ('zz-rb-s-a', 'order', $1, $2::jsonb, now() - $3::interval)`, [KEY, JSON.stringify(detail), age]));
+      const put = (detail, age) => sql((c) => c.query(`INSERT INTO agentic_os.lane_event (session_id, kind, project_key, detail, occurred_at) VALUES ('${HOLDER}', 'order', $1, $2::jsonb, now() - $3::interval)`, [KEY, JSON.stringify(detail), age]));
       await put({ now: [], order: ['cols-ready'] }, '3 days');
       const old = page('cols-order-old', ['--interactive']);
       assert.match(colOf(old, 'next'), /<p class="kb-sub is-old"/);
@@ -1574,7 +1580,7 @@ describe('render-board.mjs against a scratch database', () => {
       assert.deepEqual([...colOf(html, 'next').matchAll(/class="kb-rank mono"[^>]*>(\d+)</g)].map((m) => m[1]), ['1', '2']);
       assert.deepEqual(ids(html, 'progress'), ['cols-park2']);
       assert.ok(ids(html, 'blocked').includes('cols-why'), 'a blocked card is never in Next');
-      assert.match(colOf(html, 'next'), /Run order by [^<]*zz-rb-s-/);
+      assert.match(colOf(html, 'next'), /Run order by Seat &lt;one&gt; #aaaa1111/);
       assert.doesNotMatch(colOf(html, 'next'), /is-old/);
       await put({ cleared: true, now: [], order: [] }, '0 seconds');
       assert.match(colOf(page('cols-order-off', ['--interactive']), 'next'), /No run order set/);

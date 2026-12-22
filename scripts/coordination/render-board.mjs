@@ -335,23 +335,25 @@ let kbSeq = 0;
 // The holder line: who holds the card and how long the lease has left. A parked card shows when its park ends.
 // ro: the read-only page has no script to refresh a countdown, so it shows the lease end as a clock time.
 const kbLeaseEnd = (iso) => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+/** `park` sets state review and makes the lease the park. A review lane whose lease runs is parked, whatever the word says. */
+const parkedNow = (l) => l.state === 'review' && Boolean(l.owner_session_id) && new Date(l.lease_expires_at) > GENERATED_AT;
 const kbHolder = (l, ro = false) => {
   const owner = l.owner_session_id;
   const leaseMin = l.lease_expires_at
     ? Math.round((new Date(l.lease_expires_at) - Date.now()) / 60000) : null;
-  if (l.state === 'review' && owner && leaseMin > 0) {
-    return `<div class="kb-holder"><span class="kb-who mono">${esc(short(owner))}</span><span class="kb-lease mono">parked until ${esc(kbLeaseEnd(l.lease_expires_at))}</span></div>`;
+  if (parkedNow(l)) {
+    return `<div class="kb-holder"><span class="kb-who mono">${esc(label(owner))}</span><span class="kb-lease mono">parked until ${esc(kbLeaseEnd(l.lease_expires_at))}</span></div>`;
   }
   if (ro) {
     const end = l.lease_expires_at ? kbLeaseEnd(l.lease_expires_at) : '';
     return `<div class="kb-holder">${owner
-      ? `<span class="kb-who mono">${esc(short(owner))}</span>${leaseMin !== null && leaseMin <= 0
+      ? `<span class="kb-who mono">${esc(label(owner))}</span>${leaseMin !== null && leaseMin <= 0
         ? `<span class="pill p-warn">LAPSED</span><span class="kb-lease mono">lease ended ${esc(end)}</span>`
         : leaseMin !== null ? `<span class="kb-lease mono">lease ends ${esc(end)}</span>` : ''}${tickPill(l)}`
       : '<span class="kb-lease mono">unclaimed</span>'}</div>`;
   }
   return `<div class="kb-holder">${owner
-    ? `<span class="kb-who mono">${esc(short(owner))}</span>${leaseMin !== null && leaseMin <= 0
+    ? `<span class="kb-who mono">${esc(label(owner))}</span>${leaseMin !== null && leaseMin <= 0
       ? '<span class="pill p-warn">LAPSED</span>' : leaseMin !== null ? `<span class="kb-lease mono">${leaseMin}m left</span>` : ''}${tickPill(l)}`
     : '<span class="kb-lease mono">unclaimed</span>'}</div>`;
 };
@@ -366,7 +368,7 @@ const kbCard = (l, ro = false) => {
   const prio = kbPrio(l) !== null ? `<span class="kb-prio mono" title="Rank inside the band (lane.priority)">rank ${kbPrio(l)}</span>` : '';
   const band = bandChipHtml(l, 'kb-band');
   const place = f.place ? `<span class="kb-rank mono" title="Place in the run order">${f.place}</span>` : '';
-  const state = f.deferred ? '<span class="pill p-idle">deferred</span>' : `<span class="pill ${PILL[l.state] || 'p-idle'}">${esc(l.state)}</span>`;
+  const state = f.deferred ? '<span class="pill p-idle">deferred</span>' : `<span class="pill ${PILL[l.state] || 'p-idle'}">${parkedNow(l) ? 'parked' : esc(l.state)}</span>`;
   // An open dependency already shows as "waits on" in the same card.
   const reason = f.why && !(f.column === 'blocked' && waitsOf(l).length) ? `<p class="kb-reason">${esc(f.why)}</p>` : '';
   const holder = active || l.owner_session_id ? kbHolder(l, ro) : '';
