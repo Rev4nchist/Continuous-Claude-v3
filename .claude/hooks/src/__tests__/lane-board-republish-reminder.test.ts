@@ -133,6 +133,23 @@ describe('lane change fires once per batch', () => {
     expect(d.message).toBeUndefined();
   });
 
+  // Card board-publish-signal-db. `order` alone prints the order: it must not start a render.
+  it.each([
+    ['order set a b', 'order'],
+    ['order set --now a b --reason "why"', 'order'],
+    ['order clear', 'order'],
+    ['band a P1', 'band'],
+  ])('%s is a lane change that does not ask', (rest, verb) => {
+    const d = decide(bash(`node scripts/coordination/lane.mjs ${rest}`), false);
+    expect(d.action).toBe('mark');
+    expect(d.verb).toBe(verb);
+    expect(d.message).toBeUndefined();
+  });
+
+  it.each(['order', 'order --json', 'order --project continuous-claude'])('%s only reads the run order', (rest) => {
+    expect(decide(bash(`node scripts/coordination/lane.mjs ${rest}`), false).action).toBe('none');
+  });
+
   it('accepts an absolute Windows path, a quoted path and a PowerShell call', () => {
     const cmds = [
       'node C:\\Users\\dkhay\\continuous-claude\\scripts\\coordination\\lane.mjs done lane-1',
