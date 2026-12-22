@@ -2164,7 +2164,7 @@
       },
       {
         "name": "kanban-sync",
-        "description": "Carries Dave's lane-board kanban changes (order, status, band, notes, questions) into the lane database. Use when the user says \"sync the kanban\", \"read my priorities\" or \"what did Dave change on the board\", and at the start of lane work, before claiming a lane."
+        "description": "Carries Dave's lane-board card changes (status, band, notes, questions) into the lane database. Use when the user says \"sync the kanban\", \"read my priorities\" or \"what did Dave change on the board\", and at the start of lane work, before claiming a lane."
       },
       {
         "name": "knowledge-base",
