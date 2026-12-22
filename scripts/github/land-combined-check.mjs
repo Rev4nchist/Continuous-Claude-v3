@@ -19,14 +19,14 @@
  * Code is judged by extension (and without regard to case) inside scripts/, .githooks/, .claude/hooks|scripts|skills|plugins|servers/: mjs cjs js ts tsx ps1 psm1 sh py json bat cmd, plus an
  * extensionless .githooks file. A .list, .jsonl, .html, .css, .sql, .xml, .state, .gitignore, a doc and anything under fixtures/ is data. A plugin or server .ts has no checker here (carried).
  * The default checks look at the files the PR changes in the merged tree (names read with git diff -z and core.quotePath=false, so a non-ASCII name stays itself):
- *   .claude/hooks/**   hooks build (.ts .tsx .json .mjs only), then vitest from the shared store on the changed hook test files; a hook .mjs also gets node --check; another hook file is parsed
+ *   .claude/hooks/**   hooks build (.ts .tsx .json .mjs only), then vitest from the shared store on the changed hook test files; a hook .mjs also gets node --check and a hook .json a JSON parse; another hook file is parsed
  *   any *.test.mjs     node --test on the changed test files
  *   opc/**: a changed opc test file (tests/ or scripts/core/) runs under pytest with CI's dead database urls and an empty HOME, judged by the opc baseline AT THE BASE SHA
  *     (a PR cannot list its own new failure): only a failure that is NOT in the baseline fails; a report that ran nothing, or a module that skipped whole and is not in
  *     the baseline skippedWhole list, fails too. Another opc .py gets py_compile. opc toml, lock and sql files are not code.
  *   apps/agentic-os/**.ts, .tsx: tsc on a temp tsconfig that maps packages to the primary checkout's node_modules (no link into the tree).
  *   any other changed code file: one parse-only check each, never a run: node --check (.mjs .cjs .js), the PowerShell parser (.ps1, the file name in an env var),
- *     bash -n (.sh, extensionless .githooks files), py_compile (.py), JSON.parse (.json). See parseChecks.
+ *     bash -n (.sh, extensionless .githooks files), py_compile (.py), JSON.parse (.json). See parseChecks. They run FIRST: the hooks build rewrites dist, and a parse after it reads the rebuilt file.
  *   a changed code file that none of these covers is a REFUSAL that names it, also when other files of the PR were checked (a covered file must not hide an uncovered one).
  *   a PR that only deletes code has nothing to parse: "no checkable code" (a deleted agentic-os .ts still runs tsc, its importers can break).
  *   no code file at all (docs, data, opc and agentic-os config, tsconfig files, or only doc files under a code folder): "no code", it passes with nothing to run.
@@ -190,8 +190,9 @@ export function planChecks(changed, tree, deps = {}) {
   const aos = agenticOsChecks(changed, tree, deps);
   checks.push(...aos.checks); aos.covered.forEach((f) => covered.add(f));
   const parse = parseChecksPlan(changed, tree, deps);
-  checks.push(...parse.checks); parse.covered.forEach((f) => covered.add(f));
-  return { checks, unchecked: code.filter((f) => present(f) && !covered.has(f)), deleted: code.filter((f) => !present(f)) };
+  parse.covered.forEach((f) => covered.add(f));
+  // The parse checks go first: the hooks build rewrites .claude/hooks/dist, so a node --check after it would read the rebuilt file, not the merged one.
+  return { checks: [...parse.checks, ...checks], unchecked: code.filter((f) => present(f) && !covered.has(f)), deleted: code.filter((f) => !present(f)) };
 }
 
 /** The checks alone (the plan without the verdict on uncovered files). */
@@ -302,8 +303,8 @@ const PS_PARSE = "$ErrorActionPreference='Stop';$f=$env:LAND_PS_FILE;$e=$null;$t
  * Returns { checks, covered }. A code file of another kind is in neither: planChecks names it as unchecked.
  */
 function parseChecksPlan(changed, tree, deps) {
-  // pytest parses an opc test; the hooks build covers its own file kinds, except a hook .mjs: the build does not read every one, so each gets its node --check too.
-  const code = changed.filter((f) => isCode(f) && existsSync(join(tree, f)) && !OPC_TEST.test(f) && (!isHookBuild(f) || /\.mjs$/i.test(f)));
+  // pytest parses an opc test; the hooks build covers its own file kinds, except a hook .mjs or .json: the build does not read every one, so each gets its own parse too.
+  const code = changed.filter((f) => isCode(f) && existsSync(join(tree, f)) && !OPC_TEST.test(f) && (!isHookBuild(f) || /\.(mjs|json)$/i.test(f)));
   const checks = [];
   const covered = [];
   const add = (f, name, argv, extra = {}) => { checks.push({ name, argv, cwd: tree, ...extra }); covered.push(f); };

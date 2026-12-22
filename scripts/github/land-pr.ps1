@@ -523,9 +523,9 @@ function Test-DecisionsEnforced {
 }
 
 # land.combined_check of review-router.config.json (card land-combined-check): 'enforce' refuses a PR whose merged tree fails the fast checks
-# and holds the sync until main CI is green; 'warn' (the default only when no root has the key; the repo config pins enforce) prints the same findings and never stops the land;
+# and holds the sync until main CI is green (also the default when no root has the key: a lost key must not switch the gate off); 'warn' prints the same findings and never stops the land;
 # 'off' skips both. Of the two roots (-RepoPath and the checkout this script runs from) the stricter value wins; a value that is not one of
-# the three counts as 'enforce' (a typo must not switch a gate off). A missing or unreadable file gives the default 'warn'.
+# the three counts as 'enforce' (a typo must not switch a gate off). A root with no file or no key has no say; a file that cannot be read counts as 'enforce'.
 function Get-CombinedCheckMode {
   $rank = @{ off = 0; warn = 1; enforce = 2 }
   $found = @()
@@ -538,12 +538,12 @@ function Get-CombinedCheckMode {
       $word = "$value".ToLowerInvariant()
       $found += $(if ($rank.ContainsKey($word)) { $word } else { 'enforce' })
     } catch {
-      # A config that exists and cannot be read (a broken file, or keys that differ only in case) counts as enforce: it must never look like a quiet warn default.
+      # A config that exists and cannot be read (a broken file, or keys that differ only in case) counts as enforce: it must never look like a root with no key.
       $found += 'enforce'
       Write-Host "  WARNING: land.combined_check: $cfg cannot be read ($("$($_.Exception.Message)".Split("`n")[0])). That root counts as enforce." -ForegroundColor Yellow
     }
   }
-  if (-not $found.Count) { return 'warn' }
+  if (-not $found.Count) { return 'enforce' }
   return ($found | Sort-Object { $rank[$_] } | Select-Object -Last 1)
 }
 
@@ -712,12 +712,19 @@ if (-not $pull.merged -and -not $CleanupOnly) {
   }
   if ($isCcv3Repo -and $combinedMode -ne 'off') {
     Step "combined check for #$Pr ($combinedMode): the PR head joined to $Remote/main in a temp worktree"
-    $combinedOut = node (Join-Path $PSScriptRoot 'land-combined-check.mjs') --repo-path $RepoPath --remote $Remote --head $head --mode $combinedMode
+    # 1800 s for each check: the helper's own default of 600 s stopped a changed test file that was only slow (land-combined.log, 2026-12-15).
+    $combinedOut = node (Join-Path $PSScriptRoot 'land-combined-check.mjs') --repo-path $RepoPath --remote $Remote --head $head --mode $combinedMode --timeout-sec 1800
     $combinedCode = $LASTEXITCODE
     $combinedOut | Out-Host
     # Only enforce stops the land. In warn mode the helper itself exits 0 on a finding; a helper that did not run at all (node missing,
     # a crash) is a warning too, so the pilot cannot strand a land.
     if ($combinedCode -and $combinedMode -eq 'enforce') { Fail "combined check stopped #$Pr (exit $combinedCode). Nothing was merged. Read the line above: fix main or the PR, then re-run. Setting land.combined_check back to warn or off in review-router.config.json needs Dave's tap." }
+    # Exit 0 alone is not proof that the check ran (a helper that loaded and did nothing also exits 0): enforce needs its own PASS or skipped line, as the last line.
+    # In warn mode a finding also exits 0, with the helper's own WARNING line: that is an answer too.
+    $combinedAnswer = if ($combinedMode -eq 'enforce') { '^combined check: (PASS|skipped)' } else { '^combined check: (PASS|skipped|WARNING)' }
+    $combinedQuiet = -not $combinedCode -and -not ("$($combinedOut | Select-Object -Last 1)" -match $combinedAnswer)
+    if ($combinedQuiet -and $combinedMode -eq 'enforce') { Fail "the combined check gave no PASS or skipped line for #$Pr (exit 0). Nothing was merged. Run the land from the checkout's real path, not through a link, then re-run." }
+    if ($combinedQuiet) { Write-Host "  WARNING (warn mode): the combined check gave no PASS or skipped line (exit 0). The land goes on." -ForegroundColor Yellow }
     if ($combinedCode) { Write-Host "  WARNING (warn mode): the combined check did not run cleanly (exit $combinedCode). The land goes on." -ForegroundColor Yellow }
     $done.Add("combined check ($combinedMode)")
   }
@@ -803,9 +810,10 @@ if ($syncWanted -and $ciMode -ne 'off') {
   $ciOut = node (Join-Path $PSScriptRoot 'land-main-ci.mjs') --repo $Repo --sha $ciSha
   $ciCode = $LASTEXITCODE
   $ciOut | Out-Host
-  if ($ciCode) {
-    $ciWhy = "$($ciOut | Select-Object -Last 1)"
-    if (-not $ciWhy) { $ciWhy = "main CI is not green (exit $ciCode)" }
+  # As for the combined check: exit 0 counts only with the helper's own green line.
+  $ciLast = "$($ciOut | Select-Object -Last 1)"
+  if ($ciCode -or -not ($ciLast -match '^main CI: green on ')) {
+    $ciWhy = if (-not $ciCode) { 'the main CI helper gave no green line (exit 0)' } elseif ($ciLast) { $ciLast } else { "main CI is not green (exit $ciCode)" }
     if ($ciMode -eq 'enforce') { $ciHold = $ciWhy }
     else { Write-Host "  WARNING (warn mode): $ciWhy. The sync goes on." -ForegroundColor Yellow }
   }

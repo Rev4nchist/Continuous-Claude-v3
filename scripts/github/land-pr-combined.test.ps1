@@ -279,6 +279,11 @@ try {
   $r = Invoke-Land $c $p
   Check 'W21 warn, silent: a WARNING says so and the land goes on' ($r.Code -eq 0 -and (Test-Path $c.Merge) -and $r.Text -match 'WARNING \(warn mode\): the combined check gave no PASS or skipped line')
 
+  # W21b: a warn-mode finding exits 0 with the helper's own WARNING line: that is an answer, so no second warning may call it silent.
+  $c = New-Case 'w21b' -Config $warn -CombinedText 'combined check: WARNING (warn mode, not refused): check "x" failed'; $p = New-Paths 'w21b'
+  $r = Invoke-Land $c $p
+  Check 'W21b warn, a finding: the land goes on and the answer is not called silent' ($r.Code -eq 0 -and (Test-Path $c.Merge) -and $r.Text -match 'not refused' -and $r.Text -notmatch 'gave no PASS or skipped line')
+
   # W22: the same rule for the main CI helper: exit 0 without its green line holds the sync in enforce mode.
   foreach ($quiet in @(@('silent', ''), @('other line', 'main CI: not finished on 0123456 after 1200 s (x)'))) {
     $n = 'w22' + ($quiet[0] -replace '\W', ''); $c = New-Case $n -Config $enforce -CiText $quiet[1]; $p = New-Paths $n
