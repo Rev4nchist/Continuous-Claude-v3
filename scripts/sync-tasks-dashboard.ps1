@@ -1,6 +1,6 @@
 # CCv3 Scheduled-Tasks dashboard daily refresh.
-# Registered as the "CCv3-Dashboard-Sync" task (daily 20:00). Pipes the refresh prompt into a headless
-# claude -p that re-inventories the tasks (Get-ScheduledTask) and updates the Notion "Reports" dashboard
+# Registered as the "CCv3-Dashboard-Sync" task (daily 20:00). Reads the tasks (Get-ScheduledTask), then pipes
+# the refresh prompt and that table into a headless claude -p that updates the Notion "Reports" dashboard
 # (page 38f76fd7...) via the claude.ai Notion MCP -- reachability proven 2026-06-30.
 #
 # Manual run:  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sync-tasks-dashboard.ps1
@@ -103,10 +103,24 @@ $outFile = Join-Path $env:TEMP "ccv3-dash-out-$date.txt"
 $errFile = Join-Path $env:TEMP "ccv3-dash-err-$date.txt"
 $code = -1
 $syncTimedOut = $false
+# The wrapper reads the tasks, so claude needs no shell: this session reads Notion page text, and a bare Bash
+# rule approves every command. No prompt or no table, no claude.
+# The deny list wins over any allow rule in a settings file. --tools names the only built-in tools in the run.
+$tasks = ''
 try {
+  $tasks = "$(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskName -match 'CCv3|AIWeeklyReport' } | ForEach-Object { $i = $_ | Get-ScheduledTaskInfo -ErrorAction Stop; [pscustomobject]@{ Name=$_.TaskName; State=$_.State; Last=$i.LastRunTime; Result=$i.LastTaskResult; Next=$i.NextRunTime } } | Sort-Object Name | Format-Table -Auto | Out-String -Width 200)".Trim()
+} catch { "[$(Get-Date -Format o)] could not read the scheduled tasks: $_" | Tee-Log }
+# UTF-8 both ways: without -Encoding, powershell.exe 5.1 reads the prompt's emoji as CP1252.
+$promptText = ''
+try { $promptText = "$(Get-Content -Raw -Encoding UTF8 -ErrorAction Stop $prompt)" } catch { "[$(Get-Date -Format o)] could not read the prompt file: $_" | Tee-Log }
+$noInput = if (-not $tasks) { 'could not read the scheduled tasks' } elseif (-not $promptText.Trim()) { 'could not read the prompt file, or it is empty' } else { '' }
+try {
+  if ($noInput) { throw $noInput }
+  $inFile = Join-Path $env:TEMP "ccv3-dash-in-$date.txt"
+  [System.IO.File]::WriteAllText($inFile, "$promptText`n## Task table, captured $date`n`n$tasks`n", (New-Object System.Text.UTF8Encoding $false))
   $proc = Start-Process -FilePath (Join-Path $env:USERPROFILE '.local\bin\claude.exe') `
-    -ArgumentList '-p', '--model', $(if ($env:CCV3_HEADLESS_MODEL) { $env:CCV3_HEADLESS_MODEL } else { 'sonnet' }), '--allowedTools', 'Bash,ReadMcpResourceTool,mcp__claude_ai_Notion__notion-fetch,mcp__claude_ai_Notion__notion-update-page' `
-    -RedirectStandardInput $prompt -RedirectStandardOutput $outFile -RedirectStandardError $errFile `
+    -ArgumentList '-p', '--model', $(if ($env:CCV3_HEADLESS_MODEL) { $env:CCV3_HEADLESS_MODEL } else { 'sonnet' }), '--permission-mode', 'dontAsk', '--allowedTools', 'ReadMcpResourceTool,mcp__claude_ai_Notion__notion-fetch,mcp__claude_ai_Notion__notion-update-page', '--disallowedTools', 'Bash,PowerShell,Skill,mcp__notion', '--tools', 'ReadMcpResourceTool,ToolSearch' `
+    -RedirectStandardInput $inFile -RedirectStandardOutput $outFile -RedirectStandardError $errFile `
     -NoNewWindow -PassThru
   # Touch .Handle so .ExitCode remains readable after exit (PS -PassThru quirk).
   $null = $proc.Handle
@@ -126,7 +140,8 @@ try {
     if (Test-Path $f) { Get-Content $f -ErrorAction SilentlyContinue | Tee-Log | Out-Null }
   }
 } catch {
-  "[$(Get-Date -Format o)] claude -p launch threw (captured): $_" | Tee-Log
+  $what = if ($noInput) { 'claude not started' } else { 'claude -p launch threw (captured)' }
+  "[$(Get-Date -Format o)] ${what}: $_" | Tee-Log
 }
 "[$(Get-Date -Format o)] dashboard-sync finished (exit=$code, timedOut=$syncTimedOut)" | Tee-Log
 
@@ -205,12 +220,16 @@ if ($code -eq 0) {
 # verify failure records Warn with the verify reason so a silent no-op doesn't
 # read as a healthy sync).
 # This UPDATES the pessimistic pre-emit row in place (same $runStamp => same runId),
-# so a healthy day still ends with exactly one row. A timeout is Failed, not Warn:
+# so a healthy day still ends with exactly one row. A timeout or a non-zero exit is Failed, not Warn:
 # it produced no verified write at all, and defaulting to the worse state matches the
 # health-check wrapper's exit-code mapping convention (T6.1 #3).
-$status = if ($syncTimedOut) { 'Failed' } elseif ($code -eq 0 -and $verifyOk) { 'OK' } else { 'Warn' }
-$summary = if ($syncTimedOut) {
+$status = if ($syncTimedOut -or $noInput -or $code -ne 0) { 'Failed' } elseif ($verifyOk) { 'OK' } else { 'Warn' }
+$summary = if ($noInput) {
+  "$noInput; claude not started"
+} elseif ($syncTimedOut) {
   "claude -p exceeded the ${syncTimeoutSec}s timeout and was killed; no verified write"
+} elseif ($code -ne 0) {
+  "claude -p did not finish (exit=$code); no write. See .claude/logs/dashboard-sync/$date.log"
 } else {
   "scheduled-tasks section refreshed (exit=$code); verify: $verifyReason"
 }
@@ -237,5 +256,5 @@ try {
 # the scheduler's Last Run Result and the registry Status agree on the outcome.
 # A timeout normalizes to 1 rather than the -1 sentinel, so the scheduler shows a
 # plain failure instead of 0xFFFFFFFF.
-if ($syncTimedOut) { exit 1 }
+if ($syncTimedOut -or $noInput) { exit 1 }
 exit $code

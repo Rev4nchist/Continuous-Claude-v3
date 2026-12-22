@@ -149,7 +149,9 @@ function Invoke-Land($case, [string[]]$extra = @()) {
   $own = Join-Path $case.Dir 'own'; $ownGithub = Join-Path $own 'scripts\github'
   New-Item -ItemType Directory -Force -Path $ownGithub | Out-Null
   Copy-Item -LiteralPath $script -Destination (Join-Path $ownGithub 'land-pr.ps1') -Force
-  if ($case.OwnEnforce) { Set-Content -LiteralPath (Join-Path $own 'review-router.config.json') -Value ('{ "decisions": { "enforce": ' + $case.OwnEnforce + ' } }') }
+  # The combined check has its own test (land-pr-combined.test.ps1) and no stub here: warn, since no key in any root means enforce.
+  $ownDecisions = if ($case.OwnEnforce) { ', "decisions": { "enforce": ' + $case.OwnEnforce + ' }' } else { '' }
+  Set-Content -LiteralPath (Join-Path $own 'review-router.config.json') -Value ('{ "land": { "combined_check": "warn" }' + $ownDecisions + ' }')
   $out = & pwsh -NoProfile -File (Join-Path $ownGithub 'land-pr.ps1') -Pr 7 -NoSync -RepoPath $case.Repo @extra 2>&1
   [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($out | Out-String) }
 }

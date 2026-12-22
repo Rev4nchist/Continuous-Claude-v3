@@ -219,7 +219,7 @@
   },
   "external": {
     ".claude/hooks/src/shared/malicious-packages.json": {
-      "sha256": "abca5631c00dd957a4cb93447d7719c2d744f54c191c5e87130bd244d2500124"
+      "sha256": "9f378426576509ae0caf392698b0c93bd64d86707a3e77463ba7ee2f2fb5c625"
     },
     ".claude/hooks/src/shell-ast-walk.ps1": {
       "sha256": "e75cb941647a46cc4860057df3662f4b07349abdb30959572b0eb73895aefbbb"
@@ -231,7 +231,7 @@
       "sha256": "e75f807c902a4fc1a192412f184d346e6b55c05c7b3ac96f46f9a00d722bda15"
     },
     "scripts/github/lib/decisions.mjs": {
-      "sha256": "ec89664caefd93a4c3665d676d33dddf1cefcfcfe8367e1fe9a3d3d3c0f26815"
+      "sha256": "f995d8cacbe643afe105bafcb6c8f529a434c37013b27047c01a099c41b81ac8"
     },
     "scripts/github/lib/file-lock.mjs": {
       "sha256": "919e371d4b10bbfff7904a1e84933ccc02b34379a2072f827e297fffc5c30927"
