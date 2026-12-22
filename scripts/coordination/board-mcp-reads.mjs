@@ -7,6 +7,7 @@ import { readActivity, readBoard, readCard } from './board-read.mjs';
 import { countDeep, maskDeep, maskText, TOKEN } from './board-mask.mjs';
 
 const PROJECT = 'continuous-claude';
+const ABSENT_KEY = 'z'.repeat(200);
 const PAGE = 20;
 export const MAX_BYTES = 32768;
 export const SERVER_INFO = Object.freeze({ name: 'board', version: '1.0.0' });
@@ -201,7 +202,18 @@ export function createBoardReads({ ids, getIds = () => ids, actor, origin, now =
     }),
 
     board_card: tool(async (db, { lane_id }, id) => {
-      if (typeof lane_id === 'string' && countDeep(lane_id, ids) !== 0) return refuse('not-found');
+      if (typeof lane_id === 'string' && countDeep(lane_id, ids) !== 0) {
+        // Run the same first query as an absent card and propagate database errors.
+        // Discard its rows even if someone creates a card with this exact key.
+        const absent = {
+          async query(sql, params) {
+            await db.query(sql, params);
+            return { rows: [] };
+          },
+        };
+        const raw = await readCard(absent, { ...options, laneId: ABSENT_KEY, viewer: { actor, origin } });
+        return cardAnswer(checked(raw, ids), id, ids);
+      }
       // A replacement can make a key longer than the input limit. A literal token alone
       // is legal, but never open a different card that shares a displayed masked key.
       if (typeof lane_id === 'string' && lane_id.includes(TOKEN)
