@@ -930,3 +930,24 @@ test('C71: a hook .mjs with a syntax error fails its node --check (CLI major 3 o
   assert.ok(check, 'a node --check is planned for the hook .mjs');
   assert.equal(helper.runOne(check, 60).ok, false);
 });
+
+test('C72: every parse check runs before the hooks build and the test runs: the build rewrites dist, so a later node --check reads the rebuilt file and not the merged one', () => {
+  const files = { '.claude/hooks/src/a.ts': 'export {};\n', '.claude/hooks/dist/a.mjs': 'export const = ;\n', '.claude/hooks/package.json': '{}\n', 'scripts/a.test.mjs': 'export {};\n', 'scripts/b.mjs': 'export {};\n' };
+  const names = helper.planChecks(Object.keys(files), treeWith(files), { which: STUB_WHICH }).checks.map((c) => c.name);
+  const isParse = (n) => /^(node --check|json parse) /.test(n);
+  assert.equal(names.filter(isParse).length, 3, names.join(', '));
+  assert.ok(names.includes('hooks build') && names.some((n) => /node --test/.test(n)), names.join(', '));
+  assert.ok(names.slice(0, 3).every(isParse), `the parse checks come first: ${names.join(', ')}`);
+});
+
+test('C73: a hook .json gets a JSON parse beside the hooks build, and a broken one fails it; a hook tsconfig holds comments and stays with the build', () => {
+  const files = { '.claude/hooks/src/shared/good.json': '{"a":1}\n', '.claude/hooks/src/shared/bad.json': '{"a":1,}\n', '.claude/hooks/tsconfig.json': '{ /* note */ }\n' };
+  const plan = helper.planChecks(Object.keys(files), treeWith(files), { which: STUB_WHICH });
+  const find = (f) => plan.checks.find((c) => c.name === `json parse ${f}`);
+  assert.ok(find('.claude/hooks/src/shared/good.json') && find('.claude/hooks/src/shared/bad.json'), plan.checks.map((c) => c.name).join(', '));
+  assert.equal(helper.runOne(find('.claude/hooks/src/shared/good.json'), 60).ok, true);
+  assert.equal(helper.runOne(find('.claude/hooks/src/shared/bad.json'), 60).ok, false);
+  assert.equal(find('.claude/hooks/tsconfig.json'), undefined);
+  assert.ok(plan.checks.some((c) => c.name === 'hooks build'));
+  assert.deepEqual(plan.unchecked, []);
+});

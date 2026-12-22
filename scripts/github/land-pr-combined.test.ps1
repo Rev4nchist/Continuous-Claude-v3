@@ -8,7 +8,7 @@
 # Failure modes (one or more checks each):
 #   a PR whose merged tree fails the check is merged anyway in enforce mode                -> W1 (exit 1, no merge call, no lock left)
 #   the helper is not given the PR head, the remote or the mode                            -> W1, W2
-#   the default is not warn, so the pilot can strand a land                                -> W2, W4
+#   no key in any root is a quiet warn, so a lost key switches the gate off                -> W2 (no config, and a config with no key: enforce)
 #   a helper that does not run (a crash) stops the land in warn mode                       -> W4
 #   config land.combined_check = off does not switch the check off                         -> W3
 #   a typo in the config value switches the gate off instead of on                         -> W5
@@ -19,6 +19,10 @@
 #   a mode written in capitals reaches the helper as written and the helper rejects it        -> W10 (the helper must get the lower-case word)
 #   an unreadable config is dropped with no word, so a broken gate looks like a quiet default -> W11 (a WARNING names the file)
 #   an app repo (not the CCv3 repo) runs the CCv3 combined check on a tree that is not its own -> W12 (the guard is in the source)
+#   the helper gets the 600 s default, which a slow test file has passed, so enforce refuses a good PR -> W1 (--timeout-sec 1800)
+#   a helper that exits 0 and prints nothing (its isMain test is false through a junction) counts as a pass -> W19, W21
+#   a skipped answer is refused as if it were silent                                         -> W20
+#   a main CI helper that exits 0 without its green line lets the sync run                    -> W22, W23
 $ErrorActionPreference = 'Stop'
 $script = Join-Path $PSScriptRoot 'land-pr.ps1'
 $fail = 0; $pass = 0
@@ -40,7 +44,7 @@ $branch = 'fix/combined-wiring'
 $prUrl = 'repos/Rev4nchist/Continuous-Claude-v3/pulls/7'
 $gitq = @('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=NUL')
 
-function New-Case([string]$name, [int]$CombinedExit = 0, [int]$CiExit = 0, [string]$Config = '', [int]$RunsExit = 0, $RunsText = $null, [string]$MergeRewrite = '') {
+function New-Case([string]$name, [int]$CombinedExit = 0, [int]$CiExit = 0, [string]$Config = '', [int]$RunsExit = 0, $RunsText = $null, [string]$MergeRewrite = '', $CombinedText = $null, $CiText = $null) {
   $dir = Join-Path $work $name; $stub = Join-Path $dir 'stub'; $repo = Join-Path $dir 'repo'; $remote = Join-Path $dir 'fork.git'
   New-Item -ItemType Directory -Force -Path $stub, $repo | Out-Null
   git init -q -b main $repo 2>&1 | Out-Null
@@ -58,6 +62,11 @@ function New-Case([string]$name, [int]$CombinedExit = 0, [int]$CiExit = 0, [stri
   Set-Content -LiteralPath (Join-Path $stub 'combined-exit.txt') -Value $CombinedExit
   Set-Content -LiteralPath (Join-Path $stub 'ci-exit.txt') -Value $CiExit
   Set-Content -LiteralPath (Join-Path $stub 'runs-exit.txt') -Value $RunsExit
+  # The last lines the real helpers print: only PASS or skipped, and only green, go with exit 0.
+  if ($null -eq $CombinedText) { $CombinedText = if ($CombinedExit) { 'combined check: refused: stub answer' } else { 'combined check: PASS (1 check(s) on the merged tree of fork/main 1234567 and 0123456)' } }
+  if ($null -eq $CiText) { $CiText = if ($CiExit) { 'main CI: stub answer' } else { 'main CI: green on 0123456 (stub answer)' } }
+  Set-Content -LiteralPath (Join-Path $stub 'combined-out.txt') -Value $CombinedText
+  Set-Content -LiteralPath (Join-Path $stub 'ci-out.txt') -Value $CiText
   if ($null -eq $RunsText) { $RunsText = switch ($RunsExit) { 0 { 'no open run' } 1 { 'open runs: stub answer' } default { '' } } }
   Set-Content -LiteralPath (Join-Path $stub 'runs-out.txt') -Value $RunsText
   # MergeRewrite: the stub merge call rewrites the config of the repo, as the fast-forward after a real merge brings in the PR's own config.
@@ -98,13 +107,13 @@ function New-Case([string]$name, [int]$CombinedExit = 0, [int]$CiExit = 0, [stri
     'exit /b 0',
     ':cc',
     'echo %*>> "%~dp0combined-args.txt"',
-    'echo combined check: stub answer',
+    'type "%~dp0combined-out.txt"',
     'set /p code=<"%~dp0combined-exit.txt"',
     'exit /b %code%',
     ':ci',
     'echo ci>> "%~dp0order.txt"',
     'echo %*>> "%~dp0ci-args.txt"',
-    'echo main CI: stub answer',
+    'type "%~dp0ci-out.txt"',
     'set /p code=<"%~dp0ci-exit.txt"',
     'exit /b %code%',
     ':runs',
@@ -136,6 +145,7 @@ function Invoke-Land($case, $paths, [string[]]$extra = @('-NoSync')) {
 }
 function Read-Text([string]$path) { if (Test-Path -LiteralPath $path) { Get-Content -LiteralPath $path -Raw } else { '' } }
 $enforce = '{"land":{"combined_check":"enforce"}}'
+$warn = '{"land":{"combined_check":"warn"}}'
 
 try {
   # W1: enforce, the combined check refuses: no merge call, exit 1, the lock is released, the helper got head, remote and mode.
@@ -148,13 +158,17 @@ try {
   Check 'W1 enforce refusal: no lock file is left' (-not (Test-Path $p.Lock))
   $args1 = Read-Text $c.CombinedArgs
   Check 'W1 enforce refusal: the helper got the PR head, the remote and the mode' ($args1 -match "--head $sha" -and $args1 -match '--remote fork' -and $args1 -match '--mode enforce' -and $args1 -match '--repo-path')
+  Check 'W1 enforce refusal: the helper got a limit of 1800 s for each check' ($args1 -match '--timeout-sec 1800(\s|$)')
 
-  # W2: no config: the default is warn; a clean check lets the land go on and the LANDED line names it.
+  # W2: no key in any root: the default is enforce (a lost key must not switch the gate off); a clean check lets the land go on and the LANDED line names it.
   $c = New-Case 'w2'; $p = New-Paths 'w2'
   $r = Invoke-Land $c $p
   Check 'W2 default: the land succeeds' ($r.Code -eq 0 -and (Test-Path $c.Merge))
-  Check 'W2 default: the helper ran in warn mode' ((Read-Text $c.CombinedArgs) -match '--mode warn')
-  Check 'W2 default: the LANDED line names the check' ($r.Text -match 'LANDED #7: .*combined check \(warn\)')
+  Check 'W2 default: the helper ran in enforce mode' ((Read-Text $c.CombinedArgs) -match '--mode enforce')
+  Check 'W2 default: the LANDED line names the check' ($r.Text -match 'LANDED #7: .*combined check \(enforce\)')
+  $c = New-Case 'w2b' -CombinedExit 1 -Config '{"land":{}}'; $p = New-Paths 'w2b'
+  $r = Invoke-Land $c $p
+  Check 'W2 a config with no key: a failed check refuses, no merge' ($r.Code -eq 1 -and -not (Test-Path $c.Merge))
 
   # W3: config off: the helper never runs.
   $c = New-Case 'w3' -CombinedExit 1 -Config '{"land":{"combined_check":"off"}}'; $p = New-Paths 'w3'
@@ -163,7 +177,7 @@ try {
   Check 'W3 off: the helper never ran' (-not (Test-Path $c.CombinedArgs))
 
   # W4: warn mode and a helper that did not run cleanly (exit 1 from a crash): a warning, the land goes on.
-  $c = New-Case 'w4' -CombinedExit 1; $p = New-Paths 'w4'
+  $c = New-Case 'w4' -CombinedExit 1 -Config $warn; $p = New-Paths 'w4'
   $r = Invoke-Land $c $p
   Check 'W4 warn + helper failure: the land succeeds' ($r.Code -eq 0 -and (Test-Path $c.Merge))
   Check 'W4 warn + helper failure: a WARNING line says so' ($r.Text -match 'WARNING \(warn mode\): the combined check did not run cleanly \(exit 1\)')
@@ -189,7 +203,7 @@ try {
   Check 'W7 green CI: the CI helper got the repo and a 40-character sha' ($ci7 -match '--repo Rev4nchist/Continuous-Claude-v3' -and $ci7 -match '--sha [0-9a-f]{40}')
 
   # W8: warn mode, main CI red: a warning, the sync still runs.
-  $c = New-Case 'w8' -CiExit 1; $p = New-Paths 'w8'
+  $c = New-Case 'w8' -CiExit 1 -Config $warn; $p = New-Paths 'w8'
   $r = Invoke-Land $c $p @()
   Check 'W8 warn + red CI: the sync ran and the land exits 0' ((Test-Path $c.BashRan) -and $r.Code -eq 0)
   Check 'W8 warn + red CI: a WARNING line names the CI' ($r.Text -match 'WARNING \(warn mode\): main CI: stub answer')
@@ -204,7 +218,7 @@ try {
   $r = Invoke-Land $c $p
   Check 'W10 capitals: the helper got the lower-case word enforce, and enforce refused the land' ((Read-Text $c.CombinedArgs) -cmatch '--mode enforce' -and $r.Code -eq 1 -and -not (Test-Path $c.Merge))
 
-  # W11: a config that cannot be read prints a WARNING that names the file; the default (warn) still applies and the land goes on.
+  # W11: a config that cannot be read prints a WARNING that names the file and counts as enforce; a clean check lets the land go on.
   $c = New-Case 'w11' -Config '{ this is not json'; $p = New-Paths 'w11'
   $r = Invoke-Land $c $p
   Check 'W11 unreadable config: a WARNING names the config file' ($r.Text -match 'WARNING: .*review-router\.config\.json.*cannot be read')
@@ -246,6 +260,36 @@ try {
   $c = New-Case 'w16' -RunsExit 0 -RunsText ''; $p = New-Paths 'w16'
   $r = Invoke-Land $c $p @()
   Check 'W16 silent exit 0: the sync did not run, the line says the reader gave no answer, exit 1' (-not (Test-Path $c.BashRan) -and $r.Text -match 'SYNC NOW pending: the open runs reader gave no answer' -and $r.Code -eq 1)
+
+  # W19: exit 0 is not proof that the check ran: a helper reached through a junction loads, does nothing and exits 0. Enforce needs its own PASS or skipped line, as the LAST line.
+  foreach ($quiet in @(@('silent', ''), @('other line', 'combined check: WARNING (warn mode, not refused): x'), @('PASS is not the last line', "combined check: PASS (1 check(s))`r`nsomething else"))) {
+    $n = 'w19' + ($quiet[0] -replace '\W', ''); $c = New-Case $n -Config $enforce -CombinedText $quiet[1]; $p = New-Paths $n
+    $r = Invoke-Land $c $p
+    Check "W19 enforce, exit 0, $($quiet[0]): refused, no merge, no lock left" ($r.Code -eq 1 -and -not (Test-Path $c.Merge) -and -not (Test-Path $p.Lock))
+    Check "W19 enforce, exit 0, $($quiet[0]): the line says the check gave no answer" ($r.Text -match 'the combined check gave no PASS or skipped line')
+  }
+
+  # W20: the skipped line is an answer too.
+  $c = New-Case 'w20' -Config $enforce -CombinedText 'combined check: skipped (the PR head is up to date with fork/main 1234567)'; $p = New-Paths 'w20'
+  $r = Invoke-Land $c $p
+  Check 'W20 enforce, a skipped line: the land succeeds' ($r.Code -eq 0 -and (Test-Path $c.Merge))
+
+  # W21: warn mode and a silent helper: a warning, the land goes on.
+  $c = New-Case 'w21' -Config $warn -CombinedText ''; $p = New-Paths 'w21'
+  $r = Invoke-Land $c $p
+  Check 'W21 warn, silent: a WARNING says so and the land goes on' ($r.Code -eq 0 -and (Test-Path $c.Merge) -and $r.Text -match 'WARNING \(warn mode\): the combined check gave no PASS or skipped line')
+
+  # W22: the same rule for the main CI helper: exit 0 without its green line holds the sync in enforce mode.
+  foreach ($quiet in @(@('silent', ''), @('other line', 'main CI: not finished on 0123456 after 1200 s (x)'))) {
+    $n = 'w22' + ($quiet[0] -replace '\W', ''); $c = New-Case $n -Config $enforce -CiText $quiet[1]; $p = New-Paths $n
+    $r = Invoke-Land $c $p @()
+    Check "W22 enforce, main CI exit 0, $($quiet[0]): SYNC HELD, the sync did not run, exit 1" ($r.Text -match 'SYNC HELD: the main CI helper gave no green line' -and -not (Test-Path $c.BashRan) -and $r.Code -eq 1)
+  }
+
+  # W23: warn mode and a silent main CI helper: a warning, the sync goes on.
+  $c = New-Case 'w23' -Config $warn -CiText ''; $p = New-Paths 'w23'
+  $r = Invoke-Land $c $p @()
+  Check 'W23 warn, main CI silent: a WARNING says so and the sync ran' ($r.Text -match 'WARNING \(warn mode\): the main CI helper gave no green line' -and (Test-Path $c.BashRan) -and $r.Code -eq 0)
 
   # W15: -NoSync never reads the run store.
   $c = New-Case 'w15' -RunsExit 1; $p = New-Paths 'w15'

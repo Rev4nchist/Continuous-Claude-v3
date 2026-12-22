@@ -64,9 +64,9 @@ test('each of the five keys has a description in the _doc notes of the config (b
   }
 });
 
-// Card combined-check-all-surfaces, change A. With no land.combined_check key the land script runs the merged-tree check in warn mode,
-// so a failed check only prints a warning and the land goes on. Setting it back to warn or off needs Dave's tap.
-test('land.combined_check is the string enforce (breaks if the key is missing, warn or off: a failed merged-tree check would not stop a land)', () => {
+// Card combined-check-all-surfaces, change A. The key is pinned at enforce. With no key the land script enforces too, so a lost key never
+// switches the gate off. Setting it back to warn or off needs Dave's tap.
+test('land.combined_check is the string enforce (breaks if the key is missing, or set to warn or off, which let a failed merged-tree check land)', () => {
   assert.equal(CONFIG.land?.combined_check, 'enforce');
 });
 
@@ -78,7 +78,14 @@ test('the land.combined_check _doc line names the three facts a reader needs (br
   const line = CONFIG._doc.find((l) => l.startsWith('land.combined_check:')) ?? '';
   assert.match(line, /-NoSync/);
   assert.match(line, /without case/);
-  assert.match(line, /No key in either root means warn/);
+  assert.match(line, /No key in either root means enforce/);
   assert.match(line, /cannot be read counts as enforce/);
   assert.match(line, /read once, before the merge/);
+});
+
+test('the two land gate helpers are on checkpoint.critical and matrix.control_plane (breaks if a PR can change the merged-tree check or the main CI gate with no critical-file review)', () => {
+  for (const file of ['scripts/github/land-combined-check.mjs', 'scripts/github/land-main-ci.mjs']) {
+    assert.ok(CONFIG.checkpoint.critical.includes(file), `${file} on checkpoint.critical`);
+    assert.ok(CONFIG.matrix.control_plane.includes(file), `${file} on matrix.control_plane`);
+  }
 });
