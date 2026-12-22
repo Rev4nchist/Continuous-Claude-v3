@@ -4,6 +4,23 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { PR_BODY, CARD_FILE, BASE_TEXT, keep, KEY, PRICED, spec, stampPath, readText, tapRow, carrySetup, carry, bound } from './stamp-keep-fixture.mjs';
+import * as Fixture from './stamp-keep-fixture.mjs';
+
+// Card stamp-keep-carry-flake. SK9 and SK10 failed in the pre-pr github-tests suite (2026-12-21, 54 to 66 s a row against 14 s alone) with
+// "git cannot list refs/replace/" and "the local fork/main ref (null) moved". Both are the in-lock deadline of the carry (IN_LOCK_DEADLINE_MS, 8 s)
+// running out: the in-lock phase takes about 1.5 s alone, and a 1400 ms deadline gives the same text (.claudedocs/e2e-stamp-keep-carry-flake/).
+// Production keeps 8 s. The fixture helpers give the rows a load-safe budget; a row that tests the deadline still sets its own.
+test('SK-L1: the carry helpers give the in-lock phase a load-safe deadline, and a row can still set its own', async () => {
+  assert.ok((Fixture.TEST_IN_LOCK_DEADLINE_MS ?? 0) >= 60_000, `the fixture in-lock deadline is ${Fixture.TEST_IN_LOCK_DEADLINE_MS} ms`);
+  const { s } = await carrySetup();
+  // CLI review of 103ed633: check the deadline the helpers really pass, not only the constant. Both helpers build their seams with carryDeps.
+  assert.equal(Fixture.carryDeps?.(s).inLockDeadlineMs, Fixture.TEST_IN_LOCK_DEADLINE_MS, 'carryDeps does not pass the load-safe deadline');
+  assert.equal(Fixture.carryDeps(s, { inLockDeadlineMs: 1 }).inLockDeadlineMs, 1, 'a row value must win over the default');
+  for (const helper of [Fixture.carry, Fixture.dcall]) assert.match(String(helper), /deps: carryDeps\(s, deps\)/, `a helper builds its seams without carryDeps: ${String(helper).slice(0, 120)}`);
+  const r = await carry(s, { inLockDeadlineMs: 1 });
+  assert.equal(r.ok, false, 'an own 1 ms deadline must still win');
+  assert.match(String(r.why), /deadline/);
+});
 
 test('SK9: the carry (folder only) moves the stamp and the unused review pick and Land tap to the new head', async () => {
   const { s, d, store, log } = await carrySetup();
