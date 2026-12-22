@@ -802,7 +802,7 @@ test('C66: runCombinedCheck tells the pytest check that the run root is reused',
   const r = opcRepo({ failing: [] }, OPC_TEST_FILES('def test_new():\n    assert True\n'));
   const root = treeWith({});
   let ran = 0;
-  runCombinedCheck(opts(r, { checkCmd: '', checks: undefined, python: 'PY', runTemp: { root, env: {}, reused: true } }), { spawn: () => { ran += 1; return { status: 0 }; } });
+  runCombinedCheck(opts(r, { checkCmd: '', checks: undefined, python: 'PY', runTemp: { root, env: {}, reused: true } }), { spawn: (cmd, args) => { if (args.includes('pytest')) ran += 1; return { status: 0 }; } }); // the py_compile parse of __init__.py runs before it
   assert.equal(ran, 1, 'the pytest check ran');
   assert.deepEqual(readdirSync(root), []);
 });
