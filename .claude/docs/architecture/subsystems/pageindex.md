@@ -83,7 +83,7 @@ cd $CLAUDE_OPC_DIR && uv run python scripts/pageindex/cli/pageindex_cli.py stats
 | init-project skill | Auto-generates Tier 1 trees |
 | pageindex-watch hook | Regenerates on .md edits |
 | **pageindex-navigator** | Always-on architectural guidance |
-| navigator-validate | Agent selection validation |
+| ~~navigator-validate~~ | Retired 2026-12-17 (unhobble-w0-agent-hooks): not registered, source kept |
 | navigator-safety | Destructive command warnings |
 
 ## Navigator System
@@ -95,7 +95,7 @@ The PageIndex Navigator provides **always-on architectural guidance** for every 
 | Hook | Event | Purpose |
 |------|-------|---------|
 | `pageindex-navigator.mjs` | UserPromptSubmit | Detect task type, query architecture, inject guidance |
-| `navigator-validate.mjs` | PreToolUse:Task | Validate agent matches task type |
+| ~~`navigator-validate.mjs`~~ | retired 2026-12-17 | Not registered (unhobble-w0-agent-hooks); source kept |
 | `navigator-safety.mjs` | PreToolUse:Bash | Surface safety rules for destructive commands |
 
 ### Task Types
