@@ -146,22 +146,25 @@ export async function withBoardReader(address, read) {
   }
 }
 
-/** J9. Start the retry clock only after admission. Hold no connection between attempts. */
+/**
+ * J9. Start the retry clock only after admission. Hold no connection between attempts.
+ * Two failures are tried again: the connection limit, and a connect that timed out. A process that stood still
+ * for 2 s sees a timeout too, although the answer of the database already waits.
+ */
 async function retryRead(address, read) {
   const deadline = performance.now() + 5000;
   let metLimit = false;
   for (;;) {
     const left = deadline - performance.now();
-    if (left <= 0) return busy();
+    if (left <= 0) return metLimit ? busy() : offline();
     try {
       return await attempt(address, read, Math.min(2000, Math.ceil(left)));
     } catch (error) {
       if (error?.code === '57014' || error?.message === 'Query read timeout') {
         return { ok: false, kind: 'error', rule: 'timeout' };
       }
-      if (metLimit && error?.connectTimeout) return busy();
-      if (error?.code !== '53300') return offline();
-      metLimit = true;
+      if (error?.code === '53300') metLimit = true;
+      else if (!error?.connectTimeout) return offline();
     }
     const remaining = Math.ceil(deadline - performance.now());
     if (remaining > 0) await wait(Math.min(randomInt(100, 301), remaining));
