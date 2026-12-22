@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { gatesFor, HERE, PR_BODY, CARD_FILE, BASE_TEXT, mkdtempSync, git, put, commit, scenario, keep, cardEdit, FREE, stampPath, readText, tapRow, carrySetup, carry, bound, dcall } from './stamp-keep-fixture.mjs';
@@ -105,13 +105,29 @@ test('SK27b: --carry alone is not refused as a flag (it fails later, for the fol
   assert.match(r.out, /not a git checkout|no stamp/i);
 });
 
+// The held lock, written the way file-lock.mjs writes one ("<pid> <token>"). A live pid keeps it held however old it is (file-lock.mjs staleContent).
+const holdStampLock = (s) => { const lockFile = `${stampPath(s.dir)}.lock`; writeFileSync(lockFile, `${process.pid} held-by-test`); return lockFile; };
+
 test('SK28: the stamp lock is held by another process: the carry returns lock and writes nothing', async () => {
   const { s, store } = await carrySetup();
   const before = [stampPath(s.dir), store].map(readText);
-  const lockFile = `${stampPath(s.dir)}.lock`;
-  writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+  holdStampLock(s);
   const r = await carry(s);
   assert.equal(r.ok, false);
+  assert.match(r.why, /lock/i);
+  assert.deepEqual([stampPath(s.dir), store].map(readText), before);
+});
+
+// Card stamp-keep-carry-flake. SK28 failed in the pre-pr suite (2026-12-21, 52.6 s): its lock held JSON, so file-lock.mjs read no live pid and took
+// the lock over once it was 30 s old (lockStaleMs), and the carry went through. A held lock that is 31 s old by mtime stands for a slow pre-lock phase.
+test('SK28b: a held stamp lock that is over 30 s old (a slow pre-lock phase) still refuses the carry', async () => {
+  const { s, store } = await carrySetup();
+  const before = [stampPath(s.dir), store].map(readText);
+  const lockFile = holdStampLock(s);
+  const old = new Date(Date.now() - 31_000);
+  utimesSync(lockFile, old, old);
+  const r = await carry(s);
+  assert.equal(r.ok, false, 'a live holder is never stale: the carry must not take its lock');
   assert.match(r.why, /lock/i);
   assert.deepEqual([stampPath(s.dir), store].map(readText), before);
 });
