@@ -560,7 +560,7 @@ export const SURFACES = [
     id: 'liveness-predicate',
     // The GUARDED list of the guard, and the guard itself.
     globs: ['.claude/hooks/src/shared/db-utils-pg.ts', '.claude/hooks/src/lane-context.ts', 'scripts/coordination/lane.mjs', 'scripts/coordination/render-board.mjs',
-      'opc/scripts/dashboard/routers/file_claims.py', 'opc/scripts/core/cleanup_sessions.py', 'scripts/coordination/t3-to-seat.mjs', 'scripts/coordination/liveness-predicate-guard.mjs'],
+      'opc/scripts/dashboard/routers/file_claims.py', 'opc/scripts/core/cleanup_sessions.py', 'scripts/coordination/t3-to-seat.mjs', 'scripts/coordination/board-read.mjs', 'scripts/coordination/liveness-predicate-guard.mjs'],
     gates: [cheapGate('liveness-predicate', 'scripts/coordination/liveness-predicate-guard.mjs')],
   },
   {
