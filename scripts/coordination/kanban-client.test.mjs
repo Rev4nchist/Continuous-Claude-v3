@@ -8,7 +8,7 @@
  * The fake db keeps the documented contract of db.d.ts: `set` replaces the whole doc, `update` merges nested objects and
  * replaces arrays, and `update` on a missing doc rejects `invalid_argument`.
  *
- * The page moves no card: which column a card sits in is tested in board-columns.test.mjs.
+ * The page moves no card: which column a card sits in is tested in kanban-place.test.mjs.
  *
  * How the board guard can fail, one test each:
  *   - a page published to the wrong artifact shows or saves card notes of another board (guard on load)

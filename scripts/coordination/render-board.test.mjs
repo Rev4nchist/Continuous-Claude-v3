@@ -1435,7 +1435,7 @@ describe('render-board.mjs against a scratch database', () => {
   });
 
   // ---------------------------------------------------------------- the columns (board-columns.mjs on the page)
-  // The rule itself is tested in board-columns.test.mjs. How the PAGE can fail, one test each:
+  // The rule itself is tested in kanban-place.test.mjs. How the PAGE can fail, one test each:
   //   - the Blocked column is missing, or the columns stand in another order on one of the two page kinds
   //   - a card is in a column other than the rule gives, is on the page twice, or is lost
   //   - a Blocked or Waiting card does not say why, a deferred card still shouts BLOCKED, a parked card hides its holder or its end
