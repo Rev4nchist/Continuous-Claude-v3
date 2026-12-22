@@ -92,6 +92,38 @@ describe('startWithoutEnd: the notes of the lanes this session holds', () => {
     expect(startWithoutEnd(board('PRE-PR START 08:02:36'), 'S1')).toBe(true);
     expect(startWithoutEnd(board('HOOK BUILD START 09:41 CST. HOOK BUILD END 09:44 CST.'), 'S1')).toBe(false);
   });
+  // One row per form (seat ruling R2, fail closed). Each held note has one reason to hold, so a broken shape shows alone.
+  it.each([
+    ['a time after it, in mid-sentence', 'the build runs now, HOOK BUILD START 09:41 CST'],
+    ['a time before it, in the same sentence', 'PR A at 16:36 CST for CLI run 2 pre-pr START, reads ok'],
+    ['no time and a head sha', 'lane demo-card pre-pr START on 1a2b3c4d, waiting for the lock'],
+    ['the start of the note', 'PRE-PR START demo-card, reads 15 GB'],
+    ['a sentence start after a date', 'Keep marker set aside. 12-20 PRE-PR START, waiting for the lock'],
+    ['a sentence start after "PR A"', 'PR A PRE-PR START, reads 15 GB'],
+    // The three real forms the first R2 missed on the note history.
+    ['a head sha right after it', 'lane demo-card: PRE-PR START 1a2b3c4d for the quiet run at 08:26 CST'],
+    ['a time after "START word"', 'got the HOOK BUILD START word 09:41 CST, building'],
+    ['"at" a head sha, after a rough time', '17:5x CST PRE-PR START (rerun) at 1a2b3c4d5e'],
+    ['a head named in a bracket', 'lane demo-card: PRE-PR START demo #1a2b (demo-card, head 1a2b3c4d)'],
+    ['the start of a "|" part', 'card moved to this lane | HOOK BUILD START demo builder, one build'],
+    // Rule V7.2 puts memory, load and the end time after the word, so a label may stand before it and no time near it.
+    ['the run facts after a label', 'demo-card pre-pr START free 9.1 GB load 42% end 10:30'],
+    ['the run facts after a wait for the lock', 'PREFLIGHT PASS, PRE-PR START waiting for the lock, free 9 GB'],
+    ['the start of a later line', 'Seat GO given\nPRE-PR START demo-card'],
+  ])('holds a start: %s', (_form, note) => {
+    expect(startWithoutEnd(board(note), 'S1')).toBe(true);
+  });
+  it.each([
+    ['the words "START word"', 'seat read 09:21. HOOK BUILD START word not sent yet'],
+    ['a mention in mid-sentence', 'NEXT: merge fork/main, rebuild on HOOK BUILD START, then RED rows.'],
+    ['a time in an earlier sentence', 'Seat read at 09:21 passed. NEXT: build after HOOK BUILD START'],
+    ['a head after a comma, with no bracket', 'WAITS ON: seat HOOK BUILD START, head 1a2b3c4d is pushed'],
+    ['a word like a run fact with no number', 'NEXT: HOOK BUILD START, build the dist, then free the worktree'],
+    ['a time in an earlier "|" part', 'Seat read 09:21 ok | NEXT: build after HOOK BUILD START'],
+    ['a time in the next sentence', 'build after HOOK BUILD START. 09:50 seat read'],
+  ])('clears a mention: %s', (_form, note) => {
+    expect(startWithoutEnd(board(note), 'S1')).toBe(false);
+  });
   it('a note with PRE-PR END or VOID after the START is safe', () => {
     expect(startWithoutEnd(board('PRE-PR END 11:51 CST: PASS. Earlier PRE-PR START 11:39.'), 'S1')).toBe(false);
     expect(startWithoutEnd(board('VOID 11:37 CST: the run lock said WAIT. The PRE-PR START at 11:36 is void.'), 'S1')).toBe(false);
