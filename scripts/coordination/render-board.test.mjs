@@ -246,7 +246,7 @@ describe('source twins', () => {
 
 const loadPg = () => requireDep('pg', { repoRoot: REPO });
 
-const E2E = { url: '', tmp: '', registry: '', home: '', identity: '', rootA: '', rootC: '', rootArt: '', rootBad: '', noBoard: '' };
+const E2E = { url: '', tmp: '', registry: '', home: '', identity: '', rootA: '', rootC: '', rootArt: '', rootBad: '', rootCols: '', noBoard: '' };
 const fwd = (p) => p.replace(/\\/g, '/');
 
 // The made-up list of the mask tests. The file names are the ones the hook reads (board-mask.test.mjs ties them to the hook text).
@@ -316,7 +316,7 @@ describe('render-board.mjs against a scratch database', () => {
     E2E.tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rb-e2e-'));
     E2E.identity = path.join(E2E.tmp, 'identity'); // empty: the renders read no live identity file
     fs.mkdirSync(E2E.identity);
-    for (const n of ['rootA', 'rootC', 'rootArt', 'rootBad', 'noBoard']) {
+    for (const n of ['rootA', 'rootC', 'rootArt', 'rootBad', 'rootCols', 'noBoard']) {
       E2E[n] = path.join(E2E.tmp, n);
       fs.mkdirSync(E2E[n]);
     }
@@ -333,6 +333,7 @@ describe('render-board.mjs against a scratch database', () => {
         { name: 'rb-a', key: 'zz-rb-a', path: fwd(E2E.rootA), status: 'active' },
         { name: 'rb-art', key: 'zz-rb-art', path: fwd(E2E.rootArt), status: 'active', laneArtifact: 'https://claude.ai/artifact/ZzRbArtifact0001' },
         { name: 'rb-bad', key: 'zz-rb-bad', path: fwd(E2E.rootBad), status: 'active', laneArtifact: 'http://claude.ai/artifact/ZzRbArtifact0002' },
+        { name: 'rb-cols', key: 'zz-rb-cols', path: fwd(E2E.rootCols), status: 'active' },
         { name: 'rb-gone', key: 'zz-rb-gone', path: fwd(path.join(E2E.tmp, 'gone')), status: 'inactive' },
       ],
     }));
@@ -1469,6 +1470,181 @@ describe('render-board.mjs against a scratch database', () => {
     it('the continuous-claude test page stays under its size ratchet', () => {
       const bytes = Buffer.byteLength(html);
       assert.ok(bytes <= PAGE_BYTES_MAX, `page is ${bytes} bytes, ratchet ${PAGE_BYTES_MAX}`);
+    });
+  });
+
+  // ---------------------------------------------------------------- the columns (board-columns.mjs on the page)
+  // The rule itself is tested in board-columns.test.mjs. How the PAGE can fail, one test each:
+  //   - the Blocked column is missing, or the columns stand in another order on one of the two page kinds
+  //   - a card is in a column other than the rule gives, is on the page twice, or is lost
+  //   - a Blocked or Waiting card does not say why, a deferred card still shouts BLOCKED, a parked card hides its holder or its end
+  //   - the header counts the state blocked again (142 for 6), or claimable differs from lane.mjs next
+  //   - the page opens on By band, or draws a drag grip, Do next or Move to
+  //   - Next does not follow the run order, does not number it, or does not say who set it; an old order looks fresh
+  //   - the status dot is animated without end again (a page that redraws all the time)
+  //   - done lanes are back in the page data; a listed id in a blocked reason is not masked
+  describe('columns', () => {
+    const KEY = 'zz-rb-cols';
+    const CUT = '2027 later list (Dave cut list 12-17)';
+    const EXPECT = {
+      progress: ['cols-active'],
+      next: ['cols-ready', 'cols-park1', 'cols-park2'],
+      waiting: ['cols-ask'],
+      blocked: ['cols-gone', 'cols-why', 'cols-zero'],
+      later: ['cols-can', 'cols-cut'],
+      scheduled: ['cols-due'],
+    };
+    let edit = '';
+    let ro = '';
+    const sql = async (fn) => {
+      const { Client } = loadPg();
+      const c = new Client({ connectionString: E2E.url });
+      await c.connect();
+      try { return await fn(c); } finally { await c.end(); }
+    };
+    const page = (name, flags = []) => {
+      const out = path.join(E2E.tmp, `${name}.html`);
+      const res = renderPage(['--project', KEY, ...flags, '--out', out]);
+      assert.equal(res.code, 0, res.all);
+      return fs.readFileSync(out, 'utf8');
+    };
+    before(async () => {
+      await sql(async (c) => {
+        await c.query(`INSERT INTO agentic_os.lane (id, title, track, state, band, note, owner_session_id, lease_expires_at, due_at, project_key) VALUES
+          ('cols-active', 'held now', 'zz', 'active', 'P1', 'WAITS ON: nothing', 'zz-rb-s-a', now() + interval '60 minutes', NULL, $1),
+          ('cols-ready', 'ready', 'zz', 'ready', 'P0', NULL, NULL, NULL, NULL, $1),
+          ('cols-park1', 'parked one', 'zz', 'review', 'P1', 'PARKED until Tue -- seat slot word', 'zz-rb-s-a', now() + interval '20 hours', NULL, $1),
+          ('cols-park2', 'parked two', 'zz', 'review', 'P2', NULL, 'zz-rb-s-a', now() + interval '20 hours', NULL, $1),
+          ('cols-ask', 'asks', 'zz', 'review', 'P1', 'WAITS ON: Dave picks <A> or B. NEXT: go', NULL, NULL, NULL, $1),
+          ('cols-gone', 'nobody holds it', 'zz', 'active', 'P1', NULL, 'zz-rb-s-none', now() - interval '1 day', NULL, $1),
+          ('cols-why', 'blocked with a reason', 'zz', 'blocked', 'P2', NULL, NULL, NULL, NULL, $1),
+          ('cols-zero', 'blocked with no reason', 'zz', 'blocked', NULL, NULL, NULL, NULL, NULL, $1),
+          ('cols-cut', 'deferred', 'zz', 'blocked', 'P0', NULL, NULL, NULL, NULL, $1),
+          ('cols-can', 'can start', 'zz', 'backlog', 'P2', NULL, NULL, NULL, NULL, $1),
+          ('cols-due', 'due later', 'zz', 'backlog', 'P2', NULL, NULL, NULL, now() + interval '5 hours', $1),
+          ('cols-done', 'finished', 'zz', 'done', 'P2', NULL, NULL, NULL, NULL, $1)`, [KEY]);
+        const ev = (lane, detail) => c.query(`INSERT INTO agentic_os.lane_event (session_id, kind, lane_id, project_key, detail) VALUES ('s', 'state_changed', $1, $2, $3::jsonb)`, [lane, KEY, JSON.stringify(detail)]);
+        await ev('cols-cut', { state: 'blocked', reason: 'an older reason' });
+        await ev('cols-cut', { state: 'blocked', reason: CUT });
+        await ev('cols-why', { state: 'blocked', reason: 'load <proof> not met' });
+        await ev('cols-why', { state: 'blocked', parked: true, reason: 'a park is not a block' });
+      });
+      edit = page('cols-edit', ['--interactive']);
+      ro = page('cols-ro');
+    });
+
+    const board = (html) => /<div class="kb-board"[\s\S]*?(?=<script type="application\/json"|<\/section>)/.exec(html)[0];
+    const colOf = (html, key) => board(html).split('<div class="kcol"').find((c) => c.startsWith(` data-col="${key}"`)) ?? '';
+    const ids = (html, key) => [...colOf(html, key).matchAll(/class="kb-id mono">([^<]*)</g)].map((m) => m[1]);
+    const card = (html, id) => board(html).split('<li class="card ').find((c) => c.includes(`class="kb-id mono">${id}<`)) ?? '';
+    const counter = (html, label) => new RegExp(`<b>([^<]*)</b><span>${label}</span>`).exec(html)?.[1];
+
+    it('seven columns on both page kinds: In progress first, Blocked before Later, Done last', () => {
+      for (const html of [edit, ro]) {
+        assert.deepEqual([...board(html).matchAll(/<span class="kb-name">([^<]*)</g)].map((m) => m[1]),
+          ['In progress', 'Next', 'Waiting on Dave', 'Blocked', 'Later', 'Scheduled and reminders', 'Done']);
+        assert.deepEqual([...board(html).matchAll(/data-col="(\w+)"/g)].map((m) => m[1]), ['progress', 'next', 'waiting', 'blocked', 'later', 'scheduled', 'done']);
+      }
+    });
+
+    it('every open card is in the column of the rule, once, and the heading counts it', () => {
+      for (const html of [edit, ro]) {
+        for (const [key, want] of Object.entries(EXPECT)) {
+          assert.deepEqual(ids(html, key), want, key);
+          assert.match(colOf(html, key), new RegExp(`data-n="${want.length}"`), key);
+        }
+      }
+    });
+
+    it('a Blocked card shows its reason and a Waiting card shows the ask, both escaped; a park reason is not a block reason', () => {
+      for (const html of [edit, ro]) {
+        assert.match(card(html, 'cols-why'), /<p class="kb-reason">load &lt;proof&gt; not met<\/p>/);
+        assert.match(card(html, 'cols-zero'), /<p class="kb-reason">No reason recorded<\/p>/);
+        assert.match(card(html, 'cols-gone'), /<p class="kb-reason">No live session holds it/);
+        assert.match(card(html, 'cols-ask'), /<p class="kb-reason">Dave picks &lt;A&gt; or B\.<\/p>/);
+        assert.doesNotMatch(card(html, 'cols-can'), /kb-reason/);
+      }
+    });
+
+    it('a deferred card says deferred and not blocked, and the Later heading gives both counts', () => {
+      for (const html of [edit, ro]) {
+        assert.match(card(html, 'cols-cut'), /<span class="pill p-idle">deferred<\/span>/);
+        assert.doesNotMatch(card(html, 'cols-cut'), /p-crit/);
+        assert.match(colOf(html, 'later'), /1 can start, 1 deferred/);
+      }
+    });
+
+    it('a parked card shows who holds it and when the park ends, not a countdown of minutes', () => {
+      for (const html of [edit, ro]) {
+        assert.match(card(html, 'cols-park1'), /kb-who mono/);
+        assert.match(card(html, 'cols-park1'), /parked until [A-Z][a-z]{2} \d+, \d+:\d{2}/);
+        assert.doesNotMatch(card(html, 'cols-park1'), /\d+m left/);
+      }
+    });
+
+    it('the header counts the Blocked column and the deferred cards apart, and claimable by the rule of lane.mjs next', () => {
+      assert.equal(counter(edit, 'blocked'), '3');
+      assert.equal(counter(edit, 'deferred'), '1');
+      assert.equal(counter(edit, 'claimable'), '2', 'cols-ready and cols-can');
+      assert.match(edit, /data-f="claim" aria-pressed="false">claimable 2</);
+      assert.equal((edit.match(/<button class="lane[^>]*data-claim="1"/g) || []).length, 2, 'the chip filters the rows it counts');
+    });
+
+    it('the page opens on Columns and draws no grip, no Do next, no Move to and no order chip', () => {
+      for (const html of [edit, ro]) {
+        assert.match(html, /<section id="priorities"[^>]*data-view="columns"/);
+        assert.match(html, /lsGet\('lb-view', \['band', 'columns'\]\) \|\| 'columns'/);
+        for (const gone of ['class="kb-grip"', 'kb-next', 'class="kb-to"', 'id="kb-order"', 'id="kb-sched"', 'dragstart', 'Do next']) assert.ok(!html.includes(gone), `${gone} is on the page`);
+      }
+      assert.match(card(edit, 'cols-park1'), /class="kb-btn kb-done"/, 'Done stays');
+      assert.doesNotMatch(card(edit, 'cols-active'), /class="kb-btn kb-done"/, 'a session holds it');
+    });
+
+    it('with no run order Next says so; with one it follows it, numbers it and says who set it; an old order is marked', async () => {
+      assert.match(colOf(edit, 'next'), /No run order set\. Shows parked and ready\./);
+      assert.doesNotMatch(colOf(edit, 'next'), /kb-rank/);
+      const put = (detail, age) => sql((c) => c.query(`INSERT INTO agentic_os.lane_event (session_id, kind, project_key, detail, occurred_at) VALUES ('zz-rb-s-a', 'order', $1, $2::jsonb, now() - $3::interval)`, [KEY, JSON.stringify(detail), age]));
+      await put({ now: [], order: ['cols-ready'] }, '3 days');
+      const old = page('cols-order-old', ['--interactive']);
+      assert.match(colOf(old, 'next'), /<p class="kb-sub is-old"/);
+      await put({ now: ['cols-park2'], order: ['cols-park1', 'cols-why', 'cols-active'] }, '1 minute');
+      const html = page('cols-order', ['--interactive']);
+      assert.deepEqual(ids(html, 'next'), ['cols-park1', 'cols-active', 'cols-ready']);
+      assert.deepEqual([...colOf(html, 'next').matchAll(/class="kb-rank mono"[^>]*>(\d+)</g)].map((m) => m[1]), ['1', '2']);
+      assert.deepEqual(ids(html, 'progress'), ['cols-park2']);
+      assert.ok(ids(html, 'blocked').includes('cols-why'), 'a blocked card is never in Next');
+      assert.match(colOf(html, 'next'), /Run order by [^<]*zz-rb-s-/);
+      assert.doesNotMatch(colOf(html, 'next'), /is-old/);
+      await put({ cleared: true, now: [], order: [] }, '0 seconds');
+      assert.match(colOf(page('cols-order-off', ['--interactive']), 'next'), /No run order set/);
+    });
+
+    it('no endless animation is on the page', () => {
+      for (const html of [edit, ro]) assert.doesNotMatch(/<style>([\s\S]*?)<\/style>/.exec(html)[1], /infinite|@keyframes/);
+    });
+
+    it('the page data holds the open lanes only', () => {
+      const data = JSON.parse(/<script type="application\/json" id="kb-data">([\s\S]*?)<\/script>/.exec(edit)[1]);
+      assert.deepEqual(data.map((l) => l.id).sort(), Object.entries(EXPECT).filter(([k]) => k !== 'scheduled').flatMap(([, v]) => v).sort());
+    });
+
+    it('a listed id in a blocked reason is masked on the continuous-claude page', async () => {
+      await sql(async (c) => {
+        await c.query(`INSERT INTO agentic_os.lane (id, title, state, project_key) VALUES ('zz-rb-reason', 'reason with an id', 'blocked', 'continuous-claude')`);
+        await c.query(`INSERT INTO agentic_os.lane_event (session_id, kind, lane_id, project_key, detail) VALUES ('s', 'state_changed', 'zz-rb-reason', 'continuous-claude', '{"state":"blocked","reason":"see PR 4242 first"}')`);
+      });
+      try {
+        const out = path.join(E2E.tmp, 'cols-mask.html');
+        const res = renderPage(['--project', 'continuous-claude', '--out', out]);
+        assert.equal(res.code, 0, res.all);
+        const html = fs.readFileSync(out, 'utf8');
+        assert.match(card(html, 'zz-rb-reason'), /<p class="kb-reason">see (?!PR 4242)[^<]*masked-id[^<]*first<\/p>/);
+      } finally {
+        await sql(async (c) => {
+          await c.query(`DELETE FROM agentic_os.lane_event WHERE lane_id = 'zz-rb-reason'`);
+          await c.query(`DELETE FROM agentic_os.lane WHERE id = 'zz-rb-reason'`);
+        });
+      }
     });
   });
 
