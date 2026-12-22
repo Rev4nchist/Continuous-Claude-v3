@@ -39,7 +39,8 @@ const LEVELS = ['FAIL', 'WARN', 'REVIEW'];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const FLAGS = { '--memory': 'memory', '--repo': 'repo', '--board': 'board', '--report-dir': 'reportDir', '--today': 'today', '--fresh': 'fresh', '--settle-ms': 'settleMs' };
 
-const LINK = /\]\(\s*<?([^()<>]+?)>?\s*\)/g;
+// The target of a link, without its optional title: "..." or '...' or (...).
+const LINK = /\]\(\s*<?([^()<>]+?)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)/g;
 const WIKILINK = /\[\[([^\]|#]+)[^\]]*\]\]/g;
 const UNTIL = /\buntil\s+(?:the\s+)?(card\s+|lane\s+)?`?([a-z][a-z0-9]*(?:-[a-z0-9]+)+)`?(\s+(?:(?:is|has)\s+)?(?:lands?|landed|done|merges?|merged|ships?|shipped)\b)?/gi;
 const FIXED = /\bfixed\s+(?:in|by|with)\s+(?:(?:the\s+|a\s+)?PR\b|#\d+)/i;
@@ -233,6 +234,15 @@ function writeReport(dir, today, text) {
   renameSync(`${file}.${process.pid}.tmp`, file);
 }
 
+/** The text of a report, or '' when it cannot be read: no verdict in it, so the caller reports it as not readable. */
+function reportTextOf(file) {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
 /** [level, code, where] of the newest weekly report. FAIL is a blocker for the seat; a WARN verdict is named, so it cannot stay unseen. */
 function freshState(dir, a) {
   const newest = isFolder(dir) ? readdirSync(dir).filter((f) => DATE.test(f.slice(0, -3)) && f.endsWith('.md')).sort().at(-1) : null;
@@ -240,10 +250,12 @@ function freshState(dir, a) {
   const days = (Date.parse(a.today) - Date.parse(newest.slice(0, -3))) / 86_400_000;
   if (days < 0) return ['FAIL', 'REPORT_FUTURE', newest];
   if (days > FRESH_DAYS) return ['FAIL', 'REPORT_STALE', newest];
-  const text = readFileSync(join(dir, newest), 'utf8');
+  const text = reportTextOf(join(dir, newest));
   const verdict = /^verdict: (PASS|WARN|FAIL)$/m.exec(text)?.[1];
   if (!verdict || !Number.isFinite(days)) return ['FAIL', 'REPORT_UNREADABLE', newest];
-  if (/^memory folder: (.*)$/m.exec(text)?.[1].toLowerCase() !== a.memory.toLowerCase()) return ['FAIL', 'REPORT_OTHER_FOLDER', newest];
+  // The disk says if two spellings are one folder: upper and lower case differ on Linux and not on Windows.
+  const folder = /^memory folder: (.+)$/m.exec(text)?.[1];
+  if (!folder || realOf(folder) !== realOf(a.memory)) return ['FAIL', 'REPORT_OTHER_FOLDER', newest];
   return verdict === 'FAIL' ? ['FAIL', 'LAST_AUDIT_FAILED', newest] : [verdict, verdict === 'WARN' ? 'LAST_AUDIT_WARNS' : 'REPORT_FRESH', newest];
 }
 

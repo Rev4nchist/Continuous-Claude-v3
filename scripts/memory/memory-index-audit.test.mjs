@@ -242,6 +242,8 @@ test('--fresh: a missing, stale, future, failed, unreadable or foreign report ea
   assert.match(fresh().out, /^WARN LAST_AUDIT_WARNS 2026-12-14\.md/);
   put('2026-12-14', 'PASS', join(dir, 'another'));
   expectFail('REPORT_OTHER_FOLDER');
+  put('2026-12-14', 'PASS', ''); // breaks when a report with no folder in it is not guarded: the compare then throws, exit 2
+  expectFail('REPORT_OTHER_FOLDER');
   put('2026-12-15', 'FAIL');
   expectFail('LAST_AUDIT_FAILED');
   put('2026-12-16', 'no such verdict');
