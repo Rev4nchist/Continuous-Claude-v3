@@ -16,6 +16,12 @@
  *
  * Card board-mcp-p1-read-core: maskDeep and countDeep cover a whole answer, any shape (the board MCP and the /board page). The caller runs maskDeep,
  * then countDeep on the result, and sends nothing when the count is above 0. They use maskText and countText below: the same matcher, no second one.
+ *   - A list of ids that is missing, empty or holds a value that is no text throws code LISTED_IDS. No answer goes out unchecked.
+ *   - Two keys that mask to the same text both stay, in the order of the object: "<text>", "<text>-2", "<text>-3". A number that is a key already is skipped.
+ *   - A key such as __proto__ is an ordinary key. It is defined, never assigned, so no prototype changes and no value is lost.
+ *   - A value that JSON would change or drop in silence (a function, a symbol, a bigint, NaN, Infinity, a Date, a Map, any class instance), a cycle, and
+ *     more than 200 levels throw code MASK_INPUT with a fixed text. undefined stays, and JSON leaves it out as it always does. The same object in two
+ *     places is no cycle.
  *
  * Nothing here prints, returns in a message or logs an id. A caller gets counts (masked, left, bytes) and fixed texts. The token holds no digit and
  * no hex run, so the matcher never counts it, and it stays valid inside JSON strings, HTML attributes and link paths.
@@ -249,11 +255,8 @@ function freeKey(name, out, source) {
 }
 
 /**
- * A copy of `value` with `onText` on each string and each key, and `onNumber` on each number.
- *   Two equal keys: both values stay (freeKey), in the order of the object. A key such as __proto__ is an ordinary key: it is defined, never assigned.
- *   undefined stays, and JSON leaves it out as it always does. A value that JSON would change or drop in silence (a function, a symbol, a bigint, NaN,
- *   Infinity, a Date, a Map, any class instance), a cycle, and more than MAX_DEPTH levels throw code MASK_INPUT with a fixed text. The same object in
- *   two places is no cycle.
+ * A copy of `value` with `onText` on each string and each key, and `onNumber` on each number. Equal keys, __proto__, a cycle, the depth and a value that
+ * JSON cannot hold: see the header of this file.
  */
 function copyDeep(value, onText, onNumber) {
   const open = new Set(); // the objects above the present one
@@ -339,9 +342,9 @@ export function maskDeep(value, ids) {
 }
 
 /**
- * How many listed ids an answer still holds: in its strings, keys and numbers as they are, and in the whole JSON text (an id that two fields make
- * together). Each view misses a case that the other finds: JSON writes a line break as two characters. Send nothing when it is above 0. An id can count
- * more than once: only 0 has a meaning. Throws as maskDeep does.
+ * How many listed ids an answer still holds: in its strings, keys and numbers as they are, and in the whole JSON text. Each view misses a case that the
+ * other finds, because JSON writes some characters as an escape: a line break hides the "PR" before a number, and the letters of an escape can complete
+ * an id. Send nothing when it is above 0. An id can count more than once: only 0 has a meaning. Throws as maskDeep does.
  */
 export function countDeep(value, ids) {
   checkIds(ids);
