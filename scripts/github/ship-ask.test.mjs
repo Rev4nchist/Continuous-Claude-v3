@@ -224,6 +224,135 @@ test('SA4e: the real open-pr path reads the GO row store and the repo of the fol
   assert.equal(ask().status, 0, 'an app repo keeps the tap');
 });
 
+test('SA4f: every open-pr question names why it asked (card prflow-one-tap)', async () => {
+  const m = await load();
+  const standing = { ...OPEN, ccv3: true, goRow: true, enforced: true };
+  const cases = [
+    ['gate denied', standing, { gateDenied: true }, /decision-gate denied/],
+    ['no GO row', { ...standing, goRow: false, goWhy: 'no GO head on this branch' }, {}, /no seat GO row at ccccccc.*no GO head on this branch/],
+    ['app repo', { ...standing, ccv3: false }, {}, /not a CCv3 checkout/],
+    ['gate only warns', { ...standing, enforced: false }, {}, /only warns/],
+    ['no stamp', { ...standing, stampHead: null }, {}, /no pre-pr stamp/],
+    ['moved head', { ...standing, stampHead: OLD }, {}, /stamp head ddddddd is not the branch head ccccccc/],
+    ['failed row', { ...standing, fails: 1 }, {}, /1 failed row/],
+  ];
+  for (const [name, facts, args, re] of cases) {
+    const p = m.planOf('open-pr', facts, args);
+    assert.equal(typeof p.why, 'string', `${name}: a question names its reason`);
+    assert.match(p.why, re, name);
+    assert.ok(p.spec, `${name}: the question is still asked`);
+  }
+  assert.equal(m.planOf('open-pr', standing, {}).why, undefined, 'no question, no reason line');
+});
+
+test('SA4g: the real open-pr path counts a kept head as GO when v710-check passes against the stored GO head, and says why when it asks', async () => {
+  const repo = temp('shipask-kept-');
+  const gitIn = (...a) => spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: repo, encoding: 'utf8' });
+  const commit = (file, text, msg) => { writeFileSync(path.join(repo, file), text); gitIn('add', file); gitIn('commit', '-q', '-m', msg); return gitIn('rev-parse', 'HEAD').stdout.trim(); };
+  gitIn('init', '-q', '-b', 'main');
+  gitIn('remote', 'add', 'fork', `https://github.com/${DEFAULT_REPO}.git`);
+  const base = commit('a.txt', '1\n', 'base');
+  gitIn('update-ref', 'refs/remotes/fork/main', base);
+  gitIn('checkout', '-q', '-b', 'feat/real');
+  const goHead = commit('a.txt', '1\n2\n', 'card change');
+  gitIn('checkout', '-q', 'main');
+  const mainTip = commit('b.txt', 'x\n', 'main moves');
+  gitIn('update-ref', 'refs/remotes/fork/main', mainTip);
+  gitIn('checkout', '-q', 'feat/real');
+  gitIn('merge', '--no-ff', '-q', '-m', 'merge main', 'main');
+  const kept = gitIn('rev-parse', 'HEAD').stdout.trim();
+  const stampAt = (head) => {
+    const dir = path.join(repo, '.claude', 'cache', 'pre-pr');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'stamp.json'), JSON.stringify({ head, at: new Date().toISOString(), results: [{ step: 'summary', status: 'PASS', detail: 'x' }] }));
+  };
+  stampAt(kept);
+  const rows = temp('shipask-keptrows-');
+  // MATCH: the remote main equals the local ref (the real check asks the network; seat-facts T6g-T6r cover it).
+  const env = { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: rows, SEAT_FACTS_LSREMOTE: 'MATCH' };
+  const ask = () => run(['open-pr', '--branch', 'feat/real', '--json'], { cwd: repo, env });
+  const none = ask();
+  assert.equal(none.status, 0, 'no GO row anywhere: the tap is asked');
+  assert.match(none.stderr, /asked because: no seat GO row at/, 'and the reason is printed to stderr');
+  assert.equal(JSON.parse(none.stdout).options[0].label, 'Open draft PR (Recommended)', 'the question text on stdout is unchanged');
+  const { writeRow } = await import(pathToFileURL(path.join(HERE, '..', 'coordination', 'seat-facts.mjs')).href);
+  writeRow({ kind: 'go', lane: 'a-lane', head: goHead, files: ['a.txt'], result: 'PASS', facts: {}, writer: 'test' }, { env: { ...process.env, ...env } });
+  const kept1 = ask();
+  assert.equal(kept1.status, 1, `a kept head with a stored GO head and a passing V7.10 asks nothing: ${kept1.stdout}${kept1.stderr}`);
+  assert.match(kept1.stderr, /V7\.10/, 'the refusal names the V7.10 proof');
+  // The gate reads rows, not ship-ask: "no question" is true only if a go-kept row for this head and lane now sits beside its anchor go row (the hasGoRow shape).
+  const keptRows = (await import(pathToFileURL(path.join(HERE, '..', 'coordination', 'seat-facts.mjs')).href)).readRows({ kind: 'go-kept', head: kept }, { env: { ...process.env, ...env } });
+  assert.equal(keptRows.length, 1, 'check-go wrote one go-kept row at the kept head');
+  assert.equal(keptRows[0].row.lane, 'a-lane');
+  assert.equal(keptRows[0].row.result, 'PASS');
+  assert.ok(keptRows[0].row.facts.anchor, 'the row names its anchor go row');
+  // A non-merge commit above the kept head is a change the seat has not read: V7.10 fails and the tap is asked, with the reason.
+  const extra = commit('a.txt', '1\n2\n3\n', 'unread change');
+  stampAt(extra);
+  const moved = ask();
+  assert.equal(moved.status, 0, 'a commit the seat has not read keeps the tap');
+  assert.match(moved.stderr, /asked because: no seat GO row at .*V7\.10/s);
+});
+
+/** A temp CCv3-looking repo: base, a card commit (goHead), main moves, then feat/real merges main. mode: plain | card-lines | extra-file. */
+function keptRepo(mode = 'plain') {
+  const repo = temp('shipask-keptx-');
+  const gitIn = (...a) => spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: repo, encoding: 'utf8' });
+  const commit = (file, text, msg) => { writeFileSync(path.join(repo, file), text); gitIn('add', file); gitIn('commit', '-q', '-m', msg); return gitIn('rev-parse', 'HEAD').stdout.trim(); };
+  gitIn('init', '-q', '-b', 'main');
+  gitIn('remote', 'add', 'fork', `https://github.com/${DEFAULT_REPO}.git`);
+  gitIn('update-ref', 'refs/remotes/fork/main', commit('a.txt', '1\n', 'base'));
+  gitIn('checkout', '-q', '-b', 'feat/real');
+  const goHead = commit('a.txt', '1\n2\n', 'card change');
+  gitIn('checkout', '-q', 'main');
+  gitIn('update-ref', 'refs/remotes/fork/main', commit('b.txt', 'x\n', 'main moves'));
+  gitIn('checkout', '-q', 'feat/real');
+  gitIn('merge', '--no-ff', '-q', '--no-commit', 'main');
+  if (mode === 'card-lines') { writeFileSync(path.join(repo, 'a.txt'), '1\n2\nX\n'); gitIn('add', 'a.txt'); }
+  if (mode === 'extra-file') { writeFileSync(path.join(repo, 'c.txt'), 'y\n'); gitIn('add', 'c.txt'); }
+  gitIn('commit', '-q', '-m', 'merge main');
+  const kept = gitIn('rev-parse', 'HEAD').stdout.trim();
+  const dir = path.join(repo, '.claude', 'cache', 'pre-pr');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'stamp.json'), JSON.stringify({ head: kept, at: new Date().toISOString(), results: [{ step: 'summary', status: 'PASS', detail: 'x' }] }));
+  const env = { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: temp('shipask-keptxrows-'), SEAT_FACTS_LSREMOTE: 'MATCH' };
+  const writeGo = async (result = 'PASS') => {
+    const { writeRow } = await import(pathToFileURL(path.join(HERE, '..', 'coordination', 'seat-facts.mjs')).href);
+    writeRow({ kind: 'go', lane: 'a-lane', head: goHead, files: ['a.txt'], result, facts: {}, writer: 'test' }, { env: { ...process.env, ...env } });
+  };
+  const ask = (cwd = repo) => run(['open-pr', '--branch', 'feat/real', '--json'], { cwd, env });
+  return { repo, gitIn, goHead, kept, writeGo, ask };
+}
+
+test('SA4h: a kept head is refused no question only when check-go keeps it: a merge that touches card lines or adds a file, a FAIL row, a missing fork/main each ask, with the cause', async () => {
+  const plain = keptRepo();
+  await plain.writeGo();
+  assert.equal(plain.ask().status, 1, 'the plain kept head asks nothing');
+  const sub = keptRepo();
+  await sub.writeGo();
+  mkdirSync(path.join(sub.repo, 'deep', 'dir'), { recursive: true });
+  assert.equal(sub.ask(path.join(sub.repo, 'deep', 'dir')).status, 1, 'run from a subfolder: the same answer (the stamp and the rows are read from the top folder)');
+  const edited = keptRepo('card-lines');
+  await edited.writeGo();
+  const e = edited.ask();
+  assert.equal(e.status, 0, 'a merge that rewrites card lines is a change the seat has not read');
+  assert.match(e.stderr, /asked because: .*V7\.10 check-go against GO head/s);
+  const extra = keptRepo('extra-file');
+  await extra.writeGo();
+  const x = extra.ask();
+  assert.equal(x.status, 0, 'a merge that adds a file outside the card is not kept');
+  assert.match(x.stderr, /FAIL/, 'the reason names the failing check, not the passing one');
+  const failRow = keptRepo();
+  await failRow.writeGo('FAIL');
+  assert.equal(failRow.ask().status, 0, 'a FAIL go row never keeps a head');
+  const noFork = keptRepo();
+  await noFork.writeGo();
+  noFork.gitIn('update-ref', '-d', 'refs/remotes/fork/main');
+  const n = noFork.ask();
+  assert.equal(n.status, 0, 'no fork/main ref: the tap is asked');
+  assert.match(n.stderr, /refs\/remotes\/fork\/main is missing: run git fetch fork/);
+});
+
 test('SA4b: open-pr shows the Change sentence in place of the CLI cost line, in 3 lines; with no Change the CLI line stays', async () => {
   const m = await load();
   const change = 'Pre-pr now reads a plain summary of the PR and prints it before any gate runs.';
