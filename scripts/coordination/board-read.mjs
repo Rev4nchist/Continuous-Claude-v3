@@ -32,8 +32,8 @@
  *
  * CAPS AND PAGES (numbers in CAPS)
  *   readBoard     the open lanes, at most 500, in the shared lane order. The columns are worked out over ALL open lanes before the cut. The cut starts at
- *                 the end of the order and skips every lane whose column is progress or next. So Next is always whole in `lanes`, and `lanes` is longer
- *                 than 500 only when those two columns alone are. No cursor: the page shows all of them and the MCP pages by offset over `lanes`.
+ *                 the end of the order and skips every lane whose column is progress, next, waiting or scheduled. So Next is always whole in `lanes`, and `lanes` is longer
+ *                 than 500 only when those four alone are. No cursor: the page shows all of them and the MCP pages by offset over `lanes`.
  *                 Done lanes: the last 7 days, newest first, at most 30, on request.
  *   readCard      one card. Events: the newest 30, newest first. Notes, proposals and comments: the newest 20 each, newest first. No cursor. `more`
  *                 says which list was cut. A reply can be in the list when its parent is not.
@@ -300,6 +300,8 @@ const SIGNAL_SQL = `CASE WHEN GREATEST(o.last_heartbeat, o.last_activity_at) IS 
 // ---------------------------------------------------------------- input
 
 const KEY_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+/** A lane id. lane.mjs (BOARD_KEY_RE) sets no length limit, so this one is only a bound on the input. */
+const LANE_RE = /^[a-z0-9][a-z0-9-]{0,199}$/;
 const ID_RE = /^[1-9][0-9]{0,17}$/;
 
 /** Rule 7: a fixed text and a code. The input is never repeated. */
@@ -308,8 +310,8 @@ function badInput(text) {
 }
 
 /** @param {unknown} value @param {string} name */
-function checkKey(value, name) {
-  if (typeof value !== 'string' || !KEY_RE.test(value)) throw badInput(`${name} is not a valid key`);
+function checkKey(value, name, form = KEY_RE) {
+  if (typeof value !== 'string' || !form.test(value)) throw badInput(`${name} is not a valid key`);
   return value;
 }
 
@@ -393,14 +395,16 @@ function placeOpen(rows, order, now) {
   return { placeOf, columns, scheduled: scheduled.map((e) => e.lane.id) };
 }
 
-/** The cut of CAPS AND PAGES: from the end of the order, and never a lane in progress or next. */
+/** What the cut never drops: the work of now, and each card that waits for Dave or for its time. Only blocked and later can lose cards. */
+const KEPT = new Set(['progress', 'next', 'waiting', 'scheduled']);
+
+/** The cut of CAPS AND PAGES: from the end of the order, and never a lane whose column is in KEPT. */
 function cutOpen(rows, placeOf) {
   let over = rows.length - CAPS.open_lanes;
   if (over <= 0) return rows;
   const kept = [];
   for (let i = rows.length - 1; i >= 0; i--) {
-    const column = placeOf(rows[i].id).column;
-    if (over > 0 && column !== 'progress' && column !== 'next') over -= 1;
+    if (over > 0 && !KEPT.has(placeOf(rows[i].id).column)) over -= 1;
     else kept.push(rows[i]);
   }
   return kept.reverse();
@@ -510,13 +514,13 @@ async function readDeps(db, project, laneId, hasDep) {
  * One card with its texts, dependencies, broadcasts and threads. null when this board has no such card (rule 2).
  * Used by: K7 card detail; K6 board_card.
  * @param {Db} db
- * @param {{ project: string, laneId: string, viewer?: { actor: string, origin: string }, nameOf?: NameOf }} opts  laneId: the pattern of project.
+ * @param {{ project: string, laneId: string, viewer?: { actor: string, origin: string }, nameOf?: NameOf }} opts  laneId: the pattern of project, up to 200 characters.
  *   viewer: who asks, for ProposalRow.mine. It opens nothing.
  * @returns {Promise<CardRead|null>}
  */
 export async function readCard(db, opts) {
   const project = checkKey(opts?.project, 'project');
-  const laneId = checkKey(opts.laneId, 'laneId');
+  const laneId = checkKey(opts.laneId, 'laneId', LANE_RE);
   const text = (await db.query(CARD_TEXT_SQL, [project, laneId])).rows[0];
   if (!text) return null;
   const facts = await readFacts(db);
@@ -577,4 +581,5 @@ export async function readBoards(db) {
 }
 
 // Later cards add two reads here. Their rows are fixed above: readNotes (P3, NoteRow, newest first, 20 a page, before-id cursor) and
-// readProposals (P5, ProposalRow, the same page rule).
+// readProposals (P5, ProposalRow, the same page rule). Each takes a filter, or the oldest open row falls off page 1: readNotes open (no ack and not closed,
+// oldest first), readProposals status (open or needs_dave).

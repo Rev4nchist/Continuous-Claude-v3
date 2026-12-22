@@ -77,7 +77,7 @@ const CHECKS = [
   { name: 'fixed-errors', from: 'J17', what: 'an unknown tool and a bad input give a fixed text that does not repeat the input', run: fixedErrors },
 
   { name: 'same-columns', from: 'section 5', what: 'board_list, all pages, gives the same lanes and the same column for each lane as lane.mjs board --json', run: sameColumns },
-  { name: 'cut-at-500', from: 'read shapes', what: 'over 500 open lanes: truncated is true, and no lane in progress or next is dropped', run: cutAt500 },
+  { name: 'cut-at-500', from: 'read shapes', what: 'over 500 open lanes: truncated is true, and no lane in progress, next, waiting or scheduled is dropped', run: cutAt500 },
   { name: 'next-order', from: 'J16', what: 'board_next gives the Next column in run order, with claimable on each card', run: nextOrder },
   { name: 'card-texts', from: 'R9', what: 'board_card gives scope, note, rationale, done_when and column_why as untrusted text; board_list and board_next do not', run: cardTexts },
   { name: 'null-counts', from: 'J1', what: 'with no 0007 tables each note, proposal and comment count is null, also notes_total, and never 0', run: nullCounts },
@@ -373,17 +373,18 @@ async function sameColumns(ctx) {
 
 async function cutAt500(ctx) {
   const fill = Array.from({ length: 510 }, (_, i) => ({ id: `zz-fill-${String.fromCharCode(97 + Math.floor(i / 26), 97 + (i % 26))}`, band: 'P0', title: 'a title' }));
-  const last = ['a', 'b', 'c', 'd'].flatMap((x) => [{ id: `zz-last-ready-${x}`, state: 'ready', priority: 999 }, { id: `zz-last-held-${x}`, priority: 999, ...held(LIVE, 60) }]);
+  const last = ['a', 'b', 'c', 'd'].flatMap((x) => [{ id: `zz-last-ready-${x}`, state: 'ready', priority: 999 }, { id: `zz-last-held-${x}`, priority: 999, ...held(LIVE, 60) },
+    { id: `zz-last-asks-${x}`, state: 'blocked', priority: 999, note: 'WAITS ON: Dave picks one. NEXT: build it.' }, { id: `zz-last-due-${x}`, state: 'ready', priority: 999, due_at: inMinutes(1440), remind_state: 'scheduled' }]);
   await seed(ctx, { lanes: [...fill, ...last] });
   const want = cliBoard(ctx);
   const { value: { items, pages } } = await withServer(ctx, (server) => allPages(server));
   const problems = [];
   const got = items.map((l) => l.id);
-  if (want.length !== 518) problems.push(`the seed gave ${want.length} open lanes`);
+  if (want.length !== 526 || ['progress', 'next', 'waiting', 'scheduled'].some((c) => want.filter((l) => l.column === c).length !== 4)) problems.push(`the seed gave ${want.length} open lanes`);
   if (got.length !== CAPS.open_lanes || new Set(got).size !== got.length) problems.push(`board_list gives ${got.length} cards, ${new Set(got).size} different ones, and not ${CAPS.open_lanes}`);
   if (pages.some((p) => p.truncated !== true)) problems.push('truncated is not true on each page');
-  const dropped = want.filter((l) => (l.column === 'progress' || l.column === 'next') && !got.includes(l.id));
-  if (dropped.length) problems.push(`${dropped.length} cards in progress or next are dropped`);
+  const dropped = want.filter((l) => ['progress', 'next', 'waiting', 'scheduled'].includes(l.column) && !got.includes(l.id));
+  if (dropped.length) problems.push(`${dropped.length} cards in progress, next, waiting or scheduled are dropped`);
   if (!sameList(got, want.map((l) => l.id).filter((id) => got.includes(id)))) problems.push('the cards are not in the shared lane order');
   return problems;
 }

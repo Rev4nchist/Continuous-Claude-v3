@@ -185,7 +185,7 @@ export function createBoardReads({ ids, actor, origin, now = Date.now, nameOf })
       // A replacement can make a key longer than the input limit. A literal token alone
       // is legal, but never open a different card that shares a displayed masked key.
       if (typeof lane_id === 'string' && lane_id.includes(TOKEN)
-          && (lane_id.length > 64 || (await board(db, true)).maskedKeys.includes(lane_id))) return refuse('not-found');
+          && (lane_id.length > 200 || (await board(db, true)).maskedKeys.includes(lane_id))) return refuse('not-found');
       const raw = await readCard(db, { ...options, laneId: lane_id, viewer: { actor, origin } });
       return cardAnswer(checked(raw, ids), id);
     }),
