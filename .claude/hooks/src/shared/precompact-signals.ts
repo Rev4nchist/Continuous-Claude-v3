@@ -239,12 +239,42 @@ export function openBackgroundCountInFile(file: string, budgetMs: number): numbe
   return openBackgroundCountCached(file, null, budgetMs, Date.now, true).count;
 }
 
-const START_WORD = /\b(PRE-PR|HOOK BUILD|HEAVY) START\b/i;
 const END_WORD = /\b(PRE-PR|HOOK BUILD|HEAVY) END\b/i;
 const VOID_WORD = /\bVOID\b/;
 
+// A note says a start in a few shapes. A note that only talks about one ("after HOOK BUILD START", "START word") has none of
+// them: such a note deferred a compact with no run open (live 12-22 09:33). Every repeat is bounded, because a note can be long.
+const START_AT = String.raw`\b(?:PRE-PR|HOOK BUILD|HEAVY) START\b`;
+// "START word" asks for one or waits for one. A clock time in the same sentence still holds it.
+const NOT_WORD = String.raw`(?!\s{1,3}word\b)`;
+const CLOCK = String.raw`\b(?:[01]?\d|2[0-3]):[0-5]\d`;
+const START_SHAPES = [
+  // It opens a line, a sentence or a "|" part. A date, a clock time or "PR A" may lead it.
+  String.raw`(?:^[-* ]{0,3}|[.;!|]\s{1,3})(?:(?:\d{1,2}-\d{1,2}|${CLOCK}(?::\d{2})?|C[SD]T|PR [A-Z])[\s,:]{1,3}){0,4}${START_AT}${NOT_WORD}`,
+  // A clock time stands just after it in the same sentence,
+  String.raw`${START_AT}[^\n.;!|]{0,12}?${CLOCK}`,
+  // or before it in the same sentence,
+  String.raw`${CLOCK}[^\n.;!|]{0,45}?${START_AT}`,
+].map((shape) => new RegExp(shape, 'im'));
+// These read what follows the word. A wait or a plan quotes heads and reads too, so they skip an awaited START (below).
+const REPORT_SHAPES = [
+  // A head sha follows the word, at once or after "on", "at" or "head",
+  String.raw`${START_AT}${NOT_WORD}(?:[^\n.;,|]{0,40}?\b(?:on|at|head))?\s{1,3}(?=[a-f]{0,39}\d)[0-9a-f]{7,40}\b`,
+  // or a bracket after it names the head,
+  String.raw`${START_AT}${NOT_WORD}[^\n.;,(|]{0,40}?\([^\n.;)|]{0,60}?\bhead (?=[a-f]{0,39}\d)[0-9a-f]{7,40}\b`,
+  // or the run facts that rule V7.2 puts in a start note: free memory, load, the end time, a pid, the wait for the lock.
+  String.raw`${START_AT}${NOT_WORD}[^\n.;|]{0,60}?\b(?:(?:free|load)[ :=~]{1,3}\d|\d{1,3}(?:\.\d{1,2})? ?GB free|ends? (?:at )?\d{1,2}:\d{2}|pid \d|waiting for the lock)`,
+].map((shape) => new RegExp(shape, 'im'));
+// A START in the first clause of "WAITS ON:" or "NEXT:" is awaited or planned. A comma, a stop or "|" ends that clause.
+const AWAITED = /((?:WAITS ON|NEXT):[^\n.;!|,]{0,60}?)\b(?:PRE-PR|HOOK BUILD|HEAVY) START\b/gi;
+
+function saysStart(note: string): boolean {
+  const report = note.replace(AWAITED, '$1');
+  return START_SHAPES.some((shape) => shape.test(note)) || REPORT_SHAPES.some((shape) => shape.test(report));
+}
+
 /**
- * True when a lane this session holds has a current note with a START word and no END or VOID. A new note replaces the old one,
+ * True when a lane this session holds has a current note that says a start, and no END or VOID. A new note replaces the old one,
  * so the END note clears it. A board with no lanes list gives null (unreadable), never false: it must not read as safe
  * (CLI review of pre-pr ac3c7ff, finding 4).
  */
@@ -255,7 +285,7 @@ export function startWithoutEnd(board: unknown, sessionId: string): boolean | nu
     const lane = l as { owner_session_id?: unknown; state?: unknown; note?: unknown } | null;
     if (!lane || lane.owner_session_id !== sessionId || lane.state === 'done') continue;
     const note = typeof lane.note === 'string' ? lane.note : '';
-    if (START_WORD.test(note) && !END_WORD.test(note) && !VOID_WORD.test(note)) return true;
+    if (saysStart(note) && !END_WORD.test(note) && !VOID_WORD.test(note)) return true;
   }
   return false;
 }
