@@ -219,7 +219,7 @@
   },
   "external": {
     ".claude/hooks/src/shared/malicious-packages.json": {
-      "sha256": "abca5631c00dd957a4cb93447d7719c2d744f54c191c5e87130bd244d2500124"
+      "sha256": "9f378426576509ae0caf392698b0c93bd64d86707a3e77463ba7ee2f2fb5c625"
     },
     ".claude/hooks/src/shell-ast-walk.ps1": {
       "sha256": "e75cb941647a46cc4860057df3662f4b07349abdb30959572b0eb73895aefbbb"
