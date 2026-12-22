@@ -94,7 +94,8 @@ test('a broken index link fails and names the index line, also on a line with se
 });
 
 test('a broken link fails in each form it can be written in; a bullet with no link warns', () => {
-  for (const bad of ['* [x](gone.md)', '- [x](gone file.md)', '- [x](gone.md#part)', '- [use [x] here](gone.md)', '- [x](<gone.md>)', '- [x](../beta.md)']) {
+  for (const bad of ['* [x](gone.md)', '- [x](gone file.md)', '- [x](gone.md#part)', '- [use [x] here](gone.md)', '- [x](<gone.md>)', '- [x](../beta.md)',
+    "- [x](it's-gone.md)", '- [x](alpha.md gone.md)', '- [x](.md)']) {
     assert.deepEqual(audit(fixture({ index: `${indexOf('alpha', 'beta')}${bad}\n` })).rows, ['FAIL BROKEN_LINK MEMORY.md:3'], bad);
   }
   // The last one: 4,000 spaces. Breaks when the link pattern tries each way to split them: that takes longer than the 30 s limit of cli().
@@ -105,11 +106,11 @@ test('a broken link fails in each form it can be written in; a bullet with no li
 });
 
 test('a good link in another form, a format shown as code and a web link give no row', () => {
-  const index = '- [x](./alpha.md) - how to write one: `[name](file.md)`\n- [x](beta.md#part) - see [docs](https://example.com/page.md)\n';
-  const r = audit(fixture({ index }));
+  const index = "- [x](./alpha.md) - how to write one: `[name](file.md)`\n- [x](beta.md#part) - see [docs](https://example.com/page.md)\n- [x](it's.md)\n";
+  const r = audit(fixture({ index, files: { "it's.md": body("it's") } }));
   assert.deepEqual(r.rows, []);
   assert.match(r.report, /^verdict: PASS$/m); // a run that wrote no report has no rows too
-  assert.match(r.report, /entries: 2,/);
+  assert.match(r.report, /entries: 3,/);
 });
 
 test('a link with a title counts: a good one is an entry, a broken one fails (CodeRabbit finding 3)', () => {
