@@ -10,6 +10,12 @@
 //   A4  the second-opinion skill is deleted, or stops naming plan-reviewer, critic or Opus high.
 //   A5  the model rule stops pointing at second-opinion. (It is path-scoped. The skill description, which every
 //       session's skill listing shows, carries the call points that the engine used to inject.)
+//   A7  card fable-pass-second-opinion (Dave, 2026-12-21): the Fable pass leaves the skill, loses its trigger words
+//       in the description, stops spawning a read-only agent with `model: fable`, or turns on by topic (spend).
+//   A8  the skill declares allowed-tools again, or the template allows it with no prompt. A skill with
+//       allowed-tools is refused by claude -p (probes 2026-12-21: second-opinion and sync-drift refused, recall
+//       loaded), and an allow rule would hand its grants to any unattended -p run: aegis 2026-12-21 found that
+//       Bash(git log/diff:*) take --output=<any path> and --no-index (file write and read from injected text).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
@@ -113,4 +119,37 @@ test('A5 the model rule and the always-loaded CLAUDE.md template point at second
   // The template's "Skills to load first" list is loaded in every session, so it carries the call points.
   const skillsFirst = readFileSync(join(CLAUDE, 'templates', 'CLAUDE.md.template'), 'utf8').split(/^## /m).find((s) => s.startsWith('Skills to load first')) ?? '';
   assert.match(skillsFirst, /before the approach[\s\S]{0,40}before done[\s\S]{0,20}`second-opinion`/, 'CLAUDE.md template "Skills to load first" does not route multi-step work to second-opinion');
+});
+
+test('A7 the second-opinion skill runs a read-only Fable pass on Dave\'s words only', () => {
+  const text = readFileSync(SKILL, 'utf8');
+  const description = text.match(/^description: (.*)$/m)?.[1] ?? '';
+  // The only Fable clause in the description: a topic added to it (spend with no ask) changes this exact text.
+  assert.ok(description.includes("(Opus high; Fable only on 'Fable pass' or 'Fable review')"), 'the description changed the Fable trigger clause');
+  // 5 = "Fable only on" plus the two trigger phrases in the clause and again in "Use when".
+  assert.equal(description.match(/fable/gi)?.length, 5, 'the description names Fable outside the trigger clause and the trigger words');
+  const section = text.split(/^## /m).find((s) => s.startsWith('Fable pass')) ?? '';
+  assert.ok(section, 'SKILL.md has no "## Fable pass" section');
+  assert.match(section, /^Run it only when Dave says "Fable pass" or "Fable review"\. A topic alone never starts it\.$/m, 'the Fable pass is not limited to Dave\'s words (a topic trigger spends without an ask)');
+  assert.match(section, /^Spawn `critic` with `model: fable` at every point/m, 'the Fable pass does not spawn `critic` with `model: fable`');
+  assert.match(section, /agentType: 'critic', model: 'fable', effort: 'high'/, 'the Workflow form does not run critic on fable at high effort');
+  // critic must stay read-only: a Fable pass inherits whatever tools the agent has.
+  const critic = readFileSync(join(CLAUDE, 'agents', 'critic.md'), 'utf8').match(/^tools: (.*)$/m)?.[1] ?? '';
+  assert.ok(critic && !/\b(Bash|Write|Edit|PowerShell|NotebookEdit|Agent)\b/.test(critic), `critic is no longer read-only: tools ${critic}`);
+});
+
+/** A told-to-run git diff --output, in the = form or the space form (both write to any path). */
+const GIT_OUTPUT = /git diff --output(=|\s+\S)/;
+
+test('A8 the skill grants no tools and no settings rule pre-approves it, so -p loads it with its own permissions', () => {
+  const front = readFileSync(SKILL, 'utf8').split(/^---$/m)[1] ?? '';
+  assert.doesNotMatch(front, /^allowed-tools:/m, 'second-opinion declares allowed-tools: -p refuses the load, and an allow rule would hand the grants to unattended runs');
+  assert.doesNotMatch(readFileSync(SKILL, 'utf8'), GIT_OUTPUT, 'SKILL.md tells a session to run git diff --output (writes to any path)');
+  // CLI review of ac6dd5a2: both forms of the option write a file; the prohibition line must stay allowed.
+  for (const bad of ['run `git diff --output=.claude/cache/e2e/x.diff <base>`', 'Run git diff --output /tmp/review.diff <base>'])
+    assert.match(bad, GIT_OUTPUT, `missed: ${bad}`);
+  assert.doesNotMatch('Never use `git diff --output`: it writes to any path.', GIT_OUTPUT, 'false hit on the prohibition line');
+  const settings = JSON.parse(readFileSync(TEMPLATE, 'utf8'));
+  const rules = ['allow', 'ask', 'deny'].flatMap((k) => settings.permissions?.[k] ?? []).filter((r) => /^Skill\(second-opinion/.test(r));
+  assert.deepEqual(rules, [], `the template carries a rule for the skill: ${rules.join(', ')}`);
 });
