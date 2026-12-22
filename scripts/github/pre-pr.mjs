@@ -321,6 +321,8 @@ const CHECKS_TESTS = ['prove-check', 'state-table', 'changed-lines', 'typecheck-
 // Parser files outside scripts/**/*.mjs that scripts/checks/parser-fixtures/registry.mjs names. A test keeps this list equal to the registry.
 export const CATCHER_PARSER_FILES = ['apps/agentic-os/src/server/sources/safe-message.ts', '.claude/plugins/ccv3-mods/hooks/agentic-os/brief.ts'];
 export const BASE_TOKEN = '{base}';
+/** The pinned base commit of the run (resolveBaseCommit). The raw-mkdtemp gate takes it: a stale local base branch holds an older, larger baseline. */
+export const BASE_COMMIT_TOKEN = '{base-commit}';
 export const CATCHERS_JSON = '.claude/cache/pre-pr/catchers.json';
 export const CATCHERS_MD = '.claude/cache/pre-pr/catchers.md';
 
@@ -572,7 +574,8 @@ export const SURFACES = [
   { id: 'repo-shape', globs: ['.claude/rules/**', '.claude/settings.json', '.claude/settings.json.template', '.claude/hooks/src/**', 'scripts/ratchets/repo-shape*'], gates: [cheapGate('repo-shape', 'scripts/ratchets/repo-shape.mjs')] },
   // Card temp-run-owned (PR A, ratchet A2): a test file may not add a raw temp-folder call on tmpdir(), and the baseline may not grow against the base.
   // The globs are every file the ratchet can count: any scripts .mjs (a test, a cases file, a helper that a test imports) and the .claude tests. A cheap gate: a FAIL stops the run before the review.
-  { id: 'raw-mkdtemp', globs: ['scripts/**/*.mjs', '.claude/**/*.test.mjs', 'scripts/github/test-scripts.list', 'scripts/ratchets/raw-mkdtemp*'], gates: [cheapGate('raw-mkdtemp', 'scripts/ratchets/raw-mkdtemp.mjs', ['--base-ref', BASE_TOKEN])] },
+  // gatesFor also adds this gate for the other .mjs files (RAW_MKDTEMP_READS). No glob here for those: a glob owns a path and would hide its NOTE (unownedNotes).
+  { id: 'raw-mkdtemp', globs: ['scripts/**/*.mjs', '.claude/**/*.test.mjs', 'scripts/github/test-scripts.list', 'scripts/ratchets/raw-mkdtemp*'], gates: [cheapGate('raw-mkdtemp', 'scripts/ratchets/raw-mkdtemp.mjs', ['--base-ref', BASE_COMMIT_TOKEN])] },
   // Counsel TIGER 8: an edit of the ratchet alone runs its regression tests (R9a to R9n); the github-tests gate does not run for a scripts/ratchets change.
   { id: 'raw-mkdtemp-ratchet', globs: ['scripts/ratchets/raw-mkdtemp*', 'scripts/github/raw-mkdtemp-ratchet.test.mjs'], gates: [nodeTest('raw-mkdtemp-ratchet-tests', 'scripts/github/raw-mkdtemp-ratchet.test.mjs')] },
   { id: 'migration-sql', globs: ['apps/agentic-os/drizzle/**', 'apps/agentic-os/scripts/check-migration-sql.mjs'], gates: [cheapGate('migration-sql', 'apps/agentic-os/scripts/check-migration-sql.mjs')] },
@@ -716,13 +719,21 @@ export function gatesFor(changed, externals = [], exists = null) {
   const ext = new Set(Array.isArray(externals) ? externals.map(norm) : []); // older callers pass a root string here: it adds nothing
   const bundled = paths.some((p) => ext.has(p));
   for (const s of SURFACES) if (touches(s, paths) || (s.id === 'hooks' && bundled)) (s.gates ?? []).forEach(add);
+  if (paths.some((p) => RAW_MKDTEMP_READS.test(p))) SURFACES.find((s) => s.id === 'raw-mkdtemp').gates.forEach(add);
   ALWAYS_GATES.forEach(add);
   return [...out.filter((g) => g.cheap), ...out.filter((g) => !g.cheap)];
 }
 
-/** The gate with the base token replaced by the base ref. */
-export function withBase(gate, base) {
-  return gate.args.includes(BASE_TOKEN) ? { ...gate, args: gate.args.map((a) => (a === BASE_TOKEN ? base : a)) } : gate;
+/**
+ * The folders of the files raw-mkdtemp.mjs counts (test files and what they import, one level): .mjs under scripts/, .claude/scripts/ and .claude/skills/.
+ * No wider: each extra selection can void a stamp (lib/stamp-keep.mjs). Test R9v fails when the ratchet starts to read another folder or extension.
+ */
+const RAW_MKDTEMP_READS = /^(?:scripts|\.claude\/(?:scripts|skills))\/.*\.mjs$/;
+
+/** The gate with the base tokens replaced: {base} by the base ref, {base-commit} by the pinned base commit. */
+export function withBase(gate, base, baseCommit = '') {
+  const values = { [BASE_TOKEN]: base, [BASE_COMMIT_TOKEN]: baseCommit };
+  return gate.args.some((a) => Object.hasOwn(values, a)) ? { ...gate, args: gate.args.map((a) => (Object.hasOwn(values, a) ? values[a] : a)) } : gate;
 }
 
 /** One NOTE line for each touched surface with a `manual` text, and for a gate dropped because no test file was touched. */
@@ -1611,7 +1622,11 @@ export function defaultCrRunner({ cwd, args, timeoutMs, streamTo = null, onTick 
     child.on('error', gone);
     const forget = () => { if (activeCr === child) activeCr = null; };
     child.on('error', (err) => { forget(); error = String(err.message); errorCode = err.code; finish(null); });
-    child.on('close', (code) => { forget(); finish(code); });
+    child.on('close', (code, signal) => {
+      if (runTemp && (signal || code === null)) runTempDoubt = true; // a grandchild of the review may outlive it (kept: timeout)
+      forget();
+      finish(code);
+    });
     if (useFiles) return;
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
@@ -2801,7 +2816,7 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
         ? `not run: ${cause.step} failed, and a head that is behind gets no stamp, also with --keep-going (merge ${remoteOf(git)}/${base} by V7.10, then run pre-pr again)`
         : `not run: ${cause.step} failed, and a run stops at the first FAIL (pass --keep-going to run every gate)`)
         : await measureAsync(async () => {
-          const ran = withBase(gate, base);
+          const ran = withBase(gate, base, baseCommit);
           const first = await runGate(ran, { root, exec, git });
           // A failed node --test file runs alone once before the verdict (card prepr-rerun-alone). App gates stay as they are.
           if (mode === 'app') return first;
@@ -2961,7 +2976,7 @@ export async function runPreflight({ root, appContract = undefined, mode = 'ccv3
     const cause = results.find((r) => r.status === 'FAIL');
     results.push(envRes.blocked.has(gate.id) ? result(`gate:${gate.id}`, 'SKIP', 'not run: env failed, a package this gate needs is missing (see the env line)')
       : cause ? result(`gate:${gate.id}`, 'SKIP', `not run: ${cause.step} failed, and a run stops at the first FAIL`)
-        : await runGate(withBase(gate, base), { root, exec, git }));
+        : await runGate(withBase(gate, base, baseCommit), { root, exec, git }));
   }
   // A NOTE, never a FAIL (seat ruling 2026-12-10): preflight runs before the tap is asked.
   const run2 = head ? peek({ root, branch, head, base, config: cfg, git, skip: crSkipOf({ mode, app, skipCr }), bandDeps: { recordsRoot: liveRecordsRoot() } }) : null;

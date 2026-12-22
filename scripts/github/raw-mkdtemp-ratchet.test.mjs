@@ -15,7 +15,7 @@
 //   R9l  an async mkdtemp call is not counted
 //   R9m  a space or a line break before the opening parenthesis hides a raw call (TIGER 5)
 //   R9n  an edit of the ratchet alone does not run its regression tests (TIGER 8)
-//   R9j  the gate is not selected by a test file change, or does not get the base ref
+//   R9j  the gate is not selected by a test file change, or does not get the base commit
 //   R9t  a .mjs helper does not select the gate, a file the ratchet never reads selects it (and voids stamps), or an unowned NOTE is hidden
 //   R9u  the gate gets the local base name, so a stale local main hides a grown baseline
 //   R9v  the ratchet starts to read a folder or an extension that does not select the gate (drift)
@@ -26,7 +26,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
-import { BASE_TOKEN, gatesFor, runPreflight, unownedNotes, withBase } from './pre-pr.mjs';
+import { BASE_COMMIT_TOKEN, gatesFor, runPreflight, unownedNotes, withBase } from './pre-pr.mjs';
 
 registerTempCleanup();
 
@@ -138,11 +138,11 @@ test('R9i: a base with no baseline file passes with one NOTE (the PR that adds t
   assert.match(r.stdout, /NOTE: the base main has no baseline file/);
 });
 
-test('R9j: every file the ratchet can count selects the gate, with the base ref; a doc does not', () => {
+test('R9j: every file the ratchet can count selects the gate, with the base commit; a doc does not', () => {
   const gate = gatesFor(['scripts/github/x.test.mjs']).find((g) => g.id === 'raw-mkdtemp');
   assert.ok(gate, 'a test file change selects raw-mkdtemp');
-  assert.deepEqual(withBase(gate, 'fork/main').args, ['scripts/ratchets/raw-mkdtemp.mjs', '--base-ref', 'fork/main']);
-  assert.ok(gate.args.includes(BASE_TOKEN));
+  assert.deepEqual(withBase(gate, 'fork/main', 'abc1234').args, ['scripts/ratchets/raw-mkdtemp.mjs', '--base-ref', 'abc1234']);
+  assert.ok(gate.args.includes(BASE_COMMIT_TOKEN));
   for (const p of ['scripts/github/x.mjs', 'scripts/lib/helper.mjs', '.claude/scripts/a.test.mjs', 'scripts/ratchets/raw-mkdtemp-baseline.json']) {
     assert.equal(gatesFor([p]).some((g) => g.id === 'raw-mkdtemp'), true, `${p} selects the gate`);
   }
@@ -238,7 +238,8 @@ test('R9t: a .mjs helper under scripts, .claude/scripts or .claude/skills select
   for (const p of ['.claude/hooks/dist/a.mjs', 'apps/x/a.mjs', 'apps/x/a.js', '.claude/hooks/src/a.ts', 'scripts/zz/x.cjs', 'scripts/zz/x.ts']) {
     assert.equal(gatesFor([p]).some((g) => g.id === 'raw-mkdtemp'), false, `${p} does not select the gate`);
   }
-  assert.deepEqual(unownedNotes(['.claude/scripts/zz-helper.mjs'], {}).map((n) => n.step), ['unowned:.claude/scripts/zz-helper.mjs']);
+  // Each folder that selects the gate already has a surface. A path outside them keeps its NOTE: the selection owns nothing.
+  assert.deepEqual(unownedNotes(['apps/x/a.mjs'], {}).map((n) => n.step), ['unowned:apps/x/a.mjs']);
 });
 
 test('R9v: every code file the ratchet reads in this repo selects the gate', () => {
