@@ -103,7 +103,10 @@ test('a broken link fails in each form it can be written in; a bullet with no li
 
 test('a good link in another form, a format shown as code and a web link give no row', () => {
   const index = '- [x](./alpha.md) - how to write one: `[name](file.md)`\n- [x](beta.md#part) - see [docs](https://example.com/page.md)\n';
-  assert.deepEqual(audit(fixture({ index })).rows, []);
+  const r = audit(fixture({ index }));
+  assert.deepEqual(r.rows, []);
+  assert.match(r.report, /^verdict: PASS$/m); // a run that wrote no report has no rows too
+  assert.match(r.report, /entries: 2,/);
 });
 
 test('an index that lost its entries fails: 5 orphans warn, 6 orphans fail', () => {
