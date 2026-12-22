@@ -807,8 +807,8 @@ async function maskedLaneId(ctx) {
 async function answerCap(ctx) {
   const long = (chars) => `#${PR}é`.repeat(Math.ceil(chars / 6)); // each # must have the token after it: a digit there is a half id
   const lanes = Array.from({ length: 45 }, (_, i) => ({ id: `zz-long-${letter(Math.floor(i / 26))}${letter(i % 26)}`, title: long(1500) }));
-  const big = { id: 'zz-big', state: 'blocked', scope: long(9_000), note: long(9_000), rationale: long(9_000), done_when: long(9_000) };
-  const events = [{ lane_id: 'zz-big', kind: 'state_changed', detail: { state: 'blocked', reason: long(9_000) } }, ...Array.from({ length: 30 }, () => ({ lane_id: 'zz-big', body: long(3000) }))];
+  const big = { id: 'zz-big', state: 'blocked', scope: long(12_000), note: long(12_000), rationale: long(12_000), done_when: long(12_000) };
+  const events = [{ lane_id: 'zz-big', kind: 'state_changed', detail: { state: 'blocked', reason: long(12_000) } }, ...Array.from({ length: 30 }, () => ({ lane_id: 'zz-big', body: long(3000) }))];
   await seed(ctx, { lanes: [big, ...lanes], events });
   const problems = [];
   for (const version of VERSIONS) {
@@ -907,12 +907,22 @@ async function lateDatabase(ctx) {
 }
 
 /**
- * A client waits 2 s for the end. A timer or a handle that the server holds delays every try, and a machine that stands still delays one. So one good try
- * of three is enough.
+ * A client waits 2 s for the end. A timer or a handle that the server holds delays every try, and a machine that stands still delays one. So one end in
+ * time of three is enough. A process that is still there after END_MS is stuck, and one such try fails the check: a server that hangs only now and then
+ * must not pass. Each late try is printed, also when the check passes.
  */
-async function endsInTime(tryOnce) {
-  for (let i = 0; i < 3; i += 1) if (await tryOnce() !== 'killed') return true;
-  return false;
+async function endProblem(label, start) {
+  const late = [];
+  while (late.length < 3) {
+    const server = await start();
+    const from = Date.now();
+    if (await server.stop(END_MS) === 'killed') return [`${label}: the process never ends, killed after ${END_MS / 1000} s`];
+    const ms = Date.now() - from;
+    if (ms <= 2000) return [];
+    late.push(ms);
+    process.stdout.write(`LATE      stdin-close          ${label}: the process ended after ${ms} ms\n`);
+  }
+  return [`${label}: the process ends after ${late.join(', ')} ms, and a client waits 2 s`];
 }
 
 /**
@@ -924,7 +934,7 @@ async function stdinClose(ctx) {
   const afterAnswer = async () => {
     const server = new Server(ctx);
     await server.request('tools/list');
-    return server.stop(2000);
+    return server;
   };
   const withNoMessage = async () => {
     const trace = tracer(ctx);
@@ -936,11 +946,9 @@ async function stdinClose(ctx) {
     const listens = () => trace.opened().includes(LISTENS);
     for (let ms = 0; ms < ANSWER_MS && !ended && !listens(); ms += 50) await wait(50);
     if (!ended && !listens()) problems.push(`the process is still starting after ${ANSWER_MS / 1000} s`);
-    return server.stop(2000);
+    return server;
   };
-  if (!await endsInTime(afterAnswer)) problems.push('the process stays for 2 s after its input closed after an answer, three times');
-  if (!await endsInTime(withNoMessage)) problems.push('the process stays for 2 s after its input closed before any message, three times');
-  return problems;
+  return [...await endProblem('input closed after an answer', afterAnswer), ...await endProblem('input closed before any message', withNoMessage), ...problems];
 }
 
 async function fixedErrors(ctx) {
