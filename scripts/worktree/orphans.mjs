@@ -166,21 +166,37 @@ export function gitFacts(dir, root, main = 'main') {
 }
 
 // ---- lanes ----
-/** Lanes from `lane.mjs board --json` text, or null. Lines before the first "{" (warnings) are skipped. */
+/** The board the reaper reads (lane.mjs prints it as `board` in --json). Any other board is not this repo's lane list. */
+export const BOARD_KEY = 'continuous-claude';
+/** The lane that every real program board holds. A list without it is a partial or wrong board (seat ruling 12-20). */
+const BOARD_ANCHOR_LANE = 're-program';
+
+/**
+ * Lanes from `lane.mjs board --json` text, or null. Lines before the first "{" (warnings) are skipped.
+ * Fails closed (seat ruling 12-20, aegis P2): null unless the JSON `board` is BOARD_KEY and the lanes include `re-program`.
+ * An empty list, the board of another program and a file with no board key are all null, so the reaper keeps every folder.
+ * Every caller goes through here: fetchLanes, orphans.mjs --lanes-file and reap-worktrees.mjs --lanes-file.
+ */
 export function parseLanes(text) {
   const i = String(text).indexOf('{');
   if (i < 0) return null;
   try {
     const j = JSON.parse(String(text).slice(i));
-    return Array.isArray(j?.lanes) ? j.lanes.map((l) => ({ id: String(l.id), state: String(l.state ?? '') })) : null;
+    if (j?.board !== BOARD_KEY || !Array.isArray(j.lanes)) return null;
+    const lanes = j.lanes.map((l) => ({ id: String(l.id), state: String(l.state ?? '') }));
+    return lanes.some((l) => l.id === BOARD_ANCHOR_LANE) ? lanes : null;
   } catch { return null; }
 }
 
-/** Runs the lane shim read-only from the primary checkout. null when it fails. */
+/**
+ * Runs the lane shim read-only from the primary checkout. null when it fails or the board is not good (see parseLanes).
+ * --as names the reader: a scheduled task has no CLAUDE_CODE_SESSION_ID, and lane.mjs refuses `board` without one.
+ * --project names the board: LANE_PROJECT or a stale registry mirror could otherwise point the reader at another program's board.
+ */
 export function fetchLanes(root, home = os.homedir()) {
   const shim = path.join(home, '.claude', 'scripts', 'lane.mjs');
   if (!existsSync(shim)) return null;
-  const r = spawnSync(process.execPath, [shim, 'board', '--json'], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 32 * 1024 * 1024 });
+  const r = spawnSync(process.execPath, [shim, 'board', '--json', '--as', 'worktree-reaper', '--project', BOARD_KEY], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 32 * 1024 * 1024 });
   return r.status === 0 ? parseLanes(r.stdout) : null;
 }
 
@@ -201,7 +217,7 @@ export function decide({ scan, git, ageMs, lane }) {
   if (ageMs < LIVE_WINDOW_MS) return keep('possibly live (newest file is under 24 h old)');
   if (lane.open) return keep(`possibly live (${lane.text})`);
   if (scan.links > 0) return keep('contains a link or junction');
-  if (lane.text === 'unknown') return keep('lane unknown, cannot rule out a live lane');
+  if (lane.text === 'unknown') return keep('board unreadable, cannot rule out a live lane');
   if (!scan.hasGit) {
     return scan.nonTldrFiles === 0 ? { verdict: 'candidate', reason: 'empty (no files, or only a .tldr folder)' } : keep('has data');
   }

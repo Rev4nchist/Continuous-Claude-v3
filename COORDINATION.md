@@ -72,18 +72,35 @@ Direct messages take the places first. The rest stay unread for later prompts. A
 
 A lane has a **band** (`P0`, `P1`, `P2`, or NULL = Unsorted) and a **rank** (`lane.priority`, the order inside a band).
 P0 means this week. The cap of 5 is soft: the phone page warns above it and blocks nothing. Dave sets a band with
-`node C:/Users/dkhay/.claude/scripts/lane.mjs band <id> P0|P1|P2|none`, or with the Band choice in a phone card's Details (P0, P1, P2 or none, which clears it). Only an explicit choice sets one. A drag never does.
+`node C:/Users/dkhay/.claude/scripts/lane.mjs band <id> P0|P1|P2|none`, or with the Band choice in a phone card's Details (P0, P1, P2 or none, which clears it). Only an explicit choice sets one.
 The one-off first banding is `node C:/Users/dkhay/.claude/scripts/lane.mjs band-backfill --dry-run`, then the `to apply:` line it prints (`--apply --p0 id,id|none --expect N`) after Dave's yes. Only lanes with band IS NULL get the map (priority 1..9 P1, 10..40 P2, the rest Unsorted); a lane named in `--p0` gets P0 whatever band it has; done lanes are skipped; `updated_at` does not move; a second run with the same `--p0` list changes 0 rows; a wrong `--expect` rolls back.
 
 One sort key orders open lanes everywhere: band, then `due_at` (NULL last), then rank, then id
 (`scripts/coordination/lane-sort.mjs`, with twins in the hooks and the app). `lane.mjs next`, the board and the phone page share it.
 
-The phone page shows Priorities in two views. **By band** is the default: four groups (P0 this week, P1 next, P2 later, Unsorted),
-open lanes only, with `n/5` on P0 and an amber "over the cap of 5" above 5. **Columns** is the drag board; on the editable page each card has Do next, Done and Move to buttons. The choice persists in the browser.
-The Lanes list has state chips and band chips (they combine) and can group by Track or by Band. The read-only page of another board has the same views and none of the card buttons.
-Columns also shows two read-only columns. **Scheduled and reminders** (first) holds an open lane with a `due_at` in the future, and a lane with a live reminder (state scheduled, due, needs Dave or failed) whose time has come, on any track, until Dave acks it. A held (active) lane stays in In progress. On the phone the column starts open when it has cards, so a DUE reminder is seen. After a card move on the page, the next sync places a scheduled lane at the end of its saved column, so its rank can change. It is sorted by due time, and each card has a time chip ("in 3h", or "DUE") worked out at render time. The lane shows there and nowhere else in Columns, and By band still lists it. **Done** holds lanes done in the last 7 days, at most 30, newest first, with a Show all that opens the Lanes list. Neither column is saved or takes a rank, and neither adds an action to `apply-kanban`.
-The Now column is retired: the page saves three columns (next, later, waiting). An old saved doc keeps `columns.now`, and the code ignores it: those lanes return to their default column. A phone with the old page open still saves safely, and its `now` ids are ignored the same way. A scheduled lane keeps its saved column and returns to it when its time passes. On a touch screen a tap on Move to or Do next does not move focus, open a collapsed column or scroll the page to the card: the card leaves the view and the live region says where it went. Fields are 16px so iOS does not zoom; a failed save pins its status line under the header. On the phone a tap on a By band row opens that lane's card in Columns. The column and its Details open. The view choice is not saved. Waiting on Dave sits above Later. Later shows 15 cards, then "Show N more". The Lanes list shows the state word under each title. A lane with an open dependency shows "waits on: <ids>" on its card and its By band row (two ids, then "+N more"). Details lists every id. "Dependencies unknown" at the top means migration 0006 is not applied. On a desktop browser (a mouse, wider than 720px) Columns is one wide board that scrolls sideways, and a drag near its left or right edge scrolls it; a touch screen keeps the grid.
-A kanban drag, Do next and Move to change rank only. By band keeps band first, so a Do next card is first in its OWN band and stays under every lane of a higher band. Done is a card status (`status: done`) that the sync applies after Dave's yes; Undo gives back the status that was pending before, or `null` (no status). A drag, Do next and Move to never write a band. A band chosen in a card's Details is a pending card change: the kanban sync applies it only after Dave's yes, as a `band` lane event, and leaves priority alone (an active lane skips it; a held lane keeps its band until released). A lane that is done after the sync takes no rank (a pending card that reopens a done lane gives it one). A card status `ready` on a lane with an open dependency gives `refused: open dependency`. The sync consumes the card, so set the status again after the dependency is met. A later state change on a met lane, such as one from the page, un-meets it.
+The phone page shows Priorities in two views. **Columns** is the default. One rule (`scripts/coordination/board-columns.mjs`) places every open lane, first match wins:
+
+| Column | What it holds |
+|---|---|
+| In progress | Active lanes with a live holder, and lanes the run order marks as now |
+| Next | The run order, numbered, then parked and ready lanes |
+| Waiting on Dave | A note with `WAITS ON: Dave <what>` or `Needs Dave: <what>`; the card shows the ask |
+| Blocked | Blocked lanes that are not deferred, and active lanes that no live session holds; the card shows one reason |
+| Later | Backlog lanes that can start, then deferred lanes (`state <id> blocked --reason "later: <why>"`) |
+| Scheduled and reminders | Lanes with a future `due_at`, and live reminders until Dave acks them |
+| Done | The last 7 days, at most 30 |
+
+Nothing on the page moves a card: drag, Do next, Move to and the saved column order are gone (Dave, 2026-12-21). An older page db still holds `columns`; no code reads it, and `kanban-sync` does not send it.
+
+The **run order** is one `lane_event` of kind `order`. The seat (the holder of `re-program`) sets the whole list with
+`node C:/Users/dkhay/.claude/scripts/lane.mjs order set [--now <ids>] <ids>`. It wins over the lane state, because the seat plans lanes that sessions already hold. It changes no lane row.
+`board --json` carries the same columns and the order, so another tool reads them there and does not work them out again.
+
+**By band** has four groups (P0 this week, P1 next, P2 later, Unsorted), open lanes only, with `n/5` on P0 and an amber "over the cap of 5" above 5. The view choice persists in the browser.
+The Lanes list has state chips and band chips (they combine) and can group by Track or by Band. The read-only page of another board has the same views and no card buttons.
+On the phone In progress starts open, and Scheduled does when it has cards. Later shows 15 cards, then "Show N more". A tap on a By band row opens that lane's card in Columns. Fields are 16px so iOS does not zoom; a failed save pins its status line under the header.
+A lane with an open dependency shows "waits on: <ids>" on its card and its By band row (two ids, then "+N more"). "Dependencies unknown" at the top means migration 0006 is not applied.
+Done is a card status (`status: done`) that the sync applies after Dave's yes; Undo gives back the status that was pending before, or `null` (no status). A band chosen in a card's Details is a pending card change: the kanban sync applies it only after Dave's yes, as a `band` lane event (an active lane skips it; a held lane keeps its band until released). A card status `ready` on a lane with an open dependency gives `refused: open dependency`. The sync consumes the card, so set the status again after the dependency is met. A later state change on a met lane, such as one from the page, un-meets it.
 
 ## The rules that are not enforced by code
 

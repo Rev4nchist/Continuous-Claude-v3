@@ -16,7 +16,7 @@ UserPromptSubmit ──→ Runs when user sends a message
 PreToolUse ────────→ Runs BEFORE each tool execution
                      • file-claims (distributed locking) [CAN BLOCK]
                      • package-install-guard:Bash (supply-chain) [CAN BLOCK]
-                     • task-router (suggest better agent)
+                     • task-router (RETIRED 2026-12-17: not registered, source kept)
                      • explore-to-scout (redirect Explore→scout)
 
 PostToolUse ───────→ Runs AFTER each tool execution
@@ -65,7 +65,7 @@ interface PostToolUseOutput {
 | Hook | Trigger | Can Block | Purpose |
 |------|---------|-----------|---------|
 | file-claims | PreToolUse:Edit | Yes | Prevent file conflicts |
-| task-router | PreToolUse:Task | No | Suggest better agent |
+| ~~task-router~~ | retired 2026-12-17 | No | Not registered (unhobble-w0-agent-hooks); source kept |
 | explore-to-scout | PreToolUse:Task | No | Redirect Explore→scout |
 | memory-awareness | UserPromptSubmit | No | Inject relevant memories |
 | heartbeat | UserPromptSubmit | No | Session keepalive |

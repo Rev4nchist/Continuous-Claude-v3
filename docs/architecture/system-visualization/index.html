@@ -361,11 +361,11 @@
       "docs/memory-architecture.md"
     ],
     "stats": {
-      "hookRegistrations": 86,
-      "hookFiles": 70,
+      "hookRegistrations": 84,
+      "hookFiles": 68,
       "hookEvents": 9,
       "hookUnparsed": 0,
-      "skills": 91,
+      "skills": 92,
       "agents": 35,
       "rulesSrc": 11,
       "rulesOnDemand": 26,
@@ -617,8 +617,8 @@
         "y": 150
       },
       "stats": {
-        "registrations": 86,
-        "files": 70,
+        "registrations": 84,
+        "files": 68,
         "events": 9,
         "unparsed": 0
       },
@@ -672,7 +672,7 @@
         "y": 110
       },
       "stats": {
-        "total": 91
+        "total": 92
       },
       "files": [
         ".claude/skills/*/SKILL.md",
@@ -2238,22 +2238,12 @@
         {
           "event": "PreToolUse",
           "matcher": "Task",
-          "file": "navigator-validate.mjs"
-        },
-        {
-          "event": "PreToolUse",
-          "matcher": "Task",
           "file": "no-haiku-enforcer.mjs"
         },
         {
           "event": "PreToolUse",
           "matcher": "Task",
           "file": "pre-tool-knowledge.mjs"
-        },
-        {
-          "event": "PreToolUse",
-          "matcher": "Task",
-          "file": "task-router.mjs"
         },
         {
           "event": "PreToolUse",
@@ -2519,7 +2509,7 @@
       },
       {
         "name": "kanban-sync",
-        "description": "Carries Dave's lane-board kanban changes (order, status, band, notes, questions) into the lane database. Use when the user says \"sync the kanban\", \"read my priorities\" or \"what did Dave change on the board\", and at the start of lane work, before claiming a lane."
+        "description": "Carries Dave's lane-board card changes (status, band, notes, questions) into the lane database. Use when the user says \"sync the kanban\", \"read my priorities\" or \"what did Dave change on the board\", and at the start of lane work, before claiming a lane."
       },
       {
         "name": "knowledge-base",
@@ -2668,6 +2658,10 @@
       {
         "name": "scroll-craft",
         "description": "Build premium scroll-driven landing pages: layered cinematic heroes, scrollytelling, video-scrub acts, verified on desktop, mobile and reduced motion. Use when the user says \"scroll craft\", \"scrollytelling\", \"cinematic hero\", \"layered hero\", \"Apple-style landing page\", \"a site where scrolling plays a video\", or wants a site that feels like an experience. Not for conversion LPs."
+      },
+      {
+        "name": "second-opinion",
+        "description": "Gets an Opus-high reviewer's check at a decision point. Use when the user says 'second opinion' or 'advisor pass', or on multi-step work before an approach, after a repeated error, or before a done claim."
       },
       {
         "name": "security",

@@ -1202,14 +1202,55 @@ const start = async ($: EngineInterface, isInteractive: boolean): Promise<void> 
   }
 }
 
+/** A reload in a desktop session gets a non-interactive start and no new attach: the engine's roster still holds the desktop. */
+const hasDesktop = async ($: EngineInterface): Promise<boolean> => {
+  try {
+    return (await $.session.surfaces()).includes('desktop')
+  } catch {
+    return false
+  }
+}
+
+/** The per-copy flag: the start-up cleanup ran for this start, so an attach (or a reconnect) does not run it again. */
+type CopyState = { booted: boolean }
+
+/** The desktop attach: the tool and the command are already registered, so only the mode and the cleanup are left. A kill switch keeps the flag. */
+const goLive = async ($: EngineInterface, copy: CopyState): Promise<void> => {
+  if (copy.booted || (await isOff($))) return
+  // A second caller may have booted during the await above.
+  if (copy.booted) return
+  copy.booted = true
+  await update($, mode, () => 'interactive')
+  try {
+    await restore($)
+  } catch {
+    // The command reads the store again.
+  }
+}
+
 export const prCheckpoint = (on: On) => {
+  const copy: CopyState = { booted: false }
+
   on('session.start', { isInteractive: true }, async ($, e, next) => {
+    copy.booted = true
     await start($, true)
     return next(e)
   }).catch(($, e, next) => next(e))
 
   on('session.start', { isInteractive: false }, async ($, e, next) => {
-    await start($, false)
+    copy.booted = false
+    const live = await hasDesktop($)
+    if (live) copy.booted = true
+    await start($, live)
+    // The desktop may have attached while this start ran, and the start wrote headless over it. The engine holds an attached client in
+    // the roster, so read it again: the kill switch keeps `booted` false, and pr-loop reads the same mode.
+    if (!live && (await hasDesktop($))) await update($, mode, () => 'interactive')
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // The desktop app drives Claude Code through the SDK: its sessions start headless and the desktop attaches later (maybe again on a reconnect).
+  on('session.attach', { surface: 'desktop' }, async ($, e, next) => {
+    await goLive($, copy)
     return next(e)
   }).catch(($, e, next) => next(e))
 

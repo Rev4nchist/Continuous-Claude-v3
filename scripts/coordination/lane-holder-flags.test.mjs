@@ -15,6 +15,9 @@
  *   seed      a held lane is rewritten; a file with one held lane writes its other lanes; the holder, the seat, an unowned lane
  *             or a reclaimable lane is refused.
  *   unchanged claim --dep-override, and --as with the caller's own id.
+ *   order     a session that is not the seat writes the run order; an unknown, done, blocked, repeated or foreign id is taken, or is refused with no name;
+ *             a refusal writes something; an empty list clears the order; a second set adds to the first; claim, next or the text board change;
+ *             a key of board --json is renamed or lost.
  * The file name has no `.db.` part: test CO1 in pre-pr.cases.mjs matches the CI list with scripts/coordination/[\w-]+\.test\.mjs.
  */
 import { describe, it, before, after } from 'node:test';
@@ -417,5 +420,117 @@ describe('unchanged', () => {
     const r = lane(['claim', id, '--dep-override', '--reason', 'test'], { as: ME });
     assert.equal(r.code, 0, r.err);
     assert.equal((await row(id)).owner, ME);
+  });
+});
+
+// ---------------------------------------------------------------- the run order (card board-columns-run-order)
+describe('order: the seat sets what runs now and what comes next', () => {
+  const asSeat = { env: { CLAUDE_CODE_SESSION_ID: SEAT }, board: GC_MASTER };
+  const newest = () => one(`SELECT kind, lane_id, to_session_id, session_id, body, detail, project_key FROM agentic_os.lane_event WHERE kind='order' ORDER BY id DESC LIMIT 1`);
+  /** Exit code `code`, nothing written. Returns the run. */
+  async function writesNothing(args, code, opts) {
+    const n = await events();
+    const r = lane(args, opts);
+    assert.equal(r.code, code, r.err || r.out);
+    assert.equal(await events(), n, 'something was written');
+    return r;
+  }
+
+  it('the seat writes one board event that holds the whole order, and `order` prints it back in place order', async () => {
+    const [a, b, c] = [await mk('ord', { board: GC_MASTER, owner: HOLDER }), await mk('ord', { board: GC_MASTER, owner: HOLDER }), await mk('ord', { board: GC_MASTER, state: 'review', owner: HOLDER })];
+    const n = await events();
+    const r = lane(['order', 'set', '--now', a, '--reason', 'tonight', c, b], asSeat);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(await events(), n + 1);
+    const e = await newest();
+    assert.deepEqual([e.lane_id, e.to_session_id, e.session_id, e.project_key], [null, null, SEAT, GC_MASTER]);
+    assert.deepEqual(e.detail, { now: [a], order: [c, b], reason: 'tonight' });
+    assert.equal(e.body, `RUN ORDER now ${a} | next 1 ${c}, 2 ${b} | tonight`);
+    const shown = lane(['order'], { board: GC_MASTER });
+    assert.equal(shown.code, 0, shown.err);
+    assert.ok(shown.out.indexOf(a) < shown.out.indexOf(c) && shown.out.indexOf(c) < shown.out.indexOf(b), shown.out);
+    const j = JSON.parse(lane(['order', '--json'], { board: GC_MASTER }).out);
+    assert.deepEqual([j.now, j.next], [[a], [c, b]]);
+  });
+
+  it('a second set replaces the first; clear ends it', async () => {
+    const [a, b] = [await mk('rep', { board: GC_MASTER }), await mk('rep', { board: GC_MASTER })];
+    assert.equal(lane(['order', 'set', a, b], asSeat).code, 0);
+    assert.equal(lane(['order', 'set', b], asSeat).code, 0);
+    assert.deepEqual(JSON.parse(lane(['order', '--json'], { board: GC_MASTER }).out).next, [b]);
+    assert.equal(lane(['order', 'clear'], asSeat).code, 0);
+    assert.equal(JSON.parse(lane(['order', '--json'], { board: GC_MASTER }).out), null);
+    assert.match(lane(['order'], { board: GC_MASTER }).out, /no run order/i);
+  });
+
+  it('only the holder of re-program writes it; a board with no master card takes it from any session', async () => {
+    const a = await mk('who', { board: GC_MASTER, owner: ME });
+    for (const args of [['order', 'set', a], ['order', 'clear']]) {
+      const r = await writesNothing(args, 4, { board: GC_MASTER });
+      assert.match(r.line1, /^REFUSED order \S+ \[not-seat\] -- /);
+    }
+    const p = await mk('who');
+    assert.equal(lane(['order', 'set', p], {}).code, 0, 'a board with no seat');
+  });
+
+  it('refuses unknown, done, blocked, repeated and foreign ids, names every one, and writes nothing', async () => {
+    const ok = await mk('bad', { board: GC_MASTER });
+    const done = await mk('bad', { board: GC_MASTER, state: 'done' });
+    const blocked = await mk('bad', { board: GC_MASTER, state: 'blocked' });
+    const foreign = await mk('bad');
+    const r = await writesNothing(['order', 'set', ok, 'no-such-lane-x', done, blocked, foreign], 4, asSeat);
+    assert.match(r.line1, /\[bad-ids\]/);
+    for (const [id, why] of [['no-such-lane-x', 'not on board'], [done, 'done'], [blocked, 'blocked'], [foreign, 'not on board']]) assert.match(r.err, new RegExp(`${id}[^,;]*${why}`), id);
+    assert.ok(!r.line1.includes(`${ok}:`), 'a good id is named as bad');
+    assert.match((await writesNothing(['order', 'set', ok, ok], 4, asSeat)).err, /listed twice/);
+    assert.match((await writesNothing(['order', 'set', '--now', ok, ok], 4, asSeat)).err, /listed twice/);
+  });
+
+  it('an empty list, a bare --now and an unknown sub-verb are usage errors: exit 1, nothing written', async () => {
+    for (const args of [['order', 'set'], ['order', 'set', '--now'], ['order', 'set', '--now', ','], ['order', 'push', 'x'], ['order', 'clear', 'x']]) {
+      const r = await writesNothing(args, 1, asSeat);
+      assert.match(r.err, /usage: lane\.mjs order/, args.join(' '));
+    }
+    assert.match((await writesNothing(['order', 'set'], 1, asSeat)).err, /order clear/, 'the message does not name the way to empty it');
+  });
+
+  it('`order` is a read verb: --as is free there, and refused on set', async () => {
+    assert.equal(lane(['order'], { as: HOLDER, board: GC_MASTER }).code, 0);
+    const a = await mk('as', { board: GC_MASTER });
+    assert.match((await writesNothing(['order', 'set', a], 4, { as: SEAT, board: GC_MASTER })).line1, /\[as-refused\]/);
+  });
+
+  it('claim, next and the text board do not change with an order', async () => {
+    const a = await mk('same', { board: GC_MASTER, state: 'backlog' });
+    await mk('same', { board: GC_MASTER, state: 'backlog' });
+    const texts = () => [lane(['next', '--n', '50'], { board: GC_MASTER }).out, lane(['board', '--by', 'priority'], { board: GC_MASTER }).out];
+    const before = texts();
+    assert.equal(lane(['order', 'set', a], asSeat).code, 0);
+    const now = texts();
+    assert.equal(now[0], before[0], 'next changed');
+    const strip = (t) => t.replace(/\d+ unread.*|inbox empty/, '').replace(/\d+m\b/g, 'Nm');
+    assert.equal(strip(now[1]), strip(before[1]), 'the text board changed');
+    assert.equal(lane(['claim', a], { board: GC_MASTER }).code, 0, 'an ordered lane cannot be claimed');
+  });
+
+  it('board --json keeps every key and adds version, as_of and order, and column, column_why, order_place, deferred and held_now on each lane', async () => {
+    const [run, held, stuck, cut] = [await mk('js', { board: GC_MASTER, owner: HOLDER }), await mk('js', { board: GC_MASTER, owner: HOLDER }), await mk('js', { board: GC_MASTER, state: 'blocked' }), await mk('js', { board: GC_MASTER, state: 'backlog' })];
+    assert.equal(lane(['state', cut, 'blocked', '--reason', 'later: next year'], { board: GC_MASTER }).code, 0);
+    assert.equal(lane(['order', 'set', '--now', run, held], asSeat).code, 0);
+    const j = JSON.parse(lane(['board', '--json'], { board: GC_MASTER }).out);
+    for (const k of ['board', 'lanes', 'peers', 'quiet', 'processes', 'me', 'me_short', 'me_name']) assert.ok(k in j, `${k} is gone`);
+    assert.equal(j.version, 1);
+    assert.ok(Math.abs(Date.now() - Date.parse(j.as_of)) < 60000);
+    assert.deepEqual([j.order.now, j.order.next, j.order.by], [[run], [held], SEAT]);
+    const of = (id) => { const l = j.lanes.find((x) => x.id === id); return [l.column, l.order_place, l.deferred, l.held_now]; };
+    assert.deepEqual(of(run), ['progress', null, false, true]);
+    assert.deepEqual(of(held), ['next', 1, false, true]);
+    assert.deepEqual(of(stuck), ['blocked', null, false, false]);
+    assert.deepEqual(of(cut), ['later', null, true, false]);
+    assert.equal(j.lanes.find((x) => x.id === stuck).column_why, 'No reason recorded');
+    for (const k of ['title', 'scope', 'note', 'priority', 'owner_name', 'waits_on', 'band']) assert.ok(k in j.lanes[0], `lane key ${k} is gone`);
+    const all = JSON.parse(lane(['board', '--all', '--json'], { board: GC_MASTER }).out);
+    assert.equal(all.lanes.find((x) => x.id === held).column, 'next', '--all uses the order of the lane\'s own board');
+    assert.equal(all.lanes.find((x) => x.state === 'done')?.column ?? 'done', 'done');
   });
 });

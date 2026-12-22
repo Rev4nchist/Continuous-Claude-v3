@@ -80,4 +80,4 @@ The read cursor is `<uuid>` on `continuous-claude`. `inbox --peek` lists unread 
 
 ## Phone page
 
-`continuous-claude` has its page in the `agentic-os-lane-board` entry of `.claude/artifacts.json`. Any other board has one only with `laneArtifact` in its registry entry (`/publish-board <key>`). Order: read live, render, publish. The Stop gate may add a FleetOps line: on `pending`, run `fleetops-refresh` once; on an age or failure line, tell Dave in one line. Detail: reference.
+`continuous-claude` has its page in the `agentic-os-lane-board` entry of `.claude/artifacts.json`. Any other board needs `laneArtifact` (`/publish-board <key>`). FleetOps line: reference. Next shows the run order (`L order`), then parked and ready lanes. `WAITS ON: Dave <what>` in a note puts a card in Waiting on Dave; `L state <id> blocked --reason "later: <why>"` puts it in Later. Detail: reference.
