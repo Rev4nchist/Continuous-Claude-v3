@@ -1,70 +1,45 @@
 /**
  * kanban-client -- the browser half of the lane board's Priorities kanban.
  *
- * render-board.mjs inlines this file into the page, after the source text of
- * placeLanes (kanban-place.mjs), which this file calls as a global. It is plain
- * ES5 on purpose: no build step, and the generator embeds it as text.
+ * render-board.mjs inlines this file into the page, after the source text of the kanban-place.mjs helpers, which this file calls as
+ * globals. It is plain ES5 on purpose: no build step, and the generator embeds it as text.
  *
- * The server draws every card in its default column first, so the page is
- * complete with no script. This file then (1) asks the artifact `db` capability
- * for Dave's saved order, (2) re-places the cards, and (3) saves his moves.
+ * The server draws every card in its column (board-columns.mjs), so the page is complete with no script. This file moves no card: the
+ * order comes from the lane database and the seat's run order. It loads and saves Dave's card notes, and it folds the columns on the phone.
  *
- * Saved doc, `kanban/board`:
- *   { columns: { next: [id], later: [id], waiting: [id] }, board: <board key>, updatedAt: ISO,
- *     appliedColumns?, syncedAt? }
- *   The page writes columns, board and updatedAt. The sync writes appliedColumns and syncedAt: the page never does,
- *   and its save (update, not set) leaves them alone. Old docs have no `board`; their next save adds it.
- *   Every artifact has its own db, but a page published to the wrong artifact would find another board's order here.
- *   So the page goes read-only on a doc stamped with another board (boardMismatch) and never writes to it.
- *   A save keeps the ids of the saved doc that this page does not know (mergeUnknownColumns): a stale device must not drop
- *   lanes it has never heard of. Pruning ids of done or deleted lanes is the job of the kanban-sync write-back, not of this page.
- *
- * The page has six columns: Scheduled and reminders, Next, Later, Waiting on Dave, In progress, Done. This file moves cards in Next, Later and Waiting (COLS).
- *   Scheduled, In progress and Done are drawn by the server, fixed, and never saved. All three need a .kb-head (syncHeads asks every column for one)
- *   and all three start collapsed on the phone, with Next, Later and Waiting. Exception: Scheduled starts open when it has cards (data-n above 0),
- *   so a DUE reminder is seen. A Scheduled or Done card is not a .kb-card, so nothing here handles it.
- *   The Now column is retired. An old saved doc may still hold columns.now: it is never read, and the next save no longer writes it.
- *   A scheduled lane is not in kb-data, so LANES lacks it and a save keeps its id in the saved column, after the page's own ids (mergeUnknownColumns).
- *   Its id, state and band are in kb-sched (SCHED), which only "lanes ahead" reads.
- *
- * Also, per card (the data contract is in the lane-board PR):
+ * Docs of the artifact `db`:
+ *   `kanban/board`    { board: <board key>, ... }   the stamp that says which board owns this db. Every artifact has its own db, but a page
+ *       published to the wrong artifact would find another board's notes here. So the page goes read-only on a db stamped with another board
+ *       (boardMismatch), and it writes the stamp before its first save when there is none. Older docs also hold a saved column order
+ *       (columns, appliedColumns, syncedAt): nothing reads it any more, and the page leaves it alone.
  *   `cards/<laneId>`  { status?, band?, note?, question?, updatedAt, syncedAt?, syncResult? }
  *       The page writes status/band/note/question/updatedAt, changed fields only (band: 'P0'|'P1'|'P2'|'none', a band the lane does not have yet;
- *       the sync applies it, then writes band null on the card),
- *       with update (set only to create the doc). The sync writes syncedAt.
+ *       the sync applies it, then writes band null on the card), with update (set only to create the doc). The sync writes syncedAt.
  *   `plain/<laneId>`  { text, sourceHash, createdAt }
- *       A cached Plain English answer, reused only while sourceHash matches
- *       the card's data-hash.
+ *       A cached Plain English answer, reused only while sourceHash matches the card's data-hash.
+ *
+ * The columns: In progress, Next, Waiting on Dave, Blocked, Later, Scheduled and reminders, Done. All need a .kb-head (syncHeads asks every
+ *   column for one). On the phone In progress starts open, and so does Scheduled when it has cards (a DUE reminder is seen); the others
+ *   start closed with their count. A Scheduled or Done card is not a .kb-card, so nothing here handles it.
  *
  * Rules this file keeps:
  *  - First paint never waits on the db.
- *  - The cards are movable only after the saved order loaded. A save made
- *    from a board that never loaded would overwrite his order with defaults.
- *  - One write at a time, only when the order changed, debounced 800 ms.
  *  - Card fields are editable only after the card docs loaded.
- *  - Plain English: one call per card at a time, never retried, answer shown
- *    with textContent.
+ *  - Plain English: one call per card at a time, never retried, answer shown with textContent.
  *  - No localStorage.
  *
- * Card buttons (the Columns view only; By band has none):
- *   Do next = move the card to Next index 0. Move to = Top or Bottom of a column. Both change rank only: they save the
- *   board doc like a drag. Done = write {status:'done', updatedAt} to the card doc, nothing else (never an unsaved note).
+ * Card buttons: Done = write {status:'done', updatedAt} to the card doc, nothing else (never an unsaved note).
  *   Undo = write the status that was pending before Done, or null. The "Done, waiting for sync" flag is derived from the
  *   saved card (doneChip), so a second device shows it. The page never writes '' as a status: the sync reads it as invalid.
  *
- * Globals inlined ahead of this file by render-board.mjs: placeLanes, isPending, cardBase,
- * syncState, cardDiff, plainPrompt, boardMismatch, boardWriteKind, mergeUnknownColumns, bandAhead, doneChip
- * (all from kanban-place.mjs), and KB_BOARD, the key of the board that owns this page.
+ * Globals inlined ahead of this file by render-board.mjs: isPending, cardBase, syncState, cardDiff, plainPrompt, boardMismatch,
+ * boardWriteKind, doneChip (all from kanban-place.mjs), LATER_CAP, and KB_BOARD, the key of the board that owns this page.
  */
 (function () {
-  var COLS = ['next', 'later', 'waiting'];
-  var LABEL = { next: 'Next', later: 'Later', waiting: 'Waiting on Dave' };
-  // The two fixed columns a row tap can open. Not in COLS: they have no Move option.
-  var FIXED_LABEL = { progress: 'In progress', scheduled: 'Scheduled and reminders' };
+  var LABEL = { progress: 'In progress', next: 'Next', waiting: 'Waiting on Dave', blocked: 'Blocked', later: 'Later', scheduled: 'Scheduled and reminders' };
   var DOC_PATH = 'kanban/board';
   var CARDS = 'cards';
   var PLAIN = 'plain';
-  var SAVE_DELAY = 800;
   var LOAD_TIMEOUT = 10000;
 
   var PAGE_BOARD = KB_BOARD;
@@ -76,17 +51,10 @@
   try { LANES = JSON.parse(dataEl.textContent || '[]'); } catch (e) { LANES = []; }
   var LANE_BY_ID = {};
   LANES.forEach(function (l) { LANE_BY_ID[l.id] = l; });
-  // The scheduled lanes (id, state, band) are not in kb-data. Only "lanes ahead" reads them. A missing or bad block counts none.
-  var SCHED = [];
-  var schedEl = document.getElementById('kb-sched');
-  try { SCHED = JSON.parse((schedEl && schedEl.textContent) || '[]'); } catch (e) { SCHED = []; }
-  if (!Array.isArray(SCHED)) SCHED = [];
-
   var statusEl = document.getElementById('kb-status');
-  var orderEl = document.getElementById('kb-order');
   var liveEl = document.getElementById('kb-live');
   var mq = window.matchMedia ? window.matchMedia('(max-width:720px)') : { matches: false };
-  // A touch screen. A tap there must not scroll the page: no focus(), no scrollIntoView, no column that opens under the finger.
+  // A touch screen. A tap there must not move the focus.
   var coarse = window.matchMedia ? window.matchMedia('(pointer:coarse)') : { matches: false };
 
   // Card docs and the per-card edit and Plain English state.
@@ -97,30 +65,20 @@
   var dbWhy = '';
   var saving = {};
   var prevPending = {};
-  var moveNote = {};
   var failNote = {};
   var flags = {};
-  var optionsFilled = false;
   var plainBusy = {};
   var sampleFn = null;
 
   var cards = {};
-  var lists = {};
   var colEls = {};
-  var counts = {};
-  var cols = { next: [], later: [], waiting: [] };
+  var laterIds = [];
   var db = null;
   var editable = false;
-  var lastSaved = null;
-  var saveTimer = null;
-  var inflight = false;
   var locked = false;
   var cardsSubscribed = false;
   var cardsUnsub = null;
-  var again = false;
-  var dragId = null;
-  var placeholder = null;
-  // Later shows LATER_CAP cards on the phone (the CSS hides the rest). Show more, a move into Later or a row tap on a hidden card lifts the cap.
+  // Later shows LATER_CAP cards on the phone (the CSS hides the rest). Show more or a row tap on a hidden card lifts the cap.
   var laterAll = false;
   var laterMore = null;
 
@@ -140,16 +98,13 @@
     bd.value = bandBase(null, id);
   });
   Array.prototype.forEach.call(board.querySelectorAll('.kcol'), function (el) {
-    var k = el.getAttribute('data-col') || 'progress';
-    colEls[k] = el;
-    lists[k] = el.querySelector('.kb-list');
-    counts[k] = el.querySelector('.kb-count');
+    colEls[el.getAttribute('data-col')] = el;
   });
+  if (colEls.later) {
+    Array.prototype.forEach.call(colEls.later.querySelectorAll('.kb-card'), function (el) { laterIds.push(el.getAttribute('data-id')); });
+  }
   if (colEls.later) laterMore = colEls.later.querySelector('.lt-more');
 
-  function key(c) { return JSON.stringify([c.next, c.later, c.waiting]); }
-  function copyCols() { return { next: cols.next.slice(), later: cols.later.slice(), waiting: cols.waiting.slice() }; }
-  function pick(p) { return { next: p.next, later: p.later, waiting: p.waiting }; }
   function errText(e) { return (e && e.message) ? e.message : String(e); }
 
   function setStatus(text, kind) {
@@ -161,150 +116,26 @@
 
   // ---------------------------------------------------------------- render
 
-  function render() {
-    COLS.forEach(function (name) {
-      var list = lists[name];
-      var ids = cols[name];
-      ids.forEach(function (id, i) {
-        var el = cards[id];
-        if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
-        el.setAttribute('data-col', name);
-        el.querySelector('.kb-rank').textContent = String(i + 1);
-        paintCtl(id, { col: name, at: i });
-      });
-      colEls[name].setAttribute('data-n', String(ids.length));
-      counts[name].textContent = String(ids.length);
-      if (name === 'later') {
-        var over = ids.length - LATER_CAP;
-        colEls.later.classList.toggle('kb-capped', over > 0 && !laterAll);
-        if (laterMore && over > 0) laterMore.textContent = 'Show ' + over + ' more';
-      }
-    });
+  function paintLater() {
+    var over = laterIds.length - LATER_CAP;
+    if (!colEls.later) return;
+    colEls.later.classList.toggle('kb-capped', over > 0 && !laterAll);
+    if (laterMore && over > 0) laterMore.textContent = 'Show ' + over + ' more';
   }
 
-  // Do next, Done and the Move select of one card. The select always shows its placeholder: the move is the event.
-  function paintCtl(id, pos) {
-    var el = cards[id];
-    var next = el ? el.querySelector('.kb-next') : null;
-    var done = el ? el.querySelector('.kb-done') : null;
-    var to = el ? el.querySelector('.kb-to') : null;
-    var at = pos || locate(id);
-    if (next) next.disabled = !editable || !at || (at.col === 'next' && at.at === 0);
+  function paintDone(id) {
+    var done = part(id, '.kb-done');
     if (done) done.disabled = !editable || cardsState !== 'ready' || !!saving[id] || doneChip(cardDocs[id], stateOf(id));
-    if (to) { to.disabled = !editable; to.value = ''; }
-  }
-
-  // The server draws one placeholder option. The six real ones are made here, once, so the page stays small.
-  function fillMoveOptions() {
-    if (optionsFilled) return;
-    optionsFilled = true;
-    Object.keys(cards).forEach(function (id) {
-      var sel = cards[id].querySelector('.kb-to');
-      if (!sel) return;
-      COLS.forEach(function (name) {
-        [['t', 'Top of '], ['b', 'Bottom of ']].forEach(function (kind) {
-          var o = document.createElement('option');
-          o.value = kind[0] + ':' + name;
-          o.textContent = kind[1] + LABEL[name];
-          sel.appendChild(o);
-        });
-      });
-    });
   }
 
   function setEditable(on) {
     editable = on;
-    board.classList.toggle('kb-on', on);
-    Array.prototype.forEach.call(board.querySelectorAll('.kb-grip'), function (g) { g.setAttribute('draggable', on ? 'true' : 'false'); });
-    fillMoveOptions();
-    render();
+    Object.keys(cards).forEach(paintDone);
   }
 
-  // ------------------------------------------------------------------ moves
-
-  function locate(id) {
-    for (var i = 0; i < COLS.length; i++) {
-      var at = cols[COLS[i]].indexOf(id);
-      if (at >= 0) return { col: COLS[i], at: at };
-    }
-    return null;
-  }
-
-  function moveCard(id, toCol, toIndex) {
-    var from = locate(id);
-    if (!from) return;
-    var ref = coarse.matches ? neighbour(id) : null;
-    var refTop = ref ? ref.getBoundingClientRect().top : 0;
-    cols[from.col].splice(from.at, 1);
-    var dest = cols[toCol];
-    var at = Math.max(0, Math.min(toIndex, dest.length));
-    dest.splice(at, 0, id);
-    if (from.col === toCol && from.at === at) { render(); return; }
-    if (toCol === 'later') laterAll = true;
-    clearMoveNotes();
-    render();
-    var first = toCol === 'next' && at === 0;
-    var ahead = first ? bandAhead(LANES.concat(SCHED), id) : 0;
-    var extra = [ahead > 0 ? bandSentence(ahead) : '', syncSentence(from.col, toCol, id)].filter(Boolean).join(' ');
-    announce(id + ' moved to ' + LABEL[toCol] + ', rank ' + (at + 1) + ' of ' + dest.length + (extra ? '. ' + extra : ''));
-    var line = [first ? 'First in Next.' : '', extra].filter(Boolean).join(' ');
-    if (line) {
-      moveNote[id] = line;
-      paintFlag(id);
-    }
-    changed();
-    // Measure last: the move note adds a flag box and the status line can change height, and both move the neighbour.
-    var shift = ref ? ref.getBoundingClientRect().top - refTop : 0;
-    if (shift && window.scrollBy) window.scrollBy(0, shift);
-  }
-
-  // What kanban-apply does with a column move, said before Dave relies on it. Only a column that CHANGED since the last sync counts there.
-  // Out of Waiting: a blocked lane that carries the waiting note goes back to backlog (the page cannot see the note, so it says "may").
-  // Into Waiting: a lane that is not blocked, active or done becomes blocked.
-  function syncSentence(fromCol, toCol, id) {
-    var st = stateOf(id);
-    if (fromCol === 'waiting' && toCol !== 'waiting' && st === 'blocked') return 'Sync may change this lane from blocked to backlog, after your yes.';
-    if (toCol === 'waiting' && fromCol !== 'waiting' && st !== 'blocked' && st !== 'active' && st !== 'done') return 'Sync may set this lane to blocked, after your yes.';
-    return '';
-  }
-
-  // After a Do next, By band still puts every higher band lane above the card. Say so.
-  function bandSentence(n) {
-    return n === 1 ? 'By band, 1 lane of a higher band stays above it.' : 'By band, ' + n + ' lanes of a higher band stay above it.';
-  }
-
-  // A move note is true only until the next move: the card that was first in Next may be second now.
-  function clearMoveNotes() {
-    var ids = Object.keys(moveNote);
-    moveNote = {};
-    ids.forEach(paintFlag);
-  }
-
-  // The card under the moved one (else the one above). The page scrolls by how far it shifts, so the list under the finger stays still.
-  // A card the CSS hides (the Later cap) has offsetParent null and a zero rect: measuring it would scroll the page by the card's whole top.
-  function neighbour(id) {
-    var el = cards[id];
-    var sibs = el ? [el.nextElementSibling, el.previousElementSibling] : [];
-    for (var i = 0; i < sibs.length; i++) {
-      var n = sibs[i];
-      if (n && n.getBoundingClientRect && n.offsetParent !== null) return n;
-    }
-    return null;
-  }
-
-  function focusAfter(id, sel) {
-    var el = cards[id];
-    if (!el || coarse.matches) return;
-    var target = el.querySelector(sel);
-    if (!target || target.disabled) target = el.querySelector('.kb-to');
-    if (target) target.focus();
-  }
-
-  function expandColumn(name) {
-    var el = colEls[name];
-    if (coarse.matches || !el || !el.classList.contains('kb-collapsed')) return;
-    el.classList.remove('kb-collapsed');
-    syncHeads();
+  function columnOf(id) {
+    var col = cards[id] ? cards[id].closest('.kcol') : null;
+    return col ? col.getAttribute('data-col') : null;
   }
 
   board.addEventListener('click', function (e) {
@@ -317,10 +148,10 @@
     var lm = t.closest('.lt-more');
     if (lm) {
       laterAll = true;
-      render();
+      paintLater();
       // The button hides itself, so focus would fall to the body and the live region would say nothing.
-      announce('Later: all ' + cols.later.length + ' cards shown');
-      focusShown(cards[cols.later[LATER_CAP]]);
+      announce('Later: all ' + laterIds.length + ' cards shown');
+      focusShown(cards[laterIds[LATER_CAP]]);
       return;
     }
     var more = t.closest('.kb-more');
@@ -336,8 +167,6 @@
       syncHeads();
       return;
     }
-    var nx = t.closest('.kb-next');
-    if (nx) { if (editable && !nx.disabled) doNext(nx.closest('.kb-card').getAttribute('data-id')); return; }
     var dn = t.closest('.kb-done');
     if (dn) { if (editable && !dn.disabled) setCardStatus(dn.closest('.kb-card').getAttribute('data-id'), 'done'); return; }
     var un = t.closest('.kb-undo');
@@ -352,9 +181,9 @@
     more.textContent = open ? 'Hide details' : 'Details';
   }
 
-  // A tap on a By band row (phone only). It is a deliberate move, so unlike Move to it may open a column and scroll.
+  // A tap on a By band row (phone only). It is a deliberate choice, so it may open a column and scroll.
   // Order: view, Later cap, column, Details, bar height, then scroll last. Nothing after the scroll may change the layout above the card.
-  // The view choice is not saved: the page keeps opening on By band. A lane with no card here (Done, unknown) does nothing.
+  // The view choice is not saved. A lane with no card here (Done, unknown) does nothing.
   // A Scheduled lane has no .kb-card: its read-only card is found by the text of its .kb-id.
   function schedCard(id) {
     var found = null;
@@ -382,9 +211,8 @@
     var sched = el ? null : schedCard(id);
     if (!el && !sched) return;
     if (window.lbSetView) window.lbSetView('columns', false);
-    var at = locate(id);
-    if (at && at.col === 'later' && at.at >= LATER_CAP) { laterAll = true; render(); }
-    var col = at ? at.col : sched ? 'scheduled' : 'progress';
+    if (laterIds.indexOf(id) >= LATER_CAP) { laterAll = true; paintLater(); }
+    var col = sched ? 'scheduled' : columnOf(id);
     colEls[col].classList.remove('kb-collapsed');
     syncHeads();
     var more = el ? el.querySelector('.kb-more') : null;
@@ -393,7 +221,7 @@
     var ro = sched ? sched.querySelector('.kb-ro-detail') : null;
     if (ro) ro.open = true;
     setBarPad();
-    announce(id + ' shown in ' + (LABEL[col] || FIXED_LABEL[col]));
+    announce(id + ' shown in ' + LABEL[col]);
     focusShown(el || sched);
     var target = el || sched;
     if (target.scrollIntoView) target.scrollIntoView({ block: 'start' });
@@ -409,58 +237,12 @@
     });
   }
 
-  function doNext(id) {
-    expandColumn('next');
-    moveCard(id, 'next', 0);
-    var el = cards[id];
-    if (el && el.scrollIntoView && !coarse.matches) el.scrollIntoView({ block: 'nearest' });
-    focusAfter(id, '.kb-next');
-  }
-
   board.addEventListener('input', function (e) {
     var t = e.target;
     if (!t || !t.closest || !t.closest('.kb-edit')) return;
     var id = t.closest('.kb-card').getAttribute('data-id');
     setSaved(id, '', 'idle');
     paintEdit(id);
-  });
-
-  // The options are t:<column> (Top of) and b:<column> (Bottom of). Anything else, the placeholder included, moves nothing.
-  function applyMove(t) {
-    var id = t.closest('.kb-card').getAttribute('data-id');
-    var m = /^([tb]):([a-z]+)$/.exec(t.value);
-    t.value = '';
-    if (!m || COLS.indexOf(m[2]) < 0) return;
-    expandColumn(m[2]);
-    moveCard(id, m[2], m[1] === 't' ? 0 : cols[m[2]].length);
-    focusAfter(id, '.kb-to');
-  }
-
-  // On Windows Chromium an arrow key on a CLOSED select changes its value and fires change at once. That change is the user
-  // looking through the options, not a choice: it must not move a card (it would also put the placeholder back under the next key).
-  // So a change that arrives while a navigation key is down is ignored, and Enter applies the option the keys chose.
-  // A change with no key before it (mouse, touch, a phone's picker) applies at once. keyup and leaving the select end the key.
-  var NAV_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'];
-  var navKey = false;
-
-  board.addEventListener('change', function (e) {
-    var t = e.target;
-    if (!t || !t.classList || !t.classList.contains('kb-to') || !editable || navKey) return;
-    applyMove(t);
-  });
-
-  board.addEventListener('keydown', function (e) {
-    var t = e.target;
-    if (!t || !t.classList || !t.classList.contains('kb-to')) return;
-    if (NAV_KEYS.indexOf(e.key) >= 0) { navKey = true; return; }
-    if (e.key === 'Enter' && editable && /^[tb]:/.test(t.value)) { e.preventDefault(); applyMove(t); }
-  });
-
-  board.addEventListener('keyup', function () { navKey = false; });
-  board.addEventListener('focusout', function (e) {
-    navKey = false;
-    var t = e && e.target;
-    if (t && t.classList && t.classList.contains('kb-to')) t.value = '';
   });
 
   function syncHeads() {
@@ -471,208 +253,13 @@
   }
   if (mq.addEventListener) mq.addEventListener('change', syncHeads);
   if (mq.matches) {
-    ['scheduled', 'next', 'later', 'waiting', 'progress', 'done'].forEach(function (n) {
+    ['next', 'waiting', 'blocked', 'later', 'scheduled', 'done'].forEach(function (n) {
       // A Scheduled column with cards stays open: a DUE reminder must not hide behind its count.
       if (n === 'scheduled' && Number(colEls[n].getAttribute('data-n')) > 0) return;
       colEls[n].classList.add('kb-collapsed');
     });
   }
   syncHeads();
-
-  // ------------------------------------------------------------ drag and drop
-
-  function dropIndex(list, y) {
-    var items = list.querySelectorAll('.kb-card:not(.kb-dragging)');
-    for (var i = 0; i < items.length; i++) {
-      var r = items[i].getBoundingClientRect();
-      if (y < r.top + r.height / 2) return { at: i, before: items[i] };
-    }
-    return { at: items.length, before: null };
-  }
-
-  function hideDrop() {
-    if (placeholder && placeholder.parentNode) placeholder.parentNode.removeChild(placeholder);
-    Array.prototype.forEach.call(board.querySelectorAll('.kb-over'), function (el) { el.classList.remove('kb-over'); });
-  }
-
-  function clearDrag() {
-    hideDrop();
-    Array.prototype.forEach.call(board.querySelectorAll('.kb-dragging'), function (el) { el.classList.remove('kb-dragging'); });
-    dragId = null;
-  }
-
-  function dropTarget(e) {
-    var t = e.target;
-    var col = t && t.closest ? t.closest('.kcol') : null;
-    var name = col ? col.getAttribute('data-col') : null;
-    return name && COLS.indexOf(name) >= 0 ? col : null;
-  }
-
-  board.addEventListener('dragstart', function (e) {
-    var t = e.target;
-    var grip = t && t.closest ? t.closest('.kb-grip') : null;
-    if (!grip || !editable) { e.preventDefault(); return; }
-    var card = grip.closest('.kb-card');
-    dragId = card.getAttribute('data-id');
-    e.dataTransfer.effectAllowed = 'move';
-    // Some browsers refuse setData, and setDragImage is optional: the drag works without both.
-    try { e.dataTransfer.setData('text/plain', dragId); } catch (err) { }
-    try { e.dataTransfer.setDragImage(card, 16, 16); } catch (err2) { }
-    // Style after the browser has taken its drag image.
-    setTimeout(function () { card.classList.add('kb-dragging'); }, 0);
-  });
-
-  // Edge scroll for the wide desktop board. A drag within 64px of the left or right edge scrolls it sideways; the step is up to 32px and grows near the edge.
-  // It runs before the column check, so the gap between two columns scrolls too. A grid board has nothing to scroll, so there it does nothing.
-  function edgeScroll(e) {
-    if (typeof e.clientX !== 'number' || !board.getBoundingClientRect) return;
-    var r = board.getBoundingClientRect();
-    var fromLeft = e.clientX - r.left;
-    var fromRight = r.right - e.clientX;
-    if (fromLeft < 64) board.scrollLeft = Math.max(0, board.scrollLeft - Math.ceil((64 - Math.max(fromLeft, 0)) / 2));
-    else if (fromRight < 64) board.scrollLeft += Math.ceil((64 - Math.max(fromRight, 0)) / 2);
-  }
-
-  board.addEventListener('dragover', function (e) {
-    if (!dragId) return;
-    edgeScroll(e);
-    var col = dropTarget(e);
-    if (!col) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    Array.prototype.forEach.call(board.querySelectorAll('.kb-over'), function (el) { if (el !== col) el.classList.remove('kb-over'); });
-    col.classList.add('kb-over');
-    // A capped Later hides the slot the placeholder would take, and dropIndex skips the hidden cards: lift the cap first.
-    if (col === colEls.later && col.classList.contains('kb-capped')) {
-      if (placeholder && placeholder.parentNode) placeholder.parentNode.removeChild(placeholder);
-      laterAll = true;
-      render();
-    }
-    var list = col.querySelector('.kb-list');
-    if (!placeholder) { placeholder = document.createElement('li'); placeholder.className = 'kb-ph'; placeholder.setAttribute('aria-hidden', 'true'); }
-    var where = dropIndex(list, e.clientY);
-    list.insertBefore(placeholder, where.before);
-  });
-
-  board.addEventListener('dragleave', function (e) {
-    if (!dragId) return;
-    var rel = e.relatedTarget;
-    if (!rel || !board.contains(rel)) hideDrop();
-  });
-
-  board.addEventListener('drop', function (e) {
-    if (!dragId) return;
-    if (!editable) { clearDrag(); return; }
-    var col = dropTarget(e);
-    if (!col) { clearDrag(); return; }
-    e.preventDefault();
-    var list = col.querySelector('.kb-list');
-    var where = dropIndex(list, e.clientY);
-    var id = dragId;
-    var name = col.getAttribute('data-col');
-    clearDrag();
-    moveCard(id, name, where.at);
-  });
-
-  board.addEventListener('dragend', clearDrag);
-
-  // ------------------------------------------------------------------- save
-
-  function changed() {
-    if (key(cols) === lastSaved && !inflight) {
-      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-      setStatus('Saved', 'ok');
-      return;
-    }
-    setStatus('Saving…', 'warn');
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(flush, SAVE_DELAY);
-  }
-
-  // The doc as it stands after our write, for boardDoc: update merges into what was there, set is the whole doc.
-  function afterWrite(base, payload, kind) {
-    var doc = {};
-    if (kind === 'update' && base) Object.keys(base).forEach(function (k) { doc[k] = base[k]; });
-    Object.keys(payload).forEach(function (k) { doc[k] = payload[k]; });
-    return doc;
-  }
-
-  function stampPayload(doc, sent) {
-    return { columns: mergeUnknownColumns(doc, sent, LANES), board: PAGE_BOARD, updatedAt: new Date().toISOString() };
-  }
-
-  // update when the doc exists (it keeps appliedColumns and syncedAt, which only the sync writes); set only to create it.
-  // A page that saw no doc reads again before it writes: another device may have created it, and set would replace it.
-  // The fresh read also checks the board stamp, so a doc that turned foreign since the load is never written.
-  // Columns are last-writer-wins by design: ids another tab added after this page loaded can be lost.
-  // Known trade-off. Dave decided 2026-11-05 not to re-read the board before each save.
-  function writeBoard(sent) {
-    var ref = db.doc(DOC_PATH);
-    function viaRead() {
-      return attempt(function () { return ref.get(); }).then(function (snap) {
-        var fresh = docOf(snap);
-        if (boardMismatch(fresh, PAGE_BOARD)) {
-          lockForeign(fresh.board);
-          throw new Error('This page belongs to board ' + PAGE_BOARD);
-        }
-        var kind = boardWriteKind(fresh);
-        var payload = stampPayload(fresh, sent);
-        return attempt(function () { return kind === 'update' ? ref.update(payload) : ref.set(payload); }).then(function () {
-          return afterWrite(fresh, payload, kind);
-        });
-      });
-    }
-    if (boardWriteKind(boardDoc) === 'set') return viaRead();
-    var base = boardDoc;
-    var payload = stampPayload(base, sent);
-    return attempt(function () { return ref.update(payload); }).then(function () {
-      return afterWrite(base, payload, 'update');
-    }, function (e) {
-      if (e && e.code === 'invalid_argument') return viaRead();
-      throw e;
-    });
-  }
-
-  function flush() {
-    saveTimer = null;
-    if (!db) return;
-    if (inflight) { again = true; return; }
-    var sent = key(cols);
-    if (sent === lastSaved) { setStatus('Saved', 'ok'); return; }
-    inflight = true;
-    var p;
-    try { p = writeBoard(copyCols()); } catch (e) { p = Promise.reject(e); }
-    p.then(function (written) {
-      inflight = false;
-      if (locked) return;
-      lastSaved = sent;
-      boardDoc = written;
-      showOrder();
-      if (again || key(cols) !== lastSaved) {
-        again = false;
-        if (!saveTimer) flush();
-        return;
-      }
-      setStatus('Saved ' + new Date().toTimeString().slice(0, 5), 'ok');
-    }, function (err) {
-      inflight = false;
-      again = false;
-      if (locked) return;
-      setStatus('Save failed: ' + errText(err) + '. Move a card to try again.', 'crit');
-    });
-  }
-
-  // Do not lose a move to a tab that closes inside the debounce window.
-  document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'hidden' && saveTimer) { clearTimeout(saveTimer); flush(); }
-  });
-
-
-  // ------------------------------------------------------- order sync chip
-
-  function showOrder() {
-    if (orderEl) orderEl.hidden = !(boardDoc && isPending(boardDoc));
-  }
 
   // ------------------------------------------------------------ card editing
 
@@ -761,7 +348,7 @@
     part(id, '.kb-q').disabled = !on;
     part(id, '.kb-save').disabled = !on || !!saving[id] || !hasKeys(changesOf(id));
     part(id, '.kb-why').textContent = whyOff() || (active ? 'Band applies after the session releases the lane.' : '');
-    paintCtl(id);
+    paintDone(id);
   }
 
   function paintAll() {
@@ -814,6 +401,30 @@
     return new Promise(function (resolve) { resolve(fn()); });
   }
 
+  // The stamp that says this db belongs to this board, written once, before the first save. It reads again first: a db that another board
+  // stamped since the load locks the page, and nothing is written.
+  function stampBoard() {
+    if (boardDoc && boardDoc.board === PAGE_BOARD) return Promise.resolve();
+    var ref = db.doc(DOC_PATH);
+    return attempt(function () { return ref.get(); }).then(function (snap) {
+      if (locked) return undefined;
+      var fresh = docOf(snap);
+      if (boardMismatch(fresh, PAGE_BOARD)) {
+        lockForeign(fresh.board);
+        throw new Error('This page belongs to board ' + PAGE_BOARD);
+      }
+      if (fresh && fresh.board === PAGE_BOARD) { boardDoc = fresh; return undefined; }
+      var stampDoc = { board: PAGE_BOARD };
+      return attempt(function () { return boardWriteKind(fresh) === 'update' ? ref.update(stampDoc) : ref.set(stampDoc); }).then(function () { boardDoc = stampDoc; });
+    });
+  }
+
+  function saveDoc(id, payload, known) {
+    return stampBoard().then(function () {
+      return locked ? undefined : writeCard(db.collection(CARDS).doc(id), payload, known);
+    });
+  }
+
   // update when the doc exists (it keeps syncedAt); set only to create it.
   // A stale view of "exists" is checked against a fresh read before any set.
   function writeCard(ref, payload, known) {
@@ -844,7 +455,7 @@
     saving[id] = true;
     setSaved(id, 'Saving…', 'warn');
     paintEdit(id);
-    attempt(function () { return writeCard(db.collection(CARDS).doc(id), payload, known); }).then(function () {
+    saveDoc(id, payload, known).then(function () {
       saving[id] = false;
       if (locked) return;
       var merged = {};
@@ -857,6 +468,7 @@
       paintEdit(id);
     }, function (err) {
       saving[id] = false;
+      if (locked) return;
       setSaved(id, 'Save failed: ' + errText(err) + '. Try again.', 'crit');
       paintEdit(id);
     });
@@ -866,7 +478,7 @@
 
   var FOUR = ['backlog', 'ready', 'blocked', 'done'];
 
-  // The flag line above a card's buttons: the Done chip with Undo (from the saved card), a failed write, or the note of the last move.
+  // The flag line above a card's buttons: the Done chip with Undo (from the saved card), or a failed write.
   // Made on first use, so a page nobody touches carries no flag nodes. The Undo button is made with it and only shown or hidden.
   function flagOf(id) {
     if (flags[id]) return flags[id];
@@ -890,7 +502,7 @@
 
   function paintFlag(id) {
     var chip = doneChip(cardDocs[id], stateOf(id));
-    var line = failNote[id] ? { text: failNote[id], k: 'crit' } : chip ? { text: 'Done, waiting for sync.', k: 'done' } : moveNote[id] ? { text: moveNote[id], k: 'move' } : null;
+    var line = failNote[id] ? { text: failNote[id], k: 'crit' } : chip ? { text: 'Done, waiting for sync.', k: 'done' } : null;
     var f = flags[id] || (line ? flagOf(id) : null);
     if (!f) return;
     f.box.hidden = !line;
@@ -913,7 +525,7 @@
     saving[id] = true;
     paintEdit(id);
     paintFlag(id);
-    attempt(function () { return writeCard(db.collection(CARDS).doc(id), payload, known); }).then(function () {
+    saveDoc(id, payload, known).then(function () {
       saving[id] = false;
       if (locked) return;
       var merged = {};
@@ -1033,7 +645,7 @@
   var answered = false;
   var loadTimer = setTimeout(function () {
     if (answered) return;
-    setStatus('Board order not loaded', 'warn');
+    setStatus('Card notes not loaded', 'warn');
     if (!db && !dbWhy) { dbWhy = 'Read-only: card notes not loaded.'; paintAll(); }
   }, LOAD_TIMEOUT);
 
@@ -1054,7 +666,6 @@
     // The subscription may be gone already.
     if (cardsUnsub) { try { cardsUnsub(); } catch (e) { } cardsUnsub = null; }
     cardDocs = {};
-    moveNote = {};
     failNote = {};
     cardsState = 'off';
     cardsWhy = dbWhy;
@@ -1066,18 +677,15 @@
     });
   }
 
-  // The saved order belongs to another board. Nothing from this page may write, and the card notes of that board are not shown.
+  // The page db belongs to another board. Nothing from this page may write, and the card notes of that board are not shown.
   function lockForeign(other) {
     locked = true;
     db = null;
-    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-    again = false;
     dbWhy = 'Read-only: this page belongs to board ' + PAGE_BOARD + '.';
     answered = true;
     clearTimeout(loadTimer);
     setEditable(false);
-    clearDrag();
-    setStatus('This page belongs to board ' + PAGE_BOARD + ', but the saved order is for board ' + String(other) + '. Nothing is saved from this page.', 'crit');
+    setStatus('This page belongs to board ' + PAGE_BOARD + ', but the saved notes are for board ' + String(other) + '. Nothing is saved from this page.', 'crit');
     dropCards();
     paintAll();
   }
@@ -1087,15 +695,6 @@
     var remote = docOf(snap);
     if (boardMismatch(remote, PAGE_BOARD)) { lockForeign(remote.board); return; }
     boardDoc = remote;
-    showOrder();
-    if (dragId || saveTimer || inflight) return;
-    var placed = pick(placeLanes(docOf(snap), LANES));
-    if (key(placed) === key(cols)) return;
-    cols = placed;
-    lastSaved = key(cols);
-    clearMoveNotes();
-    render();
-    setStatus('Updated from another device', 'ok');
   }
 
   function subscribe() {
@@ -1109,7 +708,7 @@
     var claude = window.claude;
     if (!claude || typeof claude.use !== 'function') {
       dbWhy = 'Read-only: editing is not available here.';
-      readOnly('Read-only: the saved order is not available here. Showing the default order.');
+      readOnly('Read-only: card notes are not available here.');
       paintAll();
       return;
     }
@@ -1119,42 +718,37 @@
     p.then(function (handle) {
       if (!handle) {
         dbWhy = 'Read-only: sign in to edit this card.';
-        readOnly('Read-only: sign in to save an order. Showing the default order.');
+        readOnly('Read-only: sign in to write a card note.');
         paintAll();
         return null;
       }
       db = handle;
-      // Read the board doc first: another board's order means this page must not show or write that artifact's cards either.
+      // Read the board doc first: another board's stamp means this page must not show or write that artifact's cards either.
       return Promise.resolve(db.doc(DOC_PATH).get()).then(function (snap) {
         var doc = docOf(snap);
         if (boardMismatch(doc, PAGE_BOARD)) { lockForeign(doc.board); return; }
         subscribeCards();
         boardDoc = doc;
-        showOrder();
-        cols = pick(placeLanes(doc, LANES));
-        lastSaved = key(cols);
         answered = true;
         clearTimeout(loadTimer);
-        render();
         setEditable(true);
-        setStatus(doc ? 'Saved order loaded' : 'No saved order yet. Showing the default order.', doc ? 'ok' : 'idle');
+        setStatus('Notes, band and Done save here. Claude applies them at the next sync.', 'ok');
         subscribe();
       });
     }).catch(function (err) {
       if (locked) return;
       // The board doc could not be read, so the page cannot tell whose artifact this is. Show no card notes and write nothing.
-      dbWhy = db ? 'Read-only: the board of the saved order could not be verified.' : 'Read-only: card notes not loaded.';
+      dbWhy = db ? 'Read-only: the board of the saved notes could not be verified.' : 'Read-only: card notes not loaded.';
       db = null;
       setEditable(false);
-      readOnly('Board order not loaded: ' + errText(err), 'warn');
+      readOnly('Card notes not loaded: ' + errText(err), 'warn');
       paintAll();
     });
   }
 
-  cols = pick(placeLanes(null, LANES));
-  render();
+  paintLater();
   setEditable(false);
   paintAll();
-  setStatus('Loading saved order…', 'idle');
+  setStatus('Loading card notes…', 'idle');
   boot();
 })();
