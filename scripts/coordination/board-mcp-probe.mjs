@@ -7,7 +7,7 @@
  *
  * Usage: CONTINUOUS_CLAUDE_DB_URL=<scratch url> node scripts/coordination/board-mcp-probe.mjs [--only name,name]
  *        node scripts/coordination/board-mcp-probe.mjs --list    the check names, no database
- *        [--server <file>]    run the checks against a stand-in, to prove the checks. Such a run never exits 0.
+ *        [--server <file>] [--shim <file>]    run the checks against a stand-in, to prove the checks. Such a run never exits 0.
  *
  * SERVER. Each check starts its own `board-mcp.mjs --actor ext-code` in test mode: AGENTIC_OS_E2E=1, a scratch address that reads as agentic_os_app, and
  * temp folders for the id list, the guides and the session names. The database variables of lane.mjs name a dead port, so a server that falls back to
@@ -24,24 +24,26 @@
  *      2 the address was refused, the arguments are wrong, or no scratch database could be made.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TOKEN, countListed, maskLaneRows, readerView } from './board-mask.mjs';
 import { CAPS } from './board-read.mjs';
-import { DM_TEXT, GOLD_PR, IDS, KNOWN_NUMBERS, PR, VARIANTS, WORD, listFiles, numberFields } from './fixtures/leak-corpus.mjs';
-import { DEAD_LIVE, redact } from './run-probes.mjs';
+import { DM_TEXT, GOLD_PR, IDS, KNOWN_NUMBERS, PR, SHA, VARIANTS, WORD, listFiles, numberFields } from './fixtures/leak-corpus.mjs';
+import { DEAD_LIVE, makeStandInHome, redact, removeStandInHome } from './run-probes.mjs';
 import { assertLocalHost, assertScratchUrl, loadPg, safeDbName } from './scratch-db.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..', '..');
 const SERVER = join(HERE, 'board-mcp.mjs');
+const SHIM = join(REPO, '.claude', 'scripts', 'board-mcp.mjs');
 const SCRATCH_DB = join(HERE, 'scratch-db.mjs');
 const THROUGH = '6';
 const ME = 'board-mcp-probe';
-const USAGE = `usage: node scripts/coordination/${ME}.mjs [--only name,name] [--server <file>] | --list | --help\n`
+const USAGE = `usage: node scripts/coordination/${ME}.mjs [--only name,name] [--server <file>] [--shim <file>] | --list | --help\n`
   + 'Needs CONTINUOUS_CLAUDE_DB_URL: a scratch database on this machine. Exit 0 only when every check is built and passes.\n';
 
 const BOARD = 'continuous-claude';
@@ -65,14 +67,14 @@ const CHECKS = [
   { name: 'server-file', from: 'section 4', what: 'scripts/coordination/board-mcp.mjs exists', run: () => (existsSync(SERVER) ? [] : ['the file does not exist']) },
   { name: 'scratch-db', from: 'J10', what: 'the checks use a new scratch database at migration 0006', run: scratchProblems },
 
-  { name: 'modern-client', from: 'section 5', what: 'a 2026-07-28 client gets server/discover, tools/list and tools/call with no handshake' },
-  { name: 'old-client', from: 'section 5', what: 'a 2025-11-25 client gets tools/list and tools/call after initialize' },
-  { name: 'seven-tools', from: 'section 5, R5', what: 'both versions list board_whoami, board_list, board_next, board_card, board_activity, guide_list and guide_read, each once, and no other tool' },
-  { name: 'annotations', from: 'R5', what: 'each tool sets all four annotations, and says that it only reads' },
-  { name: 'instructions', from: 'R6', what: 'the first 512 characters name guide_list, untrusted_text and that only Dave approves' },
-  { name: 'late-database', from: 'R2', what: 'the server opens no database connection before the first tool call' },
-  { name: 'stdin-close', from: 'R2', what: 'the process exits when its input closes' },
-  { name: 'fixed-errors', from: 'J17', what: 'an unknown tool and a bad input give a fixed text that does not repeat the input' },
+  { name: 'modern-client', from: 'section 5', what: 'a 2026-07-28 client gets server/discover, tools/list and tools/call with no handshake', run: modernClient },
+  { name: 'old-client', from: 'section 5', what: 'a 2025-11-25 client gets tools/list and tools/call after initialize', run: oldClient },
+  { name: 'seven-tools', from: 'section 5, R5', what: 'both versions list board_whoami, board_list, board_next, board_card, board_activity, guide_list and guide_read, each once, and no other tool', run: sevenTools },
+  { name: 'annotations', from: 'R5', what: 'each tool sets all four annotations, and says that it only reads', run: annotations },
+  { name: 'instructions', from: 'R6', what: 'the first 512 characters name guide_list, untrusted_text and that only Dave approves', run: instructions },
+  { name: 'late-database', from: 'R2', what: 'the server opens no database connection before the first tool call, and with no database it still answers server/discover', run: lateDatabase },
+  { name: 'stdin-close', from: 'R2', what: 'the process exits when its input closes', run: stdinClose },
+  { name: 'fixed-errors', from: 'J17', what: 'an unknown tool and a bad input give a fixed text that does not repeat the input', run: fixedErrors },
 
   { name: 'same-columns', from: 'section 5', what: 'board_list, all pages, gives the same lanes and the same column for each lane as lane.mjs board --json', run: sameColumns },
   { name: 'cut-at-500', from: 'read shapes', what: 'over 500 open lanes: truncated is true, and no lane in progress or next is dropped', run: cutAt500 },
@@ -93,21 +95,22 @@ const CHECKS = [
   { name: 'no-id-list', from: 'section 5', what: 'a missing, an empty and a broken id list each refuse all seven tools, and the refusal holds no board data', run: noIdList },
   { name: 'no-direct-message', from: 'section 5, S1', what: 'the text of a direct message between sessions is in no answer, and a broadcast is (the control)', run: noDirectMessage },
 
-  { name: 'read-only-role', from: 'section 5, J11', what: 'the server connects as agentic_os_app, and an insert as that role is denied' },
-  { name: 'one-connection', from: 'J9', what: 'a read holds one connection, and 0 are open after the answer' },
-  { name: 'twelve-readers', from: 'section 5, J9', what: '12 server processes read at once while a pool of 8 still answers, and no read fails' },
-  { name: 'address', from: 'J10', what: 'no address stops the server; test mode refuses a live name and never opens .env.local' },
+  { name: 'read-only-role', from: 'section 5, J11', what: 'the server connects as agentic_os_app, and an insert as that role is denied', run: readOnlyRole },
+  { name: 'one-connection', from: 'J9', what: 'a read holds one connection, and 0 are open after the answer', run: oneConnection },
+  { name: 'twelve-readers', from: 'section 5, J9', what: '12 server processes read at once under a limit of 10 connections while a pool of 8 holds its own and still answers, and no read fails; when the limit never ends, the answer is busy after about 5 s', run: twelveReaders },
+  { name: 'address', from: 'J10', what: 'no address stops the server; test mode stops at a live name or another host, and never opens an env file', run: address },
 
-  { name: 'normal-mode', from: 'lead, 3b', what: 'without AGENTIC_OS_E2E=1 the server ignores AGENTIC_OS_LISTED_ID_ROOT and BOARD_MCP_GUIDES_DIR; seen in the guide list only, with no database' },
+  { name: 'shim-start', from: 'lead', what: 'the server starts through .claude/scripts/board-mcp.mjs from another folder and lists the seven tools; a start that serves nothing never ends with exit 0', run: shimStart },
+  { name: 'normal-mode', from: 'lead, 3b', what: 'boardConfig without AGENTIC_OS_E2E=1 takes the address from .env.local only, and ignores the address, id root and guide folder of the environment', run: normalMode },
 
-  { name: 'skills-extension', from: '3b extra proof', what: 'server/discover lists io.modelcontextprotocol/skills; absent is a failure' },
-  { name: 'skills-digests', from: '3b extra proof', what: 'skills/list and skills/get give the same digest for each file, and it is the sha256 of the bytes that resources/read gives, also for a guide with non-ASCII text' },
+  { name: 'skills-extension', from: '3b extra proof', what: 'server/discover lists io.modelcontextprotocol/skills; absent is a failure', run: skillsExtension },
+  { name: 'skills-digests', from: '3b extra proof', what: 'skills/list and skills/get give the same digest for each file, and it is the sha256 of the bytes that resources/read gives, also for a guide with non-ASCII text', run: skillsDigests },
   { name: 'skills-strict', from: '3b extra proof', what: 'the guide folder loads with strict: true' },
-  { name: 'skills-size', from: 'R4', what: 'a guide reaches the client with its digest and its size unchanged' },
-  { name: 'skills-planted', from: 'R4', what: 'a planted id in a guide: no skills, no guides, one fixed line on stderr, and the board tools still answer' },
-  { name: 'guide-old-client', from: '3b extra proof', what: 'a 2025-11-25 client gets the same text through guide_read as resources/read gives' },
-  { name: 'guide-bad-uri', from: '3b extra proof', what: 'guide_read refuses ../, an absolute path and an unknown URI' },
-  { name: 'guide-changed-file', from: '3b extra proof', what: 'guide_read refuses a file that changed after the start' },
+  { name: 'skills-size', from: 'R4', what: 'a guide reaches the client with its digest and its size unchanged', run: skillsSize },
+  { name: 'skills-planted', from: 'R4', what: 'a planted id in a guide: no skills, no guides, one fixed line on stderr, and the board tools still answer', run: skillsPlanted },
+  { name: 'guide-old-client', from: '3b extra proof', what: 'a 2025-11-25 client gets the same text through guide_read as resources/read gives', run: guideOldClient },
+  { name: 'guide-bad-uri', from: '3b extra proof', what: 'guide_read refuses ../, an absolute path and an unknown URI', run: guideBadUri },
+  { name: 'guide-changed-file', from: '3b extra proof', what: 'guide_read refuses a file that changed after the start', run: guideChangedFile },
 ];
 
 /** Proofs that need a signed-in client. Save each one in .claudedocs/e2e-board-mcp-p1-read-core/. */
@@ -158,14 +161,14 @@ function serverEnv(ctx, extra = {}) {
 
 /** One server process and a small JSON-RPC client: one message a line. `out` and `err` keep everything that the process wrote. */
 class Server {
-  constructor(ctx, { version = MODERN, env = {} } = {}) {
+  constructor(ctx, { version = MODERN, env = {}, cwd = REPO } = {}) {
     this.version = version;
     this.out = '';
     this.err = '';
     this.messages = [];
     this.waiting = new Map();
     this.nextId = 1;
-    this.child = spawn(process.execPath, [ctx.server, '--actor', 'ext-code'], { cwd: REPO, env: serverEnv(ctx, env), stdio: 'pipe', windowsHide: true });
+    this.child = spawn(process.execPath, [ctx.server, '--actor', 'ext-code'], { cwd, env: serverEnv(ctx, env), stdio: 'pipe', windowsHide: true });
     this.child.stdout.setEncoding('utf8').on('data', (text) => this.read(text));
     this.child.stderr.setEncoding('utf8').on('data', (text) => { this.err += text; });
     this.child.stdin.on('error', () => {}); // the process may close its input first; `ended` tells
@@ -786,20 +789,430 @@ async function answerCap(ctx) {
   return problems;
 }
 
+// ---------------------------------------------------------------- the protocol, start and connection checks
+
+const SKILLS = 'io.modelcontextprotocol/skills';
+const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
+const sha256 = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+const isRefusal = (m) => Boolean(m.error) || m.result?.isError === true;
+const oneCard = (ctx) => seed(ctx, { lanes: [{ id: 'zz-mine', state: 'ready' }] });
+
+async function modernClient(ctx) {
+  await oneCard(ctx);
+  const { value } = await withServer(ctx, async (server) => {
+    const call = await server.request('tools/call', { name: 'board_whoami', arguments: {} }); // the first message: no discovery before it
+    return { call, found: (await server.request('server/discover')).result, tools: await server.request('tools/list') };
+  });
+  const problems = [];
+  if (value.call.result?.isError !== false) problems.push('a tool call as the first message does not work');
+  if (!value.found?.supportedVersions?.includes(MODERN)) problems.push(`server/discover does not name ${MODERN}`);
+  if (!value.found?.capabilities?.tools || !value.found.capabilities.resources) problems.push('server/discover does not name tools and resources');
+  if (!Array.isArray(value.tools.result?.tools)) problems.push('tools/list gives no list');
+  if ([value.call.result, value.found, value.tools.result].some((r) => r?.resultType !== 'complete')) problems.push('an answer has no resultType complete');
+  return problems;
+}
+
+async function oldClient(ctx) {
+  await oneCard(ctx);
+  const { value, server } = await withServer(ctx, async (server) => ({ tools: await server.request('tools/list'), call: await server.tool('board_whoami') }), { version: OLD });
+  const problems = [];
+  if (!Array.isArray(value.tools.result?.tools)) problems.push('tools/list gives no list');
+  if (!value.call.ok) problems.push('a tool call does not work');
+  if (server.messages.length !== 3) problems.push(`${server.messages.length} messages came for 3 requests and 1 notification`);
+  return problems;
+}
+
+/** What tools/list gives in each version. */
+async function toolLists(ctx) {
+  const lists = [];
+  for (const version of VERSIONS) lists.push([version, (await withServer(ctx, (server) => server.request('tools/list'), { version })).value.result.tools]);
+  return lists;
+}
+async function sevenTools(ctx) {
+  return (await toolLists(ctx)).filter(([, tools]) => !sameList(tools.map((t) => t.name).sort(), [...TOOLS].sort())).map(([version, tools]) => `${version} lists ${tools.map((t) => t.name).join(' ')}`);
+}
+async function annotations(ctx) {
+  const hints = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'];
+  const wrong = (a) => hints.some((h) => typeof a?.[h] !== 'boolean') || a.readOnlyHint !== true || a.destructiveHint !== false;
+  return (await toolLists(ctx)).flatMap(([version, tools]) => tools.filter((t) => wrong(t.annotations)).map((t) => `${version} ${t.name}`));
+}
+
+async function instructions(ctx) {
+  const problems = [];
+  for (const version of VERSIONS) {
+    const { server } = await withServer(ctx, (server) => (version === MODERN ? server.request('server/discover') : null), { version });
+    const start = String(server.messages[0].result?.instructions ?? '').slice(0, 512);
+    for (const text of ['guide_list', 'untrusted_text', 'Only Dave']) if (!start.includes(text)) problems.push(`${version}: ${text} is not in the first 512 characters`);
+  }
+  return problems;
+}
+
+async function lateDatabase(ctx) {
+  await oneCard(ctx);
+  const db = await relay(ctx);
+  const problems = [];
+  try {
+    const { value } = await withServer(ctx, async (server) => {
+      for (const method of ['server/discover', 'tools/list', 'skills/list']) await server.request(method);
+      await wait(500);
+      const before = db.count.opened;
+      await server.data('board_whoami');
+      return { before, after: db.count.opened };
+    }, { env: { AGENTIC_OS_DATABASE_URL: asReader(db.url) } });
+    if (value.before !== 0) problems.push(`the server opened ${value.before} connections before the first tool call`);
+    if (value.after === 0) problems.push('the relay saw no connection for a tool call, so it counts nothing');
+  } finally { await db.close(); }
+  const dead = new URL(ctx.url);
+  dead.port = '1';
+  const { value } = await withServer(ctx, async (server) => ({ found: await server.request('server/discover'), call: await server.request('tools/call', { name: 'board_list', arguments: {} }) }), { env: { AGENTIC_OS_DATABASE_URL: asReader(dead.toString()) } });
+  if (!value.found.result) problems.push('with no database server/discover does not answer');
+  if (!isRefusal(value.call)) problems.push('with no database board_list does not refuse');
+  return problems;
+}
+
+async function stdinClose(ctx) {
+  const problems = [];
+  for (const [label, use] of [['before any message', () => null], ['after an answer', (s) => s.request('tools/list')]]) {
+    const server = new Server(ctx);
+    await use(server);
+    if (label === 'before any message') await wait(500);
+    if (await server.stop(2000) === 'killed') problems.push(`the process stays for 2 s after its input closed ${label}`);
+  }
+  return problems;
+}
+
+async function fixedErrors(ctx) {
+  await oneCard(ctx);
+  const card = (lane_id) => ['tools/call', { name: 'board_card', arguments: { lane_id } }];
+  const next = (n) => ['tools/call', { name: 'board_next', arguments: { n } }];
+  const groups = [
+    ['an unknown tool', ['tools/call', { name: 'zz_secret_tool', arguments: {} }], ['tools/call', { name: 'other_tool', arguments: {} }]],
+    ['an unknown method', ['zz/secret', {}], ['other/method', {}]],
+    ['a card id of the wrong form', card('ZZ secret input'), card('../x'), card(5), card('')],
+    ['an unknown argument', ['tools/call', { name: 'board_list', arguments: { zz_secret_key: 1 } }], ['tools/call', { name: 'board_list', arguments: { other: 1 } }]],
+    ['a wrong count', next('zz secret count'), next(0), next(21), next(1.5)],
+    ['a wrong limit', ['tools/call', { name: 'board_activity', arguments: { limit: 0 } }], ['tools/call', { name: 'board_activity', arguments: { limit: CAPS.activity + 1 } }]],
+  ];
+  const problems = [];
+  for (const version of VERSIONS) {
+    const { value, server } = await withServer(ctx, async (server) => {
+      const got = [];
+      for (const [label, ...asks] of groups) {
+        const texts = new Set();
+        for (const [method, params] of asks) { const { id, ...rest } = await server.request(method, params); if (!isRefusal(rest)) problems.push(`${version}: ${label} is accepted`); texts.add(JSON.stringify(rest)); }
+        got.push([label, texts.size]);
+      }
+      if (!(await server.tool('board_next', { n: 20 })).ok) problems.push(`${version}: a good call does not work after the errors`);
+      return got;
+    }, { version });
+    problems.push(...value.filter(([, n]) => n !== 1).map(([label]) => `${version}: the text for ${label} is not fixed`));
+    if (/secret/.test(server.out + server.err)) problems.push(`${version}: an answer or stderr repeats the input`);
+  }
+  return [...new Set(problems)];
+}
+
+async function readOnlyRole(ctx) {
+  await oneCard(ctx);
+  const problems = [];
+  const denied = await withDb(ctx, async (c) => {
+    await c.query('SET ROLE agentic_os_app');
+    try { await c.query(`INSERT INTO agentic_os.lane (id, title) VALUES ('zz-new', 'zz')`); return 'nothing'; } catch (e) { return e.code; }
+  });
+  if (denied !== '42501') problems.push(`an insert as agentic_os_app gives ${denied}, and not 42501`);
+  const list = async () => (await withServer(ctx, (server) => server.tool('board_list'))).value.ok;
+  if (!(await list())) problems.push('the read role cannot read the board');
+  // Take the read right away from the role: a server that uses another login still reads.
+  await withDb(ctx, (c) => c.query('REVOKE SELECT ON agentic_os.lane FROM agentic_os_app'));
+  if (await list()) problems.push('the server reads the board with another role than agentic_os_app');
+  return problems;
+}
+
+async function oneConnection(ctx) {
+  await seed(ctx, MIXED);
+  const db = await relay(ctx);
+  const problems = [];
+  try {
+    await withServer(ctx, async (server) => {
+      for (const [name, args] of [['board_list', {}], ['board_card', { lane_id: 'zz-held' }], ['board_activity', {}]]) {
+        const before = db.count.opened;
+        await server.data(name, args);
+        for (let i = 0; i < 20 && db.count.now; i += 1) await wait(50);
+        if (db.count.now) problems.push(`${name}: ${db.count.now} connections are open 1 s after the answer`);
+        if (db.count.opened === before) problems.push(`${name}: the relay saw no connection`);
+      }
+    }, { env: { AGENTIC_OS_DATABASE_URL: asReader(db.url) } });
+    if (db.count.most > 1) problems.push(`one read holds ${db.count.most} connections at the same time`);
+  } finally { await db.close(); }
+  return problems;
+}
+
+/** Reads that cannot succeed: with a limit that never ends the answer is busy after about 5 s of tries, and with no database it comes at once. */
+async function alwaysFull(ctx) {
+  const db = await relay(ctx, 0);
+  const dead = new URL(ctx.url);
+  dead.hostname = '127.0.0.1'; // with localhost Node gives this error an empty text, and a leak of it would not show
+  dead.port = '1';
+  const problems = [];
+  try {
+    for (const [label, url] of [['full', db.url], ['down', dead.toString()]]) {
+      const { value, server } = await withServer(ctx, async (server) => {
+        await server.request('tools/list');
+        const from = Date.now();
+        return { outcome: await server.tool('board_list'), ms: Date.now() - from };
+      }, { env: { AGENTIC_OS_DATABASE_URL: asReader(url) } });
+      if (value.outcome.ok) problems.push(`${label}: board_list answers with data`);
+      if (!/^[a-z0-9-]+$/.test(value.outcome.rule ?? '')) problems.push(`${label}: the rule is not a fixed word`);
+      if (label === 'full' && value.outcome.rule !== 'busy') problems.push(`with a limit that never ends the rule is ${value.outcome.rule}, and not busy`);
+      if (label === 'full' && !(value.ms > 3000 && value.ms < 7000)) problems.push(`with a limit that never ends the answer comes after ${value.ms} ms, and not after about 5 s`);
+      if (label === 'down' && value.ms > 3000) problems.push(`with no database the read tries for ${value.ms} ms, and only the connection limit allows that`);
+      if (/too many|53300|agentic_os_app|ECONNREFUSED|127\.0\.0\.1/.test(server.out + server.err)) problems.push(`${label}: an answer or stderr holds the text of the database error`);
+    }
+    if (db.count.opened < 10 || db.count.opened > 60) problems.push(`the read tried ${db.count.opened} times in 5 s, so it does not wait a few tenths of a second between two tries`);
+  } finally { await db.close(); }
+  return problems;
+}
+
+/** The app holds 8 of the 10 connections of the role. 12 servers read at the same moment, so most of them meet the limit and must try again. */
+async function twelveReaders(ctx) {
+  await seed(ctx, MIXED);
+  const db = await relay(ctx, 10);
+  const url = asReader(db.url);
+  const { Client } = loadPg();
+  const pool = Array.from({ length: 8 }, () => new Client({ connectionString: url, connectionTimeoutMillis: 5000 }));
+  const servers = [];
+  const problems = [];
+  try {
+    for (const c of pool) await c.connect();
+    for (let i = 0; i < 12; i += 1) servers.push(new Server(ctx, { env: { AGENTIC_OS_DATABASE_URL: url } }));
+    await Promise.all(servers.map((s) => s.request('tools/list')));
+    const reads = Promise.allSettled(servers.map((s) => s.data('board_list')));
+    const app = Promise.allSettled(pool.map((c) => c.query('SELECT count(*) FROM agentic_os.lane')));
+    const bad = (await reads).filter((r) => r.status === 'rejected');
+    if (bad.length) problems.push(`${bad.length} of 12 reads failed, the first one with: ${bad[0].reason.message}`);
+    if ((await app).some((r) => r.status === 'rejected')) problems.push('a query of the pool of 8 failed');
+    if (!db.count.refused) problems.push('no server met the limit of 10, so this run proves nothing');
+    problems.push(...await alwaysFull(ctx));
+  } finally {
+    await Promise.all(servers.map((s) => s.stop()));
+    await Promise.all(pool.map((c) => c.end().catch(() => {})));
+    await db.close();
+  }
+  return problems;
+}
+
+/** A preload for the server process that writes the name of each file that it opens to ZZ_TRACE. It is the only way to see a file that must stay closed. */
+function tracer(ctx) {
+  const file = join(ctx.tmp, 'tracer.mjs');
+  writeFileSync(file, `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const append = fs.appendFileSync;
+const note = (p) => { try { append(process.env.ZZ_TRACE, String(p instanceof URL ? p.pathname : p).replaceAll('\\\\', '/') + '\\n'); } catch { /* the trace file itself */ } };
+let busy = false;
+const wrap = (o, k) => { const real = o[k]; o[k] = function traced(p, ...a) { if (!busy && typeof p !== 'number') { busy = true; note(p); busy = false; } return real.call(this, p, ...a); }; };
+for (const k of ['readFileSync', 'openSync', 'readFile', 'open', 'createReadStream', 'readdirSync', 'readdir']) wrap(fs, k);
+for (const k of ['readFile', 'open', 'readdir']) wrap(fs.promises, k);
+if (process.loadEnvFile) wrap(process, 'loadEnvFile');
+syncBuiltinESMExports();
+`);
+  const out = join(ctx.tmp, `trace-${Math.random().toString(36).slice(2)}.txt`);
+  writeFileSync(out, '');
+  return { env: { NODE_OPTIONS: `--import=${pathToFileURL(file).href}`, ZZ_TRACE: out }, opened: () => readFileSync(out, 'utf8') };
+}
+
+async function address(ctx) {
+  const problems = [];
+  const other = new URL(ctx.url);
+  other.hostname = 'db.example.invalid';
+  for (const [label, value] of [['no address', null], ['an empty address', ''], ['the live name', DEAD_LIVE], ['another host', other.toString()]]) {
+    const trace = tracer(ctx);
+    const server = new Server(ctx, { env: { AGENTIC_OS_DATABASE_URL: value, ...trace.env } });
+    let timer;
+    const code = await Promise.race([server.ended, new Promise((done) => { timer = setTimeout(() => done('running'), 10_000); })]);
+    clearTimeout(timer);
+    await server.stop();
+    if (code === 'running' || code === 0) problems.push(`${label}: the server ${code === 0 ? 'ends with exit 0' : 'goes on'}`);
+    if (server.out !== '') problems.push(`${label}: the server wrote to stdout`);
+    if (trace.opened().includes('.env')) problems.push(`${label}: the server opened an env file in test mode`);
+  }
+  const trace = tracer(ctx);
+  await oneCard(ctx);
+  await withServer(ctx, (server) => server.data('board_whoami'), { env: trace.env });
+  if (trace.opened().includes('.env')) problems.push('with a good address the server opened an env file in test mode');
+  if (!trace.opened().includes('/ids/')) problems.push('the trace does not even show the id list, so it proves nothing');
+  return problems;
+}
+
+/**
+ * Decision J10: in normal use the address comes only from the .env.local of the app, so an inherited variable cannot send the server to another database.
+ * No server starts here. boardConfig of board-mcp.mjs gets planted variables and a file reader that returns a made-up file.
+ */
+async function normalMode(ctx) {
+  const { boardConfig } = await import(pathToFileURL(ctx.server).href);
+  if (typeof boardConfig !== 'function') return ['the server file does not export boardConfig'];
+  const planted = { AGENTIC_OS_DATABASE_URL: 'postgresql://zz:zz@127.0.0.1:1/zz_planted', AGENTIC_OS_LISTED_ID_ROOT: '/zz-planted-ids', BOARD_MCP_GUIDES_DIR: '/zz-planted-guides' };
+  const inFile = 'postgresql://zz:zz@127.0.0.1:1/zz_from_file';
+  const files = [];
+  const got = boardConfig(planted, (path) => { files.push(String(path).replaceAll('\\', '/')); return `OTHER=1\nAGENTIC_OS_DATABASE_URL=${inFile}\n`; });
+  const problems = [];
+  if (got.address !== inFile) problems.push('the address is not the one of the file');
+  if (resolve(got.idRoot) !== resolve(dirname(ctx.server), '..', '..')) problems.push('the id root is not the checkout of the server');
+  if (resolve(got.guidesDir) !== join(dirname(ctx.server), 'board-mcp-skills')) problems.push('the guide folder is not the one next to the server');
+  if (JSON.stringify(got).includes('planted')) problems.push('a planted variable reached the settings');
+  if (files.length !== 1 || !files[0].endsWith('/apps/agentic-os/.env.local')) problems.push('the reader was not asked for exactly the .env.local of the app');
+  for (const [label, read] of [['a file with no address', () => 'OTHER=1\n'], ['no file', () => { throw Object.assign(new Error('zz-planted'), { code: 'ENOENT' }); }]]) {
+    try { boardConfig(planted, read); problems.push(`${label}: no error, so the server goes on without its own address`); } catch (e) { if (/planted/.test(e.message)) problems.push(`${label}: the error text repeats a value`); }
+  }
+  return problems;
+}
+
+async function shimStart(ctx) {
+  const shim = ctx.shim;
+  if (!existsSync(shim)) return ['.claude/scripts/board-mcp.mjs does not exist'];
+  // The shim runs the copy under <home>/continuous-claude: here a link to this checkout, or a folder that starts the stand-in.
+  const home = ctx.server === SERVER ? makeStandInHome() : null;
+  const folder = home?.home ?? join(ctx.tmp, 'home');
+  if (!home) { mkdirSync(join(folder, 'continuous-claude', 'scripts', 'coordination'), { recursive: true }); writeFileSync(join(folder, 'continuous-claude', 'scripts', 'coordination', 'board-mcp.mjs'), `await import(${JSON.stringify(pathToFileURL(ctx.server).href)});\n`); }
+  const problems = [];
+  try {
+    const { value } = await withServer({ ...ctx, server: shim }, (server) => server.request('tools/list'), { cwd: tmpdir(), env: { CCV3_USER_HOME: folder } });
+    if (!sameList((value.result?.tools ?? []).map((t) => t.name).sort(), [...TOOLS].sort())) problems.push('through the shim tools/list does not give the seven tools');
+  } catch (e) { problems.push(`through the shim: ${e.message}`); } finally {
+    if (home) { const gone = removeStandInHome(home); if (!gone.ok) problems.push(gone.line); }
+  }
+  const nothing = new Server({ ...ctx, server: shim }, { cwd: tmpdir(), env: { CCV3_USER_HOME: join(ctx.tmp, 'no-home') } });
+  const answered = await nothing.request('tools/list').then(() => true, () => false);
+  const code = await nothing.stop();
+  if (answered) problems.push('with no checkout under the home folder the shim still answers, so it runs another copy');
+  if (code === 0) problems.push('a start that serves nothing ends with exit 0');
+  return problems;
+}
+
+// ---------------------------------------------------------------- the skills and guides checks
+
+/** A guide folder of its own: { name: text of its SKILL.md }. Returns the folder. */
+function guideFolder(ctx, guides) {
+  const dir = mkdtempSync(join(ctx.tmp, 'own-guides-'));
+  for (const [name, body] of Object.entries(guides)) {
+    mkdirSync(join(dir, name));
+    writeFileSync(join(dir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: A guide for ${name}.\n---\n\n${body}\n`);
+  }
+  return dir;
+}
+const NON_ASCII = 'Größe, naïve, 東京: twelve letters that need more than one byte.';
+const guideBytes = (dir, uri) => readFileSync(join(dir, ...uri.replace('skill://', '').split('/')));
+
+async function skillsExtension(ctx) {
+  const { value } = await withServer(ctx, (server) => server.request('server/discover'));
+  return value.result?.capabilities?.extensions?.[SKILLS] ? [] : [`server/discover does not list ${SKILLS}`];
+}
+
+/** The entries of skills/list for a folder with a plain and a non-ASCII guide, each file with what skills/get and resources/read give for it. */
+async function readSkills(ctx, dir) {
+  return (await withServer(ctx, async (server) => {
+    const { skills } = (await server.request('skills/list')).result;
+    const files = [];
+    for (const entry of skills) {
+      const again = (await server.request('skills/get', { uri: entry.uri })).result?.skill;
+      for (const f of entry.resources) files.push({ ...f, again: again?.resources.find((x) => x.uri === f.uri)?.digest, text: (await server.request('resources/read', { uri: f.uri })).result?.contents?.[0]?.text });
+    }
+    return files;
+  }, { env: { BOARD_MCP_GUIDES_DIR: dir } })).value;
+}
+async function skillsDigests(ctx) {
+  const files = await readSkills(ctx, guideFolder(ctx, { 'plain-guide': 'Read, then ask.', 'other-guide': NON_ASCII }));
+  const problems = files.length === 2 ? [] : [`skills/list gives ${files.length} files, and not 2`];
+  for (const f of files) {
+    if (f.again !== f.digest) problems.push(`${f.uri}: skills/get gives another digest`);
+    if (typeof f.text !== 'string' || sha256(Buffer.from(f.text, 'utf8')) !== f.digest) problems.push(`${f.uri}: the digest is not the one of the bytes that resources/read gives`);
+  }
+  if (!files.some((f) => f.text?.includes(NON_ASCII))) problems.push('no guide with non-ASCII text arrived');
+  return problems;
+}
+async function skillsSize(ctx) {
+  const dir = guideFolder(ctx, { 'plain-guide': 'Read, then ask.', 'other-guide': NON_ASCII });
+  const files = await readSkills(ctx, dir);
+  const wrong = files.filter((f) => f.size !== guideBytes(dir, f.uri).length || f.digest !== sha256(guideBytes(dir, f.uri)));
+  return [...(files.length === 2 ? [] : [`skills/list gives ${files.length} files, and not 2`]), ...wrong.map((f) => `${f.uri}: the digest or the size is not the one of the file`)];
+}
+
+async function skillsPlanted(ctx) {
+  await oneCard(ctx);
+  const problems = [];
+  const lines = new Set();
+  for (const guides of [{ 'clean-guide': 'zz clean text', 'first-guide': `see #${PR}` }, { 'clean-guide': 'zz clean text', 'second-guide': `head ${SHA} and\nmore text` }]) {
+    const { value, server } = await withServer(ctx, async (server) => ({
+      skills: await server.request('skills/list'), list: await server.tool('guide_list'), read: await server.tool('guide_read', { uri: 'skill://clean-guide/SKILL.md' }), board: await server.tool('board_whoami'),
+    }), { env: { BOARD_MCP_GUIDES_DIR: guideFolder(ctx, guides) } });
+    if (value.skills.result?.skills?.length || (value.list.ok && value.list.data.guides.length) || value.read.ok) problems.push('a guide is served although one file holds a listed id');
+    if (!value.board.ok) problems.push('board_whoami does not work any more');
+    if (server.err.trim().split('\n').length !== 1 || server.err.trim() === '') problems.push('stderr does not hold exactly one line');
+    lines.add(server.err.trim());
+    if (leaksIn(server) + hits(server.err)) problems.push('an answer or stderr holds the listed id');
+  }
+  if (lines.size !== 1) problems.push('the line on stderr is not fixed');
+  return [...new Set(problems)];
+}
+
+async function guideOldClient(ctx) {
+  const dir = guideFolder(ctx, { 'other-guide': NON_ASCII });
+  const env = { BOARD_MCP_GUIDES_DIR: dir };
+  const uri = 'skill://other-guide/SKILL.md';
+  const { value: old } = await withServer(ctx, async (server) => ({ list: await server.data('guide_list'), read: await server.data('guide_read', { uri }) }), { version: OLD, env });
+  const { value: modern } = await withServer(ctx, (server) => server.request('resources/read', { uri }), { env });
+  const problems = [];
+  const text = guideBytes(dir, uri).toString('utf8');
+  if (old.list.guides.length !== 1 || old.list.guides[0].uri !== uri) problems.push('guide_list does not give the one guide with its uri');
+  if (old.read.text !== text) problems.push('guide_read does not give the text of the file');
+  if (old.read.text !== modern.result?.contents?.[0]?.text) problems.push('guide_read and resources/read give different texts');
+  if (old.read.digest !== sha256(guideBytes(dir, uri))) problems.push('guide_read gives another digest');
+  return problems;
+}
+
+async function guideBadUri(ctx) {
+  writeFileSync(join(ctx.tmp, 'zz-secret.md'), 'zz secret file');
+  const bad = ['../zz-secret.md', 'skill://../zz-secret.md', 'skill://zz-secret.md', 'skill://board-guide/../zz-secret.md', join(ctx.tmp, 'zz-secret.md'), pathToFileURL(join(ctx.tmp, 'zz-secret.md')).href, 'skill://zz-secret/SKILL.md', ''];
+  const { value, server } = await withServer(ctx, async (server) => {
+    const good = await server.tool('guide_read', { uri: 'skill://board-guide/SKILL.md' });
+    const got = [];
+    for (const uri of bad) got.push(isRefusal(await server.request('tools/call', { name: 'guide_read', arguments: { uri } })));
+    return { good, got };
+  });
+  const problems = value.got.flatMap((refused, i) => (refused ? [] : [`guide_read accepts form ${i + 1} of the bad URIs`]));
+  if (!value.good.ok) problems.push('guide_read refuses the good URI too, so the rest proves nothing');
+  if (/zz.secret/.test(server.out + server.err)) problems.push('an answer or stderr holds the file or repeats the URI');
+  return problems;
+}
+
+async function guideChangedFile(ctx) {
+  const dir = guideFolder(ctx, { 'my-guide': 'zz first text' });
+  const uri = 'skill://my-guide/SKILL.md';
+  const { value, server } = await withServer(ctx, async (server) => {
+    const first = await server.tool('guide_read', { uri });
+    const path = join(dir, 'my-guide', 'SKILL.md');
+    writeFileSync(path, readFileSync(path, 'utf8').replace('zz first text', 'zz later text'));
+    return { first, second: await server.tool('guide_read', { uri }) };
+  }, { env: { BOARD_MCP_GUIDES_DIR: dir } });
+  const problems = [];
+  if (!value.first.ok || !value.first.data.text.includes('zz first text')) problems.push('guide_read does not give the guide before the change');
+  if (value.second.ok) problems.push('guide_read answers for a file that changed after the start');
+  if (server.out.includes('zz later text')) problems.push('the changed text left the server');
+  return problems;
+}
+
 function stop(text) {
   process.stderr.write(text);
   process.exit(2);
 }
 
-/** The arguments: { list, only, server }. An unknown word, or a name that is no check, stops the run: a typing error must not run fewer checks in silence. */
+/** The arguments: { list, only, server, shim }. An unknown word, or a name that is no check, stops the run: a typing error must not run fewer checks in silence. */
 function parseArgs(argv) {
   if (argv.includes('--help') || argv.includes('-h')) { process.stdout.write(USAGE); process.exit(0); }
   if (argv.length === 1 && argv[0] === '--list') return { list: true };
-  const out = { list: false, only: null, server: null };
+  const out = { list: false, only: null, server: null, shim: null };
   for (let i = 0; i < argv.length; i += 2) {
     const value = argv[i + 1];
     if (argv[i] === '--only' && value) out.only = value.split(',').map((s) => s.trim()).filter(Boolean);
-    else if (argv[i] === '--server' && value) out.server = resolve(value);
+    else if ((argv[i] === '--server' || argv[i] === '--shim') && value) out[argv[i].slice(2)] = resolve(value);
     else return stop(USAGE);
   }
   const unknown = (out.only ?? []).filter((n) => !CHECKS.some((c) => c.name === n));
@@ -839,7 +1252,7 @@ async function runCheck(check, ctx) {
 }
 
 async function main() {
-  const { list, only, server } = parseArgs(process.argv.slice(2));
+  const { list, only, server, shim } = parseArgs(process.argv.slice(2));
   if (list) {
     for (const c of CHECKS) process.stdout.write(`${c.run ? 'built    ' : 'not built'} ${c.name.padEnd(20)} [${c.from}] ${c.what}\n`);
     for (const c of BY_HAND) process.stdout.write(`by hand   ${c.name.padEnd(20)} [${c.from}] ${c.what}\n`);
@@ -854,7 +1267,7 @@ async function main() {
   let dropped = false;
   try {
     assertScratchUrl(ctx.url);
-    Object.assign(ctx, makeFolders(), { server: server ?? SERVER });
+    Object.assign(ctx, makeFolders(), { server: server ?? SERVER, shim: shim ?? SHIM });
     for (const c of checks) count[await runCheck(c, ctx)] += 1;
   } finally {
     if (ctx.tmp) rmSync(ctx.tmp, { recursive: true, force: true });
@@ -863,8 +1276,8 @@ async function main() {
   for (const c of BY_HAND) process.stdout.write(`BY HAND   ${c.name.padEnd(20)} ${c.what}\n`);
   process.stdout.write(`${ME}: ${checks.length} of ${CHECKS.length} checks: ${count.passed} passed, ${count.failed} failed, ${count['not built']} not built. `
     + `${BY_HAND.length} proofs by hand are not counted.${dropped ? ` Dropped ${ctx.name}.` : ''}\n`);
-  if (server) process.stdout.write(`${ME}: this run used a stand-in server. It proves the checks and says nothing about board-mcp.mjs.\n`);
-  return !server && dropped && count.passed === checks.length ? 0 : 1;
+  if (server || shim) process.stdout.write(`${ME}: this run used a stand-in server. It proves the checks and says nothing about board-mcp.mjs.\n`);
+  return !server && !shim && dropped && count.passed === checks.length ? 0 : 1;
 }
 
 process.exitCode = await main();
