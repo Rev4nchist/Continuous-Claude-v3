@@ -1,5 +1,5 @@
 // Tests for pr-card-lint.mjs: the deterministic lint of the one-tap PR card (card prflow-one-tap, design note 01-pr-card-design.md). Shadow only: no model,
-// no network, no store. Run: node --test scripts/github/lib/pr-card-lint.test.mjs
+// no network, no store. Run: node --test scripts/github/pr-card-lint.test.mjs
 //
 // How the lint can fail, and the row that catches it (each bad card breaks exactly one rule, so a rule that stops working shows):
 //   a card names a path that is not in the PR file list                                  -> L1
@@ -93,6 +93,13 @@ test('L4: each count must be the source number', () => {
   assert.deepEqual(failsOf(c({ minus: 5 })), ['L4'], 'minus');
   assert.deepEqual(failsOf(c({ tests: { run: 12, pass: 11, fail: 1 } })), ['L4'], 'tests');
   assert.deepEqual(failsOf(c({ checks: { total: 8, green: 7 } })), ['L4'], 'checks');
+});
+
+test('L4b: a card with no test counts passes only when the source has none; made-up or dropped counts fail', () => {
+  const none = goodCard({ counts: { ...goodCard().counts, tests: null } });
+  assert.deepEqual(failsOf(none, facts({ tests: null })), [], 'none on both sides');
+  assert.deepEqual(failsOf(goodCard(), facts({ tests: null })), ['L4'], 'made up');
+  assert.deepEqual(failsOf(none), ['L4'], 'dropped');
 });
 
 test('L5: a head that is not the PR head fails, also a short sha', () => {
