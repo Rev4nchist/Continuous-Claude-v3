@@ -16,6 +16,8 @@
 //   R9m  a space or a line break before the opening parenthesis hides a raw call (TIGER 5)
 //   R9n  an edit of the ratchet alone does not run its regression tests (TIGER 8)
 //   R9j  the gate is not selected by a test file change, or does not get the base ref
+//   R9t  a .cjs, .js, .ts or .claude helper change does not select the gate, or the wider selection hides an unowned NOTE
+//   R9u  the gate gets the local base name, so a stale local main hides a grown baseline
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -23,7 +25,7 @@ import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
-import { BASE_TOKEN, gatesFor, withBase } from './pre-pr.mjs';
+import { BASE_TOKEN, gatesFor, runPreflight, unownedNotes, withBase } from './pre-pr.mjs';
 
 registerTempCleanup();
 
@@ -226,4 +228,37 @@ test('R9s: a long call does not hide its tmpdir (CLI minor)', () => {
   const r = check(fixture({ 'scripts/a.test.mjs': A_IMPORTS_FX, 'scripts/fx.cases.mjs': long }, {}));
   assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
   assert.match(r.stderr, /GREW: scripts\/fx\.cases\.mjs/);
+});
+
+test('R9t: a .cjs, .js, .ts or .claude helper change selects the gate, and an unowned path keeps its NOTE', () => {
+  for (const p of ['scripts/x.cjs', 'scripts/x.ts', '.claude/scripts/helper.mjs', 'zz-unowned/a.js']) {
+    assert.equal(gatesFor([p]).some((g) => g.id === 'raw-mkdtemp'), true, `${p} selects the gate`);
+  }
+  assert.deepEqual(unownedNotes(['zz-unowned/a.js'], {}).map((n) => n.step), ['unowned:zz-unowned/a.js']);
+});
+
+test('R9u: the gate gets the pinned base commit, not the local base name (preflight)', async () => {
+  const HEAD = 'a'.repeat(40);
+  const BASE = 'b'.repeat(40);
+  const git = (args) => {
+    const [cmd] = args;
+    let stdout = '';
+    if (cmd === 'rev-parse') stdout = `${HEAD}\n`;
+    else if (cmd === 'branch') stdout = 'feat/x\n';
+    else if (cmd === 'merge-base') stdout = `${BASE}\n`;
+    else if (cmd === 'rev-list' && args.includes('--count')) stdout = '0\n';
+    else if (cmd === 'diff' && args.includes('--no-renames')) stdout = 'scripts/x.mjs\n';
+    return { status: 0, stdout, stderr: '' };
+  };
+  const seen = [];
+  const exec = (spec) => { seen.push(spec); return { status: 0, stdout: '', stderr: '', timedOut: false }; };
+  const gate = gatesFor(['scripts/x.mjs']).find((g) => g.id === 'raw-mkdtemp');
+  const r = await runPreflight({
+    root: makeTempDir('raw-mkdtemp-pf-'), git, exec, config: {}, skipCr: true, peek: () => ({ needed: false }),
+    bodyText: ['- **Proof type:** harness', `- **RED:** \`node --test x.test.mjs\` failed @ ${BASE.slice(0, 7)}`, '```', 'fail 1', '```', `- **GREEN:** \`node --test x.test.mjs\` passed @ ${HEAD.slice(0, 7)}`, '```', 'pass 1', '```', ''].join('\n'),
+    fetch: () => ({ state: 'ok' }), summaryCheck: () => ({ result: { step: 'summary', status: 'PASS', detail: '', notes: [] } }),
+    envCheck: () => ({ gates: [gate], blocked: new Set() }),
+  });
+  assert.equal(seen.length, 1, `the gate ran: ${r.lines.join('\n')}`);
+  assert.equal(seen[0].args.at(-1), BASE);
 });
