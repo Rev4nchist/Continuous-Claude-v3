@@ -58,10 +58,12 @@ const CHECKS = [
   { name: 'one-board', from: 'section 7 C', what: 'with a second board in the database, no answer or error of the seven tools names that board or a card of it' },
   { name: 'card-other-board', from: 'seat, R9', what: 'board_card gives a card of a second board exactly the answer of a card that does not exist, and neither names the board or the card' },
 
-  { name: 'planted-answers', from: 'section 5', what: 'each leak form in each text column, key and number: 0 listed ids in every tool answer, raw and reader view' },
+  { name: 'planted-answers', from: 'section 5, review 9', what: 'each text field that holds a listed id arrives in a successful answer with the token in its place, a clean text arrives unchanged, and the full transcript holds 0 listed ids, in both versions' },
   { name: 'card-planted', from: 'seat, R9', what: 'a listed id in scope, note, rationale, done_when, column_why, an event body and a session name: each text arrives in board_card with the id masked' },
-  { name: 'planted-errors', from: 'section 5', what: 'a listed id in an argument, a tool name and a request id: 0 listed ids in every error' },
-  { name: 'planted-log', from: 'section 5', what: '0 listed ids on stderr after the three checks above' },
+  { name: 'planted-errors', from: 'section 5, review 5', what: 'a listed id in an argument, a tool name, a resource URI and a progress token: each request gets its answer, and every stdout message with its error data holds 0 listed ids' },
+  { name: 'planted-log', from: 'section 5, review 5', what: '0 listed ids on stderr through the exit of every server of the leak checks' },
+  { name: 'request-id', from: 'J17, review 1', what: 'a number as request id is echoed as it is, also when it is a listed number; a text id that holds a listed id closes the stream with no answer, no database connection and an empty stderr' },
+  { name: 'known-numbers', from: 'seat 09:29', what: 'the answers of the five board tools hold no number field outside KNOWN_NUMBERS of fixtures/leak-corpus.mjs' },
   { name: 'no-id-list', from: 'section 5', what: 'a missing, an empty and a broken id list each refuse all seven tools, and the refusal holds no board data' },
   { name: 'no-direct-message', from: 'section 5, S1', what: 'the text of a direct message between sessions is in no answer, and a broadcast is (the control)' },
 
@@ -71,9 +73,9 @@ const CHECKS = [
   { name: 'address', from: 'J10', what: 'no address stops the server; test mode refuses a live name and never opens .env.local' },
 
   { name: 'skills-extension', from: '3b extra proof', what: 'server/discover lists io.modelcontextprotocol/skills; absent is a failure' },
-  { name: 'skills-digests', from: '3b extra proof', what: 'skills/list, skills/get and resources/read agree on the digest and size of each file' },
+  { name: 'skills-digests', from: '3b extra proof', what: 'skills/list and skills/get give the same digest for each file, and it is the sha256 of the bytes that resources/read gives, also for a guide with non-ASCII text' },
   { name: 'skills-strict', from: '3b extra proof', what: 'the guide folder loads with strict: true' },
-  { name: 'skills-size', from: 'R4', what: 'a file size that equals a planted id reaches the client unchanged' },
+  { name: 'skills-size', from: 'R4', what: 'a guide reaches the client with its digest and its size unchanged' },
   { name: 'skills-planted', from: 'R4', what: 'a planted id in a guide: no skills, no guides, one fixed line on stderr, and the board tools still answer' },
   { name: 'guide-old-client', from: '3b extra proof', what: 'a 2025-11-25 client gets the same text through guide_read as resources/read gives' },
   { name: 'guide-bad-uri', from: '3b extra proof', what: 'guide_read refuses ../, an absolute path and an unknown URI' },
