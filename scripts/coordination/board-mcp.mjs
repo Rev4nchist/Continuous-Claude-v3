@@ -69,7 +69,8 @@ async function attempt(address, read, connectionTimeoutMillis) {
           return await client.query(sql, params);
         } catch (error) {
           failure ??= error;
-          throw error;
+          // The mark lets a second call that shares this read hand the error to its own withBoardReader.
+          throw Object.assign(error, { fromReader: true });
         }
       },
     });

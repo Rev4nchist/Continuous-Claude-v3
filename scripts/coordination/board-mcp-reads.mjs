@@ -156,6 +156,8 @@ export function createBoardReads({ ids, actor, origin, now = Date.now, nameOf })
       if (error?.code === 'LISTED_IDS') return deny('listed-id-list');
       if (error?.code === 'LISTED_ID') return deny('listed-id');
       if (error?.code === 'BAD_INPUT') return refuse('bad-input');
+      // Calls share one board read, so this can be the database error of another call. withBoardReader decides: try again, busy, timeout or offline.
+      if (error?.fromReader) throw error;
       return { ok: false, kind: 'error', rule: 'internal' };
     }
   };
