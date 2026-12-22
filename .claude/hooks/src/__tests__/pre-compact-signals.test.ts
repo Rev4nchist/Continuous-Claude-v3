@@ -96,7 +96,10 @@ describe('startWithoutEnd: the notes of the lanes this session holds', () => {
   it.each([
     ['a time after it, in mid-sentence', 'the build runs now, HOOK BUILD START 09:41 CST'],
     ['a time before it, in the same sentence', 'PR A at 16:36 CST for CLI run 2 pre-pr START, reads ok'],
-    ['no time and a head sha', 'lane demo-card pre-pr START on 1a2b3c4d, waiting for the lock'],
+    ['no time and a head sha', 'lane demo-card pre-pr START on 1a2b3c4d, queued'],
+    ['run facts with a colon and "at"', 'demo-card PRE-PR START, free: 9 GB, end at 10:30'],
+    ['memory written as "GB free"', 'demo-card HOOK BUILD START: 9.1 GB free'],
+    ['a wait for the lock', 'demo-card pre-pr START waiting for the lock'],
     ['the start of the note', 'PRE-PR START demo-card, reads 15 GB'],
     ['a sentence start after a date', 'Keep marker set aside. 12-20 PRE-PR START, waiting for the lock'],
     ['a sentence start after "PR A"', 'PR A PRE-PR START, reads 15 GB'],
@@ -121,6 +124,10 @@ describe('startWithoutEnd: the notes of the lanes this session holds', () => {
     ['a word like a run fact with no number', 'NEXT: HOOK BUILD START, build the dist, then free the worktree'],
     ['a time in an earlier "|" part', 'Seat read 09:21 ok | NEXT: build after HOOK BUILD START'],
     ['a time in the next sentence', 'build after HOOK BUILD START. 09:50 seat read'],
+    // A wait or a plan quotes reads and heads too, so those count only before "WAITS ON:" or "NEXT:".
+    ['reads quoted in a "WAITS ON:" part', 'WAITS ON: seat PRE-PR START, reads: free 14 GB, load 30'],
+    ['a head in a "NEXT:" part', 'NEXT: PRE-PR START on 1a2b3c4d'],
+    ['a head in a later "|" part', 'build after HOOK BUILD START | head 1a2b3c4d pushed'],
   ])('clears a mention: %s', (_form, note) => {
     expect(startWithoutEnd(board(note), 'S1')).toBe(false);
   });
