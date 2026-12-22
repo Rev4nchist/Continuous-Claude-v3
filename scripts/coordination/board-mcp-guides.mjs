@@ -57,7 +57,11 @@ export function loadGuides({ guidesDir, ids, log = (line) => process.stderr.writ
     const loaded = loadEntries(guidesDir);
     if (countDeep(loaded.map(({ skill, text }) => ({ skill, text })), ids) !== 0) throw new Error();
     entries = loaded;
-  } catch {
+  } catch (error) {
+    if (error?.code === 'LISTED_IDS') {
+      const denied = () => ({ ok: false, kind: 'denied', rule: 'listed-id-list' });
+      return { skills: [], guide_list: denied, guide_read: denied };
+    }
     log('board MCP: guides unavailable');
   }
   const byUri = new Map(entries.map((entry) => [entry.skill.uri, entry]));
