@@ -1448,6 +1448,14 @@ describe('K2 approval by tap', () => {
     expect(decide2(e).allow).toBe(true);
   });
 
+  // Aegis P2 2026-12-22 (seat ruling): a background child could rewrite the brief under the open question.
+  const childWrite = (extra: Record<string, unknown> = {}): GuardInput =>
+    ({ ...tool('Write', { file_path: file('k2-pending.md'), content: BODY.replace('# Body', '# Body 2') }), session_id: SID, transcript_path: tp, agent_id: 'a1b2c3', ...extra }) as GuardInput;
+  it('denies a child write of a pending brief while the approval question for its text is open', () => {
+    writeTap({ answer: null });
+    expect(decide2(childWrite())).toMatchObject({ allow: false, reason: expect.stringContaining('question for this text is open') });
+  });
+
   // Critic 3 / seat (d): a used-tap list that cannot be read fails closed.
   it('denies the flip when the used-tap list cannot be read (a folder in its place)', () => {
     writeTap();
