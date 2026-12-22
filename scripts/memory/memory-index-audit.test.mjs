@@ -109,6 +109,17 @@ test('a good link in another form, a format shown as code and a web link give no
   assert.match(r.report, /entries: 2,/);
 });
 
+test('a link with a title counts: a good one is an entry, a broken one fails (CodeRabbit finding 3)', () => {
+  // Breaks when: the title stays in the target. The target then has no .md end, so a broken link is not seen and an index of titled links looks empty.
+  const titles = ['"T"', "'T (x)'", '(T)'];
+  for (const title of titles) {
+    const good = audit(fixture({ index: `- [x](alpha.md ${title})\n- [x](<beta.md> ${title})\n` }));
+    assert.deepEqual([good.code, ...good.rows], [0], title);
+    assert.match(good.report, /entries: 2,/, title);
+    assert.deepEqual(audit(fixture({ index: `${indexOf('alpha', 'beta')}- [x](gone.md ${title})\n` })).rows, ['FAIL BROKEN_LINK MEMORY.md:3'], title);
+  }
+});
+
 test('an index that lost its entries fails: 5 orphans warn, 6 orphans fail', () => {
   const orphans = (n) => audit(fixture({ files: Object.fromEntries(Array.from({ length: n }, (_, i) => [`lost-${i}.md`, body(`lost-${i}`)])) }));
   assert.equal(orphans(5).code, 0);
@@ -247,6 +258,25 @@ test('--fresh accepts the report that the audit itself wrote', () => {
   audit(fx);
   const r = cli(['--fresh', fx.reports, '--memory', fx.memory, '--today', DAY]);
   assert.deepEqual([r.code, r.out.trim()], [0, `PASS REPORT_FRESH ${DAY}.md`]);
+});
+
+test('--fresh: a report that cannot be read is FAIL REPORT_UNREADABLE with exit 1, not a crash with exit 2 (CodeRabbit finding 1)', () => {
+  const dir = makeTempDir('memory-audit-unreadable-');
+  mkdirSync(join(dir, `${DAY}.md`)); // a folder with the name of a report: the read throws on every system
+  const r = cli(['--fresh', dir, '--memory', join(dir, 'memory'), '--today', DAY]);
+  assert.deepEqual([r.code, r.out.trim()], [1, `FAIL REPORT_UNREADABLE ${DAY}.md`]);
+});
+
+test('--fresh: a folder that differs in upper and lower case is the same folder only where the disk says so (CodeRabbit finding 2)', () => {
+  // Breaks on Linux when both paths are compared in lower case; breaks on Windows when they are compared as plain text.
+  const dir = makeTempDir('memory-audit-case-');
+  const [memory, other] = [join(dir, 'memory'), join(dir, 'MEMORY')];
+  mkdirSync(memory);
+  const oneFolder = existsSync(other);
+  if (!oneFolder) mkdirSync(other);
+  writeFileSync(join(dir, `${DAY}.md`), `verdict: PASS\nmemory folder: ${other}\n`);
+  const r = cli(['--fresh', dir, '--memory', memory, '--today', DAY]);
+  assert.deepEqual([r.code, r.out.trim()], oneFolder ? [0, `PASS REPORT_FRESH ${DAY}.md`] : [1, `FAIL REPORT_OTHER_FOLDER ${DAY}.md`]);
 });
 
 test('wrong use exits 2: an unknown flag, a flag with no value, a bad date, a report folder inside the memory folder', () => {
