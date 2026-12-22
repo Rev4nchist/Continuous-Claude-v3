@@ -6,13 +6,15 @@
  *   - the body line is not checked, or checked when a finished run earns      -> PA11
  *   - the stamp lacks cr_partial_earned / cr_unreviewed_files                 -> PA11
  *   - the ancestor, pathspec, stream or git-setting holes of the earn check   -> PA9, PA13 to PA16
+ *   - the helper stops pointing the decision store at a temp file             -> PA17
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { runCodeRabbit, STAMP_REL } from './pre-pr.mjs';
-import { registerTempCleanup } from '../lib/temp-tracker.mjs';
+import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
 import { ev, CONTEXT, MAJOR, USAGE_OK, git, makeRepo, crInRepo, prePr, crStep, paRepo, paCounter, paRead, paSeed, paPlain, paPartial, PA_FILLER, paDone, paStream, withUsage, paChangeLine, paAtCap } from './pre-pr-partial-run.fixtures.mjs';
 
 registerTempCleanup();
@@ -160,4 +162,20 @@ test('PA16: a user git setting that colors diffs (color.ui always) cannot hide a
   assert.equal((await paAtCap(repo, [row, PA_FILLER], head)).partialEarned, 1, 'line 11 was changed');
   const untouched = paPartial(repo.head, { findings: [{ file: 'src/a.ts', start: 15, end: 15 }] });
   assert.equal((await paAtCap(repo, [untouched, PA_FILLER], head)).partialEarned, 0, 'the control: line 15 was not changed');
+});
+
+test('PA17: the shared helper points the decision store and the gate log at temp files, never at the account store', () => {
+  // Breaks when: pre-pr-partial-run.fixtures.mjs stops setting a store variable: PA11 and PA12 make failing runs, which drop rows in the store, and SKL8 cannot see it (it reads test files only).
+  const tempRoot = makeTempDir('prepr-pa17-');
+  const account = path.join(tempRoot, 'account-store');
+  const names = ['CCV3_DECISIONS_FILE', 'CCV3_DECISION_LOG_FILE', 'PRE_PR_GATE_LOG'];
+  const env = { ...process.env, TEMP: tempRoot, TMP: tempRoot, TMPDIR: tempRoot, ...Object.fromEntries(names.map((n) => [n, account])) };
+  const fixtures = new URL('./pre-pr-partial-run.fixtures.mjs', import.meta.url).href;
+  const code = `await import(${JSON.stringify(fixtures)}); process.stdout.write(JSON.stringify(${JSON.stringify(names)}.map((n) => process.env[n])));`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env, encoding: 'utf8', windowsHide: true, timeout: 120_000 });
+  assert.equal(r.status, 0, String(r.stderr).slice(0, 500));
+  for (const [i, value] of JSON.parse(r.stdout).entries()) {
+    assert.notEqual(value, account, `${names[i]} was not set by the helper`);
+    assert.ok(path.resolve(value).startsWith(path.resolve(tempRoot)), `${names[i]} is under the temp folder: ${value}`);
+  }
 });

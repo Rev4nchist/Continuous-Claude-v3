@@ -7,9 +7,9 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
-import { runPrePr, STAMP_REL } from './pre-pr.mjs';
+import { STAMP_REL } from './pre-pr.mjs';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
-import { HERE, REPO_ROOT, tmp, git, makeRepo, NO_ENV, prePr } from './pre-pr-partial-run.fixtures.mjs';
+import { HERE, REPO_ROOT, git, makeRepo, NO_ENV, prePr } from './pre-pr-partial-run.fixtures.mjs';
 
 registerTempCleanup();
 
@@ -297,6 +297,17 @@ test('SKL19: with no time left the next head is not dropped and is named on stde
   assert.match(warned.join('\n'), new RegExp(`could not be dropped.*${headB.slice(0, 7)}: not tried`, 's'));
 });
 
+test('SKL20: with no headNow seam a handled signal reads the HEAD of now from git (the wire proof that SKL12 had)', async () => {
+  // Breaks when: the default of the headNow seam no longer reads git (d.headNow ?? signalHeadNow): a HEAD that moved during the run keeps its carried rows.
+  const { handleRunSignal } = await import('./pre-pr.mjs');
+  const { repo, headA, headB } = twoHeads();
+  const { headNow: _seam, ...stubs } = signalDropStubs(repo.dir, headA, headB);
+  const seen = new Set();
+  // The real read is bounded to 1 s, so a loaded machine can miss it: the call is repeated, at most 30 times.
+  for (let i = 0; i < 30 && !seen.has(headB); i += 1) handleRunSignal(143, { ...stubs, now: () => 0, drop: ({ head }) => { seen.add(head); return { ok: true }; } });
+  assert.ok(seen.has(headB), 'the head that git reads now was dropped');
+});
+
 test('SKL14: a handled signal in the middle of a real run drops the carried rows with no seam but the process actions (seat pre-slot review, must-fix 2)', async () => {
   // Breaks when: runPrePrSteps never sets the run state the handler reads (activeRun), or the default drop (the createRequire load of decisions.mjs, the real store) does not work: SKL12 injects root, startHead and drop, so neither shows there.
   const { tap, read, restore } = await sklStore();
@@ -427,7 +438,7 @@ test('SKL9: a void marker that cannot be written is named in the stamp-lock FAIL
 test('SKL8: every test file that runs pre-pr in this process or starts the command points the decision store at a temp file (seat review, item A)', () => {
   // Breaks when: a harness calls runPrePr or the command with the account store: a failing run then reads, locks and may rewrite Dave live decisions.json (the account home ignores HOME).
   const runs = /\brunPrePr(?:Steps)?\(|join\(HERE, 'pre-pr\.mjs'\), '--body'/;
-  const files = readdirSync(HERE).filter((f) => /\.(?:test|cases)\.mjs$/.test(f));
+  const files = readdirSync(HERE).filter((f) => /\.(?:test|cases|fixtures)\.mjs$/.test(f));
   assert.ok(files.length > 20, 'the scan found the test files');
   // CodeRabbit pre-pr-partial-run.test.mjs:604: the word alone in a comment or a string is not a store setting. Only an assignment, an env entry or a dropCarried option counts.
   // A setting needs a value: an empty string, undefined or null is no override (seat pre-slot review, should-fix).
