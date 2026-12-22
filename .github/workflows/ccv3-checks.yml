@@ -411,6 +411,10 @@ jobs:
         working-directory: .claude/hooks
         timeout-minutes: 5
         run: npm ci --ignore-scripts --no-audit --no-fund
+      # scripts/coordination/board-mcp.mjs imports its MCP package by name, from node_modules at the root. Lockfile install, no scripts.
+      - name: Install the root packages (board MCP, no scripts)
+        timeout-minutes: 5
+        run: npm ci --ignore-scripts --no-audit --no-fund
       # Explicit file names, not a glob: a missing file fails the step, so this gate cannot pass by finding nothing.
       - name: lane board DB tests (render-board, lane-project, lane-dep-claim, lane-dep-done, lane-dep-seed, scratch-db, lane-inbox-id, lane-holder-flags, lane-parked-scope, learning-counts-db)
         timeout-minutes: 5
