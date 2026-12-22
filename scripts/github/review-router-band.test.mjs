@@ -58,6 +58,7 @@ const HEAD = 'a'.repeat(40);
 const GATE = ['scripts/eval/review-eval/cli.mjs', '.claude/plugins/ccv3-mods/hooks/pr-loop/index.ts', 'scripts/github/pre-pr.mjs', 'scripts/eval/review-eval/judge.mjs', '.claude/hooks/src/shared/guard-log.ts'];
 const LAND_STEP = 'scripts/github/' + ['land', 'pr'].join('-') + '.ps1';
 // The four of card force-high-security-tier, then the land path of card force-high-land-path (Dave 2026-11-22: "17 of 654: all 11 files").
+// The combined check and the main CI gate of the land are forced too; B85 holds those two, outside this list.
 const FORCED = [
   'scripts/github/review-router.mjs', 'review-router.config.json', 'scripts/github/review-status.mjs', LAND_STEP,
   'scripts/github/land-decision.mjs', 'scripts/github/migration-gate.mjs', 'scripts/git-safe.ps1', '.claude/hooks/src/decision-gate.ts', 'scripts/github/ship-ask.mjs',
@@ -913,6 +914,7 @@ test('B83: a tap file beside a CRITICAL path stays CRITICAL', () => {
 // card prflow-tap-list-land-helpers (Dave 2026-12-22): these two helpers decide whether a land goes on and syncs, so a review:none pick on one must meet Dave's tap
 test('B85: the combined check and the main CI gate of the land step force HIGH', () => {
   for (const p of ['scripts/github/land-combined-check.mjs', 'scripts/github/land-main-ci.mjs']) {
+    assert.ok(existsSync(path.join(ROOT, p)), `${p} is gone: a renamed helper leaves a dead tap entry`);
     const b = bandOf([p], LIVE);
     assert.equal(b.band, 'HIGH', p);
     assert.equal(b.forcedHigh, true, p);
