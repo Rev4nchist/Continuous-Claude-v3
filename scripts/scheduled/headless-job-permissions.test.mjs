@@ -8,7 +8,8 @@
 //   P2 it pre-approves a shell: Bash, PowerShell, or Skill (the allowed-tools of a skill give Bash back)
 //   P3 the research job can write outside docs/self-improvement, or Start-Process splits a rule
 //   D1 the dashboard job loses its task table, or the prompt's emoji are mangled
-//   D2 the task list cannot be read, or is empty, and claude starts anyway or no Failed row is written
+//   D2 the task list or one task detail cannot be read, or the list is empty, and claude starts anyway or no Failed row is written
+//   D3 the prompt file is missing or empty, and claude starts with the task table as its whole instruction
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -106,13 +107,23 @@ test('P1 P2 D1 the dashboard job: explicit mode, no shell, the task table in std
   assert.ok(fx.stdin.includes('\u{1F4CA}'), 'the section emoji must arrive as written');
 });
 
-for (const [name, getTask] of [['is empty', 'function Get-ScheduledTask { }'], ['cannot be read', "function Get-ScheduledTask { throw 'access denied' }"]]) {
-  test(`D2 the task list ${name}: claude does not start, the row says Failed, exit 1`, win, () => {
-    const fx = run(DASHBOARD, getTask);
+const PROMPT_COPY = "(Join-Path $env:USERPROFILE 'continuous-claude\\scripts\\sync-tasks-dashboard-prompt.md')";
+// Write-Error, as the real cmdlet does: only -ErrorAction Stop in the wrapper turns it into a failure.
+const INFO_FAILS = "function Get-ScheduledTaskInfo { param([Parameter(ValueFromPipeline = $true)]$Task) process { Write-Error 'access denied' } }";
+
+for (const [name, prelude, reason] of [
+  ['D2 the task list is empty', 'function Get-ScheduledTask { }', /scheduled tasks/],
+  ['D2 the task list cannot be read', "function Get-ScheduledTask { throw 'access denied' }", /scheduled tasks/],
+  ['D2 one task detail cannot be read', `${TASKS}\n${INFO_FAILS}`, /scheduled tasks/],
+  ['D3 the prompt file is missing', `${TASKS}\nRemove-Item -LiteralPath ${PROMPT_COPY}`, /prompt file/],
+  ['D3 the prompt file is empty', `${TASKS}\nClear-Content -LiteralPath ${PROMPT_COPY}`, /prompt file/],
+]) {
+  test(`${name}: claude does not start, the row says Failed, exit 1`, win, () => {
+    const fx = run(DASHBOARD, prelude);
     assert.equal(fx.argv, null, `claude must not start; log:\n${fx.log}`);
     const last = fx.rows.at(-1);
     assert.equal(after(last ?? [], '--status'), 'Failed', JSON.stringify(fx.rows));
-    assert.match(after(last ?? [], '--summary') ?? '', /scheduled tasks/, JSON.stringify(last));
+    assert.match(after(last ?? [], '--summary') ?? '', reason, JSON.stringify(last));
     assert.equal(fx.status, 1, fx.log);
   });
 }
