@@ -17,6 +17,8 @@
  *   6. A key is only added, never renamed or removed. CONTRACT_VERSION goes up when a key changes its meaning. A caller that loads this file at run
  *      time (the app can run an older build) compares the number and stops when it differs.
  *   7. An input that breaks a rule below throws an Error with code 'BAD_INPUT' and a fixed text that never repeats the input.
+ *   8. No field holds a PR number as a JSON number, and lane_event.detail is never returned. The mask leaves a short JSON number as it is, because lease
+ *      seconds and counters look the same. board-mask.test.mjs holds the closed list of number fields: a new number field goes on that list first.
  *
  * WORDS IN THE FIELD NOTES
  *   FREE  text that a person or an agent wrote. The caller masks it. The MCP also wraps it as untrusted_text.
