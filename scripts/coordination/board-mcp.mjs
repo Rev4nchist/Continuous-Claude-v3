@@ -39,6 +39,22 @@ export function boardConfig(env = process.env, read = readFileSync) {
   }
 }
 
+// pg waits for the peer to close. A stalled or failed close must not keep a
+// reader slot or replace the original read outcome.
+async function closeReader(client) {
+  let timer;
+  let ended = false;
+  try {
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(false), 1000); });
+    ended = await Promise.race([client.end().then(() => true), timeout]);
+  } catch {
+    // A synchronous throw and a rejected end both need the same forced close.
+  } finally {
+    clearTimeout(timer);
+    if (!ended) client.connection.stream.destroy();
+  }
+}
+
 // One connection per actual read. The tool can finish without asking for a database
 // (bad list, cache hit). A failed query stays visible to the retry policy even
 // when the caller has already translated its error to a fixed tool outcome.
@@ -84,7 +100,7 @@ async function attempt(address, read, connectionTimeoutMillis) {
     return result;
   } finally {
     // Closing also rolls back an interrupted read.
-    await client?.end();
+    if (client) await closeReader(client);
   }
 }
 
