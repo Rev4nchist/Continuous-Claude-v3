@@ -16,7 +16,7 @@
 # Environment overrides, for a test that must not touch the real ~/.claude or the primary checkout:
 #   CCV3_MEMORY_AUDIT_REPO_ROOT    repo that holds scripts\memory\memory-index-audit.mjs
 #   CCV3_MEMORY_AUDIT_LOG          log file path (default ~/.claude/logs/memory-audit/<yyyy-MM-dd>.log)
-#   CCV3_MEMORY_AUDIT_TIMEOUT_SEC  command time limit in seconds (default 120)
+#   CCV3_MEMORY_AUDIT_TIMEOUT_SEC  command time limit in seconds (default 180: two looks of the audit can wait 60 s each for the lane board)
 #   CCV3_MEMORY_AUDIT_EXTRA_ARGS   extra arguments, e.g. --memory <dir> --board <file>
 
 $logPath = if ($env:CCV3_MEMORY_AUDIT_LOG) { $env:CCV3_MEMORY_AUDIT_LOG } else { Join-Path $env:USERPROFILE ('.claude\logs\memory-audit\' + (Get-Date -Format 'yyyy-MM-dd') + '.log') }
@@ -51,7 +51,7 @@ Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue
 Remove-Item Env:ANTHROPIC_AUTH_TOKEN -ErrorAction SilentlyContinue
 
 # Bounded run: wait, then kill the one child pid. Never taskkill /T. $p.Handle is read first because without it .ExitCode can come back empty.
-$secs = 120
+$secs = 180
 if ($env:CCV3_MEMORY_AUDIT_TIMEOUT_SEC) { $secs = [int]$env:CCV3_MEMORY_AUDIT_TIMEOUT_SEC }
 $argText = '"' + $script + '" --repo "' + $R + '" --report-dir "' + (Join-Path $R '.claudedocs\memory-audit') + '"'
 if ($env:CCV3_MEMORY_AUDIT_EXTRA_ARGS) { $argText = $argText + ' ' + $env:CCV3_MEMORY_AUDIT_EXTRA_ARGS }
@@ -74,7 +74,7 @@ try {
   $rc = 1
 }
 foreach ($f in @($outFile, $errFile)) {
-  try { Get-Content -LiteralPath $f -ErrorAction Stop | ForEach-Object { Write-Log "$_" } } catch { }
+  try { Get-Content -LiteralPath $f -ErrorAction Stop | ForEach-Object { Write-Log "$_" } } catch { Write-Log "OUTPUT NOT READ: $($_.Exception.GetType().Name)" }
   Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
 }
 Write-Log "memory audit finished, exit $rc"
