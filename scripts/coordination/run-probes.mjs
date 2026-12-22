@@ -1,11 +1,12 @@
 /**
- * run-probes.mjs: one command for the six coordination probes of the multi-session system (lane coord-test-suite).
+ * run-probes.mjs: one command for the six coordination probes of the multi-session system (lane coord-test-suite) and the
+ * probe of the board MCP server (card board-mcp-p1-read-core).
  * No shebang and no top-level argv read, on purpose: scripts/checks/cli-smoke.mjs runs every candidate with no arguments, and a
  * bare run of this program makes scratch databases and runs every probe. Run it with `node`.
  *
  *   node scripts/coordination/run-probes.mjs [--only lease,dm-delivery] [--refusal-only] [--help]
  *
- * The probes: lane-race, lease, claim-sql, degradation, session-lifecycle, dm-delivery. The failure modes they cover are in
+ * The probes: lane-race, lease, claim-sql, degradation, session-lifecycle, dm-delivery, board-mcp. The failure modes of the first six are in
  * docs/coordination/test-matrix.md.
  *
  * Steps:
@@ -45,7 +46,7 @@ export const THROUGH = '6';
 /** Names the live database on a port where nothing listens: a probe with no guard fails to connect and writes nothing. */
 export const DEAD_LIVE = 'postgresql://x:y@127.0.0.1:1/continuous_claude';
 const USAGE = 'usage: node scripts/coordination/run-probes.mjs [--only name,name] [--refusal-only]\n'
-  + 'Runs lane-race, lease, claim-sql, degradation, session-lifecycle and dm-delivery, each on its own scratch database.\n'
+  + 'Runs lane-race, lease, claim-sql, degradation, session-lifecycle, dm-delivery and board-mcp, each on its own scratch database.\n'
   + 'Exit 0 only when every probe refuses a live url, passes, and prints no SKIP line. No Postgres: exit 2.\n';
 
 export const PROBES = [
@@ -56,6 +57,8 @@ export const PROBES = [
   { name: 'session-lifecycle', file: 'session-lifecycle-probe.mjs' },
   // The probe reads the hook of ~/.claude by default: it must test the hook of this checkout.
   { name: 'dm-delivery', file: 'dm-delivery-probe.mjs', env: { DM_PROBE_HOOK: path.join(REPO, '.claude', 'hooks', 'dist', 'lane-context.mjs') } },
+  // Needs the root packages (npm ci at the root). It makes a second scratch database of its own and drops it.
+  { name: 'board-mcp', file: 'board-mcp-probe.mjs' },
 ];
 
 /** Hide each url, its password and any other scheme://user:pass@ in text before it is printed. */
