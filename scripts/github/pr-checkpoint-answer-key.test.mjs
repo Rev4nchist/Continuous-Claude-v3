@@ -29,7 +29,7 @@ const STAMP = { head: HEAD, body_sha256: BODY_SHA, results: [{ step: 'git:branch
 
 const load = () => import('./pr-checkpoint.mjs');
 const KEY = 'scripts/eval/review-eval/gold/x.json';
-const GATE_FILE = 'scripts/github/cr-paid.mjs'; // critical, not security tier: band ELEVATED with the floor line
+const GATE_FILE = 'scripts/eval/review-eval/cli.mjs'; // critical, not security tier: band ELEVATED with the floor line
 const PARSER_FILE = '.claude/hooks/src/coderabbit-guard.ts';
 const GATE_SET = ['.claude/hooks/src/pre-pr-gate.ts', 'scripts/github/review-status.mjs', 'scripts/github/review-router.mjs', 'scripts/github/cr-paid.mjs', 'scripts/github/land-pr.ps1'];
 

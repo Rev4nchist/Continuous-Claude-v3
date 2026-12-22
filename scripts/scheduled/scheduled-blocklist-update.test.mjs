@@ -17,6 +17,7 @@
 //   R10 R10b R20 R21  a block of a whole common package reaches the guard with no review, or the common-name list is empty
 //   R7 R11 R12  a failed step still pushes, or the overlay is lost
 //   R16 R17 R18 the rolling branch loses an entry, overwrites a person's commit, or brings back a removed entry
+//   F15 F16 F17 the cleanup removes a folder or a worktree that this run did not make (its name holds a reused pid)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -258,6 +259,8 @@ else {
 }
 `;
 
+const quoted = (text) => `'${String(text).replaceAll("'", "''")}'`;
+
 function job(opts = {}) {
   const fx = fixture();
   seed(fx);
@@ -270,11 +273,15 @@ function job(opts = {}) {
   fx.cursor = join(fx.root, 'sync-cursor');
   fx.guardList = join(fx.root, 'guard-list.json');
   copyFileSync(join(fx.primary, LIST), fx.guardList);
-  fx.run = (env = {}) => {
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT,
-      '-RepoPath', fx.primary, '-Remote', 'fork', '-Branch', 'main', '-NodeModules', fx.nm, ...(opts.sync ? [] : ['-NoSync']),
+  fx.run = (env = {}, prelude = '') => {
+    const args = ['-RepoPath', fx.primary, '-Remote', 'fork', '-Branch', 'main', '-NodeModules', fx.nm, ...(opts.sync ? [] : ['-NoSync']),
       '-SyncCursor', fx.cursor, '-GuardListPath', fx.guardList,
-      '-GhCommand', fx.gh, '-GhRepo', 'o/r', ...(opts.envOverlay ? [] : ['-OverlayPath', fx.overlay]), ...(opts.defaultNames ? [] : ['-ProtectedNamesFile', fx.protected])], {
+      '-GhCommand', fx.gh, '-GhRepo', 'o/r', ...(opts.envOverlay ? [] : ['-OverlayPath', fx.overlay]), ...(opts.defaultNames ? [] : ['-ProtectedNamesFile', fx.protected])];
+    // With a prelude the script runs in the same powershell process, so $PID in the prelude is the job's own pid.
+    const how = prelude
+      ? ['-Command', `${prelude}; & ${quoted(SCRIPT)} ${args.map((a) => (a.startsWith('-') ? a : quoted(a))).join(' ')}; exit $LASTEXITCODE`]
+      : ['-File', SCRIPT, ...args];
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', ...how], {
       env: { ...process.env, GIT_CONFIG_GLOBAL: fx.gitconfig, TMP: fx.tmp, TEMP: fx.tmp,
         GIT_SAFE_LOG: join(fx.root, 'msys-crash.jsonl'), MSYS_EVENT_LOG: join(fx.root, 'msys-events.jsonl'),
         CALL_COUNTER: fx.counter, STUB_ENTRY, STUB_CURSOR: fx.cursor,
@@ -625,6 +632,29 @@ for (const mutate of ['', 'remove:seeded']) {
     if (mutate) assert.match(r.log, /\[GATE\]/);
     else assert.ok(branchList(fx)['second-pkg']);
     assert.equal(lf(readFileSync(`${fx.cursor}.list`, 'utf8')), lf(fx.git(fx.root, ['-C', fx.remote, 'show', `main:${LIST}`])));
+    assertFollowedAndClean({ ...fx, ...r });
+  });
+}
+
+// The job names its worktree blocklist-update-<pid>. A reused pid can meet a folder that someone keeps (card
+// blocklist-cleanup-own-worktree). Each prelude puts something at that path before the job starts.
+const AT = "$at = Join-Path ([System.IO.Path]::GetTempPath()) ('blocklist-update-' + $PID)";
+const KEEP = "Set-Content -LiteralPath (Join-Path $at 'keep.txt') -Value keep";
+const TAKEN = [
+  ['F15 a plain folder with a file', () => `New-Item -ItemType Directory -Path $at | Out-Null; ${KEEP}`, true, 1],
+  ['F16 a registered worktree with a file', (fx) => `& git -C ${quoted(fx.primary)} worktree add --quiet --detach $at main; ${KEEP}`, true, 2],
+  ['F17 an empty folder, where git worktree add would succeed', () => 'New-Item -ItemType Directory -Path $at | Out-Null', false, 1],
+];
+for (const [name, make, hasFile, worktrees] of TAKEN) {
+  test(`${name} is at the job's path before the run: exit 1, left as it was`, win, () => {
+    const fx = job();
+    const r = fx.run({}, `${AT}; ${make(fx)}`);
+    const left = readdirSync(fx.tmp).filter((n) => /^blocklist-update-\d+$/.test(n));
+    assert.equal(left.length, 1, `the path that was there before the run must stay; exit ${r.status}; log:\n${r.log}`);
+    if (hasFile) assert.ok(existsSync(join(fx.tmp, left[0], 'keep.txt')), `its file must stay; log:\n${r.log}`);
+    assert.equal(fx.git(fx.primary, ['worktree', 'list', '--porcelain']).split('\n').filter((l) => l.startsWith('worktree ')).length, worktrees, r.log);
+    assert.equal(r.status, 1, r.log);
+    assert.match(r.log, /already exists/);
   });
 }
 
