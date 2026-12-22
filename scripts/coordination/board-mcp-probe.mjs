@@ -876,14 +876,18 @@ async function lateDatabase(ctx) {
   return problems;
 }
 
+/** Once it is up, the process has 2 s to end. A process that is still starting cannot see that its input closed, so there the measured start comes on top. */
 async function stdinClose(ctx) {
+  const limit = 2000;
   const problems = [];
-  for (const [label, use] of [['before any message', () => null], ['after an answer', (s) => s.request('tools/list')]]) {
-    const server = new Server(ctx);
-    await use(server);
-    if (label === 'before any message') await wait(500);
-    if (await server.stop(2000) === 'killed') problems.push(`the process stays for 2 s after its input closed ${label}`);
-  }
+  const from = Date.now();
+  const answered = new Server(ctx);
+  await answered.request('tools/list');
+  const start = Date.now() - from;
+  if (await answered.stop(limit) === 'killed') problems.push('the process stays for 2 s after its input closed after an answer');
+  const silent = new Server(ctx);
+  await wait(500);
+  if (await silent.stop(start + limit) === 'killed') problems.push(`the process stays for 2 s and its start of ${start} ms after its input closed before any message`);
   return problems;
 }
 
