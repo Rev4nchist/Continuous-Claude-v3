@@ -194,6 +194,19 @@ export const verifyHandoff = (text: string, mtimeMs: number, ctx: { sessionId: s
   return { ok: false, reason: 'no Notion URL and no pending push' }
 }
 
+const COMPACT_REASON_MAX = 160
+
+/** An engine or command error as one line for a log and a notice: no ids, no paths, no call prefix, at most 160 characters. */
+export const compactReason = (err: unknown): string => {
+  const text = (err instanceof Error ? err.message : String(err))
+    .replace(/^.*?\$\.(?:session\.compact|command\.run): /, '')
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<id>')
+    .replace(/(?:[A-Za-z]:)?[\\/][^\s'"]*[\\/][^\s'"]*/g, '<path>')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return text === '' ? 'no reason given' : text.slice(0, COMPACT_REASON_MAX)
+}
+
 // ---- the work summary on the question (Dave, 12-12) ----
 // No model call: only facts the session already holds. The mod builds lines from them and the ask shows them after today's sentence.
 

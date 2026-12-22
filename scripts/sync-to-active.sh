@@ -7,6 +7,8 @@ set -e
 # Git exports GIT_DIR / GIT_INDEX_FILE / GIT_WORK_TREE into hooks. Every git call below
 # names its repo with -C, so inherited values could only point it at the wrong one.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX GIT_NAMESPACE
+# The GitHub-main gate below reads the fork remote: env config (GIT_CONFIG_COUNT/KEY_n/VALUE_n) must not fake its url.
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM
 
 SCRIPT_DIR="$( cd "$( dirname "$0" )" && pwd )"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
@@ -103,6 +105,7 @@ fi
 # A REPO_ROOT that is not a git checkout (a fixture, an unpacked copy) passes.
 # -----------------------------------------------------------------------------
 SYNC_ON_MAIN=true
+SYNC_GIT_BROKEN=false
 if git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
     sync_branch="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '')"
     sync_gitdir="$(git -C "$REPO_ROOT" rev-parse --git-dir 2>/dev/null || echo '')"
@@ -118,10 +121,117 @@ if git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
         sync_main_sha="$(git -C "$REPO_ROOT" rev-parse refs/heads/main 2>/dev/null || echo 'none')"
         [[ -n "$sync_head_sha" && "$sync_head_sha" == "$sync_main_sha" ]] && SYNC_ON_MAIN=true
     fi
+elif [[ -e "$REPO_ROOT/.git" ]]; then
+    SYNC_GIT_BROKEN=true   # a checkout that git cannot read: not the same as "not a git checkout"
 fi
 if ! $SYNC_ON_MAIN && [[ "${SYNC_ALLOW_BRANCH:-0}" != "1" ]] && ! $DRY_RUN; then
-    echo "Sync skipped: '$sync_branch' is not main in the primary checkout. Merge to main, then run scripts/sync-to-active.sh --changed (override: SYNC_ALLOW_BRANCH=1)."
+    echo "Sync skipped: '$sync_branch' is not main in the primary checkout. Merge to main, then run scripts/sync-to-active.sh --changed (override into a temp HOME only: SYNC_ALLOW_BRANCH=1)."
     exit 0
+fi
+
+# -----------------------------------------------------------------------------
+# Card main-sync-lock: only code that is on GitHub main goes live.
+# Two holes stayed open after the branch guard: a LOCAL commit on primary main synced live
+# (post-commit-hook.sh), and SYNC_ALLOW_BRANCH=1 synced any branch into the real ~/.claude.
+#  1. SYNC_ALLOW_BRANCH=1 is dry-run only on a live HOME. A temp HOME (under TMPDIR, TEMP or TMP;
+#     the Windows gates W2 sync into one) still accepts it. Refused with exit 1: someone asked for it.
+#  2. A real run on main needs HEAD on the fork remote's main: an ancestor of refs/remotes/fork/main
+#     (no network; also the catch-up case, local main behind), or equal to `git ls-remote fork main`
+#     (the tracking ref is stale). Anything else prints "Sync skipped" and exits 0, like the branch
+#     guard: a local-only commit on main is a normal state, not an error. No fork remote (a fixture,
+#     a clone that never added it) warns and goes on. A dry run changes nothing and skips the check.
+# -----------------------------------------------------------------------------
+sync_home_temp_calc() {
+    local h t p acct="" roots=()
+    # One fork: the physical path of HOME. Every other test is a builtin: -ef is true when two paths name one directory,
+    # whatever their case, slashes or mount name (/tmp and C:\...\Temp).
+    [[ -n "${HOME:-}" ]] || return 1   # `cd ""` succeeds and would name the current folder
+    h="$(cd -P -- "$HOME" 2>/dev/null && pwd -P)" || return 1
+    [[ -n "$h" ]] || return 1
+    # The account's own profile is never temp, whatever TMPDIR, TEMP or TMP say (TMPDIR=$HOME is a lie).
+    # (`~user` is no help here: in Git Bash it follows the HOME variable, so it names the temp HOME.)
+    # POSIX has no USERPROFILE: read the account home from the user database, never from HOME. No getent (Git Bash): skipped.
+    if command -v getent >/dev/null 2>&1; then acct="$(getent passwd "$EUID" 2>/dev/null | cut -d: -f6)" || acct=""; fi
+    for t in "${USERPROFILE:-}" "$acct"; do
+        [[ -n "$t" && "$t" != "~"* && "$h" -ef "$t" ]] && return 1
+    done
+    for t in "${TMPDIR:-}" "${TEMP:-}" "${TMP:-}"; do [[ -n "$t" ]] && roots+=("$t"); done
+    [[ ${#roots[@]} -eq 0 ]] && roots=(/tmp)
+    for t in "${roots[@]}"; do
+        p="$h"
+        # Never test / or a drive root (/c): TMPDIR=/ or TEMP=C:\ would make every HOME temp.
+        while [[ -n "$p" && "$p" != / && ! "$p" =~ ^/[A-Za-z]$ ]]; do
+            [[ "$p" -ef "$t" ]] && return 0
+            p="${p%/*}"
+        done
+    done
+    return 1
+}
+# It runs on every sync: keep it cheap in new processes (each one is slow in Git Bash). The answer is kept per run.
+SYNC_HOME_TEMP=""
+sync_home_is_temp() {
+    if [[ -z "$SYNC_HOME_TEMP" ]]; then
+        if sync_home_temp_calc; then SYNC_HOME_TEMP=yes; else SYNC_HOME_TEMP=no; fi
+    fi
+    [[ "$SYNC_HOME_TEMP" == yes ]]
+}
+# git missing, a broken config or a refused owner: nothing below can be checked, so a live HOME takes no copy.
+if $SYNC_GIT_BROKEN && ! $DRY_RUN && ! sync_home_is_temp; then
+    echo "Sync refused: git cannot read $REPO_ROOT, so no check can run. Fix git there (git -C \"$REPO_ROOT\" status), then run scripts/sync-to-active.sh --changed." >&2
+    exit 1
+fi
+# The commit the gate approved. Empty when no gate ran; never taken from the environment.
+# Every later read of "the commit to sync" uses it: HEAD can move after the gate.
+SYNC_GATE_HEAD=""
+if ! $SYNC_ON_MAIN && [[ "${SYNC_ALLOW_BRANCH:-0}" == "1" ]] && ! $DRY_RUN && ! sync_home_is_temp; then
+    echo "Sync refused: SYNC_ALLOW_BRANCH=1 is dry-run only on a live HOME ($HOME). Merge to main, then run scripts/sync-to-active.sh --changed. A temp HOME under TMPDIR, TEMP or TMP still accepts it." >&2
+    exit 1
+fi
+# A checkout has .git, so it needs no second git call; a failing one must not skip this block.
+if $SYNC_ON_MAIN && ! $DRY_RUN && { [[ -e "$REPO_ROOT/.git" ]] || git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; }; then
+    if git -C "$REPO_ROOT" remote get-url fork >/dev/null 2>&1; then
+        gh_head="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo '')"
+        gh_ok=false
+        if [[ -n "$gh_head" ]]; then
+            git -C "$REPO_ROOT" merge-base --is-ancestor "$gh_head" refs/remotes/fork/main 2>/dev/null && gh_ok=true
+            if ! $gh_ok; then
+                gh_remote="$(GIT_TERMINAL_PROMPT=0 timeout 20 git -C "$REPO_ROOT" ls-remote fork refs/heads/main 2>/dev/null | cut -f1)"
+                [[ -n "$gh_remote" && "$gh_remote" == "$gh_head" ]] && gh_ok=true
+            fi
+        fi
+        if ! $gh_ok; then
+            echo "Sync skipped: HEAD ${gh_head:0:7} is not on GitHub main (fork/main). Merge the PR (land-pr.ps1), let local main follow fork/main, then run scripts/sync-to-active.sh --changed."
+            exit 0
+        fi
+        SYNC_GATE_HEAD="$gh_head"   # finish_sync compares it: the copy reads the working tree, not this commit (known limit)
+    elif sync_home_is_temp; then
+        echo "WARN: no fork remote; cannot check that HEAD is on GitHub main (temp HOME: the sync goes on)" >&2
+    else
+        echo "Sync skipped: no fork remote, so HEAD cannot be checked against GitHub main. Add it (git remote add fork <url>; git fetch fork), then run scripts/sync-to-active.sh --changed."
+        exit 0
+    fi
+    # The copy reads files from the working tree, not from HEAD. On a live HOME, uncommitted or untracked files
+    # that the sync copies or runs would go live with a clean-looking HEAD (critic and aegis round). The list names
+    # the copy sources, not all of .claude: a rotated log in .claude/logs is untracked and not ignored, and would
+    # skip every live sync (seat finding). A new copy source below must be added here. scripts is listed because
+    # the sync runs it. land-pr.ps1 syncs from a clean temp worktree, so it never sees this. A temp HOME skips it.
+    if ! sync_home_is_temp; then
+        gh_paths=(.claude/agents .claude/skills .claude/scripts .claude/docs .claude/rules-ondemand .claude/rules-src
+            .claude/commands-src .claude/plugins/claude-hud .claude/plugins/ccv3-mods .claude/templates
+            ':(glob).claude/hooks/*' .claude/hooks/dist ':(glob).claude/*.md' .claude/project-registry.json
+            scripts opc/scripts/core/project_memory.py machine)
+        # Not piped: a pipe would report head's status, and a failing git status would read as a clean tree.
+        if ! gh_status="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all -- "${gh_paths[@]}")"; then
+            echo "Sync skipped: git status failed, so the copy sources cannot be checked."
+            exit 0
+        fi
+        gh_dirty="$(printf '%s\n' "$gh_status" | head -5)"
+        if [[ -n "$gh_dirty" ]]; then
+            echo "Sync skipped: uncommitted changes in a path the sync copies or runs would go live with HEAD. Commit or remove them, or sync from a clean worktree of main. First lines:"
+            printf '%s\n' "$gh_dirty"
+            exit 0
+        fi
+    fi
 fi
 
 # Last commit this script synced successfully. --changed diffs from here to HEAD,
@@ -655,6 +765,15 @@ finish_sync() {
     check_state_links   # before the summary, so a blocked state/ is counted in it
     save_manifest
     print_guard_summary || guard_rc=$?
+    # Known limit (card main-sync-lock, CLI round 1): the copy reads the working tree, not the commit the gate approved.
+    # A HEAD that moved during the copy is only DETECTED here: warn loudly and queue a re-run (it checks the new HEAD).
+    if [[ -n "${SYNC_GATE_HEAD:-}" ]] && ! $DRY_RUN; then
+        gate_now="$(repo_head)"
+        if [[ -n "$gate_now" && "$gate_now" != "$SYNC_GATE_HEAD" ]]; then
+            echo "WARNING: HEAD moved during the copy (${SYNC_GATE_HEAD:0:7} -> ${gate_now:0:7}). Copied files may be newer than the commit the gate approved. A new run is queued and checks the new HEAD. This is a warning, not a fix."
+            : > "$PENDING_FILE" 2>/dev/null || true
+        fi
+    fi
     $MODS_COPIED && echo "ccv3-mods changed: running sessions keep the old mod code until /reload-plugins" || true
     [[ $guard_rc -eq 0 ]] && write_cursor "$target"
     release_lock
@@ -884,19 +1003,19 @@ if $CHANGED; then
     # the cursor file is missing). A cursor that is NOT an ancestor (main was reset
     # or rewritten) means the diff cannot be trusted, so fall back to the full
     # mirror below instead of guessing.
-    sync_target="$(repo_head)"
+    sync_target="${SYNC_GATE_HEAD:-$(repo_head)}"
     sync_base=""
     if [[ -s "$CURSOR_FILE" ]]; then
         sync_cursor="$(tr -d '\r\n ' < "$CURSOR_FILE")"
-        if git -C "$REPO_ROOT" merge-base --is-ancestor "$sync_cursor" HEAD 2>/dev/null; then
+        if git -C "$REPO_ROOT" merge-base --is-ancestor "$sync_cursor" "$sync_target" 2>/dev/null; then
             sync_base="$sync_cursor"
         else
-            echo "  Sync cursor $sync_cursor is not an ancestor of HEAD; running the full mirror instead."
+            echo "  Sync cursor $sync_cursor is not an ancestor of the commit to sync; running the full mirror instead."
             echo "  The full mirror never deletes: files removed from main since that cursor may remain in ~/.claude. Run /sync-drift to find them."
             CHANGED=false
         fi
     else
-        sync_base="HEAD^1"
+        sync_base="$sync_target^1"
     fi
 fi
 
@@ -905,9 +1024,11 @@ if $CHANGED; then
 
     # Commits that landed while we held the lock left a pending marker. Sync them
     # now rather than dropping them (the old lock-contention loss).
-    while [[ -e "$PENDING_FILE" ]] && ! $DRY_RUN && pending_consumable; do
+    # A gated run whose HEAD moved leaves the marker: finish_sync starts a fresh run, and that run is gated.
+    while [[ -e "$PENDING_FILE" ]] && ! $DRY_RUN && pending_consumable \
+        && [[ -z "$SYNC_GATE_HEAD" || "$(repo_head)" == "$SYNC_GATE_HEAD" ]]; do
         rm -f "$PENDING_FILE"
-        next_target="$(repo_head)"
+        next_target="${SYNC_GATE_HEAD:-$(repo_head)}"   # a gated run never takes a later commit, so it stops here
         [[ -z "$next_target" || "$next_target" == "$sync_target" ]] && break
         $VERBOSE && echo "Catching up queued commits: ${sync_target:0:7}..${next_target:0:7}" || true
         changed_sync_range "$sync_target" "$next_target"
@@ -942,7 +1063,7 @@ fi
 # being copied queues itself (pending marker) and is synced by finish_sync's re-run;
 # recording HEAD at the END would mark that commit synced when some of its files
 # were visited before it landed.
-FULL_START="$(repo_head)"
+FULL_START="${SYNC_GATE_HEAD:-$(repo_head)}"
 
 # Regenerate .json sidecars from .md frontmatter before copying agents.
 # This ensures any .md edits are reflected in the .json files that claude_spawn.py reads.
