@@ -909,3 +909,13 @@ test('B83: a tap file beside a CRITICAL path stays CRITICAL', () => {
   const b = bandOf(['.github/workflows/ccv3-checks.yml', 'scripts/github/lib/proc.mjs'], LIVE);
   assert.deepEqual([b.band, b.forcedHigh], ['CRITICAL', false]);
 });
+
+// card prflow-tap-list-land-helpers (Dave 2026-12-22): these two helpers decide whether a land goes on and syncs, so a review:none pick on one must meet Dave's tap
+test('B85: the combined check and the main CI gate of the land step force HIGH', () => {
+  for (const p of ['scripts/github/land-combined-check.mjs', 'scripts/github/land-main-ci.mjs']) {
+    const b = bandOf([p], LIVE);
+    assert.equal(b.band, 'HIGH', p);
+    assert.equal(b.forcedHigh, true, p);
+    assert.deepEqual(b.forceHighFiles, [p], p);
+  }
+});
