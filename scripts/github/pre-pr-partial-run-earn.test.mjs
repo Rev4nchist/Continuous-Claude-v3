@@ -165,7 +165,7 @@ test('PA16: a user git setting that colors diffs (color.ui always) cannot hide a
 });
 
 test('PA17: the shared helper points the decision store and the gate log at temp files, never at the account store', () => {
-  // Breaks when: pre-pr-partial-run.fixtures.mjs stops setting a store variable: PA11 and PA12 make failing runs, which drop rows in the store, and SKL8 cannot see it (it reads test files only).
+  // Breaks when: pre-pr-partial-run.fixtures.mjs stops setting a store variable: PA11 and PA12 make failing runs, which drop rows in the store, and SKL8 only checks that CCV3_DECISIONS_FILE is set, not where it points, nor the log and gate-log variables.
   const tempRoot = makeTempDir('prepr-pa17-');
   const account = path.join(tempRoot, 'account-store');
   const names = ['CCV3_DECISIONS_FILE', 'CCV3_DECISION_LOG_FILE', 'PRE_PR_GATE_LOG'];

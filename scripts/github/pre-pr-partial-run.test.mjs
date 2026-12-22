@@ -12,7 +12,7 @@
  *   - a partial run becomes a PASS or SKIP                                    -> PA7
  *   - a row with no partial field earns                                       -> PA8
  *   - a run head that is not an ancestor earns                                -> PA9
- * PA9 to PA16 are in pre-pr-partial-run-earn.test.mjs; the SKL rows are in pre-pr-carried-rows.test.mjs.
+ * PA9 to PA17 are in pre-pr-partial-run-earn.test.mjs; the SKL rows are in pre-pr-carried-rows.test.mjs.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
