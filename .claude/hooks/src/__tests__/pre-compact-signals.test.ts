@@ -100,6 +100,10 @@ describe('startWithoutEnd: the notes of the lanes this session holds', () => {
     ['run facts with a colon and "at"', 'demo-card PRE-PR START, free: 9 GB, end at 10:30'],
     ['memory written as "GB free"', 'demo-card HOOK BUILD START: 9.1 GB free'],
     ['a wait for the lock', 'demo-card pre-pr START waiting for the lock'],
+    // Only the first clause of "WAITS ON:" or "NEXT:" is a wait or a plan. A start reported after it still holds.
+    ['facts after a wait clause and a comma', 'WAITS ON: run lock, demo-card pre-pr START waiting for the lock'],
+    ['facts after a wait clause and a "|"', 'WAITS ON: run lock | demo-card pre-pr START free 9 GB'],
+    ['facts after "next:" in prose', 'demo-card next: land after the run, now PRE-PR START free 9 GB'],
     ['the start of the note', 'PRE-PR START demo-card, reads 15 GB'],
     ['a sentence start after a date', 'Keep marker set aside. 12-20 PRE-PR START, waiting for the lock'],
     ['a sentence start after "PR A"', 'PR A PRE-PR START, reads 15 GB'],
