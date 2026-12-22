@@ -460,14 +460,23 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
     } catch {
       // The roster is for the log only.
     }
+    let isDesktop = false
     try {
       facts.status = (await sessionInfo($)).state?.status
+      isDesktop = (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) === 'claude-desktop'
     } catch {
       // An unreadable session takes no command route: the refusal keeps its normal retry.
     }
     await logOutcome($, sessionId, 'compact-rejected', rec.level, null, now, result.error, facts)
     // Only a desktop session, and only while it is still idle: a /compact queued behind a running turn would compact over Dave's next work.
-    byCommand = facts.status === 'idle' && (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) === 'claude-desktop'
+    if (isDesktop && facts.status === 'idle') {
+      try {
+        // The log write takes time, so the state is read once more: a prompt typed meanwhile is not compacted over.
+        byCommand = (await sessionInfo($)).state?.status === 'idle'
+      } catch {
+        // An unreadable session takes no command route here either.
+      }
+    }
     if (byCommand) {
       // The reads above can outlast the deadline: a failed cycle has told Dave to run /compact, so send none.
       if (!stillOurs((await load($, sessionId)).rec)) return
