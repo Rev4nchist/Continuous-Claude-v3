@@ -44,6 +44,10 @@ type Opts = {
   command?: 'ok' | 'skip' | 'silent'
   // The state read after a refusal does not answer until the test calls host.release().
   stallInfo?: boolean
+  // The entrypoint read after a refusal is refused.
+  entrypointDown?: boolean
+  // A prompt typed after the refusal: the first state read says idle, the next one busy.
+  busyAfterRefusal?: boolean
   dropResume?: boolean
   onGuard?: () => void
   onList?: () => void
@@ -66,7 +70,10 @@ const world = (on: On, o: Opts = {}) => {
   const clock = mock.clock(on, { now: NOW })
   const env: Record<string, string> = { USERPROFILE: 'C:/home', ...(o.env ?? {}) }
   const seen = { envSet: [] as Array<[string, string]>, asks: [] as string[], submits: [] as Array<{ text: string; consent?: string }>, toasts: [] as string[], logs: [] as string[], writes: [] as Array<{ path: string; data: string }>, guardRuns: 0, events: [] as string[], order: [] as string[], guardArgv: [] as string[][], gitArgv: [] as string[][] }
-  on('env.get', (_$, e) => ({ value: env[e.name] }))
+  on('env.get', (_$, e) => {
+    if (o.entrypointDown === true && e.name === 'CLAUDE_CODE_ENTRYPOINT' && seen.events.includes('compact')) return { deny: 'env down' } as never
+    return { value: env[e.name] }
+  })
   on('env.set', (_$, e) => {
     env[e.name] = e.value ?? ''
     seen.envSet.push([e.name, e.value ?? ''])
@@ -100,13 +107,20 @@ const world = (on: On, o: Opts = {}) => {
   on('session.usage', () => ({ value: { startedAt: sum?.startedAt ?? 0, context: { window: 1_000_000, ...(o.tokens === null ? {} : { tokens: o.tokens ?? 520_000 }) }, rateLimits: [] } as never }))
   const live = { status: o.status ?? 'idle', compact: o.compact ?? 'ok', guard: o.guard ?? 'clear', infoThrow: o.infoThrowOnce === true }
   // session.info is newer than the repo's copy of the types, so the call is typed loosely here.
+  let stalled = false
   ;(on as unknown as (name: string, h: () => unknown) => void)('session.info', async () => {
-    if (o.stallInfo === true && seen.events.includes('compact')) await new Promise<void>(done => { host.release = done })
+    // Only the first read after the refusal stalls, so the reads after the release answer.
+    if (o.stallInfo === true && !stalled && seen.events.includes('compact')) {
+      stalled = true
+      await new Promise<void>(done => { host.release = done })
+    }
     if (live.infoThrow) {
       live.infoThrow = false
       throw new Error('info failed')
     }
-    return { value: (live.status === 'absent' ? {} : { state: { status: live.status } }) as never }
+    const status = live.status
+    if (o.busyAfterRefusal === true && seen.events.includes('compact')) live.status = 'busy'
+    return { value: (status === 'absent' ? {} : { state: { status } }) as never }
   })
   // The /compact the mod runs raises session.compact with trigger manual: the test hands in the call that raises it.
   const host: { manual: (() => Promise<unknown>) | null; release: (() => void) | null } = { manual: null, release: null }
@@ -1737,6 +1751,20 @@ describe('ctx-cycle desktop compact through the command (engine)', () => {
     expect(phaseOf(w)).toBe('ready')
   })
 
+  // Seat read 12-22: this read stood outside the try, so its failure left the record in compacting until the deadline.
+  test('DC17 an entrypoint read that fails after the refusal runs no /compact: the poll tries again', async ($, on) => {
+    const w = await desktop($, on, { entrypointDown: true })
+    expect(w.seen.events).toEqual(['compact'])
+    expect(phaseOf(w)).toBe('ready')
+  })
+
+  // Review 12-22: the state was read before the log write, so a prompt typed in that gap was compacted over.
+  test('DC18 a session that turns busy after the refusal is read gets no /compact', async ($, on) => {
+    const w = await desktop($, on, { busyAfterRefusal: true })
+    expect(w.seen.events).toEqual(['compact'])
+    expect(phaseOf(w)).toBe('ready')
+  })
+
   test('DC10 a cycle that failed on its deadline during the reads runs no /compact', async ($, on) => {
     const w = await desktop($, on, { stallInfo: true })
     await w.clock.advance(5 * 60_000 + 1000)
@@ -1755,10 +1783,11 @@ describe('ctx-cycle desktop compact through the command (engine)', () => {
 
   // Seat ruling 12-22: the next live refusal must show both values, so the cause is read from the log and not guessed.
   test('DC15 the refusal line carries the roster and the status', async ($, on) => {
-    const w = await desktop($, on, {})
+    const w = await desktop($, on, { surfaces: ['mobile'] })
     const log = w.seen.writes.filter(x => x.path.endsWith('.log.jsonl')).at(-1)?.data ?? ''
-    expect(log).toContain('"surfaces":[]')
-    expect(log).toContain('"status":"idle"')
+    const row = log.split('\n').find(l => l.includes('"outcome":"compact-rejected"')) ?? ''
+    expect(row).toContain('"surfaces":["mobile"]')
+    expect(row).toContain('"status":"idle"')
   })
 
   // Seat ruling 12-22: a deadline ended a live cycle and left no row (session 214bf132), so nobody could measure it.

@@ -130,13 +130,13 @@ describe('lane-board read (G7 to G9: a named reason, a safe timeout)', () => {
   });
 
   it('G8 a board that takes 4.5 seconds is read with the default timeout and the guard is clear', async () => {
-    const home = homeWith("await new Promise((r) => setTimeout(r, 4500));\nconsole.log('{\"lanes\":[]}');\n");
+    const home = homeWith("await new Promise((r) => setTimeout(r, 4500));\nconsole.log('[]');\n");
     const r = await evaluateGuard(board(home), { sessionId: SID, cwd: 'C:/x' }, NOW);
     expect(r).toEqual({ deferred: false, reasons: [] });
   }, 30_000);
 
   it('G9 a read slower than the timeout is deferred with the reason "lane-board read timed out"', async () => {
-    const home = homeWith("await new Promise((r) => setTimeout(r, 5000));\nconsole.log('{\"lanes\":[]}');\n");
+    const home = homeWith("await new Promise((r) => setTimeout(r, 5000));\nconsole.log('[]');\n");
     const r = await evaluateGuard(board(home, 400), { sessionId: SID, cwd: 'C:/x' }, NOW);
     expect(r).toEqual({ deferred: true, reasons: ['lane-board read timed out'] });
   }, 30_000);
@@ -153,28 +153,21 @@ describe('lane-board read (G7 to G9: a named reason, a safe timeout)', () => {
     expect(r).toEqual({ deferred: true, reasons: ['lane-board read failed'] });
   }, 30_000);
 
-  // Live 12-21: a session in a folder with no board deferred for ever, so it never asked. No board means no START word to wait for.
-  const noBoardHome = (registry: string): string => {
-    const home = homeWith("console.error('no lane board for C:/x; register it: node lane.mjs project register C:/x');\nprocess.exit(1);\n");
-    fs.writeFileSync(path.join(home, '.claude', 'project-registry.json'), registry);
-    return home;
-  };
+  // The lane CLI as it behaves in a folder with no board: `board` refuses, `mine` lists this session's own lanes on any board.
+  // Live 12-21: the guard read `board`, so such a session deferred for ever and never asked.
+  const noBoardCli = (mine: string): string =>
+    homeWith(`if (process.argv[2] !== 'mine') { console.error('no lane board for C:/x; register it'); process.exit(1); }\nconsole.log(${JSON.stringify(mine)});\n`);
 
   it('G12 a folder with no lane board is clear', async () => {
-    const r = await evaluateGuard(board(noBoardHome('{"projects":[]}')), { sessionId: SID, cwd: 'C:/x' }, NOW);
+    const r = await evaluateGuard(board(noBoardCli('[]')), { sessionId: SID, cwd: 'C:/x' }, NOW);
     expect(r).toEqual({ deferred: false, reasons: [] });
   }, 30_000);
 
-  // The resolver gives "no lane board" for every folder when the registry is corrupt: that is a failed read, not an answer.
-  it('G12c "no lane board" from a registry that does not parse stays "lane-board read failed"', async () => {
-    const r = await evaluateGuard(board(noBoardHome('{')), { sessionId: SID, cwd: 'C:/x' }, NOW);
-    expect(r).toEqual({ deferred: true, reasons: ['lane-board read failed'] });
-  }, 30_000);
-
-  it('G12b exit 1 with any other message stays "lane-board read failed"', async () => {
-    const home = homeWith("console.error('connect ECONNREFUSED 127.0.0.1:5432');\nprocess.exit(1);\n");
-    const r = await evaluateGuard(board(home), { sessionId: SID, cwd: 'C:/x' }, NOW);
-    expect(r).toEqual({ deferred: true, reasons: ['lane-board read failed'] });
+  // Security review 12-22: a lane belongs to a session, not to a folder, so "no board" never means "no START word".
+  it('G12b an open START word on a lane of this session defers in a folder with no board', async () => {
+    const mine = JSON.stringify([{ id: 'x', owner_session_id: SID, state: 'active', note: 'PRE-PR START 08:02' }]);
+    const r = await evaluateGuard(board(noBoardCli(mine)), { sessionId: SID, cwd: 'C:/x' }, NOW);
+    expect(r).toEqual({ deferred: true, reasons: ['start word without an end'] });
   }, 30_000);
 
   it('G9 output that is not JSON is "lane-board output unparsable"', async () => {
