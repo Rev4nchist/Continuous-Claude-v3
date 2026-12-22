@@ -2,11 +2,11 @@ import { expect, test } from '@playwright/test';
 
 import * as boardMask from '../../../scripts/coordination/board-mask.mjs';
 import {
-  COMMENT, GOLD_PR, IDS, PR, SHA, UNLISTED_NUMBER, VARIANTS, WORD, ZERO_WIDTH, listFiles, plant, skillEntry,
+  COMMENT, GOLD_PR, IDS, PR, SHA, UNLISTED_NUMBER, VARIANTS, WORD, ZERO_WIDTH, listFiles, plant,
 } from '../../../scripts/coordination/fixtures/leak-corpus.mjs';
 
 /**
- * maskDeep and countDeep of scripts/coordination/board-mask.mjs (card board-mcp-p1-read-core, contract K3 and rule R4 of the build proposal).
+ * maskDeep and countDeep of scripts/coordination/board-mask.mjs (card board-mcp-p1-read-core, contract K3 of the build proposal).
  * Pure Node, made-up ids only. Written from the contract, before the code: until board-mask.mjs exports the two functions, every row that needs
  * one fails with "board-mask.mjs does not export <name>", and only the rows named "control" pass.
  *
@@ -16,13 +16,13 @@ import {
  * Each group has a control row: it uses only the matcher that exists today, and shows that a planted id IS found. Without it a row could pass
  * because nothing was planted. Each row names the source change that breaks it.
  *
- * Rule R4: a skill entry holds the size of each file, and a client rejects a skill whose size changed. So the number rule leaves out the `size` of
- * a LOADED skill entry. The caller names the loaded entries: maskDeep(value, ids, { skills }), countDeep(value, ids, { skills }).
+ * Numbers follow the rule of the text (lead and seat, 2026-12-22): a JSON number is masked exactly when countListed(String(n), ids) is above 0, so with
+ * 7 digits or more. A bare short number stays: a lease time or a rank would else turn into the token. Which number fields an answer may hold is
+ * the closed list of scripts/coordination/board-mask.test.mjs.
  */
 
-type Options = { skills?: ReturnType<typeof skillEntry>[] };
-type MaskDeep = <T>(value: T, ids: unknown, options?: Options) => { value: T; masked: number };
-type CountDeep = (value: unknown, ids: unknown, options?: Options) => number;
+type MaskDeep = <T>(value: T, ids: unknown) => { value: T; masked: number };
+type CountDeep = (value: unknown, ids: unknown) => number;
 
 const { TOKEN, countListed, maskListed, readerView, readIdList } = boardMask;
 const ids = [...IDS];
@@ -83,6 +83,20 @@ test.describe('strings', () => {
       if (out.value.events[0].id !== '17') left.push(`${v.label}: a field with no listed id changed`);
     }
     expect(left).toEqual([]);
+  });
+
+  const mixed = `#${PR}${ZERO_WIDTH}7 and #${PR.slice(0, 2)}${ZERO_WIDTH}${PR.slice(2)}`;
+
+  test('control: a text with two ids, one that only the raw text shows and one that only the reader view shows', () => {
+    // Breaks when the two ids of the text stand in the same view.
+    expect([countListed(mixed, ids), countListed(readerView(mixed), ids)]).toEqual([1, 1]);
+    expect(countListed(maskListed(mixed, ids).text, ids), 'the raw pass alone looks clean').toBe(0);
+    expect(countListed(readerView(maskListed(mixed, ids).text), ids), 'and leaves the other id').toBe(1);
+  });
+
+  test('masks both ids of that text', () => {
+    // Breaks when maskDeep picks the pass with more hits instead of running one after the other.
+    expect(need('maskDeep')({ note: mixed }, ids)).toEqual({ value: { note: `#${TOKEN}7 and #${TOKEN}` }, masked: 2 });
   });
 
   test('gives a copy and leaves its input alone', () => {
@@ -146,71 +160,35 @@ test.describe('object keys', () => {
 });
 
 test.describe('numbers', () => {
-  test('control: the matcher finds the same numbers as text', () => {
-    // Breaks when a planted number leaves the list.
-    for (const id of [PR, GOLD_PR, COMMENT]) expect(countListed(`#${id}`, ids)).toBeGreaterThan(0);
-    expect(countListed(`#${UNLISTED_NUMBER}`, ids)).toBe(0);
+  const long = Number(COMMENT);
+  const short = Number(PR);
+
+  test('control: the matcher finds a long listed number with no context, and no short one', () => {
+    // Breaks when a planted number leaves the list, or when the matcher starts to count a bare short number.
+    expect([long, -long, long + 0.5].map((n) => countListed(String(n), ids))).toEqual([1, 1, 1]);
+    expect([short, Number(GOLD_PR), UNLISTED_NUMBER, long + 1].map((n) => countListed(String(n), ids))).toEqual([0, 0, 0, 0]);
+    expect(ids).toEqual(expect.arrayContaining([PR, GOLD_PR]));
   });
 
-  test('masks a number that is a listed id, at every depth', () => {
-    // Breaks when maskDeep handles strings only: an event detail holds a PR as a JSON number.
-    const out = need('maskDeep')({ pr: Number(PR), list: [Number(COMMENT), { deep: Number(GOLD_PR) }] }, ids);
-    expect(out).toEqual({ value: { pr: TOKEN, list: [TOKEN, { deep: TOKEN }] }, masked: 3 });
+  test('masks a number that the matcher finds, at every depth and under every name', () => {
+    // Breaks when maskDeep handles strings only: an event detail can hold a comment id as a JSON number.
+    const out = need('maskDeep')({ comment: long, list: [long, { deep: [-long] }], lane: { size: long, part: long + 0.5 } }, ids);
+    expect(out).toEqual({ value: { comment: TOKEN, list: [TOKEN, { deep: [TOKEN] }], lane: { size: TOKEN, part: TOKEN } }, masked: 5 });
   });
 
-  test('leaves an unlisted number, a boolean, null and an empty value as they are', () => {
-    // Breaks when the number rule masks by length or by field name, or when the copy changes a type.
-    const value = { pr: UNLISTED_NUMBER, zero: 0, part: 1.5, yes: true, no: false, none: null, list: [], object: {}, text: '' };
+  test('leaves every other number, a boolean, null and an empty value as they are', () => {
+    // Breaks when the number rule is wider than the matcher: a lease time that equals a listed PR number would then be hidden.
+    const value = {
+      lease_left_s: short, size: short, list: [Number(GOLD_PR)], next: long + 1, pr: UNLISTED_NUMBER, zero: 0, part: 1.5, yes: true, no: false, none: null,
+      empty: [], object: {}, text: '',
+    };
     expect(need('maskDeep')(value, ids)).toEqual({ value, masked: 0 });
   });
 
-  test('masks a board field named size', () => {
-    // Breaks when the skill rule leaves out every field with the name size.
-    const out = need('maskDeep')({ lane: { size: Number(PR) }, files: [{ size: Number(COMMENT) }] }, ids);
-    expect(out).toEqual({ value: { lane: { size: TOKEN }, files: [{ size: TOKEN }] }, masked: 2 });
-  });
-});
-
-test.describe('the size of a loaded skill entry', () => {
-  const sizes = [Number(PR), Number(COMMENT)];
-
-  test('control: the matcher finds the size on the wire', () => {
-    // Breaks when the planted size leaves the list: the rows below would then pass with no rule at all.
-    expect(hits(JSON.stringify(skillEntry('board-guide', Number(COMMENT))))).toBeGreaterThan(0);
-    expect(ids).toContain(String(sizes[0]));
-  });
-
-  test('a loaded entry keeps a size that equals a planted id', () => {
-    // Breaks when the number rule also covers a skill entry: the client then rejects the skill.
-    const maskDeep = need('maskDeep');
-    for (const size of sizes) {
-      const loaded = skillEntry('board-guide', size);
-      const answer = { skills: [structuredClone(loaded)] };
-      expect(maskDeep(answer, ids, { skills: [loaded] })).toEqual({ value: { skills: [loaded] }, masked: 0 });
-    }
-  });
-
-  test('countDeep does not count the size of a loaded entry, and still counts an id in its text', () => {
-    // Breaks when the last check of an answer refuses every skills/list, or when the whole entry is left out of the count.
-    const countDeep = need('countDeep');
-    for (const size of sizes) {
-      const entry = skillEntry('board-guide', size);
-      expect(countDeep({ skills: [structuredClone(entry)] }, ids, { skills: [entry] })).toBe(0);
-    }
-    const loaded = skillEntry('board-guide', Number(COMMENT));
-    const dirty = { ...loaded, frontmatter: { ...loaded.frontmatter, description: `see #${PR}` } };
-    expect(countDeep({ skills: [dirty] }, ids, { skills: [loaded] })).toBeGreaterThan(0);
-  });
-
-  test('board data with the same number is masked, also next to a loaded entry', () => {
-    // Breaks when naming the loaded entries turns the number rule off for the whole answer, or for each object that only looks like an entry.
-    const loaded = skillEntry('board-guide', Number(PR));
-    const lookAlike = skillEntry('not-loaded', Number(PR));
-    const out = need('maskDeep')({ skills: [structuredClone(loaded)], lane: { size: Number(PR) }, detail: lookAlike }, ids, { skills: [loaded] });
-    expect(out.value.skills).toEqual([loaded]);
-    expect(out.value.lane).toEqual({ size: TOKEN });
-    expect(out.value.detail.resources[0].size).toBe(TOKEN);
-    expect(out.masked).toBe(2);
+  test('masks the text and keeps the number when both hold the same listed id', () => {
+    // Breaks when a hit in one field decides for its neighbour.
+    const out = need('maskDeep')({ note: `see #${PR}`, lease_left_s: short }, ids);
+    expect(out).toEqual({ value: { note: `see #${TOKEN}`, lease_left_s: short }, masked: 1 });
   });
 });
 
@@ -279,23 +257,21 @@ test.describe('countDeep', () => {
     expect(places.filter(([, value]) => countDeep(value, ids) === 0).map(([label]) => label)).toEqual([]);
   });
 
-  const numbers: [string, unknown][] = [
-    ['a field', { pr: Number(PR) }], ['a nested list', { list: [{ deep: [Number(GOLD_PR)] }] }], ['a board field named size', { lane: { size: Number(PR) } }],
-  ];
-
-  test('control: the matcher finds nothing in a short listed number, so only a number rule can', () => {
-    // Breaks when the matcher starts to count a short number with no PR or # before it.
-    expect(numbers.filter(([, value]) => hitsIn(value) > 0).map(([label]) => label)).toEqual([]);
-    expect(ids).toEqual(expect.arrayContaining([PR, GOLD_PR]));
+  test('counts what only the decoded text shows, and what only the JSON text shows', () => {
+    // Breaks when the last check reads the fields only, or the JSON text only.
+    const countDeep = need('countDeep');
+    const decoded = { note: `PR\r\n${PR}` };
+    const word = `${JSON.stringify(String.fromCodePoint(1)).slice(2, -1)}ZZ`;
+    const encoded = { note: `${String.fromCodePoint(1)}ZZ` };
+    expect([countListed(decoded.note, ids), countListed(JSON.stringify(decoded), ids)], 'control: only the decoded text').toEqual([1, 0]);
+    expect([countListed(encoded.note, [word]), countListed(JSON.stringify(encoded), [word])], 'control: only the JSON text').toEqual([0, 1]);
+    expect(countDeep(decoded, ids)).toBeGreaterThan(0);
+    expect(countDeep(encoded, [word])).toBeGreaterThan(0);
   });
 
-  test('counts a short listed number, also next to a loaded skill entry, and no other number', () => {
-    // Breaks when countDeep leaves numbers to the matcher: maskDeep is then the only guard for them.
-    const countDeep = need('countDeep');
-    const skills = [skillEntry('board-guide', Number(PR))];
-    expect(numbers.filter(([, value]) => countDeep(value, ids) === 0).map(([label]) => label)).toEqual([]);
-    expect(numbers.filter(([, value]) => countDeep(value, ids, { skills }) === 0).map(([label]) => label)).toEqual([]);
-    expect(countDeep({ pr: UNLISTED_NUMBER, zero: 0 }, ids)).toBe(0);
+  test('is 0 for a number that maskDeep leaves', () => {
+    // Breaks when the two functions use different number rules: every answer with that lease time would then be refused.
+    expect(need('countDeep')({ lease_left_s: Number(PR), lane: { size: Number(GOLD_PR) }, next: Number(COMMENT) + 1 }, ids)).toBe(0);
   });
 
   test('is 0 after maskDeep for every text, and 0 for clean data', () => {
@@ -303,7 +279,7 @@ test.describe('countDeep', () => {
     const maskDeep = need('maskDeep');
     const countDeep = need('countDeep');
     for (const v of leaking) expect(countDeep(maskDeep(plant(v.text), ids).value, ids), v.label).toBe(0);
-    for (const [label, value] of numbers) expect(countDeep(maskDeep(value, ids).value, ids), label).toBe(0);
+    for (const [label, value] of places) expect(countDeep(maskDeep(value, ids).value, ids), label).toBe(0);
     for (const v of clean) expect(countDeep(plant(v.text), ids), v.label).toBe(0);
   });
 });
