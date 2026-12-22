@@ -27,8 +27,10 @@
  *   [K7] the page uses it. [K6] an MCP tool uses it. [both] both do.
  *
  * CAPS AND PAGES (numbers in CAPS)
- *   readBoard     every open lane, first 500 in the shared lane order. The columns are worked out over ALL open lanes before the cut. No cursor: the
- *                 page shows all of them and the MCP pages by offset over `lanes`. Done lanes: the last 7 days, newest first, at most 30, on request.
+ *   readBoard     the open lanes, at most 500, in the shared lane order. The columns are worked out over ALL open lanes before the cut. The cut starts at
+ *                 the end of the order and skips every lane whose column is progress or next. So Next is always whole in `lanes`, and `lanes` is longer
+ *                 than 500 only when those two columns alone are. No cursor: the page shows all of them and the MCP pages by offset over `lanes`.
+ *                 Done lanes: the last 7 days, newest first, at most 30, on request.
  *   readCard      one card. Events: the newest 30, newest first. Notes, proposals and comments: the newest 20 each, newest first. No cursor. `more`
  *                 says which list was cut. A reply can be in the list when its parent is not.
  *   readActivity  1 to 100 events, 30 when not given, always ascending by id. No `after`: the newest `limit` events. With `after`: the oldest `limit`
@@ -56,11 +58,12 @@
  *   D14 Note status: both plans hold no_seat and escalated. Neither is a status (J14): read route_seat and escalations.
  *   D15 Threads on a card: 20 (K6), no cap (K7). 20 with a `more` flag.
  *   D16 `more`: one flag (K6), none (K7). One flag for each list. K6 more = any of them.
- *   D17 scope, session note and the reason of a column: left out for counts-only clients (K6), needed (K7). All returned. Note text is open on this
- *       board (S1). The MCP still drops scope, because it holds paths.
+ *   D17 scope, session note, rationale, done_when and the reason of a column: left out for counts-only clients (K6), needed (K7). All returned.
+ *       board_card shows them too, masked and wrapped (lead ruling R9). board_list and board_next leave them out because of size.
  *   D18 Open dependencies: a list (K6 and K7), and unknown when table lane_dep is missing. null means unknown, never "none" (the render-board rule).
  *   D19 Run order: none (K6), one line of text (K7). The facts, not the line: the page writes the line with orderLine of board-columns.mjs.
  *   D20 Proposal `mine`: K6 only. null when the caller gives no `viewer`.
+ *   D21 The count of all notes of a card: K6 only. notes_total, so the MCP can say how many the cap of 20 left out.
  *
  * HOW K7 GETS THE FIELDS THAT ARE NOT HERE
  *   isClaimable = claimable; reclaimable = owner !== null && !held_now; leaseLapsed = lease_left_s < 0; dueChip = dueChip() of board-scheduled-view.mjs,
@@ -84,8 +87,8 @@ export const CAPS = Object.freeze({
  *
  * @typedef {object} Owner  The session that holds a lane.
  * @property {string} label  FREE. Session name plus "#id8". Source: lane.owner_session_id and the identity file. [both]
- * @property {'live'|'quiet'|'ended'|'unknown'} state  CODE. live: a signal in the last 5 minutes (GREATEST(last_heartbeat, last_activity_at)). ended:
- *   sessions.ended_at is the newest signal. quiet: neither. unknown: no sessions row. [both]
+ * @property {'live'|'quiet'|'ended'|'unknown'} state  CODE. unknown: no sessions row, or one with no signal. ended: sessions.ended_at is the newest signal
+ *   (it wins over live). live: a signal in the last 5 minutes (GREATEST(last_heartbeat, last_activity_at)). quiet: any other. [both]
  * @property {number|null} idle_min  CODE. Whole minutes since the last signal. null when state is unknown. [K7]
  *
  * @typedef {object} LaneCounts  What waits on one card. Every field: 0007.
@@ -102,14 +105,14 @@ export const CAPS = Object.freeze({
  * @property {'P0'|'P1'|'P2'|null} band  CODE. lane.band. null: Unsorted. [both]
  * @property {number} priority  CODE. lane.priority, the drag rank. Lower runs first. [both]
  * @property {ColumnKey|'scheduled'|'done'} column  CODE. splitScheduled and placeBoard, the same value as `board --json`. [both]
- * @property {string} column_why  FREE. Why the card is in Waiting on Dave or Blocked. It can quote the session note. '' when the column needs no reason. [K7]
+ * @property {string} column_why  FREE. Why the card is in Waiting on Dave or Blocked. It can quote the session note. '' when the column needs no reason. [both]
  * @property {number|null} order_place  CODE. 1-based place in the run order. null outside Next, and in Next for a card that the run order does not name. [both]
  * @property {boolean} deferred  CODE. Put aside on purpose (the later list). [K7]
  * @property {boolean} claimable  CODE. isClaimable of board-columns.mjs: what `lane.mjs next` may offer. false on a done lane. [both]
  * @property {boolean} held_now  CODE. The lane has an owner and is not reclaimable (lane.mjs reclaimableSql). A quiet owner inside its lease still holds. [K7]
  * @property {Owner|null} owner  null: nobody holds it. [both]
  * @property {number|null} lease_left_s  CODE. Whole seconds to lane.lease_expires_at. Below 0: lapsed. null: no owner or no lease. [both]
- * @property {string|null} parked_until  TIME. The lease end of a parked lane: an owner, and more than 91 minutes left. null: not parked. [K7]
+ * @property {string|null} parked_until  TIME. The lease end of a parked lane: an owner, and more than 91 minutes left, rounded as the CLI rounds. null: not parked. [K7]
  * @property {string|null} due_at  TIME. lane.due_at. null: not a reminder. [K7]
  * @property {'scheduled'|'due'|'needs_dave'|'failed'|'acked'|null} remind_state  CODE. lane.remind_state. null: not a reminder. [K7]
  * @property {string|null} branch  FREE. lane.branch. [K7]
@@ -122,7 +125,7 @@ export const CAPS = Object.freeze({
  *
  * @typedef {object} Seat  The holder of the master card (re-program) of this board.
  * @property {string|null} label  FREE. As Owner.label. null: no seat. [both]
- * @property {'live'|'idle'|'no_seat'} state  CODE. live: a signal in the last 5 minutes. no_seat: nobody holds the card, or the board has none. [both]
+ * @property {'live'|'idle'|'no_seat'} state  CODE. live: as Owner.state. idle: any other seat. no_seat: nobody holds the card, or the board has none. [both]
  * @property {number|null} idle_min  CODE. Whole minutes since the last signal. null: no seat, or no sessions row. The page draws its 2 hour line with it. [K7]
  *
  * @typedef {object} RunOrder  The order that the seat set (`lane.mjs order set`): the newest lane_event of kind `order`.
@@ -146,7 +149,8 @@ export const CAPS = Object.freeze({
  * @property {string} project  KEY. The board key that was asked for. [both]
  * @property {Seat} seat  [both]
  * @property {RunOrder|null} run_order  null: no order set, or a cleared one. [K7]
- * @property {LaneRow[]} lanes  The open lanes in the shared lane order: band, due time, priority, id (compareLanes of lane-sort.mjs). At most 500. [both]
+ * @property {LaneRow[]} lanes  The open lanes in the shared lane order: band, due time, priority, id (laneOrderSql of lane-sort.mjs). At most 500, with the
+ *   cut rule above. [both]
  * @property {Record<ColumnKey, string[]>} columns  KEY. The lane ids of each column, in page order (run order first in Next). Only ids that are in `lanes`. [both]
  * @property {string[]} scheduled  KEY. The lane ids of the Scheduled strip, by due time. Only ids that are in `lanes`. [both]
  * @property {LaneRow[]|null} done  Newest first, the last 7 days, at most 30. null: not asked for. [both]
@@ -156,10 +160,10 @@ export const CAPS = Object.freeze({
  * @typedef {LaneRow & CardText} CardLane
  *
  * @typedef {object} CardText  The long texts of one card. They are only in readCard.
- * @property {string|null} scope  FREE. lane.scope. It holds file paths: the MCP drops it. [K7]
- * @property {string|null} note  FREE. lane.note, the session note. [K7]
- * @property {string|null} rationale  FREE. lane.rationale. [K7]
- * @property {string|null} done_when  FREE. lane.done_when. [K7]
+ * @property {string|null} scope  FREE. lane.scope. It holds file paths. [both]
+ * @property {string|null} note  FREE. lane.note, the session note. [both]
+ * @property {string|null} rationale  FREE. lane.rationale. [both]
+ * @property {string|null} done_when  FREE. lane.done_when. [both]
  *
  * @typedef {object} Dep  One dependency of a card, open or met.
  * @property {string} id  KEY. lane_dep.depends_on. [both]
@@ -240,6 +244,7 @@ export const CAPS = Object.freeze({
  * @property {Dep[]|null} deps  By id. null: table lane_dep is missing, so unknown. [both]
  * @property {EventRow[]} events  Newest first, at most 30. [both]
  * @property {NoteRow[]|null} notes  0007 (P3). Newest first, at most 20. [both]
+ * @property {number|null} notes_total  CODE. 0007 (P3). Every note of this card in every status, before the cap of 20. null exactly when `notes` is null. [K6]
  * @property {ProposalRow[]|null} proposals  0007 (P5). Newest first, at most 20. [both]
  * @property {CommentRow[]|null} comments  0007 (P5). Newest first, at most 20. [both]
  * @property {CardMore} more  [both]
