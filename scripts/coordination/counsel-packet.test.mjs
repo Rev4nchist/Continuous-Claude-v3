@@ -136,10 +136,33 @@ test('P6: the packet holds the contract, the result names and the diff, and no f
     assert.match(first, /^# /);
     assert.doesNotMatch(first, /\|/);
     assert.match(text, /do not edit/i);
-    for (const w of ['GO with follow-up', 'HOLD', 'TIGER', 'PAPER TIGER', 'ELEPHANT', 'Dave-Reviewed: pending', '-summary.md', 'Known and accepted', 'Work in progress']) assert.ok(text.includes(w), w);
+    for (const w of ['GO with follow-up', 'HOLD', 'TIGER', 'PAPER TIGER', 'ELEPHANT', 'Dave-Reviewed: pending', 'Summary line', 'Known and accepted', 'Work in progress']) assert.ok(text.includes(w), w);
     assert.ok(text.includes('+const a = 1;'));
     assert.ok(text.lastIndexOf('+const a = 1;') > text.indexOf('Answer contract'), 'the diff comes after the contract');
     assert.match(path.basename(res.files[0]), /^2026-12-15-counsel-1242-alpha-packet\.md$/);
+  } finally { r.cleanup(); }
+});
+
+test('P6b (counsel T7): the header instruction puts Dave-Reviewed: pending on its own line, never at the end of line 1', async () => {
+  const r = rig();
+  try {
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    const text = readFileSync(res.files[0], 'utf8');
+    assert.doesNotMatch(text, /Line 1 of the result brief[^\n]*ends with/);
+    assert.match(text, /header block[^\n]*Dave-Reviewed: pending[^\n]*own line/);
+  } finally { r.cleanup(); }
+});
+
+test('P6c (counsel round 2 T2): the return command is the relative sender path with no summary file, and it says to stop for Dave', async () => {
+  const r = rig();
+  try {
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    const text = readFileSync(res.files[0], 'utf8');
+    assert.match(text, /node scripts\/coordination\/t3-to-seat\.mjs --kind \w+ --file /);
+    assert.doesNotMatch(text, /C:\/Users\//);
+    assert.doesNotMatch(text, /--summary-file/);
+    assert.doesNotMatch(text, /-summary\.md/);
+    assert.match(text, /send to seat/i);
   } finally { r.cleanup(); }
 });
 
