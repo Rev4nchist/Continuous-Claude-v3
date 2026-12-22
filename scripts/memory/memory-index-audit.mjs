@@ -39,9 +39,9 @@ const LEVELS = ['FAIL', 'WARN', 'REVIEW'];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const FLAGS = { '--memory': 'memory', '--repo': 'repo', '--board': 'board', '--report-dir': 'reportDir', '--today': 'today', '--fresh': 'fresh', '--settle-ms': 'settleMs' };
 
-// The target of a link: the text up to the first .md. What follows (an #anchor, a title in any form) is not read, but a ")" must come after it.
-// The target starts with a sign that is no space, so a long run of spaces costs one step for each space.
-const LINK = /\]\(\s*(?:<\s*)?([^()<>"'#\s][^()<>"'#]*?\.md)(?=(?:[#\s>].*)?\))/gi;
+// The target of a link: the text up to a .md that ends it. An #anchor or a title in any form may follow; it is not read, but a ")" must come after it.
+// A quote after a space starts a title. (?!\s): the target starts with no space, so a long run of spaces costs one step for each space.
+const LINK = /\]\(\s*(?:<\s*)?(?!\s)((?:[^()<>#\s]|\s(?!["']))*?\.md)(?=\s*(?:>\s*)?(?:["'(#].*)?\))/gi;
 const WIKILINK = /\[\[([^\]|#]+)[^\]]*\]\]/g;
 const UNTIL = /\buntil\s+(?:the\s+)?(card\s+|lane\s+)?`?([a-z][a-z0-9]*(?:-[a-z0-9]+)+)`?(\s+(?:(?:is|has)\s+)?(?:lands?|landed|done|merges?|merged|ships?|shipped)\b)?/gi;
 const FIXED = /\bfixed\s+(?:in|by|with)\s+(?:(?:the\s+|a\s+)?PR\b|#\d+)/i;

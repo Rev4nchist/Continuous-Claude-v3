@@ -99,7 +99,7 @@ test('a broken link fails in each form it can be written in; a bullet with no li
     assert.deepEqual(audit(fixture({ index: `${indexOf('alpha', 'beta')}${bad}\n` })).rows, ['FAIL BROKEN_LINK MEMORY.md:3'], bad);
   }
   // The last one: 4,000 spaces. Breaks when the link pattern tries each way to split them: that takes longer than the 30 s limit of cli().
-  for (const none of ['- [x](gone', '- [x](alpha.md', '- [x](notes.txt "see gone.md now")', `- [x](${' '.repeat(4_000)}`]) {
+  for (const none of ['- [x](gone', '- [x](alpha.md', '- [x](notes.txt "see gone.md")', `- [x](${' '.repeat(4_000)}`]) {
     const noLink = audit(fixture({ index: `${indexOf('alpha', 'beta')}${none}\n` }));
     assert.deepEqual([noLink.code, ...noLink.rows], [0, 'WARN ENTRY_NO_LINK MEMORY.md:3'], none.slice(0, 40));
   }
