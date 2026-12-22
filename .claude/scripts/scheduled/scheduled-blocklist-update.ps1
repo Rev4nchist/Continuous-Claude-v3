@@ -33,7 +33,8 @@
   10. When the list differs from <Branch>: open a draft pull request, or update a body that does not
      name the head. A pull request closed by hand is opened again: the updater adds the entries again
      from the advisory feed, so a close cannot reject them.
-  11. Always: unlink the junction, remove the worktree.
+  11. Always: unlink the junction, remove the worktree. Only a worktree this run made: when the path of step 2
+     already exists, the job stops and leaves it.
 
   Exit 0 = success or nothing to do. Exit 1 = a step failed (the log names it). The branch is pushed
   only when the log says Pushed.
@@ -89,6 +90,9 @@ else { Remove-Item Env:\GH_CONFIG_DIR -ErrorAction SilentlyContinue }
 
 $wtLeaf = 'blocklist-update-' + $PID
 $wt = Join-Path ([System.IO.Path]::GetTempPath()) $wtLeaf
+# True only while $wt is a worktree this run made. The cleanup removes nothing else: a reused pid can name a worktree
+# that someone keeps.
+$script:wtOwned = $false
 $wtNodeModules = Join-Path $wt '.claude\hooks\node_modules'
 # From the temp worktree of <Branch>, not from $PSScriptRoot: the job must not depend on which
 # branch the primary checkout has.
@@ -228,8 +232,10 @@ function Publish-Request([string]$head) {
 
 # The temp worktree at <Remote>/<Branch> with the node_modules junction. Returns $true when both exist.
 function New-TempWorktree([string]$main) {
+  if (Test-Path -LiteralPath $wt) { Log "[ERROR] $wt already exists and this run did not make it. Nothing there was touched."; return $false }
   GitPrimary worktree add --quiet --detach $wt $main | ForEach-Object { Log "  $_" }
   if ($LASTEXITCODE -ne 0) { Log "[ERROR] could not create the temp worktree $wt"; return $false }
+  $script:wtOwned = $true
   New-Item -ItemType Junction -Path $wtNodeModules -Target $NodeModules | Out-Null
   if (-not (Test-Path $wtNodeModules)) { Log "[ERROR] could not link node_modules"; return $false }
   return $true
@@ -344,7 +350,7 @@ function Remove-TempWorktree {
   foreach ($file in @($msgFile, $statsFile, $bodyFile, $startFile)) {
     if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
   }
-  if (-not (Test-Path -LiteralPath $wt)) { GitPrimary worktree prune | Out-Null; return }
+  if (-not $script:wtOwned -or -not (Test-Path -LiteralPath $wt)) { GitPrimary worktree prune | Out-Null; return }
   # Unlink the junction FIRST. Directory.Delete without recurse removes only the link; a recursive
   # delete (or git worktree remove) through a live junction would empty the real node_modules.
   if (Test-Path -LiteralPath $wtNodeModules) {
@@ -365,7 +371,7 @@ function Remove-TempWorktree {
     $ownsIt = $full.StartsWith($tmpRoot, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $full -Leaf).StartsWith('blocklist-update-')
     if (-not $listed -and $ownsIt) { Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue }
   }
-  if (Test-Path -LiteralPath $wt) { Log "[WARN] could not remove temp worktree $wt" } else { Log 'Temp worktree removed' }
+  if (Test-Path -LiteralPath $wt) { Log "[WARN] could not remove temp worktree $wt" } else { $script:wtOwned = $false; Log 'Temp worktree removed' }
   GitPrimary worktree prune | Out-Null
 }
 
