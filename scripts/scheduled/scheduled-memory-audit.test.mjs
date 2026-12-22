@@ -68,7 +68,7 @@ test('an audit that hangs is killed at the limit with exit 124', win, () => {
   assert.match(r.log, /TIMEOUT/);
 });
 
-test('an output that cannot be read back leaves one line with a code in the log, and the exit code of the audit stays', win, () => {
+test('an output that cannot be read back leaves one line per file with a code in the log, and the exit code of the audit stays', win, () => {
   // The stand-in takes the read right away from its own output file, as a virus scanner can. GetTempFileName follows TMP, so the file is in our folder.
   const script = [
     "import { spawnSync } from 'node:child_process';",
@@ -78,15 +78,15 @@ test('an output that cannot be read back leaves one line with a code in the log,
     "  spawnSync('icacls', [join(process.env.TMP, f), '/deny', '*S-1-1-0:(RD)'], { windowsHide: true });",
     '}',
     "console.log('verdict: FAIL');",
-    'process.exitCode = 1;',
+    'process.exitCode = 2;', // not 1: the wrapper uses 1 for its own faults
   ].join('\n');
   const fx = fixture({ script });
   const tmp = join(fx.root, 'tmp');
   mkdirSync(tmp);
   const r = run(fx, { TMP: tmp, TEMP: tmp });
-  assert.equal(r.code, 1, r.log);
+  assert.equal(r.code, 2, r.log);
   assert.doesNotMatch(r.log, /verdict/, 'the output was read: the case is not set up');
-  assert.match(r.log, /OUTPUT NOT READ: UnauthorizedAccessException/);
+  assert.equal(r.log.match(/OUTPUT NOT READ: UnauthorizedAccessException/g)?.length, 2, r.log);
   assert.ok(!r.log.includes(tmp), 'a path is in the log line');
   assert.deepEqual(readdirSync(tmp), [], 'the two temp files are removed');
 });
