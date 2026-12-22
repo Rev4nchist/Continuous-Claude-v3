@@ -876,18 +876,25 @@ async function lateDatabase(ctx) {
   return problems;
 }
 
-/** Once it is up, the process has 2 s to end. A process that is still starting cannot see that its input closed, so there the measured start comes on top. */
+/**
+ * The process has 2 s to end after its input closed. While it still loads its modules it cannot see that, so the 2 s of the silent process begin when it
+ * starts to listen to its input. It tells that itself: the start of another process says nothing, on a slow disk two starts differ by many seconds.
+ */
 async function stdinClose(ctx) {
-  const limit = 2000;
   const problems = [];
-  const from = Date.now();
   const answered = new Server(ctx);
   await answered.request('tools/list');
-  const start = Date.now() - from;
-  if (await answered.stop(limit) === 'killed') problems.push('the process stays for 2 s after its input closed after an answer');
-  const silent = new Server(ctx);
+  if (await answered.stop(2000) === 'killed') problems.push('the process stays for 2 s after its input closed after an answer');
+  const trace = tracer(ctx);
+  const silent = new Server(ctx, { env: trace.env });
+  let ended = false;
+  silent.ended.then(() => { ended = true; });
   await wait(500);
-  if (await silent.stop(start + limit) === 'killed') problems.push(`the process stays for 2 s and its start of ${start} ms after its input closed before any message`);
+  silent.child.stdin.end();
+  const listens = () => trace.opened().includes(LISTENS);
+  for (let ms = 0; ms < ANSWER_MS && !ended && !listens(); ms += 50) await wait(50);
+  if (!ended && !listens()) problems.push(`the process is still starting after ${ANSWER_MS / 1000} s`);
+  if (await silent.stop(2000) === 'killed') problems.push('the process stays for 2 s after its input closed before any message');
   return problems;
 }
 
@@ -1010,7 +1017,11 @@ async function twelveReaders(ctx) {
   return problems;
 }
 
-/** A preload for the server process that writes the name of each file that it opens to ZZ_TRACE. It is the only way to see a file that must stay closed. */
+const LISTENS = 'zz-listens-to-its-input';
+/**
+ * A preload for the server process that writes the name of each file that it opens to ZZ_TRACE, and LISTENS when it starts to listen to its input.
+ * It is the only way to see a file that must stay closed, and the end of a start with no message.
+ */
 function tracer(ctx) {
   const file = join(ctx.tmp, 'tracer.mjs');
   writeFileSync(file, `import fs from 'node:fs';
@@ -1023,6 +1034,7 @@ for (const k of ['readFileSync', 'openSync', 'readFile', 'open', 'createReadStre
 for (const k of ['readFile', 'open', 'readdir']) wrap(fs.promises, k);
 if (process.loadEnvFile) wrap(process, 'loadEnvFile');
 syncBuiltinESMExports();
+process.stdin.on('newListener', (event) => { if (event === 'end') note('${LISTENS}'); });
 `);
   const out = join(ctx.tmp, `trace-${Math.random().toString(36).slice(2)}.txt`);
   writeFileSync(out, '');
