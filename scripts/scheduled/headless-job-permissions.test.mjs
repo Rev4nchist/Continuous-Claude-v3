@@ -7,6 +7,7 @@
 //   P1 it runs with no explicit permission mode, so a later defaultMode setting applies
 //   P2 it pre-approves a shell: Bash, PowerShell, or Skill (the allowed-tools of a skill give Bash back)
 //   P3 the research job can write outside docs/self-improvement, or Start-Process splits a rule
+//   P4 a settings file holds an allow rule for a shell, a skill or a Notion server, and the job does not deny it
 //   D1 the dashboard job loses its task table, or the prompt's emoji are mangled
 //   D2 the task list or one task detail cannot be read, or the list is empty, and claude starts anyway or no Failed row is written
 //   D3 the prompt file is missing or empty, and claude starts with the task table as its whole instruction
@@ -107,7 +108,19 @@ test('P1 P2 D1 the dashboard job: explicit mode, no shell, the task table in std
   assert.ok(fx.stdin.includes('\u{1F4CA}'), 'the section emoji must arrive as written');
 });
 
-const PROMPT_COPY = "(Join-Path $env:USERPROFILE 'continuous-claude\\scripts\\sync-tasks-dashboard-prompt.md')";
+// A deny wins over any allow rule in a settings file, so these names hold whatever those files say.
+for (const [job, script, names] of [
+  ['research', RESEARCH, ['PowerShell', 'Skill', 'mcp__notion', 'mcp__claude_ai_Notion']],
+  ['dashboard', DASHBOARD, ['Bash', 'PowerShell', 'Skill', 'mcp__notion']],
+]) {
+  test(`P4 the ${job} job: the deny list reaches claude whole`, win, () => {
+    const fx = run(script);
+    assert.ok(fx.argv, `the job did not start claude: exit ${fx.status}; log:\n${fx.log}`);
+    assert.deepEqual(String(after(fx.argv, '--disallowedTools')).split(','), names, fx.argv.join(' '));
+  });
+}
+
+const PROMPT_COPY ="(Join-Path $env:USERPROFILE 'continuous-claude\\scripts\\sync-tasks-dashboard-prompt.md')";
 // Write-Error, as the real cmdlet does: only -ErrorAction Stop in the wrapper turns it into a failure.
 const INFO_FAILS = "function Get-ScheduledTaskInfo { param([Parameter(ValueFromPipeline = $true)]$Task) process { Write-Error 'access denied' } }";
 
