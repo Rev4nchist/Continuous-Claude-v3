@@ -5,7 +5,7 @@ The setup, verification and removal steps below are **not tested** with the boar
 Do not change settings while reading this guide.
 
 The server runs on this PC over standard input and output. Each client starts Node directly.
-The seven tools read only `continuous-claude`. Card answers can contain full session notes and scope.
+The seven tools read only `continuous-claude`. Card answers can include session notes and scope. Each text is limited to 2000 characters.
 Session direct messages stay private. An actor label identifies a client and grants no approval.
 
 ## Choose one registration per client

@@ -75,7 +75,8 @@ Start `board_list` at `offset: 0`. Keep the same filters. Each page holds up to 
 While `more` is true, add the number of cards actually returned to the offset.
 For example, after 12 cards at offset 0, request offset 12.
 Use `all: true` to include up to 30 recent Done cards from the last seven days.
-The Done total includes older cards. Open a known older card directly with `board_card`.
+Open a known older card directly with `board_card`.
+When `truncated` is true, some Blocked or Later cards are missing from every page.
 
 Compare `data_as_of` across pages. The server can reuse a board read for five seconds.
 A changed timestamp means a fresh read. Cards may have moved, so an offset can skip or repeat them.
@@ -84,4 +85,6 @@ Restart from zero for a consistent list. If timestamps keep changing, report the
 For activity, start with the latest window. The default is 30 events and the maximum is 100.
 Events arrive in ascending ID order. Pass the last returned `event_id` as the next `after_id` string.
 Answer size can shorten a page. On a card, `more` means some detail is missing.
+A `cut: true` flag beside `untrusted_text` means the server shortened that field.
+The limit is 2000 characters, or fewer when the answer reaches its byte limit.
 Never report a shortened result as a complete history.
