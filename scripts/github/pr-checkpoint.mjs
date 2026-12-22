@@ -360,7 +360,7 @@ function triggerOf(c) {
 function bandRule(c) {
   const b = c.band;
   const tier = b.securityTier?.length ? `, security-tier file(s) ${list(b.securityTier)}` : '';
-  // A band lifted by a security_tier or FORCE_HIGH_FILES file shows a score below the HIGH step: say which file did it (card force-high-land-path).
+  // A band lifted by a security_tier or tap file shows a score below the HIGH step: say which file did it (card force-high-land-path).
   const forced = b.forcedHigh ? `, forced HIGH by ${list([...new Set([...(b.securityTier ?? []), ...(b.forceHighFiles ?? [])])])}` : '';
   const facts = `score ${b.score}: ${b.G} gate file(s)${b.C ? ', a review config file' : ''}${b.K ? ', logic code' : ''}${tier}${forced}`;
   const head = `Band ${b.band} (${facts})`;

@@ -43,8 +43,8 @@ Current registrations live in `~/.claude/settings.json`. For totals and per-even
 | agent-model-guard | Agent | Hint only: "did you mean" and a warn row for an unknown agent name; never denies |
 | explore-to-scout | Agent | Redirect Explore agent to scout |
 | no-haiku-enforcer | Agent | Block haiku model selection for agents |
-| navigator-validate | Agent | Validate navigator agent configuration |
-| task-router | Agent | Suggest better agent for task type |
+| ~~navigator-validate~~ | Agent | RETIRED 2026-12-17, unhobble-w0-agent-hooks (answered allow on a spawn). Source kept; not registered |
+| ~~task-router~~ | Agent | RETIRED 2026-12-17, unhobble-w0-agent-hooks (answered allow on a spawn). Source kept; not registered |
 | pre-tool-knowledge | Agent | Inject knowledge tree context for agents |
 | ~~tldr-context-inject~~ | Agent | ARCHIVED/DEREGISTERED 2026-08-31 (was: inject TLDR analysis context for agents) |
 | smart-search-router | Grep | Route to AST-grep or TLDR for structured searches |

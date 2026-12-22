@@ -130,13 +130,13 @@ describe('lane-board read (G7 to G9: a named reason, a safe timeout)', () => {
   });
 
   it('G8 a board that takes 4.5 seconds is read with the default timeout and the guard is clear', async () => {
-    const home = homeWith("await new Promise((r) => setTimeout(r, 4500));\nconsole.log('{\"lanes\":[]}');\n");
+    const home = homeWith("await new Promise((r) => setTimeout(r, 4500));\nconsole.log('[]');\n");
     const r = await evaluateGuard(board(home), { sessionId: SID, cwd: 'C:/x' }, NOW);
     expect(r).toEqual({ deferred: false, reasons: [] });
   }, 30_000);
 
   it('G9 a read slower than the timeout is deferred with the reason "lane-board read timed out"', async () => {
-    const home = homeWith("await new Promise((r) => setTimeout(r, 5000));\nconsole.log('{\"lanes\":[]}');\n");
+    const home = homeWith("await new Promise((r) => setTimeout(r, 5000));\nconsole.log('[]');\n");
     const r = await evaluateGuard(board(home, 400), { sessionId: SID, cwd: 'C:/x' }, NOW);
     expect(r).toEqual({ deferred: true, reasons: ['lane-board read timed out'] });
   }, 30_000);
@@ -151,6 +151,24 @@ describe('lane-board read (G7 to G9: a named reason, a safe timeout)', () => {
     const home = homeWith('process.exit(3);\n');
     const r = await evaluateGuard(board(home), { sessionId: SID, cwd: 'C:/x' }, NOW);
     expect(r).toEqual({ deferred: true, reasons: ['lane-board read failed'] });
+  }, 30_000);
+
+  // The lane CLI as it behaves in a folder with no board: `board` refuses, `mine` lists this session's own lanes on any board.
+  // Live 12-21: the guard read `board`, so such a session deferred for ever and never asked.
+  // `mine` needs --json and names the session of the child's environment, so OWNER is this run only when the guard passes it on.
+  const noBoardCli = (mine: string): string =>
+    homeWith(`if (process.argv[2] !== 'mine' || !process.argv.includes('--json')) { console.error('no lane board for C:/x; register it'); process.exit(1); }\nconsole.log(${JSON.stringify(mine)}.replace('OWNER', process.env.CLAUDE_CODE_SESSION_ID || 'none'));\n`);
+
+  it('G12 a folder with no lane board is clear', async () => {
+    const r = await evaluateGuard(board(noBoardCli('[]')), { sessionId: SID, cwd: 'C:/x' }, NOW);
+    expect(r).toEqual({ deferred: false, reasons: [] });
+  }, 30_000);
+
+  // Security review 12-22: a lane belongs to a session, not to a folder, so "no board" never means "no START word".
+  it('G12b an open START word on a lane of this session defers in a folder with no board', async () => {
+    const mine = JSON.stringify([{ id: 'x', owner_session_id: 'OWNER', state: 'active', note: 'PRE-PR START 08:02' }]);
+    const r = await evaluateGuard(board(noBoardCli(mine)), { sessionId: SID, cwd: 'C:/x' }, NOW);
+    expect(r).toEqual({ deferred: true, reasons: ['start word without an end'] });
   }, 30_000);
 
   it('G9 output that is not JSON is "lane-board output unparsable"', async () => {

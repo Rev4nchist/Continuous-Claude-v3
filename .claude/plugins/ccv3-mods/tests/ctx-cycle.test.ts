@@ -38,6 +38,16 @@ type Opts = {
   // Stage 3: the session state the idle poll reads, what the compact does, and what happens to the resume text.
   status?: 'idle' | 'busy' | 'waiting' | 'absent'
   compact?: 'ok' | 'skip' | 'throw' | 'hang'
+  // Card ctx-cycle-desktop-abort: a desktop session refuses the plugin's compact and takes /compact. 'busy' also leaves the session busy.
+  refuse?: 'headless' | 'busy' | 'info-throws'
+  // The kit cannot make command.run reject: a hook that throws is skipped. That branch of compactByCommand has no test here.
+  command?: 'ok' | 'skip' | 'silent'
+  // The state read after a refusal does not answer until the test calls host.release().
+  stallInfo?: boolean
+  // The entrypoint read after a refusal is refused.
+  entrypointDown?: boolean
+  // A prompt typed after the refusal: the first state read says idle, the next one busy.
+  busyAfterRefusal?: boolean
   dropResume?: boolean
   onGuard?: () => void
   onList?: () => void
@@ -60,7 +70,10 @@ const world = (on: On, o: Opts = {}) => {
   const clock = mock.clock(on, { now: NOW })
   const env: Record<string, string> = { USERPROFILE: 'C:/home', ...(o.env ?? {}) }
   const seen = { envSet: [] as Array<[string, string]>, asks: [] as string[], submits: [] as Array<{ text: string; consent?: string }>, toasts: [] as string[], logs: [] as string[], writes: [] as Array<{ path: string; data: string }>, guardRuns: 0, events: [] as string[], order: [] as string[], guardArgv: [] as string[][], gitArgv: [] as string[][] }
-  on('env.get', (_$, e) => ({ value: env[e.name] }))
+  on('env.get', (_$, e) => {
+    if (o.entrypointDown === true && e.name === 'CLAUDE_CODE_ENTRYPOINT' && seen.events.includes('compact')) return { deny: 'env down' } as never
+    return { value: env[e.name] }
+  })
   on('env.set', (_$, e) => {
     env[e.name] = e.value ?? ''
     seen.envSet.push([e.name, e.value ?? ''])
@@ -71,7 +84,9 @@ const world = (on: On, o: Opts = {}) => {
   on('session.root', () => ({ value: o.root ?? 'C:/r' }))
   // The engine's client roster: empty in a -p run and at a desktop start; a reloaded copy in a desktop session sees 'desktop'.
   const roster: string[] = [...(o.surfaces ?? [])]
-  ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', () => ({ value: [...roster] }))
+  ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', async () => {
+    return { value: [...roster] }
+  })
   const sum = o.sum
   const factsDown = async (): Promise<void> => {
     if (sum?.hang === true) await new Promise(() => undefined)
@@ -92,15 +107,38 @@ const world = (on: On, o: Opts = {}) => {
   on('session.usage', () => ({ value: { startedAt: sum?.startedAt ?? 0, context: { window: 1_000_000, ...(o.tokens === null ? {} : { tokens: o.tokens ?? 520_000 }) }, rateLimits: [] } as never }))
   const live = { status: o.status ?? 'idle', compact: o.compact ?? 'ok', guard: o.guard ?? 'clear', infoThrow: o.infoThrowOnce === true }
   // session.info is newer than the repo's copy of the types, so the call is typed loosely here.
-  ;(on as unknown as (name: string, h: () => unknown) => void)('session.info', () => {
+  let stalled = false
+  ;(on as unknown as (name: string, h: () => unknown) => void)('session.info', async () => {
+    // Only the first read after the refusal stalls, so the reads after the release answer.
+    if (o.stallInfo === true && !stalled && seen.events.includes('compact')) {
+      stalled = true
+      await new Promise<void>(done => { host.release = done })
+    }
     if (live.infoThrow) {
       live.infoThrow = false
       throw new Error('info failed')
     }
-    return { value: (live.status === 'absent' ? {} : { state: { status: live.status } }) as never }
+    const status = live.status
+    if (o.busyAfterRefusal === true && seen.events.includes('compact')) live.status = 'busy'
+    return { value: (status === 'absent' ? {} : { state: { status } }) as never }
   })
-  on('session.compact', async () => {
-    seen.events.push('compact')
+  // The /compact the mod runs raises session.compact with trigger manual: the test hands in the call that raises it.
+  const host: { manual: (() => Promise<unknown>) | null; release: (() => void) | null } = { manual: null, release: null }
+  ;(on as unknown as (name: string, h: (_$: unknown, e: { command: string }) => unknown) => void)('command.run', async (_$, e) => {
+    seen.events.push(`command:${e.command}`)
+    if (o.command !== 'silent') await host.manual?.()
+    return { text: 'Compacted' }
+  })
+  on('session.compact', async (_$, e) => {
+    const manual = (e as { trigger?: string }).trigger === 'manual'
+    seen.events.push(manual ? 'compact:manual' : 'compact')
+    if (!manual && o.refuse !== undefined) {
+      if (o.refuse === 'busy') live.status = 'busy'
+      if (o.refuse === 'info-throws') live.infoThrow = true
+      // The kit skips a mock that throws and rejects with its own words: the mod sees a rejection, not this text.
+      throw new Error('$.session.compact: not available in a headless (-p / SDK) session yet')
+    }
+    if (manual && o.command === 'skip') return { skip: 'a classic hook blocked it' } as never
     if (live.compact === 'throw') throw new Error('compact rejected')
     if (live.compact === 'hang') await new Promise(() => undefined)
     if (live.compact === 'skip') return { skip: 'a classic hook blocked it' } as never
@@ -203,7 +241,7 @@ const world = (on: On, o: Opts = {}) => {
   on('session.attach', (_$, e) => ({ clientId: e.clientId }))
   on('turn.start', (_$, e) => ({ turnId: e.turnId }) as never)
   on('turn.complete', (_$, e) => ({ text: e.answer }))
-  return { clock, seen, env, kv, disk, live, roster }
+  return { clock, seen, env, kv, disk, live, roster, host }
 }
 
 const start = ($: Engine, isInteractive = true) => $.session.start({ cwd: 'C:/r', surface: isInteractive ? 'terminal' : null, isInteractive } as never)
@@ -1662,4 +1700,129 @@ describe('ctx-cycle boot as a state x event table (engine)', () => {
       }
     })
   }
+})
+
+// Card ctx-cycle-desktop-abort (probe 12-21): in a desktop session the engine refuses $.session.compact() and /compact run by the mod compacts.
+describe('ctx-cycle desktop compact through the command (engine)', () => {
+  // The measured desktop session (probe 12-22, 2d3e3521): the app's entrypoint mark, and an empty roster.
+  const APP = { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }
+  const desktop = async ($: Engine, on: On, o: Opts) => {
+    const w = world(on, { surfaces: [], env: APP, refuse: 'headless', ...o })
+    w.host.manual = () => $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'x', toolUses: [] }] } as never)
+    await toReady($, w)
+    await pollOnce(w)
+    return w
+  }
+
+  test('DC1 a refused compact runs /compact once, then one resume', async ($, on) => {
+    const w = await desktop($, on, {})
+    expect(w.seen.events).toEqual(['compact', 'command:compact', 'compact:manual', 'resume'])
+    expect(phaseOf(w)).toBe('resuming')
+  })
+
+  test('DC2 a /compact that a hook skips fails the cycle: no resume', async ($, on) => {
+    const w = await desktop($, on, { command: 'skip' })
+    expect(phaseOf(w)).toBe('failed')
+    expect(resumes(w)).toEqual([])
+    expectTold(w, /skipped/)
+  })
+
+  test('DC4 a /compact that returns with no compaction fails the cycle: no resume', async ($, on) => {
+    const w = await desktop($, on, { command: 'silent' })
+    expect(phaseOf(w)).toBe('failed')
+    expect(resumes(w)).toEqual([])
+  })
+
+  test('DC5 a refusal that leaves the session busy queues no /compact: the poll tries again', async ($, on) => {
+    const w = await desktop($, on, { refuse: 'busy' })
+    expect(w.seen.events).toEqual(['compact'])
+    expect(phaseOf(w)).toBe('ready')
+  })
+
+  test('DC6 a terminal session never runs /compact', async ($, on) => {
+    const w = await desktop($, on, { env: { CLAUDE_CODE_ENTRYPOINT: 'cli' } })
+    expect(w.seen.events).toEqual(['compact'])
+    expect(phaseOf(w)).toBe('ready')
+  })
+
+  test('DC12 a state read that throws after the refusal runs no /compact: the poll tries again', async ($, on) => {
+    const w = await desktop($, on, { refuse: 'info-throws' })
+    expect(w.seen.events).toEqual(['compact'])
+    expect(phaseOf(w)).toBe('ready')
+  })
+
+  // Seat read 12-22: this read stood outside the try, so its failure left the record in compacting until the deadline.
+  test('DC17 an entrypoint read that fails after the refusal runs no /compact: the poll tries again', async ($, on) => {
+    const w = await desktop($, on, { entrypointDown: true })
+    expect(w.seen.events).toEqual(['compact'])
+    expect(phaseOf(w)).toBe('ready')
+  })
+
+  // Review 12-22: the state was read before the log write, so a prompt typed in that gap was compacted over.
+  test('DC18 a session that turns busy after the refusal is read gets no /compact', async ($, on) => {
+    const w = await desktop($, on, { busyAfterRefusal: true })
+    expect(w.seen.events).toEqual(['compact'])
+    expect(phaseOf(w)).toBe('ready')
+  })
+
+  test('DC10 a cycle that failed on its deadline during the reads runs no /compact', async ($, on) => {
+    const w = await desktop($, on, { stallInfo: true })
+    await w.clock.advance(5 * 60_000 + 1000)
+    expect(phaseOf(w)).toBe('failed')
+    w.host.release?.()
+    await settle(w)
+    expect(w.seen.events).toEqual(['compact'])
+  })
+
+  test('DC7 the log keeps one line with a reason for the refusal', async ($, on) => {
+    const w = await desktop($, on, {})
+    const log = w.seen.writes.filter(x => x.path.endsWith('.log.jsonl')).at(-1)?.data ?? ''
+    expect(log).toContain('"outcome":"compact-rejected"')
+    expect(log).toMatch(/"reason":"[^"]{5,}/)
+  })
+
+  // Seat ruling 12-22: the next live refusal must show both values, so the cause is read from the log and not guessed.
+  test('DC15 the refusal line carries the roster and the status', async ($, on) => {
+    const w = await desktop($, on, { surfaces: ['mobile'] })
+    const log = w.seen.writes.filter(x => x.path.endsWith('.log.jsonl')).at(-1)?.data ?? ''
+    const row = log.split('\n').find(l => l.includes('"outcome":"compact-rejected"')) ?? ''
+    expect(row).toContain('"surfaces":["mobile"]')
+    expect(row).toContain('"status":"idle"')
+  })
+
+  // Seat ruling 12-22: a deadline ended a live cycle and left no row (session 214bf132), so nobody could measure it.
+  test('DC16 a ready deadline leaves one log row with the phase and the reason', async ($, on) => {
+    const w = world(on, { status: 'busy' })
+    await toReady($, w)
+    await w.clock.advance(10 * 60_000 + 1000)
+    expect(phaseOf(w)).toBe('failed')
+    const log = w.seen.writes.filter(x => x.path.endsWith('.log.jsonl')).at(-1)?.data ?? ''
+    const rows = log.split('\n').filter(l => l.includes('"outcome":"deadline"'))
+    expect(rows.length).toBe(1)
+    expect(rows[0]).toContain('"phase":"ready"')
+    expect(rows[0]).toContain('"reason":"the session did not go idle')
+  })
+
+  test('DC14 a copy that never booted sends no /compact, even with a ready record in the store', async ($, on) => {
+    const ready = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 40, phaseAt: NOW, loadToken: 'old', tapAt: NOW - 1000 }
+    const w = world(on, { surfaces: [], env: APP, refuse: 'headless', store: { [`ctx-cycle:${SID}`]: ready } })
+    await $.session.start({ cwd: 'C:/r', surface: null, isInteractive: false } as never)
+    await turn($)
+    await w.clock.advance(60_000)
+    expect(w.seen.events).toEqual([])
+    expect(phaseOf(w)).toBe('ready')
+  })
+})
+
+
+describe('compactReason', () => {
+  test('DC8 the probe message keeps its words and loses the call prefix', () => {
+    const real = 'ccv3-mods: $.session.compact: not available in a headless (-p / SDK) session yet: compaction here runs inside a turn (a /compact prompt); catch it and carry on'
+    expect(model.compactReason(new Error(real))).toStartWith('not available in a headless')
+    expect(model.compactReason(new Error(real)).length).toBeLessThanOrEqual(160)
+  })
+  test('DC9 ids and paths leave the reason; an empty error still says something', () => {
+    expect(model.compactReason('refused for 45a61c13-0000-4000-8000-000000000000 at C:/Users/x/y.json')).toBe('refused for <id> at <path>')
+    expect(model.compactReason(new Error(''))).toBe('no reason given')
+  })
 })

@@ -2,7 +2,7 @@
 // Run: node --test scripts/github/force-high-followups.test.mjs
 //
 // How the unit can fail, and the test that catches it:
-//   a git hook folder of the checkout is not on FORCE_HIGH_FILES, so a PR that edits it keeps a low band                       -> FH1
+//   a git hook folder of the checkout is not on the tap list, so a PR that edits it keeps a low band                       -> FH1
 //   the new core file of the none check is on no list, so an edit of it escapes the base-code check or the forced band        -> FH2
 //   the entry file imports band code before baseCodeProblem runs, so a PR's top-level code runs first (aegis F2)              -> FH3, FH4
 //   a bare `git` or `gh` name resolves from the current folder on Windows, so a planted exe runs (aegis LOW)                  -> FH5, FH6
@@ -36,8 +36,7 @@ const write = (dir, rel, text) => { mkdirSync(path.dirname(path.join(dir, rel)),
 // ---------- item 1: .githooks and the core file on the lists ----------
 
 test('FH1: a file under .githooks is HIGH at least (forced), in any case, and a near-miss name is not forced', () => {
-  assert.ok(router.FORCE_HIGH_FILES.includes('.githooks/**'), '.githooks/** is on FORCE_HIGH_FILES');
-  assert.ok(router.TRUST_BOUNDARY.tap.includes('.githooks/**'), 'and on the tap list (FORCE_HIGH_FILES is a subset of it)');
+  assert.ok(router.TRUST_BOUNDARY.tap.includes('.githooks/**'), '.githooks/** is on the tap list');
   for (const p of ['.githooks/pre-commit', '.githooks/post-commit', '.githooks/pre-merge-commit', '.githooks/reference-transaction', '.GITHOOKS/Pre-Commit']) {
     const b = router.bandOf([p], LIVE);
     assert.equal(b.band, 'HIGH', p);
@@ -50,9 +49,8 @@ test('FH1: a file under .githooks is HIGH at least (forced), in any case, and a 
   }
 });
 
-test('FH2: the core file of the none check is on FORCE_HIGH_FILES, on the tap list, and in the file list of the base-code check', () => {
+test('FH2: the core file of the none check is on the tap list and in the file list of the base-code check', () => {
   assert.ok(existsSync(path.join(ROOT, CORE)), `${CORE} exists`);
-  assert.ok(router.FORCE_HIGH_FILES.includes(CORE), 'FORCE_HIGH_FILES');
   assert.ok(router.TRUST_BOUNDARY.tap.includes(CORE), 'TRUST_BOUNDARY.tap');
   assert.ok(lnc.BAND_CODE_FILES.includes(CORE), 'BAND_CODE_FILES');
   const b = router.bandOf([CORE], LIVE);
