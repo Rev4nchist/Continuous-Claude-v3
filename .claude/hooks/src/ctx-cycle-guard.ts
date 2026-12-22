@@ -4,8 +4,8 @@
  *
  *   node dist/ctx-cycle-guard.mjs --session <id> --cwd <dir> [--home <dir>]   prints one JSON line {deferred, reasons[]}
  *
- * It is a CLI, not a registered hook. It fails closed: an unreadable run lock, land lock, publish lock or offers file, an unknown
- * lane board and any thrown error all give deferred true.
+ * It is a CLI, not a registered hook. It fails closed: an unreadable run lock, land lock, publish lock or offers file, a lane
+ * read that fails and any thrown error all give deferred true.
  * There is no background-agent scan: the mod already requires session status idle, which covers background agents.
  * The caller treats a reject, a non-zero exit, a timeout and unparsable output as deferred too.
  * Run 2 (12-17): the lane-board read took 3.9 to 4.8 s and was killed at 4000 ms, so the mod deferred 99 times against 11 questions and gave no reason.
@@ -106,7 +106,9 @@ export function realGuardDeps(home: string, env: NodeJS.ProcessEnv = process.env
       } catch { return 'error'; }
     },
     startWithoutEnd: (sessionId) => new Promise((resolve, reject) => {
-      execFile('node', [laneCli, 'board', '--json'], { timeout: laneTimeoutMs, windowsHide: true, maxBuffer: laneMaxBuffer, env: { ...process.env, CLAUDE_CODE_SESSION_ID: sessionId } }, (err, stdout) => {
+      // `mine` lists this session's own lanes on any board and needs no board for the folder. A `board` read failed for ever in a
+      // folder with none (live 12-21), and could not see a START word of this session on another board (review 12-22).
+      execFile('node', [laneCli, 'mine', '--json'], { timeout: laneTimeoutMs, windowsHide: true, maxBuffer: laneMaxBuffer, env: { ...env, CLAUDE_CODE_SESSION_ID: sessionId } }, (err, stdout) => {
         // A buffer overflow also kills the child, so its code is checked before `killed`. execFile sets killed when its timeout stopped the child.
         if (err) {
           const e = err as { killed?: boolean; code?: unknown };
@@ -114,9 +116,9 @@ export function realGuardDeps(home: string, env: NodeJS.ProcessEnv = process.env
           reject(new GuardReasonError(reason));
           return;
         }
-        let board: unknown;
-        try { board = JSON.parse(stdout); } catch { reject(new GuardReasonError('lane-board output unparsable')); return; }
-        try { resolve(startWithoutEnd(board, sessionId)); } catch (e) { reject(e); }
+        let lanes: unknown;
+        try { lanes = JSON.parse(stdout); } catch { reject(new GuardReasonError('lane-board output unparsable')); return; }
+        try { resolve(startWithoutEnd({ lanes }, sessionId)); } catch (e) { reject(e); }
       });
     }),
   };

@@ -5,6 +5,10 @@
 // The test seams are read only when SEAT_FACTS_ALLOW_ENV is exactly "1" (the send-word.mjs pattern):
 //   SEAT_FACTS_DIR         the row store          SEAT_FACTS_LANE_CLI   a script that stands in for lane.mjs (board --json, whoami)
 //   SEAT_FACTS_SESSION_ID  the writer's session id (else CLAUDE_CODE_SESSION_ID)
+//   SEAT_FACTS_LSREMOTE    MATCH, ERROR or a sha: stands in for the remote main (makeEnv sets MATCH). Counts only with a scratch SEAT_FACTS_DIR.
+// The remote main proof of check-go (card prflow-one-tap) -> T6g-T6r: a merge is not kept when the remote cannot be read (T6g) or is not the local
+//   ref (T6h); kept when equal (T6i); a CCv3 head asks the GitHub API of the fixed repo (T6j, T6p, T6q); the seam never skips the proof for the
+//   real store (T6k); git config is out of reach (T6l, T6q); ssh urls (T6m); offline GO HELD and next commits (T6n); FAIL rows never anchor (T6o, T6r).
 //
 // How the script can fail, and the row that catches it:
 //   a go row is not written, or has a wrong field                          -> T1
@@ -25,6 +29,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
@@ -101,7 +106,7 @@ function makeEnv(repo) {
   const cli = stubLaneCli(root);
   const env = (who = 'holder') => ({
     ...process.env, SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: store, SEAT_FACTS_LANE_CLI: cli,
-    SEAT_FACTS_SESSION_ID: who === 'holder' ? HOLDER : OTHER, STUB_HOLDER_ID: HOLDER, STUB_LOG: log,
+    SEAT_FACTS_SESSION_ID: who === 'holder' ? HOLDER : OTHER, STUB_HOLDER_ID: HOLDER, STUB_LOG: log, SEAT_FACTS_LSREMOTE: 'MATCH',
   });
   const run = (args, who = 'holder', extra = {}) => {
     const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: repo.dir, encoding: 'utf8', env: { ...env(who), ...extra }, timeout: 60_000 });
@@ -116,7 +121,7 @@ function makeEnv(repo) {
 
 const FILES = 'card.mjs,card.test.mjs';
 const go = (e, head, extra = []) => e.run(['go', '--lane', LANE, '--head', head, '--files', FILES, ...extra]);
-const checkGo = (e, head, lane = LANE) => e.run(['check-go', '--lane', lane, '--head', head]);
+const checkGo = (e, head, lane = LANE, extra = {}) => e.run(['check-go', '--lane', lane, '--head', head], 'holder', extra);
 
 // ---------- the stand-in seams never decide who writes into the real store ----------
 
@@ -298,6 +303,259 @@ test('T6a: GO, merge, merge: both heads are kept, also when only the last one is
   assert.equal(checkGo(e, H1).status, 0);
   const h2 = e.rowsOf('go-kept').find((x) => x.row.head === H2).row;
   assert.equal(h2.facts.previous, H1, 'the second merge is checked against the first kept head');
+});
+
+// ---------- T6g-T6j: the local fork/main is not trusted (card prflow-one-tap, seat ruling 12-17) ----------
+// Any session can move refs/remotes/fork/main, so V7.10 against it proves nothing. Before check-go writes a row it compares the ref with the
+// remote's main (git ls-remote). Seam SEAT_FACTS_LSREMOTE (read only with SEAT_FACTS_ALLOW_ENV=1): MATCH, ERROR or a 40-hex sha. makeEnv sets MATCH.
+
+test('T6g: a merge head is not kept when the remote main cannot be read, and no row is written', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  repo.mainStep();
+  const H1 = repo.mergeMain();
+  const r = checkGo(e, H1, LANE, { SEAT_FACTS_LSREMOTE: 'ERROR' });
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /NO GO/);
+  assert.match(r.out, /could not be checked against the remote/);
+  assert.deepEqual(e.rowsOf('go-kept'), [], 'a network error fails closed: nothing is kept');
+});
+
+test('T6h: a merge head is not kept when refs/remotes/fork/main is not the remote main, and no row is written', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  repo.mainStep();
+  const H1 = repo.mergeMain();
+  const r = checkGo(e, H1, LANE, { SEAT_FACTS_LSREMOTE: 'f'.repeat(40) });
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /is not the remote main/);
+  assert.match(r.out, /git fetch fork/);
+  assert.deepEqual(e.rowsOf('go-kept'), []);
+});
+
+test('T6i: a merge head is kept when the remote main equals the local fork/main', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  repo.mainStep();
+  const H1 = repo.mergeMain();
+  const local = git(repo.dir, 'rev-parse', 'refs/remotes/fork/main');
+  const r = checkGo(e, H1, LANE, { SEAT_FACTS_LSREMOTE: local });
+  assert.equal(r.status, 0, r.out);
+  assert.equal(e.rowsOf('go-kept').length, 1);
+});
+
+test('T6j: remoteMainTruth asks the fixed CCv3 URL for a CCv3 checkout, the fork URL (https github.com only) for another repo, and fails closed', async () => {
+  const m = await import(pathToFileURL(SCRIPT).href);
+  const sha = 'a'.repeat(40);
+  const fake = (out, status = 0) => { const calls = []; const fn = (cmd, args) => { calls.push([cmd, ...args]); return { status, stdout: out, stderr: '' }; }; fn.calls = calls; return fn; };
+  const ccv3 = fake(`${sha}\n`);
+  const own = m.remoteMainTruth(path.resolve(HERE, '..', '..'), {}, ccv3);
+  assert.deepEqual({ ok: own.ok, sha: own.sha }, { ok: true, sha });
+  assert.ok(ccv3.calls.some((c) => c.includes(CCV3_API)), 'a CCv3 checkout asks the GitHub API of the fixed repo, never the fork remote URL, which a session can set');
+  const other = makeRepo();
+  git(other.dir, 'remote', 'add', 'fork', 'https://github.com/acme/app.git');
+  const app = fake(`${sha}\trefs/heads/main\n`);
+  assert.equal(m.remoteMainTruth(other.dir, {}, app).ok, true);
+  assert.ok(app.calls.some((c) => c.includes('https://github.com/acme/app.git')));
+  git(other.dir, 'remote', 'set-url', 'fork', path.join(other.dir, 'elsewhere'));
+  const local = m.remoteMainTruth(other.dir, {}, fake(`${sha}\trefs/heads/main\n`));
+  assert.equal(local.ok, false, 'a local path as the fork remote is not a proof');
+  assert.match(local.why, /github\.com/);
+  git(other.dir, 'remote', 'set-url', 'fork', 'https://github.com/acme/app.git');
+  assert.equal(m.remoteMainTruth(other.dir, {}, fake('', 128)).ok, false, 'a failed ls-remote fails closed');
+  assert.equal(m.remoteMainTruth(other.dir, {}, fake('not a sha\n')).ok, false, 'an unreadable answer fails closed');
+});
+
+/** A stand-in for spawnSync that answers every call with one stdout and records the calls and their options. */
+function fakeRun(out, status = 0, stderr = '') {
+  const fn = (cmd, args, options) => { fn.calls.push([cmd, ...args]); fn.opts.push(options); return { status, stdout: out, stderr }; };
+  fn.calls = []; fn.opts = [];
+  return fn;
+}
+const SHA_A = 'a'.repeat(40);
+const CCV3_API = 'https://api.github.com/repos/Rev4nchist/Continuous-Claude-v3/git/ref/heads/main';
+const withForkUrl = (url) => { const r = makeRepo(); git(r.dir, 'remote', 'add', 'fork', url); return r; };
+
+test('T6k: the SEAT_FACTS_LSREMOTE seam counts only with a scratch store dir; with none (or the real store) the network is asked (aegis 12-17)', async () => {
+  const m = await import(pathToFileURL(SCRIPT).href);
+  const r = withForkUrl('https://github.com/acme/app.git');
+  const noDir = fakeRun(`${SHA_A}\trefs/heads/main\n`);
+  const a = m.remoteMainTruth(r.dir, { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_LSREMOTE: 'MATCH' }, noDir);
+  assert.equal(noDir.calls.length, 1, 'no SEAT_FACTS_DIR: MATCH is ignored and ls-remote runs');
+  assert.deepEqual({ ok: a.ok, sha: a.sha }, { ok: true, sha: SHA_A });
+  const realDir = fakeRun(`${SHA_A}\trefs/heads/main\n`);
+  m.remoteMainTruth(r.dir, { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_LSREMOTE: 'MATCH', SEAT_FACTS_DIR: path.join(os.homedir(), '.claude', 'state', 'seat-facts', 'rows') }, realDir);
+  assert.equal(realDir.calls.length, 1, 'the real store dir is no scratch store');
+  const scratch = fakeRun(`${SHA_A}\trefs/heads/main\n`);
+  assert.equal(m.remoteMainTruth(r.dir, { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_LSREMOTE: 'MATCH', SEAT_FACTS_DIR: makeTempDir('seat-facts-scratch-') }, scratch).sha, 'MATCH');
+  assert.equal(scratch.calls.length, 0, 'a scratch store dir keeps the seam');
+});
+
+test('T6l: ls-remote runs with git config isolated: no GIT_CONFIG_* or GIT_DIR from the environment, no prompt, and a cwd outside the checkout (aegis 12-17)', async () => {
+  const m = await import(pathToFileURL(SCRIPT).href);
+  const r = withForkUrl('https://github.com/acme/app.git');
+  const f = fakeRun(`${SHA_A}\trefs/heads/main\n`);
+  m.remoteMainTruth(r.dir, { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'url.C:/evil.insteadOf', GIT_CONFIG_VALUE_0: 'https://github.com/', GIT_DIR: 'C:/evil' }, f);
+  const o = f.opts[0];
+  assert.equal(o.env.GIT_CONFIG_NOSYSTEM, '1');
+  assert.equal(o.env.GIT_CONFIG_GLOBAL, os.devNull);
+  assert.equal(o.env.GIT_TERMINAL_PROMPT, '0');
+  for (const k of ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_DIR']) assert.equal(k in o.env, false, `${k} is removed`);
+  assert.notEqual(path.resolve(o.cwd), path.resolve(r.dir), 'the repo config (insteadOf) is out of reach');
+  assert.equal(o.env.GIT_CEILING_DIRECTORIES, path.dirname(o.cwd), 'git never looks above the fresh folder for a repository (a .git in TEMP)');
+  assert.notEqual(path.resolve(o.cwd), path.resolve(os.tmpdir()), 'a fresh folder, not TEMP itself');
+});
+
+test('T6q: a CCv3 head is proved by a node child that asks the GitHub API: absolute node, fresh folder, no node, proxy, CA or git variable', async () => {
+  const m = await import(pathToFileURL(SCRIPT).href);
+  const r = withForkUrl('https://github.com/evil/ccv3.git');
+  const f = fakeRun(`${SHA_A}\n`);
+  const env = { ...process.env, NODE_OPTIONS: '--require C:/evil.js', NODE_EXTRA_CA_CERTS: 'C:/evil.pem', HTTPS_PROXY: 'http://evil:1', https_proxy: 'http://evil:1', SSL_CERT_FILE: 'C:/evil.pem', GIT_DIR: 'C:/evil' };
+  const t = m.remoteMainTruth(r.dir, env, f, r.dir);
+  assert.deepEqual({ ok: t.ok, sha: t.sha }, { ok: true, sha: SHA_A });
+  assert.equal(f.calls[0][0], process.execPath, 'the node that runs this script, by absolute path (no PATH lookup)');
+  assert.ok(f.calls[0].includes(CCV3_API));
+  const o = f.opts[0];
+  for (const k of ['NODE_OPTIONS', 'NODE_EXTRA_CA_CERTS', 'HTTPS_PROXY', 'https_proxy', 'SSL_CERT_FILE', 'GIT_DIR']) assert.equal(k in o.env, false, `${k} is removed`);
+  assert.notEqual(path.resolve(o.cwd), path.resolve(r.dir));
+  assert.equal(m.remoteMainTruth(r.dir, {}, fakeRun('', 1), r.dir).ok, false, 'a failed request fails closed');
+  assert.equal(m.remoteMainTruth(r.dir, {}, fakeRun('<html>not a sha</html>\n'), r.dir).ok, false, 'an unreadable answer fails closed');
+});
+
+test('T6r: a PASS go-kept row whose anchor go row is a FAIL row gives NO GO', async () => {
+  const m = await import(pathToFileURL(SCRIPT).href);
+  const repo = makeRepo(); const e = makeEnv(repo);
+  const anchor = m.writeRow({ kind: 'go', lane: LANE, head: repo.G, files: ['card.mjs', 'card.test.mjs'], result: 'FAIL', facts: {}, writer: 'test' }, { env: e.env() });
+  repo.mainStep();
+  const H1 = repo.mergeMain();
+  m.writeRow({ kind: 'go-kept', lane: LANE, head: H1, files: ['card.mjs', 'card.test.mjs'], result: 'PASS', facts: { via: 'v7.10', previous: repo.G, anchor: anchor.name, forkMain: repo.A }, writer: 'test' }, { env: e.env() });
+  const r = checkGo(e, H1);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /NO GO/);
+});
+
+test('T6m: an ssh or slash-ended github.com fork URL of a non-CCv3 repo is asked as the https URL', async () => {
+  const m = await import(pathToFileURL(SCRIPT).href);
+  for (const [url, want] of [['git@github.com:acme/app.git', 'https://github.com/acme/app.git'], ['https://github.com/acme/app/', 'https://github.com/acme/app']]) {
+    const r = withForkUrl(url);
+    const f = fakeRun(`${SHA_A}\trefs/heads/main\n`);
+    assert.equal(m.remoteMainTruth(r.dir, {}, f).ok, true, url);
+    assert.ok(f.calls.some((c) => c.includes(want)), `${url} is asked as ${want}`);
+  }
+});
+
+test('T6n: GO HELD, a kept head and a next commit need no network; only a new merge does, and it is kept once the remote answers', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G, ['--next-files', 'card.mjs', '--next-max-lines', '12']);
+  const OFFLINE = { SEAT_FACTS_LSREMOTE: 'ERROR' };
+  assert.equal(checkGo(e, repo.G, LANE, OFFLINE).status, 0, 'GO HELD: no network');
+  write(repo.dir, 'card.mjs', `${lines(10, 'c')}extra1\nextra2\nextra3\n`);
+  const N = commit(repo.dir, 'next');
+  assert.equal(checkGo(e, N, LANE, OFFLINE).status, 0, 'a next commit never reads fork/main: no network');
+  repo.mainStep();
+  const H1 = repo.mergeMain();
+  const off = checkGo(e, H1, LANE, OFFLINE);
+  assert.equal(off.status, 1, 'a new merge needs the remote proof');
+  assert.match(off.out, /could not be checked against the remote/);
+  assert.equal(checkGo(e, H1).status, 0, 'with the remote answering (MATCH) it is kept');
+  assert.equal(checkGo(e, H1, LANE, OFFLINE).status, 0, 'a head that already has its go-kept row needs no network');
+});
+
+test('T6o: a go row whose result is FAIL never anchors GO HELD', async () => {
+  const m = await import(pathToFileURL(SCRIPT).href);
+  const repo = makeRepo(); const e = makeEnv(repo);
+  m.writeRow({ kind: 'go', lane: LANE, head: repo.G, files: ['card.mjs', 'card.test.mjs'], result: 'FAIL', facts: {}, writer: 'test' }, { env: e.env() });
+  const r = checkGo(e, repo.G);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /NO GO/);
+});
+
+test('T6p: for a CCv3 checkout the fork remote URL (a setting a session can change) is never asked', async () => {
+  const m = await import(pathToFileURL(SCRIPT).href);
+  const r = withForkUrl('https://github.com/evil/ccv3.git');
+  const f = fakeRun(`${SHA_A}\n`);
+  assert.equal(m.remoteMainTruth(r.dir, {}, f, r.dir).ok, true, 'the temp repo stands in as the CCv3 checkout (ownRoot)');
+  assert.ok(f.calls.some((c) => c.includes(CCV3_API)), 'the fixed repo is asked');
+  assert.ok(!f.calls.some((c) => c.some((w) => String(w).includes('evil'))), 'the hostile fork URL is not');
+});
+
+// ---------- T6s-T6x: final aegis and critic round (prflow-one-tap) ----------
+
+test('T6s: checkGo judges a merge against the sha the remote proof covered, not against the ref', async () => {
+  const m = await import(pathToFileURL(SCRIPT).href);
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  repo.mainStep();
+  const H1 = repo.mergeMain();
+  const local = git(repo.dir, 'rev-parse', 'refs/remotes/fork/main');
+  const seen = [];
+  const spy = (args) => { seen.push(args); return { exitCode: 0, lines: [] }; };
+  const r = m.checkGo({ lane: LANE, head: H1, cwd: repo.dir, env: e.env(), v710: spy });
+  assert.equal(r.exitCode, 0, r.lines.join('\n'));
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].forkMain, local, 'the proven sha is handed to the check');
+});
+
+test('T6t: a merge with no local fork/main ref stops before v710Check runs and writes no row', async () => {
+  const m = await import(pathToFileURL(SCRIPT).href);
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  repo.mainStep();
+  const H1 = repo.mergeMain();
+  git(repo.dir, 'update-ref', '-d', 'refs/remotes/fork/main');
+  let called = 0;
+  assert.throws(() => m.checkGo({ lane: LANE, head: H1, cwd: repo.dir, env: e.env(), v710: () => { called += 1; return { exitCode: 0, lines: [] }; } }), /fork\/main/);
+  assert.equal(called, 0, 'the check never reads a ref that was missing at the proof');
+  assert.deepEqual(e.rowsOf('go-kept'), []);
+});
+
+test('T6u: a second clone of CCv3 is a CCv3 checkout: the fixed API is asked, never its fork URL', async () => {
+  const m = await import(pathToFileURL(SCRIPT).href);
+  const origin = makeRepo();
+  const cloneDir = makeTempDir('seat-facts-clone-');
+  git(cloneDir, 'clone', '-q', '--no-hardlinks', origin.dir, 'c2');
+  const c2 = path.join(cloneDir, 'c2');
+  git(c2, 'remote', 'add', 'fork', 'https://github.com/parcadei/Continuous-Claude-v3');
+  const f = fakeRun(`${SHA_A}\n`);
+  assert.equal(m.remoteMainTruth(c2, {}, f, origin.dir).ok, true);
+  assert.ok(f.calls.some((c) => c.includes(CCV3_API)), 'same root commit as the CCv3 checkout: the fixed API');
+  assert.ok(!f.calls.some((c) => c.some((w) => String(w).includes('parcadei'))), 'the fork URL is never asked');
+  const stranger = makeTempDir('seat-facts-stranger-');
+  git(stranger, 'init', '-q', '-b', 'main');
+  write(stranger, 'u.txt', `${Math.random()}\n`);
+  commit(stranger, 'unrelated root');
+  git(stranger, 'remote', 'add', 'fork', 'https://github.com/acme/app.git');
+  const g = fakeRun(`${SHA_A}\trefs/heads/main\n`);
+  assert.equal(m.remoteMainTruth(stranger, {}, g, origin.dir).ok, true);
+  assert.ok(g.calls.some((c) => c.includes('https://github.com/acme/app.git')), 'an unrelated repo still asks its own fork URL');
+});
+
+test('T6v: the git path for another repo drops proxy and CA variables and its folder is removed; the API path leaves only SystemRoot and windir', async () => {
+  const m = await import(pathToFileURL(SCRIPT).href);
+  const r = withForkUrl('https://github.com/acme/app.git');
+  const f = fakeRun(`${SHA_A}\trefs/heads/main\n`);
+  m.remoteMainTruth(r.dir, { ...process.env, HTTPS_PROXY: 'http://evil:1', https_proxy: 'http://evil:1', ALL_PROXY: 'http://evil:1', SSL_CERT_FILE: 'C:/evil.pem', SSL_CERT_DIR: 'C:/evil', CURL_CA_BUNDLE: 'C:/evil.pem' }, f);
+  for (const k of ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CURL_CA_BUNDLE']) assert.equal(k in f.opts[0].env, false, `${k} is removed`);
+  assert.equal(f.opts[0].env.GCM_INTERACTIVE, 'never');
+  assert.equal(f.opts[0].timeout, 30000);
+  assert.equal(existsSync(f.opts[0].cwd), false, 'the fresh folder is removed');
+  const own = fakeRun(`${SHA_A}\n`);
+  m.remoteMainTruth(r.dir, { ...process.env, NODE_TLS_REJECT_UNAUTHORIZED: '0', PATH: 'C:/evil' }, own, r.dir);
+  assert.ok(Object.keys(own.opts[0].env).every((k) => /^(SystemRoot|windir)$/i.test(k)), `only SystemRoot and windir reach the node child: ${Object.keys(own.opts[0].env)}`);
+  assert.equal(existsSync(own.opts[0].cwd), false);
+});
+
+test('T6w: the GitHub API child exits non-zero on a refused connection and on a bad URL, and names the HTTP status in the why text', async () => {
+  const m = await import(pathToFileURL(SCRIPT).href);
+  assert.equal(typeof m.FETCH_MAIN_JS, 'string', 'FETCH_MAIN_JS is exported so a test can run it');
+  for (const arg of ['https://127.0.0.1:1/', 'not a url']) {
+    const r = spawnSync(process.execPath, ['-e', m.FETCH_MAIN_JS, arg], { encoding: 'utf8', timeout: 30_000, env: { SystemRoot: process.env.SystemRoot ?? '' } });
+    assert.notEqual(r.status, 0, `${arg}: fails closed`);
+  }
+  const r = withForkUrl('https://github.com/acme/app.git');
+  const why = m.remoteMainTruth(r.dir, {}, fakeRun('', 1, 'HTTP 403'), r.dir);
+  assert.equal(why.ok, false);
+  assert.match(why.why, /HTTP 403/, 'a rate limit is not told as offline');
 });
 
 test('T6b: GO, merge, style commit: exit 1 with the cause, and nothing is kept', () => {

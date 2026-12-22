@@ -79,7 +79,7 @@ const MAX_MERGES = 10;
  * The refusals of the merge shape. The first-parent chain from the new head back to the GO head must be merges of two parents only, and the
  * second parent of each must be an ancestor of fork/main. Empty problems when the shape holds. `second` is the second parent of the newest merge.
  */
-function shapeProblems(git, go, head) {
+function shapeProblems(git, go, head, base = FORK_MAIN) {
   const chain = [];
   const problems = [];
   let cur = head;
@@ -94,16 +94,16 @@ function shapeProblems(git, go, head) {
     cur = parents[0];
   }
   for (const { commit, second } of chain) {
-    const onMain = git(['merge-base', '--is-ancestor', second, FORK_MAIN], { okStatus: [0, 1] }).status === 0;
+    const onMain = git(['merge-base', '--is-ancestor', second, base], { okStatus: [0, 1] }).status === 0;
     if (!onMain) problems.push(`FAIL shape: the second parent ${second.slice(0, 8)} of merge ${commit.slice(0, 8)} is not an ancestor of fork/main`);
   }
   return { problems, second: chain[0].second, merges: chain.length };
 }
 
 /** Check 2: the names the merge brings against fork/main are card files or their dist files. */
-function namesCheck(git, head, files) {
+function namesCheck(git, head, files, base = FORK_MAIN) {
   // --no-renames: with rename detection on, a control-plane file renamed into a card file lists only the new name and check 2 passes.
-  const names = git(['diff', '--name-only', '--no-renames', '-z', `${FORK_MAIN}...${head}`]).stdout.split('\0').filter(Boolean);
+  const names = git(['diff', '--name-only', '--no-renames', '-z', `${base}...${head}`]).stdout.split('\0').filter(Boolean);
   const allowed = new Set([...files, ...files.flatMap(distOf)]);
   const extra = names.filter((n) => !allowed.has(n));
   const line = extra.length ? `FAIL check 2 (names): not card files: ${extra.join(', ')}` : `PASS check 2 (names): ${names.length} file(s), all card files or their dist files`;
@@ -160,18 +160,22 @@ export function capLines(cwd, head) {
 }
 
 /** { exitCode, lines }: 0 keeps the GO, 1 needs a seat read, 2 is a usage or git error. */
-export function v710Check({ cwd, go, head, files }) {
+export function v710Check({ cwd, go, head, files, forkMain }) {
   if (!Array.isArray(files) || files.length === 0) return { exitCode: 2, lines: ['v710-check: --files is required: pass the card files (a,b)'] };
   const git = makeGit(cwd);
+  // forkMain (optional, 40 hex): the main a caller already proved. The merge is judged against that sha, not against the ref, which a session can move.
+  // A pin that is not a full lowercase sha is a caller bug: exit 2, never a silent fall back to the ref (that would drop the pin). Empty or absent means no pin.
+  if (forkMain !== undefined && forkMain !== '' && !/^[0-9a-f]{40}$/.test(forkMain)) return { exitCode: 2, lines: ['v710-check: forkMain must be a full 40-character lowercase sha'] };
+  const base = forkMain ? forkMain : FORK_MAIN;
   try {
     const goSha = commitOf(git, go);
     const headSha = commitOf(git, head);
-    git(['rev-parse', '--verify', '--quiet', FORK_MAIN]);
+    git(['rev-parse', '--verify', '--quiet', base]);
     // The new head is the GO head: no merge came in, so nothing changed since the GO. The merge walk below needs at least one merge.
     if (goSha === headSha) return { exitCode: 0, lines: [`same head: ${headSha.slice(0, 8)} is the GO head, no merge to check`, 'V7.10: the GO stays'] };
-    const shape = shapeProblems(git, goSha, headSha);
+    const shape = shapeProblems(git, goSha, headSha, base);
     if (shape.problems.length) return { exitCode: 1, lines: [...shape.problems, 'V7.10: the seat must read this head'] };
-    const names = namesCheck(git, headSha, files);
+    const names = namesCheck(git, headSha, files, base);
     const own = ownLinesCheck(git, goSha, headSha, shape.second, files, shape.merges);
     const ok = names.ok && own.ok;
     const cap = own.ok ? [] : capLines(cwd, headSha);

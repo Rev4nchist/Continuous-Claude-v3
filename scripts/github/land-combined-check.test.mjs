@@ -802,7 +802,7 @@ test('C66: runCombinedCheck tells the pytest check that the run root is reused',
   const r = opcRepo({ failing: [] }, OPC_TEST_FILES('def test_new():\n    assert True\n'));
   const root = treeWith({});
   let ran = 0;
-  runCombinedCheck(opts(r, { checkCmd: '', checks: undefined, python: 'PY', runTemp: { root, env: {}, reused: true } }), { spawn: () => { ran += 1; return { status: 0 }; } });
+  runCombinedCheck(opts(r, { checkCmd: '', checks: undefined, python: 'PY', runTemp: { root, env: {}, reused: true } }), { spawn: (cmd, args) => { if (args.includes('pytest')) ran += 1; return { status: 0 }; } }); // the py_compile parse of __init__.py runs before it
   assert.equal(ran, 1, 'the pytest check ran');
   assert.deepEqual(readdirSync(root), []);
 });
@@ -880,4 +880,74 @@ test('C64: the PowerShell parse stops on its first error, and a parse of a file 
   assert.match(checks[0].argv.at(-1), /\$ErrorActionPreference\s*=\s*'Stop'/);
   rmSync(join(tree, 'scripts', 'gone.ps1'));
   assert.equal(helper.runOne(checks[0], 60).ok, false);
+});
+
+/** A PR cut from main that moves `from` to `to` with git mv (same text, so git sees a rename), with main moved on after it. */
+function renamePr(from, to, text) {
+  const r = makeRepo();
+  landOnMain(r.repo, { [from]: text }, 'add the file');
+  const base = git(r.repo, 'rev-parse', 'HEAD');
+  git(r.repo, 'checkout', '-q', '-b', 'pr-mv', base);
+  mkdirSync(dirname(join(r.repo, to)), { recursive: true });
+  git(r.repo, 'mv', from, to);
+  git(r.repo, 'commit', '-q', '-m', 'move');
+  const head = git(r.repo, 'rev-parse', 'HEAD');
+  git(r.repo, 'push', '-q', 'fork', 'pr-mv');
+  git(r.repo, 'checkout', '-q', 'main');
+  landOnMain(r.repo, { 'a.js': 'function foo() { return 4; }\n' });
+  return { ...r, head };
+}
+
+test('C68: a rename keeps its source path in the changed list: moving an agentic-os .ts out of the code folders still runs tsc (CLI major 1 of PR 1144; breaks if a rename lists only its new path)', () => {
+  const r = renamePr('apps/agentic-os/src/gone.ts', 'docs/gone.ts', 'export const gone = 1;\n');
+  const out = runCombinedCheck({ ...defaults(r), repoRoot: fakePrimary(true) });
+  assert.equal(out.ok, true, out.message);
+  assert.doesNotMatch(out.message, /no code in the PR/i, 'the source path of the rename is code: the PR is not "no code"');
+  assert.equal(out.checksRun, 1, `the stub tsc ran once: ${out.message}`);
+});
+
+test('C69: a rename of a script out of the code folders counts its source as a deletion, not as "no code" (CLI major 1 of PR 1144)', () => {
+  const r = renamePr('scripts/old.mjs', 'docs/old.mjs', 'export const o = 1;\n');
+  const out = runCombinedCheck(defaults(r));
+  assert.equal(out.ok, true, out.message);
+  assert.match(out.message, /deletion/i, `the source path is a deleted code file: ${out.message}`);
+});
+
+test('C70: a hook .mjs gets its own node --check beside the hooks build, since the build does not read every .mjs under .claude/hooks; a hook .test.mjs runs under node --test only (CLI major 3 of PR 1144)', () => {
+  const files = { '.claude/hooks/scripts/tool.mjs': 'export const t = 1;\n', '.claude/hooks/scripts/tool.test.mjs': 'export const u = 1;\n' };
+  const tree = treeWith(files);
+  const plan = helper.planChecks(Object.keys(files), tree, { which: STUB_WHICH });
+  const names = plan.checks.map((c) => c.name);
+  assert.ok(names.includes('hooks build'), names.join(', '));
+  assert.ok(names.includes('node --check .claude/hooks/scripts/tool.mjs'), `a hook .mjs is parsed: ${names.join(', ')}`);
+  assert.ok(!names.includes('node --check .claude/hooks/scripts/tool.test.mjs'), 'a hook .test.mjs is run by node --test, not parsed again');
+  assert.deepEqual(plan.unchecked, []);
+});
+
+test('C71: a hook .mjs with a syntax error fails its node --check (CLI major 3 of PR 1144; breaks if the hooks build alone stands for a .mjs it never reads)', () => {
+  const tree = treeWith({ '.claude/hooks/scripts/bad.mjs': 'export const = ;\n' });
+  const check = helper.planChecks(['.claude/hooks/scripts/bad.mjs'], tree, { which: STUB_WHICH }).checks.find((c) => /^node --check/.test(c.name));
+  assert.ok(check, 'a node --check is planned for the hook .mjs');
+  assert.equal(helper.runOne(check, 60).ok, false);
+});
+
+test('C72: every parse check runs before the hooks build and the test runs: the build rewrites dist, so a later node --check reads the rebuilt file and not the merged one', () => {
+  const files = { '.claude/hooks/src/a.ts': 'export {};\n', '.claude/hooks/dist/a.mjs': 'export const = ;\n', '.claude/hooks/package.json': '{}\n', 'scripts/a.test.mjs': 'export {};\n', 'scripts/b.mjs': 'export {};\n' };
+  const names = helper.planChecks(Object.keys(files), treeWith(files), { which: STUB_WHICH }).checks.map((c) => c.name);
+  const isParse = (n) => /^(node --check|json parse) /.test(n);
+  assert.equal(names.filter(isParse).length, 3, names.join(', '));
+  assert.ok(names.includes('hooks build') && names.some((n) => /node --test/.test(n)), names.join(', '));
+  assert.ok(names.slice(0, 3).every(isParse), `the parse checks come first: ${names.join(', ')}`);
+});
+
+test('C73: a hook .json gets a JSON parse beside the hooks build, and a broken one fails it; a hook tsconfig holds comments and stays with the build', () => {
+  const files = { '.claude/hooks/src/shared/good.json': '{"a":1}\n', '.claude/hooks/src/shared/bad.json': '{"a":1,}\n', '.claude/hooks/tsconfig.json': '{ /* note */ }\n' };
+  const plan = helper.planChecks(Object.keys(files), treeWith(files), { which: STUB_WHICH });
+  const find = (f) => plan.checks.find((c) => c.name === `json parse ${f}`);
+  assert.ok(find('.claude/hooks/src/shared/good.json') && find('.claude/hooks/src/shared/bad.json'), plan.checks.map((c) => c.name).join(', '));
+  assert.equal(helper.runOne(find('.claude/hooks/src/shared/good.json'), 60).ok, true);
+  assert.equal(helper.runOne(find('.claude/hooks/src/shared/bad.json'), 60).ok, false);
+  assert.equal(find('.claude/hooks/tsconfig.json'), undefined);
+  assert.ok(plan.checks.some((c) => c.name === 'hooks build'));
+  assert.deepEqual(plan.unchecked, []);
 });
