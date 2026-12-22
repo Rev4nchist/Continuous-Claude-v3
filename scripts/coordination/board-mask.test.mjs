@@ -501,26 +501,28 @@ describe('coord-board-mask-ids: finishPage counts the display text too (D3, crit
   });
 });
 
+const at = new Date('2026-01-02T03:04:05Z');
+/** One row for every query. A column that is not here gives a number, so a new number field shows up and does not stay null. */
+const COLUMNS = {
+  now: at, has_dep: true, has_0007: true,
+  id: 'zz-lane', title: 'a title', track: 'ccv3', band: 'P1', branch: null, waits_on: [], held_now: true, due_at: null, remind_state: null,
+  note: 'a note', scope: 'a scope', rationale: null, done_when: null, blocked_reason: null,
+  owner_session_id: 'zz-session', owner_state: 'live', lease_expires_at: new Date('2026-01-02T03:34:05Z'), updated_at: at, done_at: at,
+  lane_id: 'zz-lane', kind: 'note', occurred_at: at, session_id: 'zz-session', body: 'a text', detail: { now: [], order: ['zz-lane'] },
+  depends_on: 'zz-other', met: false, sha: null, project: 'zz-board', project_key: 'zz-board',
+};
+const fakeDb = (over = {}) => ({
+  query: async (sql) => {
+    // The query of the open lanes also names state = 'done', for the dependencies: only the other queries with it are about done lanes.
+    const done = /state\s*=\s*'done'/.test(sql) && !/state\s*<>\s*'done'/.test(sql);
+    const row = { ...COLUMNS, ...over, state: done ? 'done' : over.state ?? 'ready' };
+    return { rows: [new Proxy(row, { get: (r, k) => (typeof k === 'symbol' || k in r ? r[k] : 7) })] };
+  },
+});
+
 // Card board-mcp-p1-read-core. This group stands here and not in the Playwright spec, because pre-pr runs this file when only board-read.mjs changes.
 describe('board-mcp-p1-read-core: the closed list of number fields in the board reads', () => {
-  const at = new Date('2026-01-02T03:04:05Z');
-  /** One row for every query. A column that is not here gives a number, so a new number field shows up and does not stay null. */
-  const COLUMNS = {
-    now: at, has_dep: true, has_0007: true,
-    id: 'zz-lane', title: 'a title', track: 'ccv3', band: 'P1', branch: null, waits_on: [], held_now: true, due_at: null, remind_state: null,
-    note: 'a note', scope: 'a scope', rationale: null, done_when: null, blocked_reason: null,
-    owner_session_id: 'zz-session', owner_state: 'live', lease_expires_at: new Date('2026-01-02T03:34:05Z'), updated_at: at, done_at: at,
-    lane_id: 'zz-lane', kind: 'note', occurred_at: at, session_id: 'zz-session', body: 'a text', detail: { now: [], order: ['zz-lane'] },
-    depends_on: 'zz-other', met: false, sha: null, project: 'zz-board', project_key: 'zz-board',
-  };
-  const db = {
-    query: async (sql) => {
-      // The query of the open lanes also names state = 'done', for the dependencies: only the other queries with it are about done lanes.
-      const done = /state\s*=\s*'done'/.test(sql) && !/state\s*<>\s*'done'/.test(sql);
-      const row = { ...COLUMNS, state: done ? 'done' : 'ready' };
-      return { rows: [new Proxy(row, { get: (r, k) => (typeof k === 'symbol' || k in r ? r[k] : 7) })] };
-    },
-  };
+  const db = fakeDb();
   const opts = { project: 'zz-board', nameOf: () => 'a session' }; // nameOf: no identity file is read
   const readAll = async () => ({
     board: await readBoard(db, { ...opts, done: true }), card: await readCard(db, { ...opts, laneId: 'zz-lane' }),
@@ -544,4 +546,38 @@ describe('board-mcp-p1-read-core: the closed list of number fields in the board 
   it('each name in the list has a reason', () => {
     assert.deepEqual(Object.entries(KNOWN_NUMBERS).filter(([, why]) => typeof why !== 'string' || why.trim().length < 10).map(([name]) => name), []);
   });
+});
+
+// Review of 2026-12-22, finding F1. The reads cut a long reason and a long name, and the caller masks only after that.
+describe('review F1: readBoard and readCard mask a text before a rule cuts it', () => {
+  const COMMENT_ID = '9000000123';
+  /** The cut after 199 characters keeps 9 of the 10 digits. */
+  const text = `Dave picks ${'x'.repeat(178)} ${COMMENT_ID} and some more text after it`;
+  const mask = (t) => maskListed(t, IDS).text;
+  const cases = [
+    ['note', { state: 'blocked', note: `WAITS ON: ${text}` }, () => 'a session', (lane) => lane.column_why],
+    ['blocked_reason', { state: 'blocked', note: null, blocked_reason: text }, () => 'a session', (lane) => lane.column_why],
+    ['the session name', {}, () => `fix PR ${COMMENT_ID}`, (lane) => lane.owner.label],
+  ];
+  /** The lane of readBoard and of readCard, and every other label of the two answers. */
+  const read = async (over, nameOf, more) => {
+    const opts = { project: 'zz-board', nameOf, ...more };
+    const board = await readBoard(fakeDb(over), opts);
+    const card = await readCard(fakeDb(over), { ...opts, laneId: 'zz-lane' });
+    return { lanes: [board.lanes[0], card.lane], labels: [board.seat.label, board.run_order.by, card.seat.label, ...card.events.map((e) => e.by)] };
+  };
+
+  it('control: with no mask each text is cut inside the number, as today', async () => {
+    // Breaks when a cut moves: the rows below would then pass with no mask at all.
+    for (const [name, over, nameOf, pick] of cases) for (const lane of (await read(over, nameOf)).lanes) assert.match(pick(lane), /900000012(?!3)/, name);
+  });
+
+  for (const [name, over, nameOf, pick] of cases) {
+    it(`with the option mask, ${name} leaves no part of the number`, async () => {
+      // Breaks when the option is not used, or when it runs on the text after the cut.
+      const { lanes, labels } = await read(over, nameOf, { mask });
+      for (const lane of lanes) assert.doesNotMatch(pick(lane), /\d{4,}/, name);
+      assert.doesNotMatch(JSON.stringify(labels), /\d{4,}/, 'a label of a session');
+    });
+  }
 });

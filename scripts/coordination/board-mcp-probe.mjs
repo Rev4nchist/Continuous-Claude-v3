@@ -32,7 +32,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TOKEN, countListed, maskLaneRows, readerView } from './board-mask.mjs';
 import { CAPS } from './board-read.mjs';
-import { DM_TEXT, GOLD_PR, IDS, KNOWN_NUMBERS, PR, SHA, VARIANTS, WORD, listFiles, numberFields } from './fixtures/leak-corpus.mjs';
+import { COMMENT, DM_TEXT, GOLD_PR, IDS, KNOWN_NUMBERS, PR, SHA, VARIANTS, WORD, listFiles, numberFields } from './fixtures/leak-corpus.mjs';
 import { DEAD_LIVE, makeStandInHome, redact, removeStandInHome } from './run-probes.mjs';
 import { assertLocalHost, assertScratchUrl, loadPg, safeDbName } from './scratch-db.mjs';
 
@@ -104,6 +104,15 @@ const CHECKS = [
   { name: 'shim-start', from: 'lead', what: 'the server starts through .claude/scripts/board-mcp.mjs from another folder and lists the seven tools; a start that serves nothing never ends with exit 0', run: shimStart },
   { name: 'normal-mode', from: 'lead, 3b', what: 'boardConfig without AGENTIC_OS_E2E=1 takes the address from .env.local only, and ignores the address, id root and guide folder of the environment', run: normalMode },
 
+  { name: 'cut-ids', from: 'review F1', what: 'an id that stands across a cut of the column reason or of a session name leaves no part of it; a whole id before the cut is masked', run: cutIds },
+  { name: 'listed-lane-id', from: 'review F2', what: 'board_card with a lane id that holds a listed id answers as for an absent card, with no read, whether the card exists or not', run: listedLaneId },
+  { name: 'cut-recheck', from: 'review F3', what: 'a number that becomes a listed one only by the cut of its text refuses neither the card nor the page', run: cutRecheck },
+  { name: 'why-author', from: 'review F4', what: 'the reason of a column has the author session', run: whyAuthor },
+  { name: 'live-id-list', from: 'review F5', what: 'an id that came into the list, and a list that broke, count 5 s later for the answers and the request ids', run: liveIdList },
+  { name: 'two-reads', from: 'review F6', what: '20 board_card calls at once all answer, over 2 connections at most', run: twoReads },
+  { name: 'busy-last-try', from: 'review F7', what: 'after one refusal at the connection limit, a connection that never comes up gives busy', run: busyLastTry },
+  { name: 'cut-flag', from: 'review F8', what: 'a text over 2000 characters says cut: true, on a card and in a list; one of 2000 is whole and does not', run: cutFlag },
+
   { name: 'skills-extension', from: '3b extra proof', what: 'server/discover lists io.modelcontextprotocol/skills; absent is a failure', run: skillsExtension },
   { name: 'skills-digests', from: '3b extra proof', what: 'skills/list and skills/get give the same digest for each file, and it is the sha256 of the bytes that resources/read gives, also for a guide with non-ASCII text', run: skillsDigests },
   { name: 'skills-strict', from: '3b extra proof', what: 'the guide folder next to the server loads with strict: true, and the same folder with one bad guide does not', run: skillsStrict },
@@ -144,7 +153,7 @@ function makeFolders() {
   const at = { tmp, idRoot: join(tmp, 'ids'), guides: join(tmp, 'guides'), identity: join(tmp, 'identity') };
   for (const [rel, text] of Object.entries(listFiles())) write(join(at.idRoot, rel), text);
   write(join(at.guides, 'board-guide', 'SKILL.md'), '---\nname: board-guide\ndescription: How to read the board.\n---\n\n# Read the lane board\n\nA café note: read, then ask.\n');
-  for (const [id, name] of [[LIVE, 'zz live name'], [QUIET, 'zz quiet name'], [OTHER, 'zz other name'], [NAMED, `#${PR} name`]]) write(join(at.identity, `${id}.json`), JSON.stringify({ uuid: id, name }));
+  for (const [id, name] of [[LIVE, 'zz live name'], [QUIET, 'zz quiet name'], [OTHER, 'zz other name'], [NAMED, `#${PR} name`], [CUT_NAMED, `fix PR ${COMMENT}`]]) write(join(at.identity, `${id}.json`), JSON.stringify({ uuid: id, name }));
   return at;
 }
 
@@ -272,6 +281,7 @@ const LIVE = 'aaaaaaaa-0000-4000-8000-00000000000a'; // a session with a signal 
 const QUIET = 'bbbbbbbb-0000-4000-8000-00000000000b'; // a session with no signal for 2 hours
 const OTHER = 'cccccccc-0000-4000-8000-00000000000c'; // a session on another board
 const NAMED = 'dddddddd-0000-4000-8000-00000000000d'; // a session whose name holds a listed id
+const CUT_NAMED = 'eeeeeeee-0000-4000-8000-00000000000e'; // a session whose name holds a listed id across the cut of names
 const inMinutes = (n) => new Date(Date.now() + n * 60_000).toISOString();
 const held = (owner, minutes) => ({ state: 'active', owner_session_id: owner, claimed_at: inMinutes(-30), lease_expires_at: inMinutes(minutes), fence: 1 });
 
@@ -300,7 +310,7 @@ async function seed(ctx, { lanes = [], deps = [], events = [] }) {
     await c.query('GRANT SELECT ON ALL TABLES IN SCHEMA agentic_os TO agentic_os_app');
     await c.query('GRANT SELECT ON public.sessions TO agentic_os_app');
     await c.query('TRUNCATE agentic_os.lane, agentic_os.lane_dep, agentic_os.lane_event, public.sessions');
-    await c.query(`INSERT INTO public.sessions (id, project, last_heartbeat) VALUES ($1, 'zz', now()), ($2, 'zz', now() - interval '2 hours'), ($3, 'zz', now()), ($4, 'zz', now())`, [LIVE, QUIET, OTHER, NAMED]);
+    await c.query(`INSERT INTO public.sessions (id, project, last_heartbeat) VALUES ($1, 'zz', now()), ($2, 'zz', now() - interval '2 hours'), ($3, 'zz', now()), ($4, 'zz', now()), ($5, 'zz', now())`, [LIVE, QUIET, OTHER, NAMED, CUT_NAMED]);
     await c.query('INSERT INTO agentic_os.lane SELECT * FROM jsonb_populate_recordset(NULL::agentic_os.lane, $1::jsonb)', [JSON.stringify(rows)]);
     for (const [lane, on, key = BOARD] of deps) await c.query('INSERT INTO agentic_os.lane_dep (lane_id, depends_on, project_key) VALUES ($1, $2, $3)', [lane, on, key]);
     for (const e of events) {
@@ -652,9 +662,9 @@ async function plantedLog(ctx) {
 
 /**
  * A local TCP relay to the scratch server that counts connections. Over `limit` open ones, and for the first `refuseFirst`, it answers as Postgres does at
- * the connection limit of a role.
+ * the connection limit of a role. With `silent` it takes every other connection and never answers.
  */
-async function relay(ctx, limit = Infinity, refuseFirst = 0) {
+async function relay(ctx, limit = Infinity, refuseFirst = 0, silent = false) {
   const to = new URL(ctx.url);
   const count = { opened: 0, now: 0, most: 0, refused: 0 };
   const text = (code, value) => `${code}${value}\0`;
@@ -670,6 +680,7 @@ async function relay(ctx, limit = Infinity, refuseFirst = 0) {
     if (count.now >= limit || count.opened <= refuseFirst) { count.refused += 1; socket.once('data', () => socket.end(full)); return; }
     count.now += 1;
     count.most = Math.max(count.most, count.now);
+    if (silent) { socket.on('data', () => {}).on('close', () => { count.now -= 1; }); return; }
     const up = connect(Number(to.port || 5432), to.hostname);
     socket.pipe(up).pipe(socket);
     up.on('error', () => socket.destroy()).on('close', () => socket.destroy());
@@ -1126,6 +1137,176 @@ async function shimStart(ctx) {
   const code = await nothing.stop();
   if (answered) problems.push('with no checkout under the home folder the shim still answers, so it runs another copy');
   if (code === 0) problems.push('a start that serves nothing ends with exit 0');
+  return problems;
+}
+
+// ---------------------------------------------------------------- the cases of the two reviews of 2026-12-22, F1 to F8
+
+/** The longest text that an answer gives in full, and the length at which the column rule cuts a reason (board-columns.mjs). */
+const MAX_TEXT = 2000;
+const REASON_CUT = 199;
+/** `lead`, filler, then `id` so that a cut after `at` characters keeps its first `keep` characters, then more text. */
+const across = (lead, id, at, keep) => `${lead}${'x'.repeat(at - keep - lead.length - 1)} ${id} and some more text after it`;
+
+/** F1. A text is cut in the reads, before the mask sees it: half an id is no listed id any more, and it stays. */
+async function cutIds(ctx) {
+  await seed(ctx, { lanes: [
+    { id: 'zz-cut-long', state: 'blocked', note: `WAITS ON: ${across('Dave picks ', COMMENT, REASON_CUT, 9)}` },
+    { id: 'zz-cut-pr', state: 'blocked', note: `WAITS ON: ${across('Dave picks ', `PR ${PR}`, REASON_CUT, 6)}` },
+    { id: 'zz-cut-name', ...held(CUT_NAMED, 60) },
+    { id: 'zz-whole', state: 'blocked', note: `WAITS ON: Dave picks ${COMMENT} and PR ${PR} now` },
+  ] });
+  const { value, server } = await withServer(ctx, async (server) => {
+    const cards = {};
+    for (const id of ['zz-cut-long', 'zz-cut-pr', 'zz-cut-name', 'zz-whole']) cards[id] = (await server.data('board_card', { lane_id: id })).lane;
+    await allPages(server);
+    return cards;
+  });
+  const why = (id) => value[id].column_why?.untrusted_text ?? '';
+  const problems = [];
+  if (why('zz-whole') !== `Dave picks ${TOKEN} and PR ${TOKEN} now`) problems.push('control: a whole id before the cut is not masked');
+  if (!why('zz-cut-long').startsWith('Dave picks ') || !why('zz-cut-pr').startsWith('Dave picks ') || !value['zz-cut-name'].holder?.untrusted_text) problems.push('control: a reason or the name did not arrive');
+  if (/\d{4,}/.test(why('zz-cut-long'))) problems.push('the reason ends in a part of the comment id');
+  if (/PR \d/.test(why('zz-cut-pr'))) problems.push('the reason ends in a part of the pull request number');
+  if (/\d{4,}/.test(value['zz-cut-name'].holder?.untrusted_text)) problems.push('the session name shows a part of the comment id');
+  if (server.out.includes(COMMENT.slice(0, 4))) problems.push('the transcript holds a part of the comment id');
+  return problems;
+}
+
+/** F2. The real id of a card whose id is masked in the lists must say no more than an id that no card has. */
+async function listedLaneId(ctx) {
+  await seed(ctx, { lanes: [{ id: `fix-pr-${PR}`, state: 'ready' }, { id: 'zz-mine', state: 'ready' }] });
+  const db = await relay(ctx);
+  try {
+    const { value, server } = await withServer(ctx, async (server) => {
+      const ask = async (lane_id) => { const { id, ...rest } = await server.request('tools/call', { name: 'board_card', arguments: { lane_id } }); return JSON.stringify(rest); };
+      const real = await ask(`fix-pr-${PR}`);
+      const none = await ask(`fix-pr-${GOLD_PR}`);
+      const reads = db.count.opened;
+      return { real, none, reads, absent: await ask('zz-absent'), mine: await server.tool('board_card', { lane_id: 'zz-mine' }) };
+    }, { env: { AGENTIC_OS_DATABASE_URL: asReader(db.url) } });
+    const problems = [];
+    if (!value.mine.ok) problems.push('control: a card with a clean id does not open');
+    if (value.real !== value.absent) problems.push('board_card with the real id does not answer as for an absent card');
+    if (value.none !== value.absent) problems.push('board_card with a listed id that no card has does not answer as for an absent card');
+    if (value.reads) problems.push(`the two listed ids caused ${value.reads} reads, and the time of a read tells them apart`);
+    if (leaksIn(server)) problems.push('the transcript holds a listed id');
+    return problems;
+  } finally { await db.close(); }
+}
+
+/** F3. A number that is not listed can become a listed one when its text is cut. One such text must not refuse a whole card or page. */
+async function cutRecheck(ctx) {
+  const text = `${'x'.repeat(MAX_TEXT - 6)}#${PR}1 ${'y'.repeat(50)}`;
+  await seed(ctx, {
+    lanes: [{ id: 'zz-note', state: 'ready', note: text }, { id: 'zz-whole', state: 'ready', note: `see #${PR}1 now` }, { id: 'zz-mine', state: 'ready' }],
+    events: [{ lane_id: 'zz-mine', body: 'zz before' }, { lane_id: 'zz-mine', body: text }, { lane_id: 'zz-mine', body: 'zz after' }],
+  });
+  const ids = await withDb(ctx, async (c) => (await c.query('SELECT id FROM agentic_os.lane_event ORDER BY id')).rows.map((r) => String(r.id)));
+  const { value, server } = await withServer(ctx, async (server) => {
+    const page = (after_id) => server.tool('board_activity', { after_id, limit: 1 });
+    const long = await page(ids[0]);
+    return { whole: await server.tool('board_card', { lane_id: 'zz-whole' }), card: await server.tool('board_card', { lane_id: 'zz-note' }), long, next: long.ok ? await page(long.data.items[0]?.event_id) : null };
+  });
+  const problems = [];
+  if (value.whole.data?.lane.note.untrusted_text !== `see #${PR}1 now`) problems.push('control: the number that is not listed is changed in a short text');
+  if (!value.card.ok) problems.push(`the card with that note is refused with rule ${value.card.rule}`);
+  else if (!value.card.data.lane.note.untrusted_text.startsWith('xxxx')) problems.push('the note did not arrive');
+  if (!value.long.ok) problems.push(`the page with that event is refused with rule ${value.long.rule}, so no client pages past it`);
+  else if (value.next?.data?.items[0]?.body?.untrusted_text !== 'zz after') problems.push('paging by after_id does not reach the event after it');
+  if (leaksIn(server)) problems.push('the transcript holds a listed id');
+  return problems;
+}
+
+/** F4. The reason of a column quotes the note of a session, so its author is the session and not the system. */
+async function whyAuthor(ctx) {
+  await seed(ctx, MIXED);
+  const { value } = await withServer(ctx, async (server) => {
+    const got = [];
+    for (const id of ['zz-asks', 'zz-stuck']) got.push([id, (await server.data('board_card', { lane_id: id })).lane.column_why]);
+    return got;
+  });
+  return value.flatMap(([id, why]) => (!why?.untrusted_text ? [`control: ${id} has no reason`] : why.author === 'session' ? [] : [`the reason of ${id} has the author ${why.author}`]));
+}
+
+/** F5. The id list can change while a server runs for days. It counts again after 5 s, for the answers and for the request ids. */
+async function liveIdList(ctx) {
+  const text = `see PR ${GOLD_PR} now`;
+  await seed(ctx, { lanes: [{ id: 'zz-gold', state: 'ready', note: text }] });
+  const root = join(ctx.tmp, 'live-ids');
+  const put = (rel, body) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), body); };
+  const files = Object.entries(listFiles());
+  const gold = files.find(([rel]) => rel.endsWith('/rows.json'));
+  for (const [rel, body] of files) if (rel !== gold[0]) put(rel, body);
+  const env = { AGENTIC_OS_LISTED_ID_ROOT: root };
+  const other = new Server(ctx, { env }); // for the request id: a listed one ends the process
+  const problems = [];
+  try {
+    await other.request('tools/list');
+    await withServer(ctx, async (server) => {
+      const note = async () => (await server.data('board_card', { lane_id: 'zz-gold' })).lane.note.untrusted_text;
+      if (await note() !== text) problems.push('control: the number is masked before it is in the list');
+      put(...gold);
+      await wait(5500);
+      if (await note() !== `see PR ${TOKEN} now`) problems.push('an id that came into the list 5.5 s ago is shown');
+      const before = other.messages.length;
+      other.request('tools/list', {}, `PR ${GOLD_PR}`).catch(() => {});
+      if (!await Promise.race([other.ended.then(() => true), wait(3000).then(() => false)]) || other.messages.length > before) problems.push('a request id with that id still gets an answer');
+      put(files.find(([rel]) => rel.endsWith('dataset.json'))[0], '{ no json');
+      await wait(5500);
+      const args = { board_card: { lane_id: 'zz-gold' }, guide_read: { uri: 'skill://board-guide/SKILL.md' } };
+      const open = [];
+      for (const name of TOOLS) { const o = await server.tool(name, args[name]); if (o.ok || o.rule !== 'listed-id-list') open.push(name); }
+      if (open.length) problems.push(`with a list that broke 5.5 s ago ${open.join(', ')} do not refuse with rule listed-id-list`);
+    }, { env });
+  } finally { await other.stop(); }
+  return problems;
+}
+
+/** F6. The role has 10 connections, and the app shares it. One process takes 2 of them at most. */
+async function twoReads(ctx) {
+  await seed(ctx, MIXED);
+  const db = await relay(ctx);
+  try {
+    const ids = MIXED.lanes.slice(0, 20).map((l) => l.id);
+    const { value } = await withServer(ctx, async (server) => {
+      await server.request('tools/list');
+      return Promise.all(ids.map((lane_id) => server.tool('board_card', { lane_id })));
+    }, { env: { AGENTIC_OS_DATABASE_URL: asReader(db.url) } });
+    const bad = value.filter((o, i) => !o.ok || o.data.lane.id !== ids[i]);
+    return [...(bad.length ? [`${bad.length} of 20 calls got no card`] : []), ...(db.count.most > 2 ? [`20 calls at once hold ${db.count.most} connections`] : [])];
+  } finally { await db.close(); }
+}
+
+/** F7. The limit was met, and then a connection does not come up in the time that is left. That is still "busy", and not "the database is away". */
+async function busyLastTry(ctx) {
+  await oneCard(ctx);
+  const ask = async (refuseFirst) => {
+    const db = await relay(ctx, Infinity, refuseFirst, true);
+    try { return (await withServer(ctx, (server) => server.tool('board_list'), { env: { AGENTIC_OS_DATABASE_URL: asReader(db.url) } })).value; } finally { await db.close(); }
+  };
+  const [met, never] = await Promise.all([ask(1), ask(0)]);
+  const problems = [];
+  if (never.ok || never.rule === 'busy') problems.push('control: a server that never answers gives busy with no sign of the limit');
+  if (met.ok || met.rule !== 'busy') problems.push(`after one refusal at the limit and then silence the rule is ${met.rule}, and not busy`);
+  return problems;
+}
+
+/** F8. A text that was cut says so, in a list as well as on a card. */
+async function cutFlag(ctx) {
+  const texts = { 'zz-full': 'x'.repeat(MAX_TEXT), 'zz-over': 'x'.repeat(MAX_TEXT + 1) };
+  await seed(ctx, { lanes: Object.entries(texts).map(([id, note]) => ({ id, state: 'ready', note })), events: Object.entries(texts).map(([lane_id, body]) => ({ lane_id, body })) });
+  const { value } = await withServer(ctx, async (server) => {
+    const got = [];
+    for (const id of Object.keys(texts)) got.push([`the note of ${id}`, id, (await server.data('board_card', { lane_id: id })).lane.note]);
+    for (const e of (await server.data('board_activity')).items) got.push([`the event of ${e.lane_id}`, e.lane_id, e.body]);
+    return got;
+  });
+  const problems = value.length === 4 ? [] : ['control: the four texts did not arrive'];
+  for (const [where, id, got] of value) {
+    if (id === 'zz-full' && (got.untrusted_text !== texts[id] || got.cut)) problems.push(`control: ${where} has ${MAX_TEXT} characters and is cut`);
+    if (id === 'zz-over' && (got.cut !== true || got.untrusted_text.length > MAX_TEXT)) problems.push(`${where} is cut and does not say cut: true`);
+  }
   return problems;
 }
 
