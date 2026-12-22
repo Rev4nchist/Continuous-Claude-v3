@@ -906,6 +906,8 @@ async function lateDatabase(ctx) {
   return problems;
 }
 
+const lateEnds = []; // for the summary line
+
 /**
  * A client waits 2 s for the end. A timer or a handle that the server holds delays every try, and a machine that stands still delays one. So one end in
  * time of three is enough. A process that is still there after END_MS is stuck, and one such try fails the check: a server that hangs only now and then
@@ -920,6 +922,7 @@ async function endProblem(label, start) {
     const ms = Date.now() - from;
     if (ms <= 2000) return [];
     late.push(ms);
+    lateEnds.push(ms);
     process.stdout.write(`LATE      stdin-close          ${label}: the process ended after ${ms} ms\n`);
   }
   return [`${label}: the process ends after ${late.join(', ')} ms, and a client waits 2 s`];
@@ -1671,13 +1674,17 @@ function scratchDb(base, ...args) {
 }
 
 /** Run one check and print its line. Returns 'passed', 'failed' or 'not built'. */
+/** run-probes.mjs shows the last line of a probe that passes, and the last 25 lines of one that fails. So the end of the output repeats each failure. */
+const failures = [];
 async function runCheck(check, ctx) {
   const line = (word, detail = '') => process.stdout.write(`${word.padEnd(9)} ${check.name.padEnd(20)} ${check.what}${detail && ` -- ${detail}`}\n`);
   if (!check.run) { line('NOT BUILT'); return 'not built'; }
   let problems;
   try { problems = await check.run(ctx); } catch (e) { problems = [e.message]; }
   if (Array.isArray(problems) && problems.length === 0) { line('PASS'); return 'passed'; }
-  line('FAIL', redact(Array.isArray(problems) ? problems.join('; ') : 'the check gave no verdict', ctx.url));
+  const why = redact(Array.isArray(problems) ? problems.join('; ') : 'the check gave no verdict', ctx.url);
+  failures.push(`${check.name.padEnd(20)} ${why}`);
+  line('FAIL', why);
   return 'failed';
 }
 
@@ -1705,8 +1712,9 @@ async function main() {
     try { scratchDb(base, 'drop', ctx.url); dropped = true; } catch (e) { process.stdout.write(`FAIL      the scratch database ${ctx.name} was not dropped -- ${e.message}\n`); }
   }
   for (const c of BY_HAND) process.stdout.write(`BY HAND   ${c.name.padEnd(20)} ${c.what}\n`);
+  for (const f of failures) process.stdout.write(`FAILED    ${f}\n`);
   process.stdout.write(`${ME}: ${checks.length} of ${CHECKS.length} checks: ${count.passed} passed, ${count.failed} failed, ${count['not built']} not built. `
-    + `${BY_HAND.length} proofs by hand are not counted.${dropped ? ` Dropped ${ctx.name}.` : ''}\n`);
+    + `${BY_HAND.length} proofs by hand are not counted.${lateEnds.length ? ` Late ends of a process: ${lateEnds.join(', ')} ms.` : ''}${dropped ? ` Dropped ${ctx.name}.` : ''}\n`);
   if (server || shim) process.stdout.write(`${ME}: this run used a stand-in server. It proves the checks and says nothing about board-mcp.mjs.\n`);
   return !server && !shim && dropped && count.passed === checks.length ? 0 : 1;
 }
