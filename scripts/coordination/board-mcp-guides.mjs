@@ -51,14 +51,10 @@ export async function loadGuides({ guidesDir, getIds, log = (line) => process.st
     return clean;
   }
   try {
-    countDeep(null, getIds());
+    // Keep a verified snapshot during a list outage. Every access still requires a clean scan.
     loaded = await snapshot(guidesDir);
-    if (!available()) throw new Error();
-  } catch (error) {
-    if (error?.code === 'LISTED_IDS') {
-      const denied = () => ({ ok: false, kind: 'denied', rule: 'listed-id-list' });
-      return { extensions: [], guide_list: denied, guide_read: denied };
-    }
+    if (getIds() && !available()) throw new Error();
+  } catch {
     log('board MCP: guides unavailable');
     return { extensions: [], guide_list: refused, guide_read: refused };
   }

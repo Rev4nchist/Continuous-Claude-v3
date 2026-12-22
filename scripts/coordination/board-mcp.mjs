@@ -40,7 +40,7 @@ export function boardConfig(env = process.env, read = readFileSync) {
 }
 
 // One connection per actual read. The tool can finish without asking for a database
-// (guide, bad list, cache hit). A failed query stays visible to the retry policy even
+// (bad list, cache hit). A failed query stays visible to the retry policy even
 // when the caller has already translated its error to a fixed tool outcome.
 async function attempt(address, read, connectionTimeoutMillis) {
   let client;
@@ -163,6 +163,8 @@ function actorOf(args) {
 // All consumers share the same list. Keep its identity while the contents are
 // unchanged so a refresh cannot discard a pending board read or a guide scan.
 function idGetter(root) {
+  // A temporarily missing file must never remove protection, even across a failed refresh.
+  const known = new Set();
   let until = 0;
   let ids = null;
   return () => {
@@ -170,8 +172,8 @@ function idGetter(root) {
     if (now >= until) {
       until = now + 5000;
       try {
-        const next = readIdList(root);
-        if (next.length !== ids?.length || next.some((id, i) => id !== ids[i])) ids = next;
+        for (const id of readIdList(root)) known.add(id);
+        if (known.size !== ids?.length) ids = [...known];
       } catch {
         ids = null;
       }

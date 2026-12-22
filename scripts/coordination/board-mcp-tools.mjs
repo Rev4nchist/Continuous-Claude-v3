@@ -51,7 +51,7 @@ function failure(message, rule) {
 // the response. The only exempt field is a numeric JSON-RPC correlation id.
 class BoardTransport extends StdioServerTransport {
   constructor(getIds) {
-    super(process.stdin, process.stdout, { maxBufferSize: 65536 });
+    super(process.stdin, process.stdout, { maxBufferSize: 1024 * 1024 });
     this.getIds = getIds;
     this.answered = false;
   }
@@ -120,13 +120,15 @@ export async function serveBoard({ config, actor, origin, getIds, withBoardReade
       reads = createBoardReads({ ids, getIds, actor, origin });
       cachedIds = ids;
     }
-    return Object.hasOwn(reads, name) ? reads[name](db, args, id) : guides[name](args);
+    return reads[name](db, args, id);
   }
   return serveStdio(() => {
     const server = new McpServer(SERVER_INFO, { instructions, extensions: guides.extensions });
     for (const [name, [description, shape]] of Object.entries(tools)) {
       const inputSchema = z.strictObject(shape);
       server.registerTool(name, { description, inputSchema, annotations }, async (args, ctx) => {
+        if (!getIds()) return toolResult({ ok: false, kind: 'denied', rule: 'listed-id-list' });
+        if (name === 'guide_list' || name === 'guide_read') return toolResult(await guides[name](args));
         const out = await withBoardReader(config.address, (db) => call(db, name, args, ctx.mcpReq.id));
         return toolResult(out);
       });
