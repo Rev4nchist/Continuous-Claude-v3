@@ -22,6 +22,8 @@ LOG_FILE="$HOME/.claude/logs/post-commit-sync.log"
 
 # Same rule as the branch guard in scripts/sync-to-active.sh (search "SYNC_ON_MAIN"): only
 # `main` in the primary checkout syncs. Keep the two in step. SYNC_ALLOW_BRANCH=1 overrides.
+# Card main-sync-lock: the script also refuses a commit that is not on GitHub main (fork/main), so a local-only
+# commit on main logs "Sync skipped" there and changes nothing live. .githooks/pre-commit refuses it first.
 branch="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '')"
 gitdir="$(git -C "$REPO_ROOT" rev-parse --git-dir 2>/dev/null || echo '')"
 common="$(git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null || echo '')"
@@ -30,7 +32,7 @@ if [[ "${SYNC_ALLOW_BRANCH:-0}" != "1" ]] && ! [[ "$branch" == "main" && "$gitdi
     exit 0
 fi
 
-echo "Syncing to ~/.claude (background; log: $LOG_FILE)..."
+echo "Syncing to ~/.claude (background; a commit not on GitHub main is skipped; log: $LOG_FILE)..."
 mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
 # An unwritable log must not stop the sync: the `>> "$LOG_FILE"` redirect below would fail
 # before nohup starts. Fall back to /dev/null and say so.

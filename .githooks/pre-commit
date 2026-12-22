@@ -1,5 +1,8 @@
 #!/bin/sh
 # gitleaks pre-commit: scans staged changes only. See .githooks/README.md for bypass policy.
+# First: refuse a non-merge commit on primary main (card main-sync-lock). Bypass: ALLOW_MAIN_COMMIT=1 (Dave only).
+R="$(git rev-parse --show-toplevel)"
+[ -f "$R/scripts/precommit-main-guard.sh" ] && { bash "$R/scripts/precommit-main-guard.sh" || exit $?; }
 if ! command -v gitleaks >/dev/null 2>&1; then
   echo "pre-commit: gitleaks not found on PATH. Install it (see .githooks/README.md) or bypass per policy." >&2
   exit 1
