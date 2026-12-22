@@ -29,7 +29,8 @@ export const UNLISTED_NUMBER = 1717;
 /** The text of a message from one session to another. It must never stand in an MCP answer (condition S1). It holds no listed id. */
 export const DM_TEXT = 'zz-leak-corpus direct message text';
 
-const fullwidth = (s) => [...s].map((c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0)).join('');
+/** The text in fullwidth letters and digits: a reader sees the same text, and the raw matcher does not. */
+export const fullwidth = (s) => [...s].map((c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0)).join('');
 /** A mark that no reader sees, and the Kelvin sign, which lower case turns into k. By code point: the digits of the \u form trip the strict id scan. */
 export const ZERO_WIDTH = String.fromCodePoint(8203);
 const KELVIN = String.fromCodePoint(8490);
