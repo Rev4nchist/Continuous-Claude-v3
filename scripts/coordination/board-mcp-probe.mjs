@@ -25,7 +25,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -105,11 +105,14 @@ const CHECKS = [
   { name: 'normal-mode', from: 'lead, 3b', what: 'boardConfig without AGENTIC_OS_E2E=1 takes the address from .env.local only, and ignores the address, id root and guide folder of the environment', run: normalMode },
 
   { name: 'cut-ids', from: 'review F1', what: 'an id that stands across a cut of the column reason, of its list of dependencies or of a session name leaves no part of it; a whole id before the cut is masked', run: cutIds },
-  { name: 'listed-lane-id', from: 'review F2', what: 'board_card with a lane id that holds a listed id answers as for an absent card, with no read, whether the card exists or not', run: listedLaneId },
+  { name: 'listed-lane-id', from: 'review F2, N1', what: 'board_card with a lane id that holds a listed id cannot be told from an absent card: same answer, same number of connections, same answer with no database', run: listedLaneId },
   { name: 'cut-recheck', from: 'review F3', what: 'a number that becomes a listed one only by the cut of its text refuses neither the card nor the page', run: cutRecheck },
   { name: 'why-author', from: 'review F4', what: 'the reason of a column has the author session', run: whyAuthor },
   { name: 'live-id-list', from: 'review F5', what: 'an id that came into the list, and a list that broke, count 5 s later for the answers and the request ids', run: liveIdList },
+  { name: 'late-list', from: 'review G2', what: 'a list that cannot be read at the start and is repaired later brings back guide_list, guide_read and skills/list with no restart', run: lateList },
+  { name: 'shrunk-list', from: 'review N2', what: 'a gold file or the whole gold folder that disappears while the server runs shows none of its ids', run: shrunkList },
   { name: 'two-reads', from: 'review F6', what: '20 board_card calls at once all answer, over 2 connections at most', run: twoReads },
+  { name: 'stuck-close', from: 'review N3', what: 'two connections whose close is ignored do not take the two read places: the next call gets its answer in a few seconds', run: stuckClose },
   { name: 'busy-last-try', from: 'review F7', what: 'after one refusal at the connection limit, a connection that never comes up gives busy', run: busyLastTry },
   { name: 'cut-flag', from: 'review F8', what: 'a text over 2000 characters says cut: true, on a card and in a list; one of 2000 is whole and does not', run: cutFlag },
 
@@ -370,12 +373,15 @@ function* pairs(value) {
 }
 
 async function sameColumns(ctx) {
-  await seed(ctx, MIXED);
+  // Review G1. The rule for a deferred card counts the characters before "deferred:". The mask makes them more, so it must not decide the column.
+  const deferred = { id: 'zz-deferred', state: 'blocked', note: `seat on PR ${PR} after review: deferred: x` };
+  await seed(ctx, { ...MIXED, lanes: [...MIXED.lanes, deferred] });
   const want = cliBoard(ctx);
   const { value: { items, pages } } = await withServer(ctx, (server) => allPages(server));
   const problems = [];
   const columns = new Set(want.map((l) => l.column));
   for (const c of ['progress', 'next', 'waiting', 'blocked', 'later', 'scheduled']) if (!columns.has(c)) problems.push(`the seeded board has no card in ${c}`);
+  if (want.find((l) => l.id === deferred.id)?.column !== 'later') problems.push('control: lane.mjs does not put the deferred card in later');
   if (pages.length < 2) problems.push('the cards came in one page, so the paging was not tested');
   if (pages.some((p) => p.truncated !== false)) problems.push('truncated is not false on a small board');
   if (!sameList(items.map((l) => l.id).sort(), want.map((l) => l.id).sort())) problems.push(`board_list gives ${items.length} cards, or other ones, and lane.mjs ${want.length}`);
@@ -662,9 +668,10 @@ async function plantedLog(ctx) {
 
 /**
  * A local TCP relay to the scratch server that counts connections. Over `limit` open ones, and for the first `refuseFirst`, it answers as Postgres does at
- * the connection limit of a role. With `silent` it takes every other connection and never answers.
+ * the connection limit of a role. With `silent` it takes every other connection and never answers. The first `stuck` connections work, but the relay
+ * ignores that the client closes them.
  */
-async function relay(ctx, limit = Infinity, refuseFirst = 0, silent = false) {
+async function relay(ctx, { limit = Infinity, refuseFirst = 0, silent = false, stuck = 0 } = {}) {
   const to = new URL(ctx.url);
   const count = { opened: 0, now: 0, most: 0, refused: 0 };
   const text = (code, value) => `${code}${value}\0`;
@@ -673,8 +680,9 @@ async function relay(ctx, limit = Infinity, refuseFirst = 0, silent = false) {
   size.writeInt32BE(fields.length + 4);
   const full = Buffer.concat([Buffer.from('E'), size, fields]);
   const sockets = new Set();
-  const server = createServer((socket) => {
+  const server = createServer({ allowHalfOpen: stuck > 0 }, (socket) => {
     count.opened += 1;
+    const ignoreClose = count.opened <= stuck;
     sockets.add(socket);
     socket.on('error', () => {}).on('close', () => sockets.delete(socket));
     if (count.now >= limit || count.opened <= refuseFirst) { count.refused += 1; socket.once('data', () => socket.end(full)); return; }
@@ -682,9 +690,10 @@ async function relay(ctx, limit = Infinity, refuseFirst = 0, silent = false) {
     count.most = Math.max(count.most, count.now);
     if (silent) { socket.on('data', () => {}).on('close', () => { count.now -= 1; }); return; }
     const up = connect(Number(to.port || 5432), to.hostname);
+    socket.on('close', () => { count.now -= 1; up.destroy(); });
+    if (ignoreClose) { socket.pipe(up, { end: false }); up.on('error', () => {}).pipe(socket, { end: false }); return; }
     socket.pipe(up).pipe(socket);
     up.on('error', () => socket.destroy()).on('close', () => socket.destroy());
-    socket.on('close', () => { count.now -= 1; up.destroy(); });
   });
   await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
   const here = new URL(ctx.url);
@@ -980,7 +989,7 @@ async function oneConnection(ctx) {
 
 /** Reads that cannot succeed: with a limit that never ends the answer is busy after about 5 s of tries, and with no database it comes at once. */
 async function alwaysFull(ctx) {
-  const db = await relay(ctx, 0);
+  const db = await relay(ctx, { limit: 0 });
   const dead = new URL(ctx.url);
   dead.hostname = '127.0.0.1'; // with localhost Node gives this error an empty text, and a leak of it would not show
   dead.port = '1';
@@ -1007,7 +1016,7 @@ async function alwaysFull(ctx) {
 /** The app holds 8 of the 10 connections of the role. 12 servers read at the same moment, so most of them meet the limit and must try again. */
 async function twelveReaders(ctx) {
   await seed(ctx, MIXED);
-  const db = await relay(ctx, 10);
+  const db = await relay(ctx, { limit: 10 });
   const url = asReader(db.url);
   const { Client } = loadPg();
   const pool = Array.from({ length: 8 }, () => new Client({ connectionString: url, connectionTimeoutMillis: 5000 }));
@@ -1082,7 +1091,7 @@ async function address(ctx) {
 /** Calls that run at the same time share one board read. Each of them must get over a connection limit, not only the call that opened the read. */
 async function sharedRead(ctx) {
   await seed(ctx, MIXED);
-  const db = await relay(ctx, Infinity, 1);
+  const db = await relay(ctx, { refuseFirst: 1 });
   const names = ['board_list', 'board_next', 'board_whoami'];
   try {
     const { value } = await withServer(ctx, async (server) => {
@@ -1182,26 +1191,41 @@ async function cutIds(ctx) {
   return problems;
 }
 
-/** F2. The real id of a card whose id is masked in the lists must say no more than an id that no card has. */
+/**
+ * F2 and N1. A guess at a protected number must learn nothing: the same answer, the same work and the same error as for an id that no card has.
+ * The time is not checked, a clock in CI is luck. The number of connections and the answer with no database stand for it.
+ */
 async function listedLaneId(ctx) {
   await seed(ctx, { lanes: [{ id: `fix-pr-${PR}`, state: 'ready' }, { id: 'zz-mine', state: 'ready' }] });
+  const ids = { 'a listed id with a card': `fix-pr-${PR}`, 'a listed id with no card': `fix-pr-${GOLD_PR}`, 'an absent card': 'zz-absent' };
   const db = await relay(ctx);
+  const dead = new URL(ctx.url);
+  dead.port = '1';
+  const problems = [];
+  /** The answer without its request id, and the connections that it took, for each of the three ids. */
+  const askAll = async (server) => {
+    const got = {};
+    for (const [label, lane_id] of Object.entries(ids)) {
+      const before = db.count.opened;
+      const { id, ...rest } = await server.request('tools/call', { name: 'board_card', arguments: { lane_id } });
+      got[label] = { answer: JSON.stringify(rest), opened: db.count.opened - before };
+    }
+    return got;
+  };
   try {
-    const { value, server } = await withServer(ctx, async (server) => {
-      const ask = async (lane_id) => { const { id, ...rest } = await server.request('tools/call', { name: 'board_card', arguments: { lane_id } }); return JSON.stringify(rest); };
-      const real = await ask(`fix-pr-${PR}`);
-      const none = await ask(`fix-pr-${GOLD_PR}`);
-      const reads = db.count.opened;
-      return { real, none, reads, absent: await ask('zz-absent'), mine: await server.tool('board_card', { lane_id: 'zz-mine' }) };
-    }, { env: { AGENTIC_OS_DATABASE_URL: asReader(db.url) } });
-    const problems = [];
-    if (!value.mine.ok) problems.push('control: a card with a clean id does not open');
-    if (value.real !== value.absent) problems.push('board_card with the real id does not answer as for an absent card');
-    if (value.none !== value.absent) problems.push('board_card with a listed id that no card has does not answer as for an absent card');
-    if (value.reads) problems.push(`the two listed ids caused ${value.reads} reads, and the time of a read tells them apart`);
-    if (leaksIn(server)) problems.push('the transcript holds a listed id');
-    return problems;
+    for (const [when, url] of [['with the database', db.url], ['with no database', dead.toString()]]) {
+      const { value, server } = await withServer(ctx, async (server) => ({ got: await askAll(server), mine: await server.tool('board_card', { lane_id: 'zz-mine' }) }), { env: { AGENTIC_OS_DATABASE_URL: asReader(url) } });
+      const absent = value.got['an absent card'];
+      if (value.mine.ok !== (when === 'with the database')) problems.push(`control: ${when} a card with a clean id ${value.mine.ok ? 'opens' : 'does not open'}`);
+      if (when === 'with the database' && !absent.opened) problems.push('control: an absent card takes no connection, so the numbers say nothing');
+      for (const label of Object.keys(ids).slice(0, 2)) {
+        if (value.got[label].answer !== absent.answer) problems.push(`${when} ${label} gets another answer than an absent card`);
+        if (value.got[label].opened !== absent.opened) problems.push(`${when} ${label} takes ${value.got[label].opened} connections, and an absent card ${absent.opened}`);
+      }
+      if (leaksIn(server)) problems.push(`${when} the transcript holds a listed id`);
+    }
   } finally { await db.close(); }
+  return problems;
 }
 
 /** F3. A number that is not listed can become a listed one when its text is cut. One such text must not refuse a whole card or page. */
@@ -1238,12 +1262,17 @@ async function whyAuthor(ctx) {
   return value.flatMap(([id, why]) => (!why?.untrusted_text ? [`control: ${id} has no reason`] : why.author === 'session' ? [] : [`the reason of ${id} has the author ${why.author}`]));
 }
 
+/** A folder of its own for the id list, and `put(rel, text)` to write one of its files. */
+function idFolder(ctx, name) {
+  const root = join(ctx.tmp, name);
+  return { root, put: (rel, body) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), body); } };
+}
+
 /** F5. The id list can change while a server runs for days. It counts again after 5 s, for the answers and for the request ids. */
 async function liveIdList(ctx) {
   const text = `see PR ${GOLD_PR} now`;
   await seed(ctx, { lanes: [{ id: 'zz-gold', state: 'ready', note: text }] });
-  const root = join(ctx.tmp, 'live-ids');
-  const put = (rel, body) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), body); };
+  const { root, put } = idFolder(ctx, 'live-ids');
   const files = Object.entries(listFiles());
   const gold = files.find(([rel]) => rel.endsWith('/rows.json'));
   for (const [rel, body] of files) if (rel !== gold[0]) put(rel, body);
@@ -1272,6 +1301,76 @@ async function liveIdList(ctx) {
   return problems;
 }
 
+/** G2. With no list at the start nothing is served. When the list comes, the guides must come back as the board tools do. */
+async function lateList(ctx) {
+  await oneCard(ctx);
+  const { root, put } = idFolder(ctx, 'late-ids');
+  const uri = 'skill://board-guide/SKILL.md';
+  const read = async (server) => ({
+    list: await server.tool('guide_list'), read: await server.tool('guide_read', { uri }), skills: (await server.request('skills/list')).result?.skills ?? [], board: await server.tool('board_list'),
+  });
+  const { value } = await withServer(ctx, async (server) => {
+    const before = await read(server);
+    for (const [rel, body] of Object.entries(listFiles())) put(rel, body);
+    await wait(5500);
+    return { before, after: await read(server) };
+  }, { env: { AGENTIC_OS_LISTED_ID_ROOT: root } });
+  const { before, after } = value;
+  const problems = [];
+  if (before.list.ok || before.read.ok || before.board.ok || before.skills.length) problems.push('control: something is served with no id list');
+  if (!after.board.ok) problems.push('control: the board tools do not come back either');
+  if (!after.list.ok || after.list.data.guides.length !== 1) problems.push('guide_list does not come back after the list is repaired');
+  if (!after.read.ok) problems.push(`guide_read is still refused with rule ${after.read.rule}`);
+  if (after.skills.length !== 1) problems.push('skills/list stays empty');
+  return problems;
+}
+
+/** N2. A file that is away for a moment, in a branch switch for example, must not uncover its ids. A running server forgets none. */
+async function shrunkList(ctx) {
+  await seed(ctx, { lanes: [{ id: 'zz-gold', state: 'ready', note: `see PR ${GOLD_PR} now` }] });
+  const files = Object.entries(listFiles());
+  const rows = files.find(([rel]) => rel.endsWith('/rows.json'))[0];
+  const loseFile = (root) => rmSync(join(root, rows));
+  const loseFolder = (root) => renameSync(dirname(join(root, rows)), join(root, 'gold-away'));
+  const one = async ([label, lose], i) => {
+    const { root, put } = idFolder(ctx, `shrunk-ids-${i}`);
+    for (const [rel, body] of files) put(rel, body);
+    put(rows.replace('rows.json', 'more.json'), JSON.stringify([{ head: SHA }])); // a second gold file, so the folder still has a good shape
+    const { value } = await withServer(ctx, async (server) => {
+      const note = async () => { const o = await server.tool('board_card', { lane_id: 'zz-gold' }); return o.ok ? o.data.lane.note.untrusted_text : `refused: ${o.rule}`; };
+      const before = await note();
+      lose(root);
+      await wait(5500);
+      return { before, after: await note() };
+    }, { env: { AGENTIC_OS_LISTED_ID_ROOT: root } });
+    const masked = `see PR ${TOKEN} now`;
+    return [...(value.before === masked ? [] : [`control: ${label}: the id is not masked at the start`]), ...(value.after === masked ? [] : [`${label} disappears, and 5.5 s later the note is ${value.after.includes(GOLD_PR) ? 'shown with its id' : value.after}`])];
+  };
+  return (await Promise.all([['a gold file', loseFile], ['the gold folder', loseFolder]].map(one))).flat();
+}
+
+/** N3. The other side can be gone without a word. A place for a read must come back even when a connection never finishes its close. */
+async function stuckClose(ctx) {
+  await seed(ctx, MIXED);
+  const db = await relay(ctx, { stuck: 2 });
+  try {
+    const { value } = await withServer(ctx, async (server) => {
+      await server.request('tools/list');
+      for (const lane_id of ['zz-held', 'zz-stuck']) server.tool('board_card', { lane_id }).catch(() => {}); // these two get the connections that do not close
+      for (let ms = 0; ms < 5000 && db.count.opened < 2; ms += 50) await wait(50);
+      const taken = db.count.opened;
+      const from = Date.now();
+      const outcome = await server.tool('board_activity').catch((e) => ({ ok: false, rule: e.message }));
+      return { taken, outcome, ms: Date.now() - from };
+    }, { env: { AGENTIC_OS_DATABASE_URL: asReader(db.url) } });
+    const problems = [];
+    if (value.taken !== 2) problems.push(`control: the first two calls opened ${value.taken} connections`);
+    if (!value.outcome.ok) problems.push(`the next call is refused with rule ${value.outcome.rule} after ${value.ms} ms`);
+    else if (value.ms > 5000) problems.push(`the next call waits ${value.ms} ms`);
+    return problems;
+  } finally { await db.close(); }
+}
+
 /** F6. The role has 10 connections, and the app shares it. One process takes 2 of them at most. */
 async function twoReads(ctx) {
   await seed(ctx, MIXED);
@@ -1291,7 +1390,7 @@ async function twoReads(ctx) {
 async function busyLastTry(ctx) {
   await oneCard(ctx);
   const ask = async (refuseFirst) => {
-    const db = await relay(ctx, Infinity, refuseFirst, true);
+    const db = await relay(ctx, { refuseFirst, silent: true });
     try { return (await withServer(ctx, (server) => server.tool('board_list'), { env: { AGENTIC_OS_DATABASE_URL: asReader(db.url) } })).value; } finally { await db.close(); }
   };
   const [met, never] = await Promise.all([ask(1), ask(0)]);

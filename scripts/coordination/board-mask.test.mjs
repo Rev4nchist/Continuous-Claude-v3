@@ -584,6 +584,12 @@ describe('review F1: the reads mask a text before a rule cuts it', () => {
     });
   }
 
+  it('review G1: the mask does not move a card to another column', async () => {
+    // Breaks when the column is worked out from the masked note: the rule for "deferred:" allows 30 characters before it, and the token is longer.
+    const over = { state: 'blocked', note: `seat on PR ${IDS.find((id) => /^\d{4}$/.test(id))} after review: deferred: x` };
+    for (const more of [{}, { mask }]) for (const lane of (await read(over, () => 'a session', more)).lanes) assert.equal(lane.column, 'later', more.mask ? 'with the mask' : 'control: with no mask');
+  });
+
   it('with the option mask, by in readActivity leaves no part of the number', async () => {
     // Breaks when readActivity does not take the option: the /board page shows this name.
     const opts = { project: 'zz-board', nameOf: () => `fix PR ${COMMENT_ID}` };
