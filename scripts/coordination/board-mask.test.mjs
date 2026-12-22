@@ -15,6 +15,7 @@
  *   - a hit left after the mask passes on any board
  *   - the failure line or the readIdList error holds file content or an id
  *   - the two file names or the sha rule drift from the hook (tie tests read the hook text)
+ *   - a board read gets a new number field that can hold a listed number of under 7 digits, which the mask leaves (the closed list, last group)
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,6 +25,8 @@ import { fileURLToPath } from 'node:url';
 import { countIdsIn, holdoutIdsOf } from '../github/lib/holdout-ids.mjs';
 import * as boardMask from './board-mask.mjs';
 import { DATASET_REL, EVAL_CONFIG_REL, TOKEN, countListed, finishPage, maskListed, readIdList } from './board-mask.mjs';
+import { readActivity, readBoard, readBoards, readCard } from './board-read.mjs';
+import { KNOWN_NUMBERS, numberFields } from './fixtures/leak-corpus.mjs';
 
 // New export of card coord-board-mask-ids. Read off the namespace so the RED run on main fails per test, not at import.
 const maskLaneRows = (...a) => {
@@ -495,5 +498,50 @@ describe('coord-board-mask-ids: finishPage counts the display text too (D3, crit
   });
   it('a JSON block that does not parse is refused (the browser could not read it either)', () => {
     assert.equal(run(page('<script type="application/json" id="kb-data">[{"a":</script>')).exit, 3);
+  });
+});
+
+// Card board-mcp-p1-read-core. This group stands here and not in the Playwright spec, because pre-pr runs this file when only board-read.mjs changes.
+describe('board-mcp-p1-read-core: the closed list of number fields in the board reads', () => {
+  const at = new Date('2026-01-02T03:04:05Z');
+  /** One row for every query. A column that is not here gives a number, so a new number field shows up and does not stay null. */
+  const COLUMNS = {
+    now: at, has_dep: true, has_0007: true,
+    id: 'zz-lane', title: 'a title', track: 'ccv3', band: 'P1', branch: null, waits_on: [], held_now: true, due_at: null, remind_state: null,
+    note: 'a note', scope: 'a scope', rationale: null, done_when: null, blocked_reason: null,
+    owner_session_id: 'zz-session', owner_state: 'live', lease_expires_at: new Date('2026-01-02T03:34:05Z'), updated_at: at, done_at: at,
+    lane_id: 'zz-lane', kind: 'note', occurred_at: at, session_id: 'zz-session', body: 'a text', detail: { now: [], order: ['zz-lane'] },
+    depends_on: 'zz-other', met: false, sha: null, project: 'zz-board', project_key: 'zz-board',
+  };
+  const db = {
+    query: async (sql) => {
+      // The query of the open lanes also names state = 'done', for the dependencies: only the other queries with it are about done lanes.
+      const done = /state\s*=\s*'done'/.test(sql) && !/state\s*<>\s*'done'/.test(sql);
+      const row = { ...COLUMNS, state: done ? 'done' : 'ready' };
+      return { rows: [new Proxy(row, { get: (r, k) => (typeof k === 'symbol' || k in r ? r[k] : 7) })] };
+    },
+  };
+  const opts = { project: 'zz-board', nameOf: () => 'a session' }; // nameOf: no identity file is read
+  const readAll = async () => ({
+    board: await readBoard(db, { ...opts, done: true }), card: await readCard(db, { ...opts, laneId: 'zz-lane' }),
+    activity: await readActivity(db, opts), boards: await readBoards(db),
+  });
+
+  it('control: each read gives a row, and the collector finds a new number field in a card, a list and a nested object', async () => {
+    // Breaks when the fake rows stop reaching an answer, or when the collector skips a depth: the row below would then pass on nothing.
+    const { board, card, activity, boards } = await readAll();
+    assert.deepEqual([board.lanes.length, board.done.length, card.events.length, activity.events.length, boards.boards.length], [1, 1, 1, 1, 1]);
+    const planted = { ...board, lanes: [{ ...board.lanes[0], new_a: 1 }], new_list: [[2]], owner: { deep: { new_b: 3 } } };
+    assert.deepEqual(numberFields(planted).filter((name) => !(name in KNOWN_NUMBERS)), ['new_a', 'new_b', 'new_list']);
+  });
+
+  it('the four reads hold exactly the number fields of KNOWN_NUMBERS', async () => {
+    // Breaks when a read gets a number field that nobody judged, or when a name in the list is no longer in any read.
+    assert.deepEqual(numberFields(await readAll()), Object.keys(KNOWN_NUMBERS).sort(),
+      'a new number field: read the comment of KNOWN_NUMBERS in fixtures/leak-corpus.mjs, then add the name with a reason');
+  });
+
+  it('each name in the list has a reason', () => {
+    assert.deepEqual(Object.entries(KNOWN_NUMBERS).filter(([, why]) => typeof why !== 'string' || why.trim().length < 10).map(([name]) => name), []);
   });
 });
