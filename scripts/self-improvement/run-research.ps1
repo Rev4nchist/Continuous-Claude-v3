@@ -135,6 +135,8 @@ Set-Content -Path $promptFile -Value $prompt -Encoding utf8
 #    file writes against Edit(path) rules, not Write(path) rules), so existing code cannot change.
 #    Not listed on purpose: Bash (read-only git still runs without a rule) and Skill (the allowed-tools of a
 #    skill would give Bash back).
+#    --disallowedTools: a deny wins over any allow rule in a settings file. Bash is not denied, because
+#    research-goal.md needs git log and git diff. So a Bash allow rule in a settings file would reach this run.
 
 # PESSIMISTIC PRE-EMIT (always-emit contract, see above). Written BEFORE the long
 # call so a hard kill during it still leaves a visible, self-explaining row.
@@ -166,7 +168,7 @@ try {
   # model was (Opus, then Fable) and competed with Dave's quota; 8 of ~28 runs produced nothing.
   $headlessModel = if ($env:CCV3_HEADLESS_MODEL) { $env:CCV3_HEADLESS_MODEL } else { 'sonnet' }
   $proc = Start-Process -FilePath (Join-Path $env:USERPROFILE '.local\bin\claude.exe') `
-    -ArgumentList '-p', '--model', $headlessModel, '--permission-mode', 'dontAsk', '--allowedTools', 'Read,Grep,Glob,Edit(docs/self-improvement/**),WebSearch,WebFetch,Task' `
+    -ArgumentList '-p', '--model', $headlessModel, '--permission-mode', 'dontAsk', '--allowedTools', 'Read,Grep,Glob,Edit(docs/self-improvement/**),WebSearch,WebFetch,Task', '--disallowedTools', 'PowerShell,Skill,mcp__notion,mcp__claude_ai_Notion' `
     -RedirectStandardInput $promptFile -RedirectStandardOutput $outFile -RedirectStandardError $errFile `
     -NoNewWindow -PassThru
   # Touch .Handle so .ExitCode stays readable after exit (long-standing PS quirk:
