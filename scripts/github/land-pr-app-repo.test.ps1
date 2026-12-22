@@ -36,7 +36,8 @@ Copy-Item -LiteralPath $script -Destination (Join-Path $ownGithub 'land-pr.ps1')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'review-status.mjs') -Destination (Join-Path $ownGithub 'review-status.mjs') -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\git-safe.ps1') -Destination (Join-Path $own 'scripts\git-safe.ps1') -Force
 $entry = @{ remote = 'origin'; required_checks = @('checks', 'gitleaks'); reviewers = 'none'; cli_review = $false; migrations = 'none' }
-Set-Content -LiteralPath (Join-Path $own 'review-router.config.json') -Value (@{ appRepos = @{ 'rev4nchist/factory-scratch-check' = $entry } } | ConvertTo-Json -Depth 6)
+# The combined check has its own test (land-pr-combined.test.ps1) and no stub here: warn, since no key in any root means enforce.
+Set-Content -LiteralPath (Join-Path $own 'review-router.config.json') -Value (@{ land = @{ combined_check = 'warn' }; appRepos = @{ 'rev4nchist/factory-scratch-check' = $entry } } | ConvertTo-Json -Depth 6)
 $script = Join-Path $ownGithub 'land-pr.ps1'
 $realNode = (Get-Command node -CommandType Application | Select-Object -First 1).Source
 $oldPath = $env:PATH

@@ -139,6 +139,13 @@ test('F9 a top-level key that only starts with the word coderabbit is not codera
   assert.deepEqual(r.changed, ['coderabbit_extra.demoted.a']);
 });
 
+test('F10 a flip that returns land.combined_check to warn or off fails and names it (breaks if the land gate can be switched down inside a flip PR)', () => {
+  for (const word of ['warn', 'off']) {
+    assertRefusedAt(flipped((h) => { h.land = { ...h.land, combined_check: word }; }), 'land.combined_check');
+  }
+  assert.equal(REAL.land?.combined_check, 'enforce', 'the real config pins enforce, so the two flips above are real changes');
+});
+
 test('live: the base and head config of a flip PR pass (runs only when FLIP_BASE_FILE and FLIP_HEAD_FILE are both set)', (t) => {
   const { FLIP_BASE_FILE: baseFile, FLIP_HEAD_FILE: headFile } = process.env;
   if (!baseFile && !headFile) { t.skip('FLIP_BASE_FILE and FLIP_HEAD_FILE are not set'); return; }
