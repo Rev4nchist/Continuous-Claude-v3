@@ -5,6 +5,7 @@
 // How the wrapper can fail, one test each:
 //   the report or the exit code of a healthy run is lost      a FAIL row does not reach the exit code or the log
 //   a missing script looks like a pass                        a hanging audit never ends       an API key reaches the child
+//   the output cannot be read back and the log does not say so
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -65,6 +66,29 @@ test('an audit that hangs is killed at the limit with exit 124', win, () => {
   const r = run(fixture({ script: 'setInterval(() => {}, 1000);' }), { CCV3_MEMORY_AUDIT_TIMEOUT_SEC: '2' });
   assert.equal(r.code, 124);
   assert.match(r.log, /TIMEOUT/);
+});
+
+test('an output that cannot be read back leaves one line with a code in the log, and the exit code of the audit stays', win, () => {
+  // The stand-in takes the read right away from its own output file, as a virus scanner can. GetTempFileName follows TMP, so the file is in our folder.
+  const script = [
+    "import { spawnSync } from 'node:child_process';",
+    "import { readdirSync } from 'node:fs';",
+    "import { join } from 'node:path';",
+    "for (const f of readdirSync(process.env.TMP).filter((n) => n.endsWith('.tmp'))) {",
+    "  spawnSync('icacls', [join(process.env.TMP, f), '/deny', '*S-1-1-0:(RD)'], { windowsHide: true });",
+    '}',
+    "console.log('verdict: FAIL');",
+    'process.exitCode = 1;',
+  ].join('\n');
+  const fx = fixture({ script });
+  const tmp = join(fx.root, 'tmp');
+  mkdirSync(tmp);
+  const r = run(fx, { TMP: tmp, TEMP: tmp });
+  assert.equal(r.code, 1, r.log);
+  assert.doesNotMatch(r.log, /verdict/, 'the output was read: the case is not set up');
+  assert.match(r.log, /OUTPUT NOT READ: UnauthorizedAccessException/);
+  assert.ok(!r.log.includes(tmp), 'a path is in the log line');
+  assert.deepEqual(readdirSync(tmp), [], 'the two temp files are removed');
 });
 
 test('an API key in the environment does not reach the audit', win, () => {
