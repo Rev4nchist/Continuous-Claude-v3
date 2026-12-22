@@ -36,7 +36,9 @@
  *   yes. Approval by tap (seat ruling 2026-12-15 17:10, card t3-guard-send-flow): the flip is allowed only when the caller's own transcript holds
  *   Dave's tap on an AskUserQuestion that names this brief, its content id and its Summary line, with the canonical text and options (approve second),
  *   answered "Yes, approve this brief", not used before. The content id is re-computed from the text on disk at flip time. The flip changes the
- *   review line and nothing else. While such a question is open, the brief text cannot change. The first try is denied with the exact input. A child
+ *   review line and nothing else. While such a question is open, the brief text cannot change, for the seat and for a child. A child also
+ *   cannot change a pending brief when its payload names no readable transcript (<session_id>.jsonl inside a transcript root, under
+ *   the size cap), because an open question cannot be ruled out. The first try is denied with the exact input. A child
  *   never flips. A used-tap list that cannot be read fails closed.
  *   A new file never says yes, and a brief that says yes is frozen. The header rule is scripts/coordination/brief-header.mjs, the same one the
  *   sender reads; a quote in the body is not a header. A file named -summary.md or -summaryN.md (any case) is never a brief: it can change only
@@ -803,9 +805,16 @@ function writeDecision(name: string, input: GuardInput, env: GuardEnv): Decision
       ? ok('write-summary') : deny(`${name.toLowerCase()}: a summary file holds no Dave-Reviewed line and no Seat Disposition`);
   }
   if (isEditableBrief(after)) {
-    // A tap question for this text that Dave has not answered holds the text: the seat cannot swap what he is reading under it (aegis P1).
-    if (!isChild(input) && scanTap(input, env, diskName, briefHash(text), briefSummary(text))?.open) {
+    // A tap question for this text that Dave has not answered holds the text for every caller: nobody swaps what he is reading
+    // under it (aegis P1; a background child, aegis P2 2026-12-22).
+    const scan = scanTap(input, env, diskName, briefHash(text), briefSummary(text));
+    if (scan?.open) {
       return deny(`${name.toLowerCase()}: a tap question for this text is open; wait for Dave's answer before you change the brief`);
+    }
+    // A child payload may name another transcript than the seat's, so no readable one is no proof that nothing is open. The seat
+    // passes here: its flip is denied without a transcript.
+    if (!scan && isChild(input)) {
+      return deny(`${name.toLowerCase()}: a child call may not change a pending brief when the guard cannot read the transcript for an open tap question; the seat makes this change`);
     }
     return ok('write-pending-brief');
   }

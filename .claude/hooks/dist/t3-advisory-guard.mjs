@@ -1117,8 +1117,12 @@ function writeDecision(name, input, env) {
     return !mentionsReviewLine(after) && !dispositionFilled(after) ? ok("write-summary") : deny(`${name.toLowerCase()}: a summary file holds no Dave-Reviewed line and no Seat Disposition`);
   }
   if (isEditableBrief(after)) {
-    if (!isChild(input) && scanTap(input, env, diskName, briefHash(text), briefSummary(text))?.open) {
+    const scan = scanTap(input, env, diskName, briefHash(text), briefSummary(text));
+    if (scan?.open) {
       return deny(`${name.toLowerCase()}: a tap question for this text is open; wait for Dave's answer before you change the brief`);
+    }
+    if (!scan && isChild(input)) {
+      return deny(`${name.toLowerCase()}: a child call may not change a pending brief when the guard cannot read the transcript for an open tap question; the seat makes this change`);
     }
     return ok("write-pending-brief");
   }

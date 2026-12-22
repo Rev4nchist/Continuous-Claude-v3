@@ -880,9 +880,10 @@ describe('F1 a child never reaches the Program Seat (red-team 2026-12-14)', () =
     expect(allowed(flipEdit())).toBe(false);
     expect(allowed(flipWrite())).toBe(false);
   });
-  it('allows a child to edit and to create a pending brief, and to run a read row', () => {
-    // change that turns it red: deny every child write or every child shell row
-    expect(allowed(asChild(tool('Edit', { file_path: file(), old_string: '# Body', new_string: '# Body 2' })))).toBe(true);
+  it('allows a child to create a pending brief and to run a read row, and denies its edit with no readable transcript', () => {
+    // change that turns it red: deny every child write or every child shell row, or pass an edit that cannot be checked
+    expect(decide(asChild(tool('Edit', { file_path: file(), old_string: '# Body', new_string: '# Body 2' })), env()))
+      .toMatchObject({ allow: false, reason: expect.stringContaining('cannot read the transcript') });
     expect(allowed(asChild(tool('Write', { file_path: path.join(adv, 'child-new.md'), content: PENDING })))).toBe(true);
     expect(allowed(asChild(shell('git log -n 1')))).toBe(true);
   });
@@ -1280,6 +1281,7 @@ describe('K2 approval by tap', () => {
     fs.writeFileSync(file('k2-other.md'), BODY);
     fs.rmSync(ledger, { force: true, recursive: true });
     fs.rmSync(tp, { force: true });
+    fs.rmSync(path.join(trDir, 'agent-a1b2c3.jsonl'), { force: true });
   });
 
   // The first try is denied, and the deny text hands the seat the exact question to ask.
@@ -1455,6 +1457,33 @@ describe('K2 approval by tap', () => {
     writeTap({ answer: null });
     expect(decide2(childWrite())).toMatchObject({ allow: false, reason: expect.stringContaining('question for this text is open') });
   });
+  it('allows a child write of a pending brief when its transcript shows no open question', () => {
+    writeTap({ answer: 'No, not yet' });
+    expect(decide2(childWrite()).allow).toBe(true);
+  });
+  it.each([
+    ['no transcript_path', () => childWrite({ transcript_path: undefined })],
+    ['a transcript that is not <session_id>.jsonl', () => childWrite({ transcript_path: path.join(trDir, 'agent-a1b2c3.jsonl') })],
+    ['a transcript that does not exist', () => childWrite({ session_id: 'sess-gone', transcript_path: path.join(trDir, 'sess-gone.jsonl') })],
+  ])('denies a child change of a pending brief with %s', (_label, make) => {
+    writeTap({ answer: null });
+    fs.copyFileSync(tp, path.join(trDir, 'agent-a1b2c3.jsonl'));
+    expect(decide2(make())).toMatchObject({ allow: false, reason: expect.stringContaining('cannot read the transcript') });
+  });
+  it('denies the approval question that is not asked alone', () => {
+    const d = decide2(tool('AskUserQuestion', { questions: [canonical('k2-pending.md', contentId(BODY)), oneQ[0]] }));
+    expect(d).toMatchObject({ allow: false, reason: expect.stringContaining('alone') });
+  });
+  // Critic 3 (12-15): the other spelling on a file system that ignores case.
+  it('denies the approval question that names the brief in another spelling', (ctx) => {
+    if (!fs.existsSync(file('K2-PENDING.md'))) ctx.skip();
+    expect(decide2(askTap('K2-PENDING.md', contentId(BODY)))).toMatchObject({ allow: false, reason: expect.stringContaining('another spelling') });
+  });
+  it('allows the flip through another spelling with the tap for the name on disk', (ctx) => {
+    if (!fs.existsSync(file('K2-PENDING.md'))) ctx.skip();
+    writeTap();
+    expect(decide2(flip({}, 'K2-PENDING.md')).allow).toBe(true);
+  });
 
   // Critic 3 / seat (d): a used-tap list that cannot be read fails closed.
   it('denies the flip when the used-tap list cannot be read (a folder in its place)', () => {
@@ -1465,22 +1494,22 @@ describe('K2 approval by tap', () => {
 
   // Seat ruling 2026-12-15 18:23 (aegis closing P1): the content id is the full sha256, so no offline collision of a short prefix can bind a tap to other text.
   it('the approval question carries the full 64-hex sha256 as its content id', () => {
-    expect(contentId(BODY)).toHaveLength(64);
+    expect(decide2(flip()).reason).toMatch(/content id [0-9a-f]{64}\)/);
     expect(decide2(askTap('k2-pending.md', contentId(BODY))).allow).toBe(true);
   });
   it('denies an approval question that carries only the first 12 hex digits of the id', () => {
-    expect(decide2(askTap('k2-pending.md', contentId(BODY).slice(0, 12))).allow).toBe(false);
+    expect(decide2(askTap('k2-pending.md', contentId(BODY).slice(0, 12)))).toMatchObject({ allow: false, reason: expect.stringContaining('must name a flat .md brief and its content id') });
   });
   it('denies an approval question whose id differs from the real one only past the first 48 bits (the last hex digit)', () => {
     const id = contentId(BODY);
     const last = id.endsWith('0') ? '1' : '0';
-    expect(decide2(askTap('k2-pending.md', id.slice(0, 63) + last)).allow).toBe(false);
+    expect(decide2(askTap('k2-pending.md', id.slice(0, 63) + last))).toMatchObject({ allow: false, reason: expect.stringContaining('must match the pending brief') });
   });
   it('denies the flip with a tap whose id differs from the text on disk only past the first 48 bits', () => {
     const id = contentId(BODY);
     const last = id.endsWith('0') ? '1' : '0';
     writeTap({ hash: id.slice(0, 63) + last });
-    expect(decide2(flip()).allow).toBe(false);
+    expect(decide2(flip())).toMatchObject({ allow: false, reason: expect.stringContaining('needs Dave\'s tap') });
   });
   it('names the reason for a brief that already says yes: it is not pending', () => {
     fs.writeFileSync(file('k2-yes.md'), BODY.replace('pending', 'yes'));
@@ -1491,10 +1520,10 @@ describe('K2 approval by tap', () => {
 
   // Aegis closing P3: NTFS ignores case, so the open-question lock must find the question under the on-disk name of the file.
   it('denies a change to a pending brief through another spelling of its name while its question is open', (ctx) => {
-    if (fs.existsSync(file('K2-PENDING.MD'))) { /* a case-insensitive file system: the other spelling reaches the same file */ } else { ctx.skip(); }
+    if (!fs.existsSync(file('K2-PENDING.md'))) ctx.skip(); // only a file system that ignores case reaches the same file
     writeTap({ answer: null });
-    const e = { ...tool('Write', { file_path: file('K2-PENDING.MD'), content: BODY.replace('# Body', '# Body 2') }), session_id: SID, transcript_path: tp } as GuardInput;
-    expect(decide2(e).allow).toBe(false);
+    const e = { ...tool('Write', { file_path: file('K2-PENDING.md'), content: BODY.replace('# Body', '# Body 2') }), session_id: SID, transcript_path: tp } as GuardInput;
+    expect(decide2(e)).toMatchObject({ allow: false, reason: expect.stringMatching(/question for this text is open/) });
   });
 });
 
