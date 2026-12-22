@@ -83,6 +83,15 @@ describe('startWithoutEnd: the notes of the lanes this session holds', () => {
     expect(startWithoutEnd(board('HOOK BUILD START 11:00 CST'), 'S1')).toBe(true);
     expect(startWithoutEnd(board('HEAVY START 11:00 CST'), 'S1')).toBe(true);
   });
+  // Live 12-22 09:33: a note that only waited for the word deferred the ctx-cycle compact with no run open.
+  it('a note that waits for a START word is safe', () => {
+    expect(startWithoutEnd(board('WAITS ON: the seat HOOK BUILD START word'), 'S1')).toBe(false);
+    expect(startWithoutEnd(board('WAITS ON: auto /compact (ctx-cycle). NEXT: commit, push; guard source + dist after HOOK BUILD START.'), 'S1')).toBe(false);
+  });
+  it('a START with a clock time holds, and its END clears it', () => {
+    expect(startWithoutEnd(board('PRE-PR START 08:02:36'), 'S1')).toBe(true);
+    expect(startWithoutEnd(board('HOOK BUILD START 09:41 CST. HOOK BUILD END 09:44 CST.'), 'S1')).toBe(false);
+  });
   it('a note with PRE-PR END or VOID after the START is safe', () => {
     expect(startWithoutEnd(board('PRE-PR END 11:51 CST: PASS. Earlier PRE-PR START 11:39.'), 'S1')).toBe(false);
     expect(startWithoutEnd(board('VOID 11:37 CST: the run lock said WAIT. The PRE-PR START at 11:36 is void.'), 'S1')).toBe(false);
