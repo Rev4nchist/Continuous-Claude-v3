@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 import * as boardMask from '../../../scripts/coordination/board-mask.mjs';
 import {
-  COMMENT, GOLD_PR, IDS, PR, SHA, UNLISTED_NUMBER, VARIANTS, WORD, ZERO_WIDTH, listFiles, plant,
+  COMMENT, GOLD_PR, GOLD_SHA, IDS, PR, SHA, UNLISTED_NUMBER, VARIANTS, WORD, ZERO_WIDTH, fullwidth, listFiles, plant,
 } from '../../../scripts/coordination/fixtures/leak-corpus.mjs';
 
 /**
@@ -99,6 +99,13 @@ test.describe('strings', () => {
     expect(need('maskDeep')({ note: mixed }, ids)).toEqual({ value: { note: `#${TOKEN}7 and #${TOKEN}` }, masked: 2 });
   });
 
+  test('masks a folded sha that stands right after an old token', () => {
+    // Breaks when the reader pass reads the token itself: it ends in a hex letter, and the letter and the sha make one run that is no listed sha.
+    const glued = `${TOKEN}${fullwidth(GOLD_SHA)}`;
+    expect(countListed(readerView(glued), ids), 'control: the matcher cannot see it, so 0 hits prove nothing here').toBe(0);
+    expect(need('maskDeep')({ note: glued }, ids)).toEqual({ value: { note: `${TOKEN}${TOKEN}` }, masked: 1 });
+  });
+
   test('gives a copy and leaves its input alone', () => {
     // Breaks when maskDeep writes into the rows it got: a cached board would then change under a second reader.
     const planted = plant(`see PR ${PR} now`);
@@ -185,10 +192,84 @@ test.describe('numbers', () => {
     expect(need('maskDeep')(value, ids)).toEqual({ value, masked: 0 });
   });
 
+  test('masks a long listed number as the size of a file, next to its uri and digest', () => {
+    // Breaks when the mask has an exception for something that looks like a skill entry.
+    const file = { uri: 'skill://board-guide/SKILL.md', digest: `sha256:${'0'.repeat(64)}`, size: long };
+    expect(need('maskDeep')({ files: [file] }, ids)).toEqual({ value: { files: [{ ...file, size: TOKEN }] }, masked: 1 });
+  });
+
   test('masks the text and keeps the number when both hold the same listed id', () => {
     // Breaks when a hit in one field decides for its neighbour.
     const out = need('maskDeep')({ note: `see #${PR}`, lease_left_s: short }, ids);
     expect(out).toEqual({ value: { note: `see #${TOKEN}`, lease_left_s: short }, masked: 1 });
+  });
+});
+
+test.describe('values that JSON cannot carry', () => {
+  /** An object inside an object, `levels` deep, with `text` at the bottom. */
+  const nest = (levels: number, text: string): unknown => {
+    let value: unknown = { note: text };
+    for (let i = 1; i < levels; i += 1) value = { in: value };
+    return value;
+  };
+  const cycle = (text: string): unknown => {
+    const value: Record<string, unknown> = { note: text };
+    value.list = [{ back: value }];
+    return value;
+  };
+  const refused: [string, (text: string) => unknown][] = [
+    ['a cycle', cycle], ['250 levels', (text) => nest(250, text)], ['20000 levels', (text) => nest(20_000, text)],
+    ['a Date', (text) => ({ note: text, v: new Date(0) })], ['a Map', (text) => ({ v: new Map([['note', text]]) })], ['a function', (text) => ({ v: () => text })],
+    ['a bigint', (text) => ({ note: text, v: BigInt(1) })], ['NaN', (text) => ({ note: text, v: [Number.NaN] })],
+  ];
+
+  test('control: JSON hides an id in a Map and in a function, so a count of 0 proves nothing there', () => {
+    // Breaks when JSON starts to write these values: the two rows below would then not be needed.
+    for (const v of [new Map([['note', `see #${PR}`]]), () => `see #${PR}`]) expect(hits(String(JSON.stringify({ v })))).toBe(0);
+  });
+
+  for (const name of ['maskDeep', 'countDeep'] as const) {
+    test(`${name} throws MASK_INPUT with a fixed text for a cycle, too many levels and a value that JSON changes or drops`, () => {
+      // Breaks when one of them passes in silence, overflows the stack, or puts board data in the error text.
+      const fn = name === 'maskDeep' ? need('maskDeep') : need('countDeep');
+      const errorOf = (value: unknown): { code?: string; message: string } => {
+        try {
+          fn(value, ids);
+          return { message: 'nothing was thrown' };
+        } catch (error) {
+          return error as { code?: string; message: string };
+        }
+      };
+      const wrong = refused.filter(([, make]) => {
+        const [first, second] = [errorOf(make(`see #${PR}`)), errorOf(make('a clean text'))];
+        return first.code !== 'MASK_INPUT' || second.code !== 'MASK_INPUT' || first.message !== second.message || hits(first.message) > 0;
+      });
+      expect(wrong.map(([label]) => label)).toEqual([]);
+    });
+  }
+
+  test('masks at 150 levels', () => {
+    // Breaks when a much lower limit on the levels is used.
+    const out = need('maskDeep')(nest(150, `see #${PR}`), ids);
+    expect(out).toEqual({ value: nest(150, `see #${TOKEN}`), masked: 1 });
+  });
+
+  test('the same object in two places is no cycle, and each place is masked', () => {
+    // Breaks when every object that was seen before counts as a cycle, or when the second place is skipped.
+    const shared = { note: `see #${PR}` };
+    const clean = { note: `see #${TOKEN}` };
+    expect(need('maskDeep')({ a: shared, list: [shared, { b: shared }] }, ids)).toEqual({ value: { a: clean, list: [clean, { b: clean }] }, masked: 3 });
+    expect(need('countDeep')({ a: shared, b: shared }, ids)).toBeGreaterThan(0);
+  });
+
+  test('__proto__ is an ordinary key: its value is kept and masked', () => {
+    // Breaks when the copy is made by plain assignment: the value then becomes the prototype, and it is in no key and in no JSON text.
+    const planted: unknown = JSON.parse(`{"__proto__":{"note":"see #${PR}"},"a":1}`);
+    const out = need('maskDeep')(planted, ids);
+    expect(JSON.stringify(out.value)).toBe(`{"__proto__":{"note":"see #${TOKEN}"},"a":1}`);
+    expect(Object.getPrototypeOf(out.value)).toBe(Object.prototype);
+    expect(out.masked).toBe(1);
+    expect(need('countDeep')(planted, ids)).toBeGreaterThan(0);
   });
 });
 
