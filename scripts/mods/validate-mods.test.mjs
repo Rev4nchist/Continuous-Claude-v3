@@ -83,7 +83,7 @@ test('a refused name in the manifest warnings fails too; unrelated warnings and 
 // S2 a cut loses a file, reorders them, or makes a shard over the size
 // S3 a shard folder holds a test file of another shard, the node_modules, or lacks a helper or a fixture
 // S4 a failing shard hides the next ones, the counts are not summed, a shard with no counts passes, zero tests pass
-// S5 the clock is per shard (a 9 minute step could run 45), or a step past its limit does not say "stopped at N s"
+// S5 the clock is per shard (a 25 minute step could run many times that), or a step past its limit does not say "stopped at N s"
 const tree = files => {
   const root = mkdtempSync(join(tmpdir(), 'mods-shard-test-'));
   for (const rel of files) {
@@ -151,10 +151,10 @@ test('S6 a shard folder that cannot be removed prints one line with its path, re
   assert.ok(seen[0].retryDelay > 0);
 });
 
-test('S5 the 9 minute clock runs over all shards; a step past it says "stopped at 540 s", not NaN counts; the limit sits under the 10 minutes of pre-pr', () => {
+test('S5 the 25 minute clock runs over all shards; a step past it says "stopped at 1500 s", not NaN counts; the limit sits under the 28 minutes of pre-pr', () => {
   assert.equal(leftMs(1_000, 1_000 + 100_000, TEST_LIMIT_MS), TEST_LIMIT_MS - 100_000);
   assert.ok(leftMs(1_000, 1_000 + TEST_LIMIT_MS, TEST_LIMIT_MS) <= 0);
   const stopped = shardsVerdict([{ status: 0, pass: 5, fail: 0, lines: [] }], true, TEST_LIMIT_MS);
-  assert.deepEqual([stopped.ok, stopped.short], [false, 'test stopped at 540 s']);
-  assert.ok(TEST_LIMIT_MS < 10 * 60_000 && TEST_LIMIT_MS > 280_000);
+  assert.deepEqual([stopped.ok, stopped.short], [false, 'test stopped at 1500 s']);
+  assert.ok(TEST_LIMIT_MS < 28 * 60_000 && TEST_LIMIT_MS > 280_000);
 });

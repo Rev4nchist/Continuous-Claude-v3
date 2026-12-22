@@ -38,6 +38,12 @@ type Opts = {
   // Stage 3: the session state the idle poll reads, what the compact does, and what happens to the resume text.
   status?: 'idle' | 'busy' | 'waiting' | 'absent'
   compact?: 'ok' | 'skip' | 'throw' | 'hang'
+  // Card ctx-cycle-desktop-abort: a desktop session refuses the plugin's compact and takes /compact. 'busy' also leaves the session busy.
+  refuse?: 'headless' | 'busy'
+  // The kit cannot make command.run reject: a hook that throws is skipped. That branch of compactByCommand has no test here.
+  command?: 'ok' | 'skip' | 'silent'
+  // The roster read after a refusal does not answer until the test calls host.release().
+  stallSurfaces?: boolean
   dropResume?: boolean
   onGuard?: () => void
   onList?: () => void
@@ -71,7 +77,10 @@ const world = (on: On, o: Opts = {}) => {
   on('session.root', () => ({ value: o.root ?? 'C:/r' }))
   // The engine's client roster: empty in a -p run and at a desktop start; a reloaded copy in a desktop session sees 'desktop'.
   const roster: string[] = [...(o.surfaces ?? [])]
-  ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', () => ({ value: [...roster] }))
+  ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', async () => {
+    if (o.stallSurfaces === true && seen.events.includes('compact')) await new Promise<void>(done => { host.release = done })
+    return { value: [...roster] }
+  })
   const sum = o.sum
   const factsDown = async (): Promise<void> => {
     if (sum?.hang === true) await new Promise(() => undefined)
@@ -99,8 +108,21 @@ const world = (on: On, o: Opts = {}) => {
     }
     return { value: (live.status === 'absent' ? {} : { state: { status: live.status } }) as never }
   })
-  on('session.compact', async () => {
-    seen.events.push('compact')
+  // The /compact the mod runs raises session.compact with trigger manual: the test hands in the call that raises it.
+  const host: { manual: (() => Promise<unknown>) | null; release: (() => void) | null } = { manual: null, release: null }
+  ;(on as unknown as (name: string, h: (_$: unknown, e: { command: string }) => unknown) => void)('command.run', async (_$, e) => {
+    seen.events.push(`command:${e.command}`)
+    if (o.command !== 'silent') await host.manual?.()
+    return { text: 'Compacted' }
+  })
+  on('session.compact', async (_$, e) => {
+    const manual = (e as { trigger?: string }).trigger === 'manual'
+    seen.events.push(manual ? 'compact:manual' : 'compact')
+    if (!manual && o.refuse !== undefined) {
+      if (o.refuse === 'busy') live.status = 'busy'
+      throw new Error('$.session.compact: not available in a headless (-p / SDK) session yet')
+    }
+    if (manual && o.command === 'skip') return { skip: 'a classic hook blocked it' } as never
     if (live.compact === 'throw') throw new Error('compact rejected')
     if (live.compact === 'hang') await new Promise(() => undefined)
     if (live.compact === 'skip') return { skip: 'a classic hook blocked it' } as never
@@ -203,7 +225,7 @@ const world = (on: On, o: Opts = {}) => {
   on('session.attach', (_$, e) => ({ clientId: e.clientId }))
   on('turn.start', (_$, e) => ({ turnId: e.turnId }) as never)
   on('turn.complete', (_$, e) => ({ text: e.answer }))
-  return { clock, seen, env, kv, disk, live, roster }
+  return { clock, seen, env, kv, disk, live, roster, host }
 }
 
 const start = ($: Engine, isInteractive = true) => $.session.start({ cwd: 'C:/r', surface: isInteractive ? 'terminal' : null, isInteractive } as never)
@@ -1662,4 +1684,75 @@ describe('ctx-cycle boot as a state x event table (engine)', () => {
       }
     })
   }
+})
+
+// Card ctx-cycle-desktop-abort (probe 12-21): in a desktop session the engine refuses $.session.compact() and /compact run by the mod compacts.
+describe('ctx-cycle desktop compact through the command (engine)', () => {
+  const desktop = async ($: Engine, on: On, o: Opts) => {
+    const w = world(on, { surfaces: ['desktop'], refuse: 'headless', ...o })
+    w.host.manual = () => $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'x', toolUses: [] }] } as never)
+    await toReady($, w)
+    await pollOnce(w)
+    return w
+  }
+
+  test('DC1 a refused compact runs /compact once, then one resume', async ($, on) => {
+    const w = await desktop($, on, {})
+    expect(w.seen.events).toEqual(['compact', 'command:compact', 'compact:manual', 'resume'])
+    expect(phaseOf(w)).toBe('resuming')
+  })
+
+  test('DC2 a /compact that a hook skips fails the cycle: no resume', async ($, on) => {
+    const w = await desktop($, on, { command: 'skip' })
+    expect(phaseOf(w)).toBe('failed')
+    expect(resumes(w)).toEqual([])
+    expectTold(w, /skipped/)
+  })
+
+  test('DC4 a /compact that returns with no compaction fails the cycle: no resume', async ($, on) => {
+    const w = await desktop($, on, { command: 'silent' })
+    expect(phaseOf(w)).toBe('failed')
+    expect(resumes(w)).toEqual([])
+  })
+
+  test('DC5 a refusal that leaves the session busy queues no /compact: the poll tries again', async ($, on) => {
+    const w = await desktop($, on, { refuse: 'busy' })
+    expect(w.seen.events).toEqual(['compact'])
+    expect(phaseOf(w)).toBe('ready')
+  })
+
+  test('DC6 a terminal session never runs /compact', async ($, on) => {
+    const w = await desktop($, on, { surfaces: [] })
+    expect(w.seen.events).toEqual(['compact'])
+    expect(phaseOf(w)).toBe('ready')
+  })
+
+  test('DC10 a cycle that failed on its deadline during the reads runs no /compact', async ($, on) => {
+    const w = await desktop($, on, { stallSurfaces: true })
+    await w.clock.advance(5 * 60_000 + 1000)
+    expect(phaseOf(w)).toBe('failed')
+    w.host.release?.()
+    await settle(w)
+    expect(w.seen.events).toEqual(['compact'])
+  })
+
+  test('DC7 the log keeps one line with a reason for the refusal', async ($, on) => {
+    const w = await desktop($, on, {})
+    const log = w.seen.writes.filter(x => x.path.endsWith('.log.jsonl')).at(-1)?.data ?? ''
+    expect(log).toContain('"outcome":"compact-rejected"')
+    expect(log).toMatch(/"reason":"[^"]{5,}/)
+  })
+})
+
+
+describe('compactReason', () => {
+  test('DC8 the probe message keeps its words and loses the call prefix', () => {
+    const real = 'ccv3-mods: $.session.compact: not available in a headless (-p / SDK) session yet: compaction here runs inside a turn (a /compact prompt); catch it and carry on'
+    expect(model.compactReason(new Error(real))).toStartWith('not available in a headless')
+    expect(model.compactReason(new Error(real)).length).toBeLessThanOrEqual(160)
+  })
+  test('DC9 ids and paths leave the reason; an empty error still says something', () => {
+    expect(model.compactReason('refused for 45a61c13-0000-4000-8000-000000000000 at C:/Users/x/y.json')).toBe('refused for <id> at <path>')
+    expect(model.compactReason(new Error(''))).toBe('no reason given')
+  })
 })
