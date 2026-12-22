@@ -26,7 +26,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
-import { BASE_COMMIT_TOKEN, gatesFor, runPreflight, unownedNotes, withBase } from './pre-pr.mjs';
+import { BASE_COMMIT_TOKEN, gatesFor, runPrePr, runPreflight, unownedNotes, withBase } from './pre-pr.mjs';
 
 registerTempCleanup();
 
@@ -266,7 +266,7 @@ test('R9v: every code file the ratchet reads in this repo selects the gate', () 
   assert.deepEqual(missed, [], 'the ratchet reads these files and a change to them does not select it');
 });
 
-test('R9u: the gate gets the pinned base commit, not the local base name (preflight)', async () => {
+for (const [name, entry] of [['preflight', runPreflight], ['run', runPrePr]]) test(`R9u: the gate gets the pinned base commit, not the local base name (${name})`, async () => {
   const HEAD = 'a'.repeat(40);
   const BASE = 'b'.repeat(40);
   const git = (args) => {
@@ -282,7 +282,7 @@ test('R9u: the gate gets the pinned base commit, not the local base name (prefli
   const seen = [];
   const exec = (spec) => { seen.push(spec); return { status: 0, stdout: '', stderr: '', timedOut: false }; };
   const gate = gatesFor(['scripts/x.mjs']).find((g) => g.id === 'raw-mkdtemp');
-  const r = await runPreflight({
+  const r = await entry({
     root: makeTempDir('raw-mkdtemp-pf-'), git, exec, config: {}, skipCr: true, peek: () => ({ needed: false }),
     bodyText: ['- **Proof type:** harness', `- **RED:** \`node --test x.test.mjs\` failed @ ${BASE.slice(0, 7)}`, '```', 'fail 1', '```', `- **GREEN:** \`node --test x.test.mjs\` passed @ ${HEAD.slice(0, 7)}`, '```', 'pass 1', '```', ''].join('\n'),
     fetch: () => ({ state: 'ok' }), summaryCheck: () => ({ result: { step: 'summary', status: 'PASS', detail: '', notes: [] } }),

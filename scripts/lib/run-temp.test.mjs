@@ -441,7 +441,7 @@ test('RT26: a nested keep mark that fails to write is written at a second name',
   const real = fs.writeFileSync;
   let failed = 0;
   fs.writeFileSync = (path, ...rest) => {
-    if (!failed && String(path).includes('.ccv3-keep-')) {
+    if (String(path).endsWith(`.ccv3-keep-${process.pid}`)) {
       failed += 1;
       throw Object.assign(new Error('not allowed'), { code: 'EPERM' });
     }
@@ -454,7 +454,8 @@ test('RT26: a nested keep mark that fails to write is written at a second name',
     fs.writeFileSync = real;
     syncBuiltinESMExports();
   }
-  assert.equal(failed, 1, 'the first write failed');
+  assert.equal(failed, 1, 'the first name was tried one time');
+  assert.equal(existsSync(join(parent.root, `.ccv3-keep-${process.pid}-2`)), true, 'the mark is at the second name');
   assert.equal(parent.close({ live: 0 }), 'kept: nested');
 });
 

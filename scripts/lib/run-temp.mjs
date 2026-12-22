@@ -173,7 +173,7 @@ function closeReused(root, opts, mayMark) {
 function writeKeepMark(mark, why) {
   for (const name of [mark, `${mark}-2`]) {
     try { writeFileSync(name, why, { flag: 'wx' }); return; } catch (e) {
-      if (e?.code === 'EEXIST') return; // a mark that cannot be written never changes the run
+      if (e?.code === 'EEXIST') return; // a taken name keeps the root all the same
     }
   }
 }

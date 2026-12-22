@@ -1623,7 +1623,7 @@ export function defaultCrRunner({ cwd, args, timeoutMs, streamTo = null, onTick 
     const forget = () => { if (activeCr === child) activeCr = null; };
     child.on('error', (err) => { forget(); error = String(err.message); errorCode = err.code; finish(null); });
     child.on('close', (code, signal) => {
-      if (runTemp && (signal || code === null)) runTempDoubt = true; // a grandchild of the review may outlive it (kept: timeout)
+      if (runTemp && signal) runTempDoubt = true; // a grandchild of the review may outlive it (kept: timeout)
       forget();
       finish(code);
     });
