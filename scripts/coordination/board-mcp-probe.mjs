@@ -98,7 +98,7 @@ const CHECKS = [
   { name: 'read-only-role', from: 'section 5, J11', what: 'the server connects as agentic_os_app, and an insert as that role is denied', run: readOnlyRole },
   { name: 'one-connection', from: 'J9', what: 'a read holds one connection, and 0 are open after the answer', run: oneConnection },
   { name: 'twelve-readers', from: 'section 5, J9', what: '12 server processes read at once under a limit of 10 connections while a pool of 8 holds its own and still answers, and no read fails; when the limit never ends, the answer is busy after about 5 s', run: twelveReaders },
-  { name: 'shared-read', from: 'lead', what: 'three board tools called at once all answer when the first connection of their shared read meets the connection limit', run: sharedRead },
+  { name: 'shared-read', from: 'lead', what: 'three board tools called at once all answer when the first connection of their shared read meets the connection limit, or never comes up', run: sharedRead },
   { name: 'address', from: 'J10', what: 'no address stops the server; test mode stops at a live name or another host, and never opens an env file', run: address },
 
   { name: 'shim-start', from: 'lead', what: 'the server starts through .claude/scripts/board-mcp.mjs from another folder and lists the seven tools; a start that serves nothing never ends with exit 0', run: shimStart },
@@ -1006,7 +1006,7 @@ async function alwaysFull(ctx) {
       if (!/^[a-z0-9-]+$/.test(value.outcome.rule ?? '')) problems.push(`${label}: the rule is not a fixed word`);
       if (label === 'full' && value.outcome.rule !== 'busy') problems.push(`with a limit that never ends the rule is ${value.outcome.rule}, and not busy`);
       if (label === 'full' && !(value.ms > 3000 && value.ms < 7000)) problems.push(`with a limit that never ends the answer comes after ${value.ms} ms, and not after about 5 s`);
-      if (label === 'down' && value.ms > 3000) problems.push(`with no database the read tries for ${value.ms} ms, and only the connection limit allows that`);
+      if (label === 'down' && value.ms > 3000) problems.push(`with no database the read tries for ${value.ms} ms, and a refused connect ends the read at once`);
       if (/too many|53300|agentic_os_app|ECONNREFUSED|127\.0\.0\.1/.test(server.out + server.err)) problems.push(`${label}: an answer or stderr holds the text of the database error`);
     }
     if (db.count.opened < 10 || db.count.opened > 60) problems.push(`the read tried ${db.count.opened} times in 5 s, so it does not wait a few tenths of a second between two tries`);
@@ -1089,18 +1089,23 @@ async function address(ctx) {
   return problems;
 }
 
-/** Calls that run at the same time share one board read. Each of them must get over a connection limit, not only the call that opened the read. */
+/** Calls that run at the same time share one board read. Each of them must get over a connection limit and over a connect that times out, not only the call that opened the read. */
 async function sharedRead(ctx) {
   await seed(ctx, MIXED);
-  const db = await relay(ctx, { refuseFirst: 1 });
+  return (await Promise.all([sharedReadWith(ctx, { refuseFirst: 1 }), sharedReadWith(ctx, { silent: 1 })])).flat();
+}
+
+async function sharedReadWith(ctx, first) {
+  const db = await relay(ctx, first);
   const names = ['board_list', 'board_next', 'board_whoami'];
+  const label = first.silent ? 'silent' : 'limit';
   try {
     const { value } = await withServer(ctx, async (server) => {
       await server.request('tools/list');
       return Promise.all(names.map((name) => server.tool(name)));
     }, { env: { AGENTIC_OS_DATABASE_URL: asReader(db.url) } });
-    const problems = value.flatMap((o, i) => (o.ok ? [] : [`${names[i]} was refused with rule ${o.rule}`]));
-    if (db.count.refused !== 1) problems.push(`the relay refused ${db.count.refused} connections, and not the first one`);
+    const problems = value.flatMap((o, i) => (o.ok ? [] : [`${label}: ${names[i]} was refused with rule ${o.rule}`]));
+    if (db.count.refused !== (first.refuseFirst ?? 0) || db.count.opened < 2) problems.push(`control, ${label}: the relay refused ${db.count.refused} of ${db.count.opened} connections`);
     return problems;
   } finally { await db.close(); }
 }
@@ -1419,7 +1424,7 @@ async function slowConnect(ctx) {
   };
   const [once, never] = await Promise.all([ask(1), ask(Infinity)]);
   const problems = [];
-  if (once.opened < 1 || never.opened < 1) problems.push('control: the relay saw no connection');
+  if (once.opened < 2 || never.opened < 2) problems.push(`control: the relay saw ${once.opened} and ${never.opened} connections, and each read needs a second try`);
   if (!once.ok) problems.push(`one silent connection ends the read with ${once.rule}, and the database is there`);
   if (never.ok || never.rule !== 'offline') problems.push(`silence to the end gives ${never.ok ? 'an answer' : never.rule}, and not offline`);
   if (never.ms < 4000 || never.ms > 8000) problems.push(`silence to the end takes ${Math.round(never.ms)} ms, and not 4 to 8 s`);
