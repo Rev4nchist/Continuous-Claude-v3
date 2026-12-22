@@ -1963,11 +1963,6 @@
         {
           "event": "PostToolUse",
           "matcher": "",
-          "file": "mcp-activity-tracker.mjs"
-        },
-        {
-          "event": "PostToolUse",
-          "matcher": "",
           "file": "periodic-extract.mjs"
         },
         {
@@ -2084,6 +2079,11 @@
           "event": "PostToolUse",
           "matcher": "Write|Edit",
           "file": "tree-invalidate.mjs"
+        },
+        {
+          "event": "PostToolUse",
+          "matcher": "mcp__.*",
+          "file": "mcp-activity-tracker.mjs"
         },
         {
           "event": "PostToolUseFailure",
