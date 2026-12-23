@@ -25,6 +25,7 @@ import { buildDayReaders } from '../src/lib/day-readers';
  *   9 an unknown Stuck kind throws or shows an empty line
  *   10 a malformed row throws or shows an empty line
  *   11 the last event ignores a newer note, or a note-only session reads "not checked" (card pages-today-v1-line)
+ *   12 the session rows come in another order than on the Today page (card pages-v2-data-run-export)
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -62,9 +63,10 @@ const FACTS = {
   sources: SOURCES_OK,
 };
 
-/** The cells of the rows of one table of the Today page, between `<h2>name</h2>` and the next `<h2>`. */
+/** The cells of the rows of one table of the Today page, between the `<h2>` that starts with `name` and the next `<h2>`. */
 function pageRows(html: string, name: string): string[][] {
-  const start = html.indexOf(`<h2>${name}</h2>`);
+  const start = html.indexOf(`<h2>${name}`);
+  expect(start, `the Today page holds a heading that starts with "${name}"`).toBeGreaterThan(-1);
   const end = html.indexOf('<h2>', start + 1);
   const part = html.slice(start, end === -1 ? undefined : end);
   const body = /<tbody>([\s\S]*?)<\/tbody>/.exec(part)?.[1] ?? '';
@@ -72,6 +74,9 @@ function pageRows(html: string, name: string): string[][] {
     [...row[1].matchAll(/<td>([\s\S]*?)<\/td>/g)].map((c) => c[1].replace(/<[^>]+>/g, '')),
   );
 }
+
+/** The session rows as the home reads them: holder, lane, goal, last event. The page also has a State column (3rd), which the home does not show. */
+const sessionCells = (html: string): string[][] => pageRows(html, 'Held lanes').map((c) => [c[0], c[1], c[3], c[4]]);
 
 function pageStuck(html: string): string | null {
   const m = /<div class="stuck"><b>Stuck:<\/b> ([\s\S]*?)<\/div>/.exec(html);
@@ -114,9 +119,9 @@ test('4 a failed git source is "not checked", never "no lands"', () => {
 
 test('5 a session row equals the Today page cell: holder, lane, goal and last event', () => {
   const r = buildDayReaders(FACTS);
-  const rows = pageRows(today.renderToday(FACTS, {}), 'Sessions');
+  const rows = sessionCells(today.renderToday(FACTS, {}));
   expect(r.sessions.checked).toBe(true);
-  expect(r.sessions.items.map((s) => [s.holder, s.lane, s.goal, s.lastEvent])).toEqual(rows.map((row) => row.slice(0, 4)));
+  expect(r.sessions.items.map((s) => [s.holder, s.lane, s.goal, s.lastEvent])).toEqual(rows);
   expect(r.sessions.items[1]).toMatchObject({ holder: 'no holder', lastEvent: 'not checked', lapsed: true, idleHours: null });
   expect(r.sessions.items[0]).toMatchObject({ lapsed: false, idleHours: 0, band: 'P1' });
 });
@@ -132,7 +137,16 @@ test('11 the last event is the newer of the last work and the last note, as on t
   const facts = { ...FACTS, board: { ...FACTS.board, sessions } };
   const home = buildDayReaders(facts).sessions.items.map((s) => s.lastEvent);
   expect(home).toEqual(['12:00', '13:00', '12:00', '11:00']);
-  expect(home).toEqual(pageRows(today.renderToday(facts, {}), 'Sessions').map((cells) => cells[3]));
+  expect(home).toEqual(sessionCells(today.renderToday(facts, {})).map((cells) => cells[3]));
+});
+
+test('12 the rows keep the order of the Today page: working, waiting, parked, no state, lapsed, not counted', () => {
+  const row = (lane: string, more: Record<string, unknown>) => ({ ...FACTS.board.sessions[0], lane, ...more });
+  const sessions = [row('apart', { apart: true }), row('lapsed', { lapsed: true }), row('none', {}), row('parked', { parked_note: true }), row('waits', { state: 'review' }), row('working', { state: 'active' })];
+  const facts = { ...FACTS, board: { ...FACTS.board, sessions } };
+  const home = buildDayReaders(facts).sessions.items.map((s) => s.lane);
+  expect(home).toEqual(['working', 'waits', 'parked', 'none', 'lapsed', 'apart']);
+  expect(home).toEqual(sessionCells(today.renderToday(facts, {})).map((cells) => cells[1]));
 });
 
 test('6 sessions and Stuck are "not checked" while the lane export is not ok, even with rows present', () => {
