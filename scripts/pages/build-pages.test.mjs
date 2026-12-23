@@ -390,6 +390,20 @@ test('D1 three asks and one decisions entry marked none render "Decide today (2)
   assert.ok(html.includes('card-old'));
 });
 
+test('one base on Today: parked lanes print apart, the master card is no held lane, and an ask marked none is not stuck', () => {
+  const board = {
+    asks: { count: 1, oldest_days: 30, rows: [{ id: 'card-old', title: 'Old flag', band: null, age_days: 30 }] }, new_cards: 0, parked: 134,
+    sessions: [{ lane: 're-program', title: 'seat', lapsed: false, apart: true }, { lane: 'card-x', title: 'x', lapsed: false }],
+  };
+  const facts = A2_FACTS({ board, stuck: [{ kind: 'asks-over-limit', n: 1 }, { kind: 'blocked-no-ask', n: 2 }] });
+  const html = renderToday(facts, { decisions: { 'card-old': { action: 'none', text: 'No action needed.' } } });
+  assert.ok(html.includes('<b>1</b>lanes held'), 'the master card is kept apart');
+  assert.ok(html.includes('2 blocked lanes wait with no ask to you'));
+  assert.ok(!html.includes('older than 21 days'), 'the one old ask is answered with no action');
+  assert.ok(html.includes('On the 2027 list: 134'));
+  assert.ok(renderToday(facts, {}).includes('1 ask is older than 21 days'), 'an unmarked old ask stays stuck');
+});
+
 test('D2 decide rows are ordered by band (P0, P1, P2, none) and then by age', () => {
   const html = renderToday(A2_FACTS(), { decisions: { 'card-p1': { action: 'decide', text: 'Pick a band.' } } });
   const at = (s) => html.indexOf(s);

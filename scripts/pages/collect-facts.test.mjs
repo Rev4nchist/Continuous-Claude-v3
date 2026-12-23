@@ -44,6 +44,24 @@ test('boardFacts counts asks on open lanes only and the blocked lanes with no as
   assert.equal(b.open, 3);
 });
 
+// Card pages-v2-data-run-export, step 4: Today counts the same lanes as Lane Progress.
+test('boardFacts counts one base: reminders out, parked apart, the master card apart, and the asks keep every lane', () => {
+  const now = Date.parse('2026-12-01T12:00:00Z');
+  const live = '2026-12-01T20:00:00Z';
+  const held = (id, o = {}) => ({ id, state: 'active', track: 'ops', held: true, lease_expires_at: live, ...o });
+  const rows = [
+    { id: 'flag', state: 'blocked', track: 'ops', later: true }, { id: 'mapped', state: 'blocked', track: 'ops' }, { id: 'stuck', state: 'blocked', track: 'ops' },
+    { id: 'reminder', state: 'blocked', track: 'reminders', later: true, dave_ask_at: '2026-11-30T00:00:00Z' },
+    held('re-program', { last_work_at: '2026-11-20T00:00:00Z' }), held('quiet', { parked: true, last_work_at: '2026-11-20T00:00:00Z' }),
+  ];
+  const b = boardFacts(rows, now, new Set(['mapped']));
+  assert.deepEqual([b.lanes, b.open, b.done], [5, 5, 0]);
+  assert.equal(b.asks.count, 1, 'the ask of a reminder lane stays on the list');
+  assert.deepEqual([b.blocked_no_ask, b.parked], [1, 2]);
+  assert.deepEqual(b.sessions.map((s) => [s.lane, s.apart === true, s.parked_note === true]), [['re-program', true, false], ['quiet', false, true]]);
+  assert.deepEqual(stuckFrom(b, null).map((s) => s.kind), ['blocked-no-ask'], 'the master card and a lane its holder parked are not idle');
+});
+
 test('landRows joins a land tap to its card by the lane field and ignores other steps and days', () => {
   const text = [
     { kind: 'tap', step: 'land', at: '2026-11-30T12:00:00Z', pr: 849, lane: ['card-a'] },
