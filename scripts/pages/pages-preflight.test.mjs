@@ -116,6 +116,21 @@ test('Lane Progress data is a title check only: a newer marker does not stop it,
   });
 });
 
+// A Dashboard-store page read holds the title of the type. The page's own title is in its store, and the skill passes it.
+test('a Dashboard-store page passes on the store title, and a wrong page still stops', () => {
+  withRun(5, ({ file, argv }) => {
+    const p = file('p.html', progress('Dashboard'));
+    const other = file('o.html', progress('Some other page'));
+    const own = 'progress=CCv3 Lane Progress';
+    assert.equal(run(argv('--page', `progress=${p}`, '--store-title', own)).code, 0);
+    assert.equal(run(argv('--page', `progress=${p}`)).code, 1, 'the type title with no store title stops');
+    assert.equal(run(argv('--page', `progress=${p}`, '--store-title', 'progress=Another dashboard')).code, 1, 'a wrong store title stops');
+    assert.equal(run(argv('--page', `progress=${other}`, '--store-title', own)).code, 1, 'a saved read of another page stops');
+    const t = file('t.html', today('Dashboard', '2026-12-06T16:00:00Z'));
+    assert.equal(run(argv('--page', `today=${t}`, '--store-title', 'today=Today')).code, 2, 'a page with no store takes no store title');
+  });
+});
+
 test('an unknown page name or a missing --base is a usage error, exit 2', () => {
   withRun(5, ({ file, argv }) => {
     const f = file('x.html', today('Today', '2026-12-06T16:00:00Z'));

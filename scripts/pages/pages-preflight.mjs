@@ -3,9 +3,11 @@
  * pages-preflight -- step 1 of /pages-update as code. It fails closed before any publish.
  * It reads no claude.ai page and sends nothing. The seat saves each Artifact read output as a byte copy in the run folder; this script parses the copies.
  *
- * Usage: node scripts/pages/pages-preflight.mjs --base <iso> [--page <name>=<saved read file>]... [--budget-dir <dir>] [--now <iso>] [--artifacts <file>]
+ * Usage: node scripts/pages/pages-preflight.mjs --base <iso> [--page <name>=<saved read file>]... [--store-title <name>=<title>]... [--budget-dir <dir>] [--now <iso>] [--artifacts <file>]
  *   --base   the as-of of the build base (facts.asof.iso). A live page whose as-of is newer stops the run.
  *   --page   a pinned page name (today, progress) and its saved read. At least one is required. A name with no pin, or a repeated name, is a usage error.
+ *   --store-title  for a page whose entry has content_model dashboard-store: the title that its store gives (dash/meta). A read of such a page
+ *            holds the title of the type ("Dashboard"), so the check compares this value with the pinned titles.
  *   --now    tests only: it needs the env flag PAGES_PREFLIGHT_TEST=1, else exit 2. The run takes the clock from the machine.
  *   --artifacts  tests only, same flag: a registry file in place of .claude/artifacts.json.
  * Prints one clock line, one line per check, the publish count line of publish-count.mjs, and a last line "preflight: PASS" or "preflight: STOP".
@@ -44,7 +46,7 @@ export function loadPins(file = DEFAULT_REGISTRY) {
     const { titles, checks } = e.pin;
     if (!Array.isArray(checks) || !checks.length || !checks.every((c) => CHECKS.has(c))) return { pins: {}, error: `entry ${e.id}: pin.checks must list title and asof only, at least one` };
     if (checks.includes('title') && (!Array.isArray(titles) || !titles.length)) return { pins: {}, error: `entry ${e.id}: pin.titles is missing` };
-    pins[name] = { id: e.url, titles, checks };
+    pins[name] = { id: e.url, titles, checks, store: e.content_model === 'dashboard-store' };
   }
   return { pins, error: null };
 }
@@ -52,14 +54,19 @@ export function loadPins(file = DEFAULT_REGISTRY) {
 const TITLE = /<title>([\s\S]*?)<\/title>/i;
 const ASOF = /\bvar a=(\d{13})\b/; // today-render.mjs: the build time in epoch ms
 
+// The <title> a saved read of a Dashboard-type page holds: the type's, not the page's own.
+const STORE_TYPE_TITLE = 'Dashboard';
+
 /** The checks of one saved read. Returns { lines, ok }. */
-export function checkPage(name, pin, text, baseMs) {
+export function checkPage(name, pin, text, baseMs, storeTitle) {
   const lines = []; let ok = true;
   const stop = (s) => { lines.push(`STOP ${name}: ${s}`); ok = false; };
   if (pin.refused) { stop(pin.refused); return { lines, ok }; }
   if (pin.checks.includes('title')) {
     const m = TITLE.exec(text);
-    const title = m ? m[1].trim() : '';
+    let title = m ? m[1].trim() : '';
+    // Both must hold: the saved read is a Dashboard-type page, and the store title is a pinned one. Any other saved title is judged as it is.
+    if (pin.store && title === STORE_TYPE_TITLE && storeTitle !== undefined) title = storeTitle.trim();
     if (!title) stop('no title in the saved read');
     else if (!pin.titles.includes(title)) stop(`title "${title.slice(0, 60)}" is not one of: ${pin.titles.join(', ')}`);
     else lines.push(`ok ${name}: title "${title}"`);
@@ -80,10 +87,11 @@ export function checkPage(name, pin, text, baseMs) {
 const usage = (why) => { console.error(`pages-preflight: ${why}`); return 2; };
 
 export function main(argv) {
-  const opts = { pages: [] };
+  const opts = { pages: [], storeTitles: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i]; const v = argv[i + 1];
     if (a === '--base' || a === '--now' || a === '--budget-dir' || a === '--artifacts') { if (v === undefined) return usage(`${a} needs a value`); opts[a.slice(2)] = v; i += 1; }
+    else if (a === '--store-title') { if (v === undefined) return usage('--store-title needs name=title'); opts.storeTitles.push(v); i += 1; }
     else if (a === '--page') { if (v === undefined) return usage('--page needs name=file'); opts.pages.push(v); i += 1; }
     else return usage(`unknown argument ${a}`);
   }
@@ -105,6 +113,14 @@ export function main(argv) {
     if (seen.has(name)) return usage(`--page ${name} is given twice`);
     seen.add(name); jobs.push({ name, file: p.slice(eq + 1) });
   }
+  const storeTitles = new Map();
+  for (const s of opts.storeTitles) {
+    const eq = s.indexOf('=');
+    const name = eq > 0 ? s.slice(0, eq) : '';
+    if (!name || eq === s.length - 1) return usage(`--store-title ${s}: use name=title`);
+    if (!seen.has(name) || !pins[name].store) return usage(`--store-title ${name}: give it only with --page ${name}, for a dashboard-store page`);
+    storeTitles.set(name, s.slice(eq + 1));
+  }
 
   const c = chicago(nowMs); const d = pickDay(nowMs);
   console.log(`clock: ${new Date(nowMs).toISOString()} | Chicago ${c.date} ${String(c.hour).padStart(2, '0')}:${String(c.minute).padStart(2, '0')} | day ${d.day} (${d.why})`);
@@ -113,7 +129,7 @@ export function main(argv) {
   for (const { name, file } of jobs) {
     let text;
     try { text = fs.readFileSync(path.resolve(file), 'utf8'); } catch { console.log(`STOP ${name}: the saved read is missing or unreadable: ${file}`); stopped = true; continue; }
-    const r = checkPage(name, pins[name], text, baseMs);
+    const r = checkPage(name, pins[name], text, baseMs, storeTitles.get(name));
     r.lines.forEach((l) => console.log(l));
     if (!r.ok) stopped = true;
   }
