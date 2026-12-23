@@ -1384,6 +1384,22 @@ async function textIdNoList(ctx) {
       }
     } finally { for (const [, , server] of servers) await server.stop(); }
   }
+  // The request came in with a good list, and its read waits behind a lock until the list is broken.
+  for (const [rel, body] of files) put(rel, body);
+  const server = new Server(ctx, { env: { AGENTIC_OS_LISTED_ID_ROOT: root } });
+  try {
+    if (!(await server.tool('board_list')).ok) problems.push('control: the server does not read with a good list');
+    await withDb(ctx, async (c) => {
+      await c.query('BEGIN');
+      await c.query('LOCK TABLE agentic_os.lane IN ACCESS EXCLUSIVE MODE');
+      const answer = server.request('tools/call', { name: 'board_card', arguments: { lane_id: 'zz-mine' } }, 'probe-a').then(() => 'gets an answer', () => 'ended');
+      if (await Promise.race([answer, wait(500).then(() => 'waits')]) !== 'waits') problems.push('control: the read does not wait for the lock');
+      await breakList();
+      await c.query('ROLLBACK');
+      const how = await Promise.race([answer, wait(END_MS).then(() => 'leaves the stream open')]);
+      if (how !== 'ended') problems.push(`a list that broke during the read: the text id ${how}`);
+    });
+  } finally { await server.stop(); }
   return problems;
 }
 
