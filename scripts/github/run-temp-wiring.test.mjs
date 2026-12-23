@@ -27,6 +27,7 @@
 //   R20  a review child that timed out and then exited lets close remove the root while a writer survives (TIGER 1)
 //   R21  a check child that ended by a signal with a null status lets the CLI remove the root (TIGER 2)
 //   R22  the per-check pytest cleanup removes the home and junit folders of a root that the run owner keeps (TIGER 3)
+//   R24  a review child that a signal ended does not keep the root
 //   R14a a real run (no test context) does not use the default state folder under the home
 //   R14b a run under node --test with no records seam writes the real state folder
 import { test } from 'node:test';
@@ -92,6 +93,11 @@ if (mode === 'cr') out.result = await PRE.defaultCrRunner({ cwd: spec.cwd, args:
 if (mode === 'linger') {
   const fake = Object.assign(new EventEmitter(), { pid: 1, stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
   out.result = await PRE.defaultCrRunner({ cwd: spec.cwd, args: ['review'], timeoutMs: 300 }, { spawnFn: () => fake, killer() {}, killGraceMs: 50, tickMs: 100000 });
+}
+if (mode === 'signalled') {
+  const fake = Object.assign(new EventEmitter(), { pid: 1, stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
+  const spawnFn = () => { setImmediate(() => { fake.emit('exit', null, 'SIGTERM'); fake.emit('close', null, 'SIGTERM'); }); return fake; };
+  out.result = await PRE.defaultCrRunner({ cwd: spec.cwd, args: ['review'], timeoutMs: 60000 }, { spawnFn, killer() {}, tickMs: 100000 });
 }
 out.closed = PRE.closePreprRunTemp?.() ?? null;
 process.stdout.write(JSON.stringify(out));
@@ -454,6 +460,15 @@ test('R17: a review child that has not exited keeps the root after its time-out 
   assert.equal(out.result.timedOut, true, 'the review timed out');
   assert.equal(out.closed, 'kept: timeout');
   assert.equal(rootsIn(s.base).length, 1, 'the root stays');
+});
+
+test('R24: a review child that a signal ended keeps the root (its grandchild may still write): kept: timeout', () => {
+  const s = scratch();
+  const out = drive(s, 'signalled', { cwd: s.work });
+  assert.equal(out.result.status, null);
+  assert.equal(out.closed, 'kept: timeout');
+  assert.equal(rootsIn(s.base).length, 1, 'the root stays');
+  assert.equal(onlyRecord(s).state, 'kept: timeout');
 });
 
 /** A child that starts a detached grandchild and waits. The grandchild writes into its own Temp every 100 ms for 5 s, then reports how many writes worked. */

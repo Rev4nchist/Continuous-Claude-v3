@@ -46,6 +46,18 @@
       "wake": false
     },
     {
+      "name": "CCv3-Memory-Audit",
+      "script": ".claude/scripts/scheduled/scheduled-memory-audit.ps1",
+      "trigger": "weekly Monday 09:35",
+      "execLimitMin": 5,
+      "allowedExit": [0],
+      "maxAgeHours": 240,
+      "llm": false,
+      "battery": true,
+      "hidden": true,
+      "wake": false
+    },
+    {
       "name": "CCv3-Reminder-Tick",
       "script": ".claude/scripts/scheduled/scheduled-reminder-tick.ps1",
       "trigger": "every 5m",
