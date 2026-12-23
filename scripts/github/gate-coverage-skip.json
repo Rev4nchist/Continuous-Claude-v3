@@ -612,6 +612,14 @@
       "reason": "pre-pr gate only; CI has no step"
     },
     {
+      "path": "scripts/github/pr-card-lint.test.mjs",
+      "reason": "pre-pr gate only; CI has no step"
+    },
+    {
+      "path": "scripts/github/pr-card.test.mjs",
+      "reason": "pre-pr gate only; CI has no step"
+    },
+    {
       "path": "scripts/github/pr-checkpoint-auto.test.mjs",
       "reason": "pre-pr gate only; CI has no step"
     },
