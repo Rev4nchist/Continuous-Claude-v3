@@ -71,7 +71,8 @@ class BoardTransport extends StdioServerTransport {
     const dispatch = this.onmessage;
     this.onmessage = (message) => {
       const ids = this.getIds();
-      if (typeof message.id === 'string' && ids && countDeep(message.id, ids) !== 0) {
+      // Each answer repeats the request id. With no list a text id cannot be judged, so it gets no answer.
+      if (typeof message.id === 'string' && (!ids || countDeep(message.id, ids) !== 0)) {
         void this.close();
         return;
       }
@@ -88,6 +89,8 @@ class BoardTransport extends StdioServerTransport {
     process.exit(this.answered ? 0 : 2);
   }
 
+  // With no list there is nothing to compare with: send() then replaces every result
+  // that can hold data by a fixed refusal, and start() lets no text id in.
   unsafe(message, ids) {
     if (!ids) return false;
     const { id, ...body } = message;
