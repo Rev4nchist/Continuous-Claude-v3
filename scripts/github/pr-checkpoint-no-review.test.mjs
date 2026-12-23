@@ -39,12 +39,12 @@ const STAMP = { head: HEAD, body_sha256: BODY_SHA, results: [{ step: 'git:branch
 const file = (filename, additions = 10, deletions = 0) => ({ filename, additions, deletions });
 
 // FIVE: five control-plane files, none of them a checkpoint.critical file, so the band rule is the only rule (HIGH).
-const FIVE = ['scripts/github/cr-fix.mjs', 'scripts/github/pr-checkpoint.mjs', '.claude/plugins/x/hooks/pr-loop/a.ts', '.claude/hooks/src/shared/scoped-cleanup.ts', '.claude/hooks/src/shared/guard-log.ts']; // card re-cr-trustlist: prompt.mjs and context.mjs are trust files now
+const FIVE = ['.claude/hooks/src/shared/typosquat-detect.ts', '.claude/plugins/ccv3-mods/hooks/touched-files/index.tsx', '.claude/plugins/x/hooks/pr-loop/a.ts', '.claude/hooks/src/shared/scoped-cleanup.ts', '.claude/hooks/src/shared/guard-log.ts']; // card re-cr-trustlist: prompt.mjs and context.mjs are trust files now
 // GATE: critical files, so the band rule sits beside R3 (the second exit of the option order).
 const GATE = ['.claude/hooks/src/pre-pr-gate.ts', 'scripts/github/review-status.mjs', 'scripts/github/review-router.mjs', 'scripts/github/cr-paid.mjs', 'scripts/github/land-pr.ps1'];
 const LOW = ['apps/x/README.txt'];
 const MID = ['apps/x/src/a.ts', 'apps/x/src/b.ts', 'apps/x/src/c.ts'];
-const ELEVATED = ['scripts/github/cr-fix.mjs', 'scripts/a.mjs', 'scripts/b.mjs', 'scripts/c.mjs', 'scripts/d.mjs'];
+const ELEVATED = ['.claude/plugins/ccv3-mods/hooks/pr-loop/index.ts', 'scripts/a.mjs', 'scripts/b.mjs', 'scripts/c.mjs', 'scripts/d.mjs'];
 
 const CASES = [
   ['HIGH (band rule only)', FIVE, [], 'HIGH'],

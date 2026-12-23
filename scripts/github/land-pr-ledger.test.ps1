@@ -219,6 +219,8 @@ function Invoke-Land($case, [string[]]$extra = @(), [string]$Ledger = '', [switc
   $ownGithub = Join-Path $case.Dir 'own\scripts\github'
   New-Item -ItemType Directory -Force -Path $ownGithub | Out-Null
   Copy-Item -LiteralPath $script -Destination (Join-Path $ownGithub 'land-pr.ps1') -Force
+  # The combined check has its own test (land-pr-combined.test.ps1) and no stub here: warn, since no key in any root means enforce.
+  Set-Content -LiteralPath (Join-Path $case.Dir 'own\review-router.config.json') -Value '{ "land": { "combined_check": "warn" } }'
   try { $out = & pwsh -NoProfile -File (Join-Path $ownGithub 'land-pr.ps1') -Pr 7 -NoSync -RepoPath $case.Repo @extra 2>&1; $code = $LASTEXITCODE }
   finally { $env:PATH = $oldPath }
   $lines = @($out | ForEach-Object { "$_" })

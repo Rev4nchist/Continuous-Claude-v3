@@ -80,6 +80,15 @@ export function buildToolResponseKeys(toolResponse: unknown): string[] {
     return Object.keys(toolResponse as Record<string, unknown>);
 }
 
+/**
+ * A subagent spawn. Claude Code names the tool `Agent`; older payloads and the matcher in settings say `Task`.
+ * The gate read `Task` only, so no `agent_spawned` row was written after 2026-11-24 (card unhobble-w0-agent-hooks).
+ * Exported for unit testing.
+ */
+export function isAgentTool(toolName: unknown): boolean {
+    return toolName === 'Task' || toolName === 'Agent';
+}
+
 async function main() {
     try {
         const input = readFileSync(0, 'utf-8');
@@ -106,7 +115,7 @@ async function main() {
 
             logEvent(event);
             try { logSkill(data.session_id, skillName); } catch { /* never break */ }
-        } else if (data.tool_name === 'Task') {
+        } else if (isAgentTool(data.tool_name)) {
             const agentType = data.tool_input?.subagent_type as string || 'unknown';
             // Gate B2: see Skill branch above for context on the detector swap.
             const success = !detectToolError(data.tool_response);

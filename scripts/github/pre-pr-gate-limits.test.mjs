@@ -39,6 +39,49 @@ test('GL1: the review-eval-tests gate allows 10 minutes (the suite took 385 s al
   assert.equal(gate.timeoutMs, 10 * MIN, `review-eval-tests limit is ${gate.timeoutMs / MIN} min`);
 });
 
+// Card prepr-sync-gate-limit. Way it can fail: the sync-cursor-test gate keeps a limit below its run time. On 2026-12-17 the test took
+// 7.7 min alone on main at load 47 against a 5 minute limit, so every branch that touched scripts/sync-to-active* failed pre-pr.
+// The limit was 15 minutes. It is 40 minutes since 2026-12-21 (Dave): the CPU ran at under half of its rated clock that day.
+test('GL8: the sync-cursor-test gate allows 40 minutes (the test took 7.7 min alone on 2026-12-17)', () => {
+  const gate = gateById('sync-cursor-test');
+  assert.ok(gate, 'the gate exists');
+  assert.equal(gate.timeoutMs, 40 * MIN, `sync-cursor-test limit is ${gate.timeoutMs / MIN} min`);
+});
+
+// Card prepr-test-scripts-limit. Way it can fail: the test-scripts gate keeps a limit below its run time. On 2026-12-21 the 88-file
+// Windows batch took 1258 s alone (load 52, 2034 pass, 0 fail) against a 10 minute limit, so every branch that selects the gate failed
+// pre-pr on time (.claudedocs/e2e-fable-pass-second-opinion/test-scripts-alone.txt). The limit is 40 minutes (Dave, 12-21), room for load.
+test('GL9: the test-scripts gate allows 40 minutes (the batch took 1258 s alone on 2026-12-21)', () => {
+  const gate = gateById('test-scripts');
+  assert.ok(gate, 'the gate exists');
+  assert.equal(gate.timeoutMs, 40 * MIN, `test-scripts limit is ${gate.timeoutMs / MIN} min`);
+});
+
+// Card stamp-keep-carry-flake. Way it can fail: the github-lib-tests gate keeps a limit below its run time. On 2026-12-21 the gate passed
+// 189 of 189 in 121.6 s inside a pre-pr against a 2 minute limit and failed on time; alone it took 104 s
+// (.claudedocs/e2e-stamp-keep-carry-flake/lib-tests-alone.txt). The limit is 5 minutes, room for load.
+test('GL10: the github-lib-tests gate allows 5 minutes (189 tests took 121.6 s in a pre-pr on 2026-12-21)', () => {
+  const gate = gateById('github-lib-tests');
+  assert.ok(gate, 'the gate exists');
+  assert.equal(gate.timeoutMs, 5 * MIN, `github-lib-tests limit is ${gate.timeoutMs / MIN} min`);
+});
+
+// Card prepr-test-scripts-limit (joined with stamp-keep-carry-flake). Way it can fail: a slow gate keeps a limit that fits a full-speed
+// CPU only. On 2026-12-21 the machine sampler showed the CPU at 45 to 48 percent of its rated clock in all five failed pre-pr runs.
+test('GL11: the github-tests gate allows 45 minutes', () => {
+  const gate = gateById('github-tests');
+  assert.ok(gate, 'the gate exists');
+  assert.equal(gate.timeoutMs, 45 * MIN, `github-tests limit is ${gate.timeoutMs / MIN} min`);
+});
+
+test('GL12: the mods-validate gate allows 28 minutes, and its own test step stops first (25 minutes)', async () => {
+  const gate = gateById('mods-validate');
+  assert.ok(gate, 'the gate exists');
+  assert.equal(gate.timeoutMs, 28 * MIN, `mods-validate limit is ${gate.timeoutMs / MIN} min`);
+  const src = readFileSync(path.join(ROOT, 'scripts/mods/validate-mods.mjs'), 'utf8');
+  assert.ok(src.includes('export const TEST_LIMIT_MS = 25 * 60_000;'), 'the inner test step limit is not 25 min');
+});
+
 test('GL2: the gate runs every review-eval test file except the six git-heavy ones', () => {
   const gate = gateById('review-eval-tests');
   const args = gate.args.map((a) => a.replaceAll('\\', '/'));

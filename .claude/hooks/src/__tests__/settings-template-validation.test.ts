@@ -114,6 +114,13 @@ describe('settings.json.template', () => {
     expect(lane.some((k) => k.startsWith('PostToolUse::'))).toBe(true);
   });
 
+  // Card tracker-hook-mcp-matcher: the tracker acts only on mcp__ tools, so a row with no matcher starts a node process
+  // on every other tool call for nothing (3,827 starts against about 330 MCP calls in 9.3 h).
+  it('16c: mcp-activity-tracker is registered once, for MCP tool calls only', () => {
+    expect(templateHookNames().filter((n) => n === 'mcp-activity-tracker')).toHaveLength(1);
+    expect([...(templateHookRegistrations().get('mcp-activity-tracker') ?? [])]).toEqual(['PostToolUse::mcp__.*']);
+  });
+
   // Card compact-reload-trim (rows 2, 3, 4; measured in .claudedocs/compact-investigation/2026-12-01-reload-settings-levers.md).
   // The template carries the skill listing policy. A live file is never synced from it (sync-to-active.sh NEVER_SYNC),
   // so a drop here is silent: the next fresh machine lists every skill description again.

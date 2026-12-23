@@ -94,6 +94,7 @@ const SDK_BASELINE = Object.freeze([
   'scripts/scheduled/scheduled-cost-reconcile.test.mjs',
   'scripts/scheduled/scheduled-escape-miner.test.mjs',
   'scripts/scheduled/scheduled-lane-snapshot.test.mjs',
+  'scripts/scheduled/scheduled-memory-audit.test.mjs', // sets a fake key to prove that the wrapper removes it (card memory-index-upkeep)
   'scripts/scheduled/scheduled-open-prs.test.mjs',
   'scripts/scheduled/scheduled-reminder-tick.test.mjs',
   'scripts/scheduled/scheduled-state-backup.test.mjs',

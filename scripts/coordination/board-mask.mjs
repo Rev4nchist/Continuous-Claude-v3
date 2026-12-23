@@ -168,7 +168,7 @@ export function maskListed(text, ids) {
   return { text: out.text, masked: total };
 }
 
-const LANE_TEXT = ['title', 'scope', 'note', 'track', 'branch', 'done_when', 'rationale'];
+const LANE_TEXT = ['title', 'scope', 'note', 'track', 'branch', 'done_when', 'rationale', 'blocked_reason'];
 const SESSION_LANE_TEXT = ['title', 'scope', 'note'];
 
 /** The text as a reader sees it: compatibility forms folded (fullwidth digits), invisible marks removed, each white-space run one space. */

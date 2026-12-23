@@ -2,6 +2,8 @@
 
 Verdict: ADOPT in part (the advisor and the Opus effort pin). SKIP the Haiku and medium-effort parts.
 Status: applied in the repo. Dave applies the `NEVER_SYNC` parts to `~/.claude` by hand.
+Superseded 2026-12-20 (card advisor-replacement): the advisor tool turns off 2027-01-05, so
+`advisorModel` is removed and the `second-opinion` skill takes its call points.
 
 Source: Alvaro Cintas, https://x.com/dr_cintas/status/2107939634705559974. Its claims were checked
 against the Claude Code docs: https://code.claude.com/docs/en/advisor,

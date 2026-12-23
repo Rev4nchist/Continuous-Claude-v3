@@ -1,42 +1,31 @@
 /**
  * kanban-client.test -- runs the real browser half of the Priorities kanban (kanban-client.js) in a vm, against a fake DOM
  * and a fake artifact `db`, and checks what the page WRITES. A headless run has no `window.claude`, so this is the only
- * check of the page-side save before Dave moves a card on a published page.
+ * check of the page-side save before Dave edits a card on a published page.
  *
  * The source is assembled the way render-board.mjs inlines it: the helper functions of kanban-place.mjs as text, then
- * `var KB_BOARD`, then kanban-client.js. (A test in render-board.test.mjs checks that the rendered page inlines the same helpers.)
+ * `var LATER_CAP` and `var KB_BOARD`, then kanban-client.js. (A test in render-board.test.mjs checks that the rendered page inlines the same helpers.)
  * The fake db keeps the documented contract of db.d.ts: `set` replaces the whole doc, `update` merges nested objects and
  * replaces arrays, and `update` on a missing doc rejects `invalid_argument`.
  *
- * How the page save can fail, one test each:
- *   - a page published to the wrong artifact saves over another board's order (guard on load)
- *   - the other board's order arrives live, or between the first read and the first save (guard on snapshot and on the pre-write read)
- *   - a move waiting in the debounce window is written after the page went foreign
- *   - the save replaces the whole doc and drops appliedColumns and syncedAt (kanban-apply then counts every lane as changed)
- *   - the page writes appliedColumns or syncedAt itself
- *   - the first save on a new board is an update (rejected) or the save never stamps `board`
- *   - a stale "no doc" view makes `set` replace a doc another device created
- *   - a stale device drops lanes it does not know, or merges back lanes it does know
- *   - a doc deleted under the page makes the save fail instead of creating it
+ * The page moves no card: which column a card sits in is tested in kanban-place.test.mjs.
  *
- * How the card buttons (PR-C) can fail, one or two tests each:
- *   - Do next lands anywhere but Next index 0, or stays on at Next index 0 or on a read-only page
- *   - Move to Top or Bottom uses the wrong index (same-column Bottom is off by one), or a value that is no column writes
- *   - the Move select keeps showing a column name, or its 6 options are missing or filled twice
- *   - Top then Bottom does not return to the saved order (a write that changes nothing)
- *   - Done writes more than {status, updatedAt} (an unsaved note), writes the board doc, runs while saving or twice or before the cards loaded
+ * How the board guard can fail, one test each:
+ *   - a page published to the wrong artifact shows or saves card notes of another board (guard on load)
+ *   - the other board's stamp arrives live, or between the first read and the first save (guard on snapshot and on the pre-write read)
+ *   - the page never stamps `board`, stamps it with a `set` that drops what the doc held, or stamps it on every save
+ *   - a stamp that fails is ignored and the card is written into an unguarded db
+ *
+ * How the card buttons can fail, one or two tests each:
+ *   - Done writes more than {status, updatedAt} (an unsaved note), runs while saving or twice or before the cards loaded
  *   - the Done flag shows only on the device that tapped, or shows after the sync
  *   - Undo writes '' or the lane state read at render, not the status that was pending before Done, or leaves the flag up
  *   - the Status select or Save button fall out of step with the saved doc after Done or Undo
  *   - a Done write that fails looks like it worked
- *   - the band sentence shows when no lane is ahead, or is missing when one is; a stale flag stays after the next move
  *
- * How the Done column (PR-D) and the Scheduled column (PR-F) can fail. The page has six columns; the client moves cards in three (Next, Later, Waiting):
- *   - init throws because the phone collapse list names a column the page lacks (the stub has no Now column), or Done takes the place of In progress
- *   - on the phone Scheduled, Done or In progress starts open
- *   - a card dropped on Scheduled moves, or the saved doc still has a now key, or an old doc with columns.now fails to load or loses lanes
- *   - a card dropped on Done moves (dropTarget accepts a column that is not in COLS) and writes the board doc
- *   - the saved doc grows a done key
+ * How the columns can fail on the phone:
+ *   - init throws because the collapse list names a column the page lacks
+ *   - In progress starts closed, or Blocked starts open
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -45,6 +34,7 @@ import * as path from 'node:path';
 import * as vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import * as place from './kanban-place.mjs';
+import { placeBoard } from './board-columns.mjs';
 import { stripClientComments } from './kanban-strip.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -53,8 +43,6 @@ const RAW = fs.readFileSync(path.join(HERE, 'kanban-client.js'), 'utf8');
 const CLIENT = stripClientComments(RAW);
 /** Every element.focus() the page made, in order. Cleared by openPage. */
 const focusLog = [];
-/** Every window.scrollBy(x, y) the page made, in order. Cleared by openPage. */
-const scrollLog = [];
 /** PR-M2: what a By band row tap did, in order: 'view:<v>,<save>' from window.lbSetView and 'scroll:<id>:<opts>' from scrollIntoView. Cleared by openPage. */
 const navLog = [];
 /** The state of the page at the moment of the last scrollIntoView, so a test can check the scroll came after every layout change. */
@@ -62,8 +50,8 @@ let atScroll = null;
 // The cap is a constant of the page generator. The test reads it, so a change there cannot leave this file on another number.
 const LATER_CAP = Number(/const LATER_CAP = (\d+);/.exec(fs.readFileSync(path.join(HERE, 'render-board.mjs'), 'utf8'))?.[1]);
 const HELPERS = [
-  place.placeLanes, place.stampMs, place.isPending, place.syncState, place.fnv1a, place.hashFields, place.cardBase, place.cardDiff,
-  place.plainPrompt, place.boardMismatch, place.boardWriteKind, place.mergeUnknownColumns, place.bandAhead, place.doneChip,
+  place.stampMs, place.isPending, place.syncState, place.fnv1a, place.hashFields, place.cardBase, place.cardDiff,
+  place.plainPrompt, place.boardMismatch, place.boardWriteKind, place.doneChip,
 ];
 const DOC = 'kanban/board';
 const SYNCED = '2026-11-04T10:00:00.000Z';
@@ -197,10 +185,9 @@ const LANES = [
   { id: 'a4', state: 'done', priority: 4, title: 'A4' },
 ];
 
-/** Opens the page and waits until the saved order has loaded (or the page has refused it). */
-async function openPage({ board = 'zz-a', doc = null, lanes = LANES, noDb = false, liveDoc = true, getFails = null, cardsSilent = false, raw = false, phone = false, coarse = phone, shift = null, flagShift = 0, statusShift = 0, sched = null, schedN = null, hiddenNext = false, noLbSetView = false, schedCards = [], barH = 40 } = {}) {
+/** Opens the page and waits until the card notes have loaded (or the page has refused the db). */
+async function openPage({ board = 'zz-a', doc = null, lanes = LANES, noDb = false, liveDoc = true, getFails = null, cardsSilent = false, raw = false, phone = false, coarse = phone, schedN = null, noLbSetView = false, schedCards = [], barH = 40 } = {}) {
   focusLog.length = 0;
-  scrollLog.length = 0;
   navLog.length = 0;
   atScroll = null;
   const db = fakeDb(doc ? { [DOC]: doc } : {}, { liveDoc, getFails, cardsSilent });
@@ -214,12 +201,11 @@ async function openPage({ board = 'zz-a', doc = null, lanes = LANES, noDb = fals
   };
   /** The flag box of each card: the element the page inserted before the card's controls. */
   const flagBoxes = new Map();
+  const placed = placeBoard(lanes.map((l) => ({ held_now: true, ...l })), null).columns;
+  const colName = (id) => Object.keys(placed).find((k) => placed[k].includes(id));
   const cardEls = new Map(lanes.filter((l) => l.state !== 'done').map((l) => [l.id, stub({
     attrs: { 'data-id': l.id, 'data-hash': 'h' },
-    // shift: [top before the render, top after it] of the card below this one, to test the scroll the page makes after a move.
-    // flagShift / statusShift: pixels the layout adds below the moved card once a visible flag box / a Saving line is painted. The real page has layout; the stub fakes it here.
-    nextElementSibling: hiddenNext ? { offsetParent: null, getBoundingClientRect: (() => { let n = 0; return () => ({ top: [0, 400][Math.min(n++, 1)] }); })() } : shift ? { getBoundingClientRect: (() => { let n = 0; return () => ({ top: shift[Math.min(n++, shift.length - 1)] + layoutShift() }); })() } : null,
-    previousElementSibling: hiddenNext ? { getBoundingClientRect: () => ({ top: 100 }) } : null,
+    closest: (sel) => (sel === '.kcol' ? colEls.find((c) => c.attrs['data-col'] === colName(l.id)) : null),
     scrollIntoView(opts) {
       navLog.push('scroll:' + l.id + ':' + JSON.stringify(opts));
       atScroll = { view: navLog.some((e) => e.startsWith('view:')), detailHidden: partOf(l.id, '.kb-detail').hidden, collapsed: [...classes].filter(([, set]) => set.has('kb-collapsed')).map(([n]) => n), capped: classes.get('later').has('kb-capped') };
@@ -238,31 +224,22 @@ async function openPage({ board = 'zz-a', doc = null, lanes = LANES, noDb = fals
       part,
     });
   });
-  const layoutShift = () => {
-    const flagUp = [...flagBoxes.values()].some((b) => !b.hidden && b.children[0] && b.children[0].textContent);
-    return (flagUp ? flagShift : 0) + (els['kb-status'] && els['kb-status'].textContent === 'Saving…' ? statusShift : 0);
-  };
   const classes = new Map();
-  const colEls = ['scheduled', 'next', 'later', 'waiting', 'progress', 'done'].map((name) => stub({
+  const colEls = ['progress', 'next', 'waiting', 'blocked', 'later', 'scheduled', 'done'].map((name) => stub({
     attrs: name === 'scheduled' && schedN !== null ? { 'data-col': name, 'data-n': String(schedN) } : { 'data-col': name },
     classList: (() => {
       const set = new Set();
       classes.set(name, set);
       return { add: (c) => set.add(c), remove: (c) => set.delete(c), toggle: (c, on) => (on === undefined ? (set.has(c) ? set.delete(c) : set.add(c)) : on ? set.add(c) : set.delete(c)), contains: (c) => set.has(c) };
     })(),
-    querySelector: (sel) => (sel === '.kb-list' ? stub({ children: [] }) : sel === '.lt-more' && name === 'later' ? laterMore : stub()),
+    querySelector: (sel) => (sel === '.lt-more' && name === 'later' ? laterMore : stub()),
     // The Scheduled column holds .kb-done-card items (no data-id): the id is the text of their .kb-id.
-    querySelectorAll: (sel) => (name === 'scheduled' && sel === '.kb-done-card' ? schedEls : []),
+    querySelectorAll: (sel) => (name === 'scheduled' && sel === '.kb-done-card' ? schedEls : sel === '.kb-card' ? (placed[name] || []).map((id) => cardEls.get(id)) : []),
   }));
-  const els = { 'kb-status': stub({ closest: (sel) => (sel === '.kb-bar' ? { offsetHeight: barH } : null) }), 'kb-order': stub({ hidden: true }), 'kb-live': stub(), 'kb-data': stub({ textContent: JSON.stringify(lanes) }) };
-  // kb-sched: the scheduled lanes (id, state, band), which are not in kb-data. A string is raw text, to test bad JSON.
-  if (sched !== null) els['kb-sched'] = stub({ textContent: typeof sched === 'string' ? sched : JSON.stringify(sched) });
+  const els = { 'kb-status': stub({ closest: (sel) => (sel === '.kb-bar' ? { offsetHeight: barH } : null) }), 'kb-live': stub(), 'kb-data': stub({ textContent: JSON.stringify(lanes) }) };
   // The By band block sits outside the board. A row has a .bb-id child that holds the lane id.
   els.bb = stub();
-  // The board is 1000px wide at x 100 to 1100 and can scroll sideways (PR-K1 edge scroll). A test sets scrollLeft with setBoardScroll.
   els['kb-board'] = stub({
-    scrollLeft: 0,
-    getBoundingClientRect: () => ({ left: 100, right: 1100, top: 0, bottom: 600 }),
     querySelectorAll: (sel) => (sel === '.kb-card' ? [...cardEls.values()] : sel === '.kcol' ? colEls : []),
   });
   const document = {
@@ -279,8 +256,8 @@ async function openPage({ board = 'zz-a', doc = null, lanes = LANES, noDb = fals
     // phone: the (max-width:720px) query matches, as on a phone. coarse: the (pointer:coarse) query matches (a touch screen); it follows phone.
     // Without both the page sees a wide screen with a mouse and has no matchMedia.
     window: phone || coarse
-      ? { claude, scrollBy: (x, y) => { scrollLog.push([x, y]); }, matchMedia: (q) => ({ matches: /pointer:\s*coarse/.test(q) ? coarse : phone, addEventListener() {} }) }
-      : { claude, scrollBy: (x, y) => { scrollLog.push([x, y]); } },
+      ? { claude, matchMedia: (q) => ({ matches: /pointer:\s*coarse/.test(q) ? coarse : phone, addEventListener() {} }) }
+      : { claude },
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].fn = null; },
   };
@@ -292,48 +269,18 @@ async function openPage({ board = 'zz-a', doc = null, lanes = LANES, noDb = fals
   return {
     db,
     status: () => els['kb-status'].textContent,
-    chipHidden: () => els['kb-order'].hidden,
-    /** The Move control of a card, like a change event of its select. Any raw option value. Returns the value the page left in the select. */
-    async moveRaw(id, value) {
-      this.pick(id, value);
-      await this.fireChange(id);
-      return partOf(id, '.kb-to').value;
-    },
-    /** The select of a card as an event target: the part stub itself, so a value the page resets or keeps is visible. */
-    selectTarget(id) {
-      return Object.assign(partOf(id, '.kb-to'), { classList: { contains: (c) => c === 'kb-to' }, closest: () => cardEls.get(id) });
-    },
-    /** What the browser does to a closed select when an option is chosen: the value changes, nothing else yet. */
-    pick(id, value) { partOf(id, '.kb-to').value = value; },
-    async fireChange(id) {
-      for (const f of els['kb-board'].handlers.change || []) f({ target: this.selectTarget(id) });
-      await settle();
-    },
-    /** A key event on a card's select. Returns whether the page called preventDefault. */
-    key(id, type, key) {
-      let prevented = false;
-      for (const f of els['kb-board'].handlers[type] || []) f({ key, target: this.selectTarget(id), preventDefault() { prevented = true; } });
-      return prevented;
-    },
     /** The last element the page focused. */
     lastFocus: () => focusLog[focusLog.length - 1] || null,
     focusCount: () => focusLog.length,
-    /** The window.scrollBy calls the page made, as [x, y]. */
-    scrolls: () => scrollLog.map((c) => c.slice()),
     /** A column's collapsed class, as the phone page uses it. */
     collapse(name) { classes.get(name).add('kb-collapsed'); },
     collapsed: (name) => classes.get(name).has('kb-collapsed'),
-    /** "Bottom of <col>" in the Move select. */
-    move(id, col) { return this.moveRaw(id, 'b:' + col); },
-    /** "Top of <col>" in the Move select. */
-    moveTop(id, col) { return this.moveRaw(id, 't:' + col); },
-    /** A tap on Do next, Done or Undo of a card. No settle: two taps in a row reach the page before any write answers. */
+    /** A tap on Done or Undo of a card. No settle: two taps in a row reach the page before any write answers. */
     tap(id, cls) {
       const button = cls === 'kb-undo' ? this.flag(id).undo : partOf(id, '.' + cls);
       const target = { closest: (sel) => (sel === '.' + cls ? Object.assign(button, { closest: () => cardEls.get(id) }) : null) };
       for (const f of els['kb-board'].handlers.click || []) f({ target });
     },
-    async clickNext(id) { this.tap(id, 'kb-next'); await settle(); },
     async clickDone(id) { this.tap(id, 'kb-done'); await settle(); },
     async clickUndo(id) { this.tap(id, 'kb-undo'); await settle(); },
     /** The flag line of a card as painted: null until the page made one. */
@@ -358,22 +305,11 @@ async function openPage({ board = 'zz-a', doc = null, lanes = LANES, noDb = fals
     atScroll: () => atScroll,
     capped: () => classes.get('later').has('kb-capped'),
     moreText: () => laterMore.textContent,
-    /** A dragover on a column, like the event. Needs dragStart first. x is clientX (left out: an event with no position). colName null: the gap between two columns. */
-    dragOver(colName, y = 0, x) {
-      const col = colEls.find((c) => c.attrs['data-col'] === colName);
-      const target = { closest: (sel) => (sel === '.kcol' ? col : null) };
-      for (const f of els['kb-board'].handlers.dragover || []) f({ target, clientX: x, clientY: y, dataTransfer: {}, preventDefault() {} });
-    },
-    /** The sideways scroll position of the board, and a way to set it. */
-    boardScroll: () => els['kb-board'].scrollLeft,
-    setBoardScroll(n) { els['kb-board'].scrollLeft = n; },
     /** A part of a scheduled card (.kb-ro-detail, summary), and the root custom properties the page set. */
     schedPart: (id, sel) => schedEls.find((e) => e.querySelector('.kb-id').textContent === id).part(sel),
     rootVars: () => ({ ...rootVars }),
     /** The screen-reader line the page announces. */
     live: () => els['kb-live'].textContent,
-    /** The values of the options the page put in a card's Move select. */
-    moveOptions: (id) => partOf(id, '.kb-to').children.map((o) => o.value),
     /** A card field (.kb-note, .kb-q, .kb-sync, ...) as the page painted it. */
     part: partOf,
     /** The Save button of a card's notes form, like a click on it. */
@@ -382,169 +318,106 @@ async function openPage({ board = 'zz-a', doc = null, lanes = LANES, noDb = fals
       for (const f of els['kb-board'].handlers.click || []) f({ target });
       await settle();
     },
-    /** The start of a drag on the grip of a card, like a dragstart event. */
-    dragStart(id) {
-      const grip = { closest: () => cardEls.get(id) };
-      const target = { closest: (sel) => (sel === '.kb-grip' ? grip : null) };
-      const dataTransfer = { setData() {}, setDragImage() {} };
-      for (const f of els['kb-board'].handlers.dragstart || []) f({ target, dataTransfer, preventDefault() {} });
-    },
-    /** A drop on a column, like a drop event. */
-    async drop(colName) {
-      const col = colEls.find((c) => c.attrs['data-col'] === colName);
-      const target = { closest: (sel) => (sel === '.kcol' ? col : null) };
-      for (const f of els['kb-board'].handlers.drop || []) f({ target, clientY: 0, preventDefault() {} });
-      await settle();
-    },
-    /** Lets the 800 ms save debounce run. */
-    async debounce() {
-      for (const t of timers.splice(0)) if (t.fn && t.ms === 800) t.fn();
-      await settle();
-    },
-    async moveAndSave(id, col) { await this.move(id, col); await this.debounce(); },
+    /** A note edit and its Save: the write every guard test tries. */
+    async saveNote(id, text = 'a note') { partOf(id, '.kb-note').value = text; await this.clickSave(id); },
   };
 }
 
 const board = (extra = {}) => ({ columns: clone(APPLIED), updatedAt: '2026-11-04T09:00:00.000Z', ...extra });
-/** The fields only kanban-sync writes. */
-const SYNC_FIELDS = ['appliedColumns', 'syncedAt'];
-const assertNoSyncFields = (writes) => {
-  for (const w of writes) for (const f of SYNC_FIELDS) assert.ok(!(f in w.data), `the page wrote ${f} (${w.op})`);
-};
+const cards = (page) => page.db.log.filter((w) => w.path.startsWith('cards/'));
+const stamps = (page) => page.db.log.filter((w) => w.path === DOC);
 
 for (const liveDoc of [true, false]) {
-  test(`a doc stamped with another board: the page refuses it, says so, and never writes (realtime stream ${liveDoc ? 'answers' : 'silent'})`, async () => {
+  test(`a db stamped with another board: the page refuses it, says so, and never writes (realtime stream ${liveDoc ? 'answers' : 'silent'})`, async () => {
     const page = await openPage({ board: 'zz-a', doc: board({ board: 'zz-other', syncedAt: SYNCED }), liveDoc });
-    assert.match(page.status(), /This page belongs to board zz-a, but the saved order is for board zz-other/);
-    await page.moveAndSave('a2', 'later');
-    assert.deepEqual(page.db.log, [], 'a foreign page wrote to the other board\'s doc');
+    assert.match(page.status(), /This page belongs to board zz-a, but the saved notes are for board zz-other/);
+    assert.equal(page.db.cardSubs(), 0, 'the card notes of another board were subscribed');
+    await page.saveNote('a2');
+    await page.clickDone('a1');
+    assert.deepEqual(page.db.log, [], 'a foreign page wrote into the other board\'s db');
   });
 }
 
 test('a board doc that cannot be read: the page cannot verify its board, so it subscribes to no card notes, writes nothing and says so', async () => {
   const page = await openPage({ board: 'zz-a', doc: board({ board: 'zz-other', syncedAt: SYNCED }), getFails: new Error('boom') });
-  assert.match(page.status(), /^Board order not loaded: boom$/);
+  assert.match(page.status(), /^Card notes not loaded: boom$/);
   assert.equal(page.db.cardSubs(), 0, 'card notes of an artifact whose board could not be verified were subscribed');
-  await page.moveAndSave('a2', 'later');
+  await page.saveNote('a2');
   assert.deepEqual(page.db.log, [], 'an unverified page wrote');
 });
 
 test('no db handle (claude.use returned null): read-only, no card notes, no writes', async () => {
   const page = await openPage({ board: 'zz-a', noDb: true });
-  assert.match(page.status(), /sign in to save an order/);
+  assert.match(page.status(), /sign in to write a card note/);
   assert.equal(page.db.cardSubs(), 0);
-  await page.moveAndSave('a2', 'later');
+  await page.saveNote('a2');
   assert.deepEqual(page.db.log, []);
 });
 
-test('positive control: the same moves on a matching doc do write (so the refusal above is the guard)', async () => {
+test('positive control: on a db stamped with this board the same Save writes the card and no stamp', async () => {
   const page = await openPage({ board: 'zz-a', doc: board({ board: 'zz-a', syncedAt: SYNCED }) });
-  await page.moveAndSave('a2', 'later');
-  assert.equal(page.db.writes().length, 1);
+  await page.saveNote('a2');
+  assert.deepEqual(page.db.writes().map((w) => w.path), ['cards/a2']);
 });
 
-test('the other board\'s order arriving live locks the page, and drops a move still in the debounce window', async () => {
+test('the other board\'s stamp arriving live locks the page', async () => {
   const page = await openPage({ board: 'zz-a', doc: board({ board: 'zz-a', syncedAt: SYNCED }) });
-  await page.move('a2', 'later');
   page.db.push(DOC, board({ board: 'zz-other', syncedAt: SYNCED }));
   await settle();
-  assert.match(page.status(), /belongs to board zz-a, but the saved order is for board zz-other/);
-  await page.debounce();
-  assert.deepEqual(page.db.log, [], 'the pending move was written after the page went foreign');
-  await page.moveAndSave('a1', 'later');
-  assert.deepEqual(page.db.log, [], 'a locked page accepted another move');
+  assert.match(page.status(), /belongs to board zz-a, but the saved notes are for board zz-other/);
+  await page.saveNote('a1');
+  assert.deepEqual(page.db.log, [], 'a locked page wrote');
 });
 
-test('a doc with no board field is an old doc: allowed, and the first save stamps the board and keeps appliedColumns and syncedAt', async () => {
+test('a doc with no board field is an old doc: the first save stamps it, keeps what it held, and later saves stamp no more', async () => {
   const old = board({ appliedColumns: clone(APPLIED), syncedAt: SYNCED });
   const page = await openPage({ board: 'continuous-claude', doc: old });
   assert.doesNotMatch(page.status(), /belongs to board/);
-  await page.moveAndSave('a2', 'later');
-  const writes = page.db.writes();
-  assert.equal(writes.length, 1);
-  assert.equal(writes[0].op, 'update', 'set would replace the whole doc');
-  assert.deepEqual(Object.keys(writes[0].data).sort(), ['board', 'columns', 'updatedAt']);
-  assert.equal(writes[0].data.board, 'continuous-claude');
-  assert.deepEqual(writes[0].data.columns, { next: ['a1'], later: ['a3', 'a2'], waiting: [] });
-  assertNoSyncFields(writes);
-  const saved = page.db.read(DOC);
-  assert.equal(saved.syncedAt, SYNCED, 'the save dropped syncedAt');
-  assert.deepEqual(saved.appliedColumns, APPLIED, 'the save dropped appliedColumns');
-  assert.equal(saved.board, 'continuous-claude');
+  assert.deepEqual(page.db.log, [], 'the page wrote on load');
+  await page.saveNote('a2');
+  assert.deepEqual(stamps(page).map((w) => [w.op, w.data]), [['update', { board: 'continuous-claude' }]], 'set would replace the whole doc');
+  assert.deepEqual(page.db.read(DOC), { ...old, board: 'continuous-claude' }, 'the stamp changed the rest of the doc');
+  assert.equal(page.db.log[0].path, DOC, 'the card was written before the stamp');
+  await page.saveNote('a1');
+  await page.clickDone('a3');
+  assert.equal(stamps(page).length, 1, 'a later save stamped again');
+  assert.equal(cards(page).length, 3);
 });
 
-test('the first save on a new board creates the doc with set, stamped with the board, and tries no update first', async () => {
-  const page = await openPage({ board: 'zz-a', doc: null });
-  assert.match(page.status(), /No saved order yet/);
-  await page.moveAndSave('a2', 'later');
-  assert.deepEqual(page.db.log.map((e) => e.op), ['set']);
-  const [w] = page.db.writes();
-  assert.deepEqual(Object.keys(w.data).sort(), ['board', 'columns', 'updatedAt']);
-  assert.equal(w.data.board, 'zz-a');
-  assertNoSyncFields([w]);
-  // The second save finds the doc and merges into it.
-  await page.moveAndSave('a1', 'later');
-  assert.deepEqual(page.db.log.map((e) => e.op), ['set', 'update']);
-});
-
-test('a doc another device created after this page loaded with no doc is updated, not replaced', async () => {
-  const page = await openPage({ board: 'zz-a', doc: null });
-  page.db.seed(DOC, board({ board: 'zz-a', appliedColumns: clone(APPLIED), syncedAt: SYNCED }));
-  await page.moveAndSave('a2', 'later');
-  assert.deepEqual(page.db.log.map((e) => e.op), ['update']);
-  const saved = page.db.read(DOC);
-  assert.equal(saved.syncedAt, SYNCED);
-  assert.deepEqual(saved.appliedColumns, APPLIED);
-});
-
-test('a doc another device created for ANOTHER board after this page loaded with no doc is not written to', async () => {
-  const page = await openPage({ board: 'zz-a', doc: null });
-  page.db.seed(DOC, board({ board: 'zz-other', syncedAt: SYNCED }));
-  await page.moveAndSave('a2', 'later');
-  assert.deepEqual(page.db.log, []);
-  assert.match(page.status(), /saved order is for board zz-other/);
-});
-
-test('a doc deleted under the page after load: the save creates it with set instead of failing', async () => {
-  const page = await openPage({ board: 'zz-a', doc: board({ board: 'zz-a', syncedAt: SYNCED }) });
-  page.db.remove(DOC);
-  await page.moveAndSave('a2', 'later');
-  assert.deepEqual(page.db.log.map((e) => `${e.op}${e.rejected ? ':rejected' : ''}`), ['update:rejected', 'set']);
-  assert.equal(page.db.read(DOC).board, 'zz-a');
-  assert.doesNotMatch(page.status(), /Save failed/);
-});
-
-test('ids the page does not know come back in their saved column; ids it knows are placed by the page; done ids are not kept', async () => {
-  const doc = board({
-    board: 'zz-a',
-    columns: { next: ['a1', 'a2'], later: ['a3', 'ghost2'], waiting: ['ghost', 'a4'] },
-    appliedColumns: clone(APPLIED),
-    syncedAt: SYNCED,
-  });
-  const page = await openPage({ board: 'zz-a', doc });
-  await page.moveAndSave('a2', 'later');
-  const [w] = page.db.writes();
-  // a2 moved next -> later. ghost and ghost2 are unknown to this page and survive; a4 is a known (done) lane, so it is dropped.
-  assert.deepEqual(w.data.columns, { next: ['a1'], later: ['a3', 'a2', 'ghost2'], waiting: ['ghost'] });
-  assertNoSyncFields([w]);
-});
-
-test('the page never writes appliedColumns or syncedAt, even when the doc it loaded carries them (set and update paths)', async () => {
-  const withSync = board({ board: 'zz-a', appliedColumns: clone(APPLIED), syncedAt: SYNCED });
-  for (const doc of [null, withSync]) {
-    const page = await openPage({ board: 'zz-a', doc });
-    await page.moveAndSave('a2', 'later');
-    await page.moveAndSave('a1', 'waiting');
-    assert.ok(page.db.writes().length >= 2);
-    assertNoSyncFields(page.db.writes());
+test('the first save on a new board creates the doc with set, stamped with the board, and Done stamps it too', async () => {
+  for (const act of ['saveNote', 'clickDone']) {
+    const page = await openPage({ board: 'zz-a', doc: null });
+    await page[act]('a2');
+    assert.deepEqual(stamps(page).map((w) => [w.op, w.data]), [['set', { board: 'zz-a' }]], act);
+    assert.equal(cards(page).length, 1, act);
   }
 });
 
-test('after a save the order is pending again: the chip shows and syncedAt is still the sync\'s', async () => {
-  const page = await openPage({ board: 'zz-a', doc: board({ board: 'zz-a', syncedAt: SYNCED, updatedAt: '2026-11-04T09:00:00.000Z' }) });
-  assert.equal(page.chipHidden(), true, 'a synced order shows no chip');
-  await page.moveAndSave('a2', 'later');
-  assert.equal(page.chipHidden(), false, 'a saved move is not yet synced');
+test('a doc another device stamped for this board after the load is not stamped again', async () => {
+  const page = await openPage({ board: 'zz-a', doc: null });
+  page.db.seed(DOC, board({ board: 'zz-a', syncedAt: SYNCED }));
+  await page.saveNote('a2');
+  assert.deepEqual(page.db.log.map((w) => w.path), ['cards/a2']);
+  assert.equal(page.db.read(DOC).syncedAt, SYNCED);
+});
+
+test('a doc another device stamped for ANOTHER board after the load: the save writes nothing and the page locks', async () => {
+  const page = await openPage({ board: 'zz-a', doc: null });
+  page.db.seed(DOC, board({ board: 'zz-other', syncedAt: SYNCED }));
+  await page.saveNote('a2');
+  assert.deepEqual(page.db.log, []);
+  assert.match(page.status(), /saved notes are for board zz-other/);
+});
+
+test('a stamp that fails stops the save: the card is not written and the card says so', async () => {
+  const page = await openPage({ board: 'zz-a', doc: null });
+  page.db.failWrites(new Error('boom'));
+  await page.saveNote('a2');
+  assert.deepEqual(page.db.log.map((w) => w.path), [DOC], 'the card was written into a db with no stamp');
+  assert.match(page.part('a2', '.kb-saved').textContent, /^Save failed: boom/);
+  page.db.failWrites(null);
+  await page.clickSave('a2');
+  assert.deepEqual(page.db.writes().map((w) => w.path), [DOC, 'cards/a2'], 'a second Save does not work');
 });
 
 // Card notes after the page locks. Not shown on a foreign board: the lock must also stop what a card snapshot paints.
@@ -556,7 +429,7 @@ async function lockedAfterLoad() {
   assert.equal(page.part('a1', '.kb-note').value, CARD.note, 'setup: the matching board paints its card notes');
   page.db.push(DOC, board({ board: 'zz-other', syncedAt: SYNCED }));
   await settle();
-  assert.match(page.status(), /belongs to board zz-a, but the saved order is for board zz-other/, 'setup: the page locked');
+  assert.match(page.status(), /belongs to board zz-a, but the saved notes are for board zz-other/, 'setup: the page locked');
   return page;
 }
 
@@ -599,7 +472,6 @@ test('after the lock the card fields are off and a card save writes nothing', as
   assert.equal(page.part('a1', '.kb-save').disabled, true, 'the Save button is still on');
   page.part('a1', '.kb-note').value = 'typed after the lock';
   await page.clickSave('a1');
-  await page.moveAndSave('a2', 'later');
   assert.deepEqual(page.db.log, [], 'a locked page wrote');
 });
 
@@ -622,7 +494,7 @@ test('a card note whose read is still waiting when the page locks is not written
   page.db.push(DOC, board({ board: 'zz-other', syncedAt: SYNCED }));
   await settle();
   const lockText = page.status();
-  assert.match(lockText, /saved order is for board zz-other/, 'setup: the page locked');
+  assert.match(lockText, /saved notes are for board zz-other/, 'setup: the page locked');
   page.db.releaseGets();
   await settle();
   assert.deepEqual(page.db.writes().filter((w) => w.path.startsWith('cards/')), [], 'a locked page wrote a card note into the other board');
@@ -643,26 +515,13 @@ test('a card note rejected as invalid_argument, then read while the page locks, 
   assert.deepEqual(page.db.writes().filter((w) => w.path.startsWith('cards/')), [], 'a locked page wrote a card note into the other board');
 });
 
-test('a drop that arrives after the lock moves nothing and keeps the lock message', async () => {
-  const page = await openPage({ board: 'zz-a', doc: board({ board: 'zz-a', syncedAt: SYNCED }) });
-  page.dragStart('a2');
-  page.db.push(DOC, board({ board: 'zz-other', syncedAt: SYNCED }));
-  await settle();
-  const lockText = page.status();
-  assert.match(lockText, /saved order is for board zz-other/, 'setup: the page locked');
-  await page.drop('later');
-  assert.equal(page.status(), lockText, 'the drop replaced the lock message');
-  await page.debounce();
-  assert.deepEqual(page.db.log, [], 'a locked page wrote after a drop');
-});
-
-// ------------------------------------------------------------------ PR-C: Do next, Move to Top or Bottom, Done and Undo
+// ------------------------------------------------------------------ PR-C: Done and Undo
 
 // Past instants, so the real clock of a Done or Undo write is always later than a syncedAt below.
 const T0 = '2026-11-03T09:00:00.000Z';
 const T1 = '2026-11-03T10:00:00.000Z';
 const T2 = '2026-11-03T11:00:00.000Z';
-/** Three lanes in Next (P0, P1, P2), two in Later (P2, Unsorted), one in Waiting (P0), one done P0. */
+/** Three lanes in Next (P0, P1, P2), two in Later (P2, Unsorted), one in Blocked (P0), one done P0. */
 const BLANES = [
   { id: 'n1', state: 'ready', priority: 1, band: 'P0', title: 'N1' },
   { id: 'n2', state: 'ready', priority: 2, band: 'P1', title: 'N2' },
@@ -672,103 +531,14 @@ const BLANES = [
   { id: 'w1', state: 'blocked', priority: 6, band: 'P0', title: 'W1' },
   { id: 'd1', state: 'done', priority: 7, band: 'P0', title: 'D1' },
 ];
-const ORDER = { next: ['n1', 'n2', 'n3'], later: ['l1', 'l2'], waiting: ['w1'] };
-const open = (extra = {}) => openPage({ board: 'zz-a', lanes: BLANES, doc: board({ board: 'zz-a', syncedAt: SYNCED, columns: clone(ORDER) }), ...extra });
-const savedColumns = (page) => page.db.writes().filter((w) => w.path === DOC).at(-1)?.data.columns;
+const open = (extra = {}) => openPage({ board: 'zz-a', lanes: BLANES, doc: board({ board: 'zz-a', syncedAt: SYNCED }), ...extra });
 const cardWrites = (page) => page.db.writes().filter((w) => w.path.startsWith('cards/'));
-
-test('Do next puts the card first in Next from Next, Later and Waiting', async () => {
-  const page = await open();
-  await page.clickNext('l1');
-  await page.clickNext('w1');
-  await page.moveAndSave('n3', 'waiting');
-  await page.clickNext('n3');
-  await page.debounce();
-  assert.deepEqual(savedColumns(page), { next: ['n3', 'w1', 'l1', 'n1', 'n2'], later: ['l2'], waiting: [] });
-});
-
-test('Do next is off at Next index 0 and on a read-only page, and a tap on it writes nothing', async () => {
-  const page = await open();
-  assert.equal(page.part('n1', '.kb-next').disabled, true, 'first in Next: nothing to do');
-  assert.equal(page.part('n2', '.kb-next').disabled, false);
-  assert.equal(page.part('l1', '.kb-next').disabled, false);
-  await page.clickNext('n1');
-  await page.debounce();
-  assert.deepEqual(page.db.log, [], 'a tap on a disabled Do next wrote');
-  await page.clickNext('n2');
-  assert.equal(page.part('n2', '.kb-next').disabled, true, 'n2 is first in Next now');
-  assert.equal(page.part('n1', '.kb-next').disabled, false, 'n1 is second now');
-  const ro = await openPage({ board: 'zz-a', lanes: BLANES, noDb: true });
-  for (const id of ['n1', 'n2', 'l1']) {
-    assert.equal(ro.part(id, '.kb-next').disabled, true, `read-only: Do next of ${id} is on`);
-    assert.equal(ro.part(id, '.kb-done').disabled, true, `read-only: Done of ${id} is on`);
-    assert.equal(ro.part(id, '.kb-to').disabled, true, `read-only: Move to of ${id} is on`);
-  }
-  await ro.clickNext('l1');
-  await ro.clickDone('l1');
-  assert.deepEqual(ro.db.log, []);
-});
-
-test('Move to Top and Bottom use index 0 and the last index; Bottom inside the same column is not off by one', async () => {
-  const page = await open();
-  await page.moveTop('n3', 'later');
-  await page.moveTop('w1', 'next');
-  await page.move('n1', 'next');
-  await page.debounce();
-  assert.deepEqual(savedColumns(page), { next: ['w1', 'n2', 'n1'], later: ['n3', 'l1', 'l2'], waiting: [] });
-  await page.move('l1', 'later');
-  await page.moveTop('l2', 'later');
-  await page.debounce();
-  assert.deepEqual(savedColumns(page).later, ['l2', 'n3', 'l1']);
-});
-
-test('a Move value that names no column writes nothing and still resets the select', async () => {
-  const page = await open();
-  for (const bad of ['t:bogus', 'b:', 'x:later', 'later', 'now', 't:now', 'b:now', 't:scheduled', 't:__proto__', 't:constructor']) {
-    assert.equal(await page.moveRaw('n2', bad), '', `the select kept ${bad}`);
-  }
-  await page.debounce();
-  assert.deepEqual(page.db.log, [], 'a value that is no column wrote');
-});
-
-test('the Move select shows its placeholder after load and after every move, and holds the 6 options once', async () => {
-  const page = await open();
-  const want = ['next', 'later', 'waiting'].flatMap((c) => [`t:${c}`, `b:${c}`]);
-  for (const id of ['n1', 'l2', 'w1']) {
-    assert.equal(page.part(id, '.kb-to').value, '', `${id}: the select shows a column name`);
-    assert.deepEqual(page.moveOptions(id), want, `${id}: options`);
-  }
-  assert.equal(await page.moveTop('l1', 'next'), '');
-  assert.equal(await page.move('l1', 'waiting'), '');
-  assert.equal(page.part('l1', '.kb-to').value, '');
-  await page.clickNext('l2');
-  assert.equal(page.part('l2', '.kb-to').value, '');
-  assert.deepEqual(page.moveOptions('l1'), want, 'options were added again');
-  // A select a browser left on an option: the next paint of the board puts the placeholder back.
-  page.part('w1', '.kb-to').value = 't:next';
-  await page.clickNext('l1');
-  assert.equal(page.part('w1', '.kb-to').value, '', 'a repaint left a column name in the select');
-});
-
-test('Top then Bottom, and Do next then Top of its old column, return to the saved order: no write at all', async () => {
-  const page = await open();
-  await page.moveTop('n3', 'next');
-  assert.match(page.status(), /^Saving/, 'setup: Top moved the card');
-  await page.move('n3', 'next');
-  await page.clickNext('l1');
-  assert.match(page.status(), /^Saving/, 'setup: Do next moved the card');
-  await page.moveTop('l1', 'later');
-  await page.debounce();
-  assert.deepEqual(page.db.log, [], 'moves that cancel out still wrote');
-  assert.match(page.status(), /^Saved/);
-});
 
 test('Done writes the card doc with status done and updatedAt only: no note, not the board doc', async () => {
   const page = await open();
   page.part('l1', '.kb-note').value = 'typed but not saved';
   page.part('l1', '.kb-q').value = 'a question not saved';
   await page.clickDone('l1');
-  await page.debounce();
   const writes = page.db.writes();
   assert.deepEqual(writes.map((w) => w.path), ['cards/l1'], 'Done wrote more than the card doc');
   assert.deepEqual(Object.keys(writes[0].data).sort(), ['status', 'updatedAt']);
@@ -869,7 +639,7 @@ test('after Done and after Undo the Status select and Save button match the save
 //   - Save writes a band that did not change, writes it for a note-only edit, or writes null instead of the string 'none'
 //   - a pending saved band is ignored after a reload, or a synced (old) band is shown instead of the lane band
 //   - an unsaved band choice is lost when a card snapshot arrives
-//   - Done, Undo or a drag write a band
+//   - Done or Undo write a band
 //   - the select is on before the card docs loaded
 const BAND_VALUES = ['P0', 'P1', 'P2', 'none'];
 const bandOpts = (page, id) => page.part(id, '.kb-bd').children.map((o) => o.value);
@@ -880,7 +650,7 @@ test('the Band select holds its 4 options once and shows the lane band (none for
   assert.equal(page.part('n1', '.kb-bd').value, 'P0');
   assert.equal(page.part('n2', '.kb-bd').value, 'P1');
   assert.equal(page.part('l2', '.kb-bd').value, 'none');
-  await page.clickNext('l2');
+  page.db.pushCards({});
   assert.deepEqual(bandOpts(page, 'l2'), BAND_VALUES, 'options were added again');
 });
 
@@ -953,7 +723,7 @@ test('the Band select is off until the card docs load, on after, and an active l
   assert.equal(page.part('x1', '.kb-st').disabled, true);
 });
 
-test('Done and Undo write only {status, updatedAt}, even with an unsaved band choice; a drag writes no card', async () => {
+test('Done and Undo write only {status, updatedAt}, even with an unsaved band choice', async () => {
   const page = await open();
   page.part('l1', '.kb-bd').value = 'P0';
   await page.clickDone('l1');
@@ -961,9 +731,6 @@ test('Done and Undo write only {status, updatedAt}, even with an unsaved band ch
   await page.clickUndo('l1');
   assert.deepEqual(Object.keys(cardWrites(page).at(-1).data).sort(), ['status', 'updatedAt'], 'Undo wrote the band');
   assert.ok(cardWrites(page).every((w) => !('band' in w.data)));
-  await page.clickNext('l2');
-  await page.debounce();
-  assert.ok(page.db.writes().filter((w) => w.path === DOC).every((w) => !JSON.stringify(w.data).includes('band')), 'a drag wrote a band');
 });
 
 test('a Done write that fails says so in a red flag, keeps the saved card as it was, and Done works again', async () => {
@@ -984,66 +751,6 @@ test('a Done write that fails says so in a red flag, keeps the saved card as it 
   assert.notEqual(page.flag('l1').kind, 'crit');
 });
 
-test('Do next says "First in Next." and counts the open lanes of a higher band; no count when none is ahead', async () => {
-  const page = await open();
-  // l1 is P2: open P0 n1 and w1 and P1 n2 stay above it. The done P0 lane d1 does not count.
-  await page.clickNext('l1');
-  assert.equal(page.flag('l1').hidden, false);
-  assert.equal(page.flag('l1').text, 'First in Next. By band, 3 lanes of a higher band stay above it.');
-  assert.equal(page.live(), 'l1 moved to Next, rank 1 of 4. By band, 3 lanes of a higher band stay above it.');
-  // w1 is P0 and comes from Waiting: no band count, but the sync warning.
-  await page.clickNext('w1');
-  assert.equal(page.flag('w1').text, 'First in Next. Sync may change this lane from blocked to backlog, after your yes.');
-  assert.equal(page.live(), 'w1 moved to Next, rank 1 of 5. Sync may change this lane from blocked to backlog, after your yes.');
-  await page.clickNext('n2');
-  assert.equal(page.flag('n2').text, 'First in Next. By band, 2 lanes of a higher band stay above it.');
-  const l2 = await open();
-  await l2.clickNext('l2');
-  assert.match(l2.flag('l2').text, /By band, 5 lanes/, 'an Unsorted lane sits under every banded open lane');
-});
-
-test('one lane ahead reads in the singular', async () => {
-  const lanes = [{ id: 'x', state: 'ready', priority: 1, band: 'P0' }, { id: 'y', state: 'backlog', priority: 2, band: 'P1' }];
-  const page = await openPage({ board: 'zz-a', lanes, doc: board({ board: 'zz-a', syncedAt: SYNCED, columns: { next: ['x'], later: ['y'], waiting: [] } }) });
-  await page.clickNext('y');
-  assert.equal(page.flag('y').text, 'First in Next. By band, 1 lane of a higher band stays above it.');
-});
-
-test('"lanes ahead" counts a scheduled lane of a higher band (it is in kb-sched, not kb-data); bad kb-sched JSON counts none and does not stop the page', async () => {
-  const lanes = [{ id: 'x', state: 'ready', priority: 1, band: 'P0' }, { id: 'y', state: 'backlog', priority: 2, band: 'P2' }];
-  const doc = board({ board: 'zz-a', syncedAt: SYNCED, columns: { next: ['x'], later: ['y'], waiting: [] } });
-  const sched = [{ id: 's1', state: 'ready', band: 'P0' }, { id: 's2', state: 'ready', band: 'P1' }, { id: 's3', state: 'ready', band: 'P2' }];
-  const page = await openPage({ board: 'zz-a', lanes, doc, sched });
-  await page.clickNext('y');
-  assert.equal(page.flag('y').text, 'First in Next. By band, 3 lanes of a higher band stay above it.', 'x, s1 and s2 are ahead of y; s3 is the same band');
-  const bad = await openPage({ board: 'zz-a', lanes, doc, sched: '{not json' });
-  await bad.clickNext('y');
-  assert.equal(bad.flag('y').text, 'First in Next. By band, 1 lane of a higher band stays above it.');
-});
-
-test('a move that lands at Next index 0 by Top or by drag is flagged the same way; a landing anywhere else shows no flag', async () => {
-  const page = await open();
-  await page.moveTop('n3', 'next');
-  assert.equal(page.flag('n3').text, 'First in Next. By band, 3 lanes of a higher band stay above it.');
-  await page.moveTop('l1', 'later');
-  assert.ok(!page.flag('l1') || page.flag('l1').hidden, 'a move to Later got a flag');
-  page.dragStart('l2');
-  await page.drop('next');
-  assert.match(page.flag('l2').text, /^First in Next\./, 'a drop at Next index 0 got no flag');
-});
-
-test('a second move clears the flag of the card, and the flag of the card that was first in Next', async () => {
-  const page = await open();
-  await page.clickNext('l1');
-  assert.equal(page.flag('l1').hidden, false);
-  await page.move('l1', 'later');
-  assert.equal(page.flag('l1').hidden, true, 'the flag stayed after the card moved on');
-  await page.clickNext('l1');
-  await page.clickNext('l2');
-  assert.equal(page.flag('l1').hidden, true, 'l1 is second in Next and still says first');
-  assert.equal(page.flag('l2').hidden, false);
-});
-
 // ------------------------------------------------------------------ what the page ships: the client without its comments
 
 /** Runs a program in a fresh context and returns its `out` variable as JSON. */
@@ -1056,13 +763,12 @@ test('the client the page ships has no comment marker left, still compiles, and 
   assert.ok(RAW.length - CLIENT.length > 5000, `stripping saved only ${RAW.length - CLIENT.length} characters`);
 });
 
-test('the raw file and the stripped text behave the same: a Do next and a Done write the same docs', async () => {
+test('the raw file and the stripped text behave the same: a note Save and a Done write the same docs', async () => {
   const shapes = [];
   for (const raw of [true, false]) {
     const page = await open({ raw });
-    await page.clickNext('l1');
+    await page.saveNote('l1');
     await page.clickDone('n2');
-    await page.debounce();
     shapes.push(page.db.writes().map((w) => [w.path, w.op, Object.keys(w.data).sort().join()]));
   }
   assert.deepEqual(shapes[0], shapes[1]);
@@ -1101,127 +807,6 @@ test('stripClientComments: anything that could hide a comment marker inside code
   }
 });
 
-// ------------------------------------------------------------------ the Move select from the keyboard
-
-test('an arrow key on the closed Move select changes its value and fires change: that change moves and writes nothing', async () => {
-  const page = await open();
-  for (const key of ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End']) {
-    page.key('n2', 'keydown', key);
-    page.pick('n2', 'b:later');
-    await page.fireChange('n2');
-    page.key('n2', 'keyup', key);
-    assert.equal(page.part('n2', '.kb-to').value, 'b:later', `${key}: the page reset the select under the user's key`);
-  }
-  await page.debounce();
-  assert.deepEqual(page.db.log, [], 'an arrow key saved a move');
-  assert.match(page.status(), /^Saved order loaded/, 'an arrow key started a save');
-});
-
-test('leaving the select after arrow keys, with no Enter, puts the placeholder back and writes nothing', async () => {
-  const page = await open();
-  page.key('n2', 'keydown', 'ArrowDown');
-  page.pick('n2', 't:later');
-  await page.fireChange('n2');
-  page.key('n2', 'keyup', 'ArrowDown');
-  assert.equal(page.part('n2', '.kb-to').value, 't:later', 'the arrow choice must stay while the select has focus');
-  page.key('n2', 'focusout', '');
-  assert.equal(page.part('n2', '.kb-to').value, '', 'a column name stayed on a select that did nothing');
-  await page.debounce();
-  assert.deepEqual(page.db.log, [], 'leaving the select saved a move');
-});
-
-test('a change with no key before it (a mouse, a touch or a phone picker) moves; so does one after the key was released', async () => {
-  const page = await open();
-  assert.equal(await page.moveRaw('l1', 't:waiting'), '');
-  page.key('l2', 'keydown', 'ArrowDown');
-  page.key('l2', 'keyup', 'ArrowDown');
-  assert.equal(await page.moveRaw('l2', 't:waiting'), '', 'a change after the key was released was ignored');
-  page.key('n2', 'keydown', 'a');
-  assert.equal(await page.moveRaw('n2', 't:waiting'), '', 'a letter key blocked the next change');
-  await page.debounce();
-  assert.deepEqual(savedColumns(page).waiting, ['n2', 'l2', 'l1', 'w1']);
-});
-
-test('Enter on the select applies the option the arrows chose, once, and puts the placeholder back', async () => {
-  const page = await open();
-  page.key('l1', 'keydown', 'ArrowDown');
-  page.pick('l1', 't:next');
-  await page.fireChange('l1');
-  page.key('l1', 'keyup', 'ArrowDown');
-  assert.deepEqual(page.db.log, []);
-  const before = page.focusCount();
-  assert.equal(page.key('l1', 'keydown', 'Enter'), true, 'Enter was not handled');
-  await settle();
-  assert.equal(page.part('l1', '.kb-to').value, '');
-  assert.equal(page.focusCount(), before + 1, 'focus did not return to the select');
-  // A popup that was open sends its own change after Enter: the select is back on the placeholder, so nothing moves twice.
-  await page.fireChange('l1');
-  await page.debounce();
-  assert.deepEqual(savedColumns(page), { next: ['l1', 'n1', 'n2', 'n3'], later: ['l2'], waiting: ['w1'] });
-  assert.equal(page.db.writes().length, 1);
-});
-
-test('Enter on the placeholder does nothing and is left to the browser', async () => {
-  const page = await open();
-  assert.equal(page.key('n2', 'keydown', 'Enter'), false);
-  await page.debounce();
-  assert.deepEqual(page.db.log, []);
-});
-
-// ------------------------------------------------------------------ a column the move lands in opens
-
-test('Do next opens the Next column and Move to opens its target column; no other column opens', async () => {
-  const page = await open();
-  for (const c of ['next', 'later', 'waiting']) page.collapse(c);
-  await page.clickNext('l1');
-  assert.equal(page.collapsed('next'), false, 'Do next left Next collapsed');
-  assert.equal(page.collapsed('later'), true, 'Do next opened the column it left');
-  await page.moveTop('n3', 'waiting');
-  assert.equal(page.collapsed('waiting'), false, 'Move to left its target collapsed');
-  assert.equal(page.collapsed('later'), true, 'Move to opened another column');
-});
-
-// ------------------------------------------------------------------ the sync's Waiting rule
-
-const WLANES = [
-  { id: 'a', state: 'ready', priority: 1, band: 'P0' },
-  { id: 'x', state: 'ready', priority: 2, band: 'P1' },
-  { id: 'bk', state: 'blocked', priority: 3, band: 'P1' },
-  { id: 'y', state: 'backlog', priority: 4, band: 'P2' },
-];
-const openW = () => openPage({ board: 'zz-a', lanes: WLANES, doc: board({ board: 'zz-a', syncedAt: SYNCED, columns: { next: ['a'], later: ['bk', 'y'], waiting: ['x'] } }) });
-const OUT_OF_WAITING = 'Sync may change this lane from blocked to backlog, after your yes.';
-const INTO_WAITING = 'Sync may set this lane to blocked, after your yes.';
-
-test('any move of a blocked lane out of Waiting says the sync may make it backlog; a lane that is not blocked says nothing', async () => {
-  const page = await open();
-  await page.move('w1', 'later');
-  assert.equal(page.flag('w1').text, OUT_OF_WAITING);
-  assert.equal(page.live(), `w1 moved to Later, rank 3 of 3. ${OUT_OF_WAITING}`);
-  const w = await openW();
-  await w.move('x', 'later');
-  assert.ok(!w.flag('x') || w.flag('x').hidden, 'a ready lane out of Waiting got the blocked warning');
-});
-
-test('a move into Waiting says the sync may set the lane to blocked, except for a lane that is blocked already or a move inside Waiting', async () => {
-  const w = await openW();
-  await w.moveTop('y', 'waiting');
-  assert.equal(w.flag('y').text, INTO_WAITING);
-  await w.move('bk', 'waiting');
-  assert.ok(!w.flag('bk') || w.flag('bk').hidden, 'a blocked lane got the into-Waiting warning');
-  await w.moveTop('x', 'waiting');
-  assert.ok(!w.flag('x') || w.flag('x').hidden, 'a move inside Waiting got a warning');
-});
-
-test('Do next from Waiting joins the Next line and the sync line, and only for a blocked lane', async () => {
-  const w = await openW();
-  await w.clickNext('x');
-  assert.equal(w.flag('x').text, 'First in Next. By band, 1 lane of a higher band stays above it.');
-  const page = await open();
-  await page.clickNext('w1');
-  assert.equal(page.flag('w1').text, `First in Next. ${OUT_OF_WAITING}`);
-});
-
 // ------------------------------------------------------------------ announcements and focus after Done and Undo
 
 test('Done announces itself and moves focus to Undo; a failed Done does neither', async () => {
@@ -1252,114 +837,27 @@ test('a page with a Done column starts without throwing, and the board is still 
   // The phone path names the Done column in the collapse list; a column the page lacks would throw there.
   const page = await openPage({ board: 'zz-a', doc: board({ board: 'zz-a', syncedAt: SYNCED }), phone: true });
   assert.doesNotMatch(page.status(), /not loaded|belongs to board/);
-  await page.moveAndSave('a2', 'later');
-  assert.equal(page.db.writes().length, 1, 'the client died at init: the move wrote nothing');
+  await page.saveNote('a2');
+  assert.equal(page.db.writes().length, 1, 'the client died at init: the save wrote nothing');
 });
 
-test('on the phone Scheduled, Done and In progress start collapsed with Next, Later and Waiting', async () => {
+test('on the phone In progress starts open and every other column starts closed, Blocked too', async () => {
   const page = await openPage({ board: 'zz-a', doc: board({ board: 'zz-a', syncedAt: SYNCED }), phone: true });
-  for (const c of ['scheduled', 'next', 'later', 'waiting', 'progress', 'done']) assert.equal(page.collapsed(c), true, `${c} starts open on the phone`);
+  assert.equal(page.collapsed('progress'), false, 'what sessions work on now must not hide behind a count');
+  for (const c of ['next', 'waiting', 'blocked', 'later', 'scheduled', 'done']) assert.equal(page.collapsed(c), true, `${c} starts open on the phone`);
 });
 
 test('on the phone a Scheduled column with cards starts open, so a DUE reminder is not hidden; the other columns stay collapsed', async () => {
   const page = await openPage({ board: 'zz-a', doc: board({ board: 'zz-a', syncedAt: SYNCED }), phone: true, schedN: 2 });
   assert.equal(page.collapsed('scheduled'), false, 'a Scheduled column with 2 cards started collapsed');
-  for (const c of ['next', 'later', 'waiting', 'progress', 'done']) assert.equal(page.collapsed(c), true, `${c} starts open on the phone`);
+  for (const c of ['next', 'waiting', 'blocked', 'later', 'done']) assert.equal(page.collapsed(c), true, `${c} starts open on the phone`);
   const empty = await openPage({ board: 'zz-a', doc: board({ board: 'zz-a', syncedAt: SYNCED }), phone: true, schedN: 0 });
   assert.equal(empty.collapsed('scheduled'), true, 'an empty Scheduled column started open');
 });
 
 test('on a wide screen no column starts collapsed, Done included', async () => {
   const page = await openPage({ board: 'zz-a', doc: board({ board: 'zz-a', syncedAt: SYNCED }) });
-  for (const c of ['scheduled', 'next', 'later', 'waiting', 'progress', 'done']) assert.equal(page.collapsed(c), false, `${c} starts collapsed on a wide screen`);
-});
-
-test('a card dropped on the Done column moves nothing and writes nothing', async () => {
-  const page = await openPage({ board: 'zz-a', doc: board({ board: 'zz-a', syncedAt: SYNCED }) });
-  page.dragStart('a2');
-  await page.drop('done');
-  await page.debounce();
-  assert.deepEqual(page.db.log, [], 'a drop on Done wrote to the db');
-  assert.match(page.status(), /^(?!Saving)/, 'a drop on Done started a save');
-});
-
-test('after a move the saved doc has exactly the three order columns: Scheduled and Done are never saved', async () => {
-  const page = await openPage({ board: 'zz-a', doc: board({ board: 'zz-a', syncedAt: SYNCED }), phone: true });
-  await page.moveAndSave('a2', 'later');
-  const [w] = page.db.writes();
-  assert.deepEqual(Object.keys(w.data.columns).sort(), ['later', 'next', 'waiting']);
-  assert.deepEqual(Object.keys(page.db.read(DOC).columns).sort(), ['later', 'next', 'waiting']);
-});
-
-// ------------------------------------------------------------------ PR-F: the Now column is retired; Scheduled and reminders is read-only
-
-test('a card dropped on the Scheduled column moves nothing and writes nothing', async () => {
-  const page = await openPage({ board: 'zz-a', doc: board({ board: 'zz-a', syncedAt: SYNCED }) });
-  page.dragStart('a2');
-  await page.drop('scheduled');
-  await page.debounce();
-  assert.deepEqual(page.db.log, [], 'a drop on Scheduled wrote to the db');
-  assert.match(page.status(), /^(?!Saving)/, 'a drop on Scheduled started a save');
-});
-
-test('an old doc with columns.now loads, its ids go to their default column, and the next save no longer writes now', async () => {
-  const old = board({ board: 'zz-a', syncedAt: SYNCED, columns: { now: ['a3'], next: ['a1', 'a2'], later: [], waiting: [] }, appliedColumns: { now: ['a3'], next: ['a1', 'a2'], later: [], waiting: [] } });
-  const page = await openPage({ board: 'zz-a', doc: old });
-  assert.doesNotMatch(page.status(), /not loaded|belongs to board|Save failed/);
-  await page.moveAndSave('a2', 'later');
-  const [w] = page.db.writes();
-  assert.deepEqual(w.data.columns, { next: ['a1'], later: ['a3', 'a2'], waiting: [] }, 'a3 sat in the retired column: it returns to its default column');
-  assertNoSyncFields([w]);
-  assert.deepEqual(page.db.read(DOC).appliedColumns.now, ['a3'], 'the sync\'s copy is not touched by the page');
-});
-
-// ------------------------------------------------------------------ PR-M1: a tap on a touch screen must not make the page jump
-
-test('on a touch screen Move to and Do next do not move focus; on a mouse screen they do', async () => {
-  const touch = await open({ phone: true });
-  const before = touch.focusCount();
-  await touch.moveTop('l1', 'next');
-  await touch.clickNext('w1');
-  assert.equal(touch.focusCount(), before, 'a tap on a touch screen moved focus, so the browser scrolled to it');
-  const mouse = await open();
-  const b2 = mouse.focusCount();
-  await mouse.moveTop('l1', 'next');
-  assert.equal(mouse.focusCount(), b2 + 1, 'a mouse user lost focus after Move to');
-});
-
-test('on a touch screen a card moved into a collapsed column leaves it collapsed; a narrow screen with a mouse still opens it', async () => {
-  const touch = await open({ phone: true });
-  assert.equal(touch.collapsed('later'), true);
-  await touch.moveTop('n1', 'later');
-  assert.equal(touch.collapsed('later'), true, 'the move opened the column under the finger');
-  await touch.clickNext('l2');
-  assert.equal(touch.collapsed('next'), true, 'Do next opened the column under the finger');
-  const narrow = await open({ phone: true, coarse: false });
-  await narrow.moveTop('n1', 'later');
-  assert.equal(narrow.collapsed('later'), false, 'a mouse user lost the open column');
-});
-
-test('on a touch screen the page scrolls back by the shift of the card below the moved card; a mouse screen does not scroll', async () => {
-  const touch = await open({ phone: true, shift: [300, 212] });
-  await touch.moveTop('n1', 'later');
-  assert.deepEqual(touch.scrolls(), [[0, -88]], 'the neighbour shifted 88px and the page did not follow');
-  const noShift = await open({ phone: true, shift: [300, 300] });
-  await noShift.moveTop('n1', 'later');
-  assert.deepEqual(noShift.scrolls(), [], 'the page scrolled although nothing moved');
-  const mouse = await open({ shift: [300, 212] });
-  await mouse.moveTop('n1', 'later');
-  assert.deepEqual(mouse.scrolls(), [], 'a mouse screen scrolled');
-});
-
-test('the scroll fix measures the shift after the move note and the status line are painted, so the page does not jump by the flag box', async () => {
-  // Do next paints "First in Next." into a flag box (+24px) and the status line goes to Saving… (+9px) after render. Both move the card below.
-  const page = await open({ phone: true, shift: [300, 212], flagShift: 24, statusShift: 9 });
-  await page.clickNext('l2');
-  assert.match(page.flag('l2').text, /^First in Next./);
-  assert.deepEqual(page.scrolls(), [[0, -55]], 'the scroll did not count the flag box (+24) and the status line (+9): expected 212 + 33 - 300');
-  const plain = await open({ phone: true, shift: [300, 212] });
-  await plain.clickNext('l2');
-  assert.deepEqual(plain.scrolls(), [[0, -88]], 'with no extra layout the scroll is the render shift only');
+  for (const c of ['progress', 'next', 'waiting', 'blocked', 'later', 'scheduled', 'done']) assert.equal(page.collapsed(c), false, `${c} starts collapsed on a wide screen`);
 });
 
 // ------------------------------------------------------------------ PR-M2: a By band row tap, a capped Later column
@@ -1370,15 +868,13 @@ test('the scroll fix measures the shift after the move note and the status line 
 //   - a second tap closes the Details; the tap moves focus or writes to the db
 //   - the scroll comes before the view switch, the column open or the Details open, so a later layout change moves the card
 //   - Later with more than LATER_CAP cards is not capped, is capped at LATER_CAP or less, or "Show N more" has the wrong N
-//   - Show more or a move into Later leaves the cap on, so the moved card is hidden
-//   - Do next or Move to on the last visible Later card measures a hidden neighbour (top 0) and the page jumps
+//   - Show more leaves the cap on
 
-/** n backlog lanes, all saved in Later. */
+/** n backlog lanes: the rule puts them in Later. */
 const laterLanes = (n) => Array.from({ length: n }, (_, i) => ({ id: 'x' + (i + 1), state: 'backlog', priority: 10 + i, band: 'P2', title: 'X' + (i + 1) }));
 const withLater = (n, extra = {}) => {
   const lanes = [...BLANES.filter((l) => l.id.startsWith('n') || l.id === 'd1'), ...laterLanes(n), { id: 'p1', state: 'active', priority: 99, band: 'P1', title: 'P1' }];
-  const columns = { next: ['n1', 'n2', 'n3'], later: laterLanes(n).map((l) => l.id), waiting: [] };
-  return openPage({ board: 'zz-a', lanes, doc: board({ board: 'zz-a', syncedAt: SYNCED, columns }), ...extra });
+  return openPage({ board: 'zz-a', lanes, doc: board({ board: 'zz-a', syncedAt: SYNCED }), ...extra });
 };
 
 test('a row tap on the phone opens the Columns view without saving the choice, opens the column and the Details, and scrolls last', async () => {
@@ -1423,7 +919,7 @@ test('a row tap for a lane with no card at all (Done, unknown) does not switch t
 
 test('an In progress row opens the In progress column and its Details and writes nothing', async () => {
   const page = await withLater(3, { phone: true });
-  assert.equal(page.collapsed('progress'), true);
+  page.collapse('progress');
   page.tapRow('p1');
   assert.equal(page.collapsed('progress'), false);
   assert.equal(page.part('p1', '.kb-detail').hidden, false);
@@ -1455,14 +951,6 @@ test('Show more removes the cap', async () => {
   assert.equal(page.capped(), false);
 });
 
-test('a card moved into a capped Later column removes the cap, so it is not hidden; a move out of Later leaves the cap', async () => {
-  const page = await withLater(LATER_CAP + 5, { phone: true });
-  await page.clickNext('x1');
-  assert.equal(page.capped(), true, 'a move out of Later lifted the cap');
-  await page.moveTop('n1', 'later');
-  assert.equal(page.capped(), false, 'the moved card sits in a hidden list');
-});
-
 test('a row tap on a Later card past the cap removes the cap; one inside the cap leaves it', async () => {
   const page = await withLater(LATER_CAP + 5, { phone: true });
   page.tapRow('x1');
@@ -1472,16 +960,9 @@ test('a row tap on a Later card past the cap removes the cap; one inside the cap
   assert.equal(page.atScroll().capped, false, 'the page scrolled before the cap was lifted');
 });
 
-test('Do next or Move to skips a hidden neighbour: the page does not scroll by the hidden card\'s top', async () => {
-  const page = await open({ phone: true, hiddenNext: true });
-  await page.moveTop('n1', 'later');
-  assert.deepEqual(page.scrolls(), [], 'the hidden card measured top 0 before and 400 after');
-});
-
 // ---------------------------------------------------------------- PR-M2 critic fixes
 //   - a Scheduled lane has a By band row, but its card is a .kb-done-card: the tap must still open that column and card
 //   - a pinned crit status bar covers the top of the page: the scroll padding must count the bar
-//   - a drag over a capped Later puts the drop placeholder in a hidden slot: the cap must lift first
 //   - Show more and a row tap hide the control that was focused: say where the card is, and keep focus on a fine pointer
 
 test('a row tap on a Scheduled lane opens the Scheduled column and its Details, scrolls last, and says where it is', async () => {
@@ -1522,15 +1003,6 @@ test('a row tap sets the pinned bar height for the scroll padding only while the
   assert.equal(crit.rootVars()['--bar-h'], '52px', 'the pinned crit bar is not counted in the scroll padding');
 });
 
-test('a drag over a capped Later lifts the cap before the placeholder is placed; a drag over Next does not', async () => {
-  const page = await withLater(LATER_CAP + 5, { phone: true });
-  page.dragStart('x1');
-  page.dragOver('next');
-  assert.equal(page.capped(), true, 'a drag over Next lifted the Later cap');
-  page.dragOver('later');
-  assert.equal(page.capped(), false, 'the placeholder would sit in a hidden slot');
-});
-
 test('Show more says that all cards are shown', async () => {
   const page = await withLater(LATER_CAP + 5, { phone: true });
   page.tapShowMore();
@@ -1553,66 +1025,6 @@ test('a row tap moves focus to the shown card on a fine pointer only', async () 
   const touch = await open({ phone: true });
   touch.tapRow('n2');
   assert.equal(touch.focusCount(), 0);
-});
-
-// PR-K1: edge scroll. A drag near the left or right edge of the wide board scrolls it sideways. The fake board is 1000px wide at x 100 to 1100.
-// How it can fail, one test each: the right edge does not scroll right; the left edge does not scroll left; the middle scrolls;
-// a pointer that is not dragging a card scrolls; a gap between two columns (no .kcol under the pointer) does not scroll; a drag event with no
-// position throws or scrolls; a drag next to the edge scrolls no faster than a drag farther from it.
-test('a drag near the right edge scrolls the board right', async () => {
-  const page = await open();
-  page.dragStart('n1');
-  page.dragOver('later', 0, 1095);
-  assert.ok(page.boardScroll() > 0, 'the board did not scroll right');
-});
-
-test('a drag near the left edge scrolls the board left', async () => {
-  const page = await open();
-  page.dragStart('n1');
-  page.setBoardScroll(500);
-  page.dragOver('later', 0, 105);
-  assert.ok(page.boardScroll() < 500, 'the board did not scroll left');
-});
-
-test('a drag in the middle of the board does not scroll it', async () => {
-  const page = await open();
-  page.dragStart('n1');
-  page.setBoardScroll(500);
-  page.dragOver('later', 0, 600);
-  assert.equal(page.boardScroll(), 500);
-});
-
-test('a pointer over the edge with no card in the air does not scroll the board', async () => {
-  const page = await open();
-  page.setBoardScroll(500);
-  page.dragOver('later', 0, 1095);
-  page.dragOver('later', 0, 105);
-  assert.equal(page.boardScroll(), 500);
-});
-
-test('a drag over the gap between columns, where no column is under the pointer, still scrolls the board', async () => {
-  const page = await open();
-  page.dragStart('n1');
-  page.dragOver(null, 0, 1095);
-  assert.ok(page.boardScroll() > 0, 'the gap swallowed the edge scroll');
-});
-
-test('a drag event with no position neither throws nor scrolls', async () => {
-  const page = await open();
-  page.dragStart('n1');
-  page.setBoardScroll(500);
-  page.dragOver('later');
-  assert.equal(page.boardScroll(), 500);
-});
-
-test('a drag closer to the edge scrolls faster than a drag farther from it', async () => {
-  const near = await open();
-  near.dragStart('n1');
-  near.dragOver('later', 0, 1099);
-  const far = await open();
-  far.dragStart('n1');
-  far.dragOver('later', 0, 1050);
-  assert.ok(near.boardScroll() > far.boardScroll() && far.boardScroll() > 0, 'near ' + near.boardScroll() + ', far ' + far.boardScroll());
 });
 
 test('an active card says its band waits for the session; a card that is not active says nothing', async () => {
