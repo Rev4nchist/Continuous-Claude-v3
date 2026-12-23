@@ -19,12 +19,16 @@
 // Check 3 (merge tree): each merge of the chain, against its own two parents, has the tree that `git merge-tree --write-tree` makes of them. Any other tree
 //   is an edit made inside the merge: exit 1, with the merge and the files. A real conflict is exit 1 too and says "conflict": a person fixed it, so it needs a new GO.
 //   One exception (seat ruling 2026-12-22): a new content of a dist file that check 2 permits for this card is a rebuild. It keeps the GO and the line names it.
-//   A new mode, a new type, an added or a deleted dist file is no rebuild. Check 1 still compares a dist file that --files lists, so a rebuild with new lines is exit 1 there.
+//   A new mode, a new type, an added or a deleted dist file is no rebuild. Nor is a dist file with a conflict that is still as git left it or that holds a marker line.
+//   Check 1 still compares a dist file that --files lists, so a rebuild with new lines is exit 1 there.
 //   Git settings of a clone can change the merge and git's own merge in the same way, and then nothing differs. So the merge shape and check 3 read a temporary bare
 //   repository that borrows only the objects of the clone (isolatedGitRunner): no config, attributes, replace ref, graft or shallow list reaches them. Checks 1 and 2 read the
-//   clone, so the check ends with exit 2 and the cause when the clone has a replace ref, a grafts file, an info/attributes file, a merge driver or core.attributesFile
+//   clone, with no GIT_* variable of the caller and no global config (safeGitEnv): GIT_REPLACE_REF_BASE or GIT_GRAFT_FILE could hide a file from them.
+//   The check ends with exit 2 and the cause when the clone has a replace ref, a grafts file, an info/attributes file, a merge driver or core.attributesFile
 //   (replaceRefusal of the stamp carry). Known limits: an object file that was changed on disk, fork/main as this clone names it when the caller gives no forkMain, a
 //   short --go or --new that is also a branch name, and a session that changes the git program or this temporary repository. A merge rule in a committed .gitattributes is not read: a merge that used one fails and asks for a new GO.
+//   The local config of the clone still reaches checks 1 and 2: diff.ignoreSubmodules hides a submodule change outside the card from check 2 (this repository has no submodule),
+//   and a textconv program hides a line from check 1 (check 3 still sees an edit made inside a merge).
 // When check 1 fails it also prints one cap line: STOP cap when the next pre-pr will skip the CLI at the cap and the Open will be denied (see capLines), or
 //   "cap state not checked: <why>" when the counter or the branch cannot be read. The exit code is not changed by it.
 // Read-only: it changes no file, no index and no ref of the clone. git merge-tree writes its objects into the temporary repository, which goes away at the end.
@@ -32,7 +36,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { makeGit as makeCarryGit, replaceRefusal } from '../github/lib/stamp-keep-git.mjs';
+import { makeGit as makeCarryGit, replaceRefusal, safeGitEnv } from '../github/lib/stamp-keep-git.mjs';
 import { CR_RUN_LIMIT, countedRuns, crPaths, finishedRuns, partialEarnedFor } from '../github/pre-pr.mjs';
 import { gitRunner, isolatedGitRunner } from '../github/review-status.mjs';
 
@@ -77,9 +81,10 @@ export function ownLines(diff) {
   return out;
 }
 
+/** The git of checks 1 and 2. A GIT_* variable of the caller can show it another commit or other parents, so none reaches it. */
 function makeGit(cwd) {
   return (args, { okStatus = [0] } = {}) => {
-    const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
+    const r = spawnSync('git', args, { cwd, env: safeGitEnv(), encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
     if (r.error || !okStatus.includes(r.status)) throw new GitError(`git ${args[0]} failed: ${String(r.stderr || r.error?.message || '').split('\n')[0]}`);
     return { status: r.status, stdout: r.stdout };
   };
@@ -206,6 +211,13 @@ function mergeProblem({ conflict, names }, changes) {
   return `had a real conflict that was fixed by hand, so it needs a new GO: ${show(names) || 'git names no path'}${rest ? `; changed with no conflict: ${rest}` : ''}`;
 }
 
+/** A line that git writes into a file with a conflict: the start, the base or the end marker. */
+const CONFLICT_LINE = /^(?:<{7,}|\|{7,}|>{7,})(?: |\r?$)/m;
+
+/** The files of `names` (the files with a conflict) that still hold it: the content is the one of git's own merge, or a marker line is left. */
+const openConflicts = (git, commit, names, changes) => names.filter((n) => !changes.some((c) => c.path === n)
+  || CONFLICT_LINE.test(git(['cat-file', 'blob', `${commit}:${n}`]).stdout));
+
 /** Check 3: each merge of the chain is the merge that git makes of its two parents. Only a rebuilt dist file of this card may differ, and the line names it. */
 function mergeTreeCheck(git, chain, files) {
   const allowed = permittedPaths(files);
@@ -219,12 +231,15 @@ function mergeTreeCheck(git, chain, files) {
     if (own.tree === tree && !own.conflict) continue;
     const changes = own.tree === tree ? [] : treeChanges(git, own.tree, tree);
     const names = unique([...own.names, ...changes.map((c) => c.path)]);
-    if (names.length && names.every(mayRebuild) && changes.every((c) => c.what === 'content')) {
+    const rebuild = names.length > 0 && names.every(mayRebuild) && changes.every((c) => c.what === 'content');
+    const open = rebuild ? openConflicts(git, commit, own.names, changes) : [];
+    if (rebuild && !open.length) {
       for (const n of names) rebuilt.add(n);
       conflicts ||= own.conflict;
       continue;
     }
-    lines.push(`FAIL check 3 (merge tree): merge ${commit.slice(0, 8)} ${mergeProblem(own, changes)}`);
+    const problem = open.length ? `still holds the conflict of a dist file, so it is no rebuild: ${open.join(', ')}` : mergeProblem(own, changes);
+    lines.push(`FAIL check 3 (merge tree): merge ${commit.slice(0, 8)} ${problem}`);
   }
   if (lines.length) return { ok: false, lines };
   if (rebuilt.size) return { ok: true, lines: [`PASS check 3 with dist changes: ${[...rebuilt].join(', ')} (conflict: ${conflicts ? 'yes' : 'no'}); hooks-build in pre-pr and CI prove them`] };
