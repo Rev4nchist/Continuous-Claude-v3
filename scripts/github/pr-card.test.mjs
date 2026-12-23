@@ -134,10 +134,13 @@ test('PC6: a skipped check is left out, a failed or running one is not green, an
 
 test('PC7: a listed PR gets no facts, and the refusal does not print the id', async () => {
   const { gatherFacts } = await card();
-  let err = null;
-  try { await gatherFacts({ pr: Number(LISTED), repo: REPO, gh: fakeGh(), config: CONFIG, listedIds: [LISTED] }); } catch (e) { err = e; }
-  assert.ok(err instanceof Error, 'a listed PR must be refused');
-  assert.ok(!err.message.includes(LISTED), 'the id is never printed');
+  // A PR number is short. The scan of the facts counts a short number only after "PR" or "#", so this check is the one that stops the PR.
+  for (const listed of ['7788', LISTED]) {
+    let err = null;
+    try { await gatherFacts({ pr: Number(listed), repo: REPO, gh: fakeGh(), config: CONFIG, listedIds: [listed] }); } catch (e) { err = e; }
+    assert.ok(err instanceof Error, 'a listed PR must be refused');
+    assert.ok(!err.message.includes(listed), 'the id is never printed');
+  }
 });
 
 test('PC7b: a listed id in the title or in a file name gives no facts, and it is not printed', async () => {

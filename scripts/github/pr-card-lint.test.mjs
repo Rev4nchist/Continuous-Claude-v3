@@ -67,6 +67,7 @@ test('L1: a path in the card text that is not in the PR file list fails', () => 
 test('L1b: a bare file name, a path with backslashes and an extra file on a Surfaces line must be in the list too', () => {
   assert.deepEqual(failsOf(goodCard({ effect: 'It also changes land-recheck.mjs for you.' })), ['L1'], 'a bare name');
   assert.deepEqual(failsOf(goodCard({ effect: 'It also changes scripts\\sync-wrapper.ps1 for you.' })), ['L1'], 'backslashes');
+  assert.deepEqual(failsOf(goodCard({ effect: 'It also changes docs\\ship-ask.mjs for you.' })), ['L1'], 'a changed file name in another folder');
   assert.deepEqual(failsOf(goodCard({ effect: 'ship-ask.mjs, scripts\\github\\ship-ask.mjs and Node.js stay the same.' })), [], 'changed files and a product name');
   assert.deepEqual(failsOf(goodCard({ surfaces: [...goodCard().surfaces, { surface: 'opc', files: ['opc/extra.py'] }] })), ['L1'], 'an extra file');
 });
