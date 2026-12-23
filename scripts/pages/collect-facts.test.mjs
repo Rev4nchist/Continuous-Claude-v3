@@ -354,3 +354,23 @@ test('E14 the session row carries has_next of the export, and null when the expo
   const s = boardFacts([row('a', { has_next: true }), row('b', { has_next: false }), row('c', {}), row('d', { has_next: 'true' })], Date.parse('2026-12-01T20:00:00Z')).sessions;
   assert.deepEqual(s.map((x) => x.has_next), [true, false, null, null]);
 });
+
+// Card pages-v2-data-run-export (step 2a): the exporter adds today's row to the snapshot rows of its --out folder, so the run folder needs the old rows first.
+test('E15 --export copies the live snapshot rows into the run folder before the exporter starts', (t) => {
+  const g = exportRig(t);
+  const rows = JSON.stringify({ rows: [{ day: '2026-11-30', blocked: 7 }] });
+  fs.writeFileSync(path.join(g.live, 'snapshots.json'), rows);
+  fs.appendFileSync(g.stub, "\nfs.writeFileSync(path.join(out, 'seen.txt'), fs.existsSync(path.join(out, 'snapshots.json')) ? fs.readFileSync(path.join(out, 'snapshots.json'), 'utf8') : 'none');");
+  const r = collect(g.argv('--export', g.scratch, '--exporter', g.stub), g.env);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(fs.readFileSync(path.join(g.scratch, 'seen.txt'), 'utf8'), rows);
+  assert.equal(fs.readFileSync(path.join(g.live, 'snapshots.json'), 'utf8'), rows, 'the live file is only read');
+});
+
+test('E16 with no live snapshot rows the run folder gets none and the export still runs', (t) => {
+  const g = exportRig(t);
+  fs.appendFileSync(g.stub, "\nfs.writeFileSync(path.join(out, 'seen.txt'), fs.existsSync(path.join(out, 'snapshots.json')) ? 'rows' : 'none');");
+  const r = collect(g.argv('--export', g.scratch, '--exporter', g.stub), g.env);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(fs.readFileSync(path.join(g.scratch, 'seen.txt'), 'utf8'), 'none');
+});
