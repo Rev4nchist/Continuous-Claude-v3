@@ -302,11 +302,12 @@ dash.calc('burnup', {
   /* The dates of the chosen window, and the day the windows end on. Empty on data with no range cell. */
   draw('winr', ['rollup'], (el) => { const id = `w${win()}.range`, s = rt(id); fill(el, s ? mark(h('span', null, TXF.range(s)), 'rollup', 'text', W('id', id)) : t('')); }, { inline: true });
   draw('wend', ['freshness'], (el) => { const f = fresh(); fill(el, mark(h('span', null, day(LB.windowEnd(f))), 'freshness', f.window_end ? 'window_end' : 'today')); }, { inline: true });
+  /* The box is never [hidden]: the host runs no drawing under hidden, so it could not show itself. */
   draw('old', ['freshness'], (el) => {
     const f = fresh(), why = LB.oldNote(Date.now(), f.today, f.exported_at);
-    hide(el, !why);
-    el.textContent = why === 'day' ? `Old data: this page shows the board of ${day(f.today)}, not of today.` : why === 'hours' ? `Old data: it is more than 3 hours old, from ${f.export_shown}.` : '';
-  }, { inline: true });
+    const text = why === 'day' ? `Old data: this page shows the board of ${day(f.today)}, not of today.` : why === 'hours' ? `Old data: it is more than 3 hours old, from ${f.export_shown}.` : '';
+    fill(el, text ? h('p', 'lb-old', text) : null);
+  }, { what: 'the age of the data' });
   dash.draw('sw', (el) => { const s = SERIES[series()]; el.textContent = el.getAttribute('data-cap') ? s[0].toUpperCase() + s.slice(1) : s; });
   /* better: 1 when a higher value is better, -1 when lower is better; better by 10% or more, worse by 25% or more. */
   const BETTER = { closed: 1, net: -1, prs: 1, blocked: -1, cycle: -1 };
