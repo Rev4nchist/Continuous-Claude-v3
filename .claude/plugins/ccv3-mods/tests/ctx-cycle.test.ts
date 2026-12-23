@@ -32,6 +32,8 @@ type Opts = {
   cwd?: string
   top?: string
   root?: string
+  // What `--git-common-dir` answers when the call asks for it; unset = `<top>/.git`, a normal checkout.
+  common?: string
   store?: Record<string, unknown>
   // What $.session.surfaces() answers (the engine's client roster).
   surfaces?: string[]
@@ -204,7 +206,8 @@ const world = (on: On, o: Opts = {}) => {
   on('process.run', (_$, e) => {
     if (e.argv[0] === 'git') {
       seen.gitArgv.push([...e.argv])
-      if (e.argv.includes('rev-parse')) return { value: { exitCode: (o.top ?? '') === '' ? 128 : 0, stdout: o.top ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+      const common = e.argv.includes('--git-common-dir') ? `\n${o.common ?? `${o.top ?? ''}/.git`}` : ''
+      if (e.argv.includes('rev-parse')) return { value: { exitCode: (o.top ?? '') === '' ? 128 : 0, stdout: `${o.top ?? ''}${common}`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
       return { value: { exitCode: 0, stdout: sum?.gitOut ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
     if (!e.argv.some(p => p.includes('ctx-cycle-guard'))) return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -429,6 +432,86 @@ describe('ctx-cycle handoff check (engine)', () => {
     expect(phaseOf(w)).toBe('ready')
     expect(w.seen.gitArgv.some(a => a.includes('rev-parse') && a.includes('C:/r'))).toBe(true)
   })
+
+  // Card ctx-cycle-desktop-abort, SCOPE ADD 1 (live 12-20 18:37): a session in a linked worktree wrote its handoff in the main checkout, and the cycle stopped with no file.
+  // MC1 the file is only in the main checkout: found
+  // MC2 a file in both places: the newest wins, both ways
+  // MC3 the session is in the main checkout itself: its folder is searched one time
+  // MC4 git cannot answer: only the session folders are searched
+  // MC5 a common dir that is not named .git (a bare repo): its parent is not searched
+  // MC6 another session's file in the main checkout, by name: passed over
+  // MC7 another session's id inside a file in the main checkout: refused
+  const TREE = 'C:/r/.claude/worktrees/w'
+  const TREE_FILE = `${TREE}/thoughts/shared/handoffs/general/2026-12-12_16-30_45a61c13_ctx-tree.yaml`
+  const inTree = { cwd: TREE, top: TREE, root: TREE, common: 'C:/r/.git' }
+
+  test('MC1 a worktree session whose handoff lies only in the main checkout: the file is found', async ($, on) => {
+    const w = world(on, inTree)
+    await tapped($, w)
+    w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+    await turn($)
+    expect({ phase: phaseOf(w), path: recOf(w)?.handoff?.path }).toEqual({ phase: 'ready', path: FILE })
+    expect(w.seen.gitArgv).toContainEqual(['git', '-C', TREE, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'])
+  })
+
+  // The main checkout holds the files of every session: the name filter and verifyHandoff must hold there too.
+  test('MC6 a newer file of another session in the main checkout is passed over by its name', async ($, on) => {
+    const w = world(on, inTree)
+    await tapped($, w)
+    w.disk.set(TREE_FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+    w.disk.set(`${DIR}/general/2026-12-12_16-31_deadbeef_other.yaml`, { text: yamlOf(), mtimeMs: NOW + 9000 })
+    await turn($)
+    expect({ phase: phaseOf(w), path: recOf(w)?.handoff?.path }).toEqual({ phase: 'ready', path: TREE_FILE })
+  })
+
+  test('MC7 a file in the main checkout that holds another session id is found and refused', async ($, on) => {
+    const w = world(on, inTree)
+    await tapped($, w)
+    w.disk.set(FILE, { text: yamlOf({ sid: 'other-session' }), mtimeMs: NOW + 5000 })
+    await turn($)
+    await retryTurn($, w)
+    expect({ phase: phaseOf(w), handoff: recOf(w)?.handoff }).toEqual({ phase: 'failed', handoff: undefined })
+    expect(recOf(w)?.failReason).toContain('belongs to another session')
+  })
+
+  const both: Array<[string, number, number, string]> = [
+    ['the worktree file is newer', 9000, 5000, TREE_FILE],
+    ['the main checkout file is newer', 5000, 9000, FILE],
+  ]
+  for (const [name, treeAt, mainAt, want] of both) {
+    test(`MC2 a handoff in both places, ${name}: the newest wins`, async ($, on) => {
+      const w = world(on, inTree)
+      await tapped($, w)
+      w.disk.set(TREE_FILE, { text: yamlOf(), mtimeMs: NOW + treeAt })
+      w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + mainAt })
+      await turn($)
+      expect({ phase: phaseOf(w), path: recOf(w)?.handoff?.path }).toEqual({ phase: 'ready', path: want })
+    })
+  }
+
+  test('MC3 a session in the main checkout itself: its handoff folder is searched one time', async ($, on) => {
+    const w = world(on, { cwd: 'C:/r', top: 'C:/r', common: 'C:/r/.git' })
+    await tapped($, w)
+    await turn($)
+    await retryTurn($, w)
+    expect(recOf(w)?.failReason?.split(DIR).length).toBe(2)
+  })
+
+  const notSearched: Array<[string, Opts]> = [
+    ['MC4 git cannot answer in a worktree session', { ...inTree, top: '' }],
+    ['MC5 a common dir that is not named .git', { ...inTree, common: 'C:/r/bare.git' }],
+  ]
+  for (const [name, opts] of notSearched) {
+    test(`${name}: the main checkout is not searched`, async ($, on) => {
+      const w = world(on, opts)
+      await tapped($, w)
+      w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+      await turn($)
+      await retryTurn($, w)
+      expect(recOf(w)?.failReason).toContain(`no handoff file under ${TREE}/thoughts/shared/handoffs`)
+      expect(recOf(w)?.failReason).not.toContain(DIR)
+    })
+  }
 
   const bad: Array<[string, { text: string; mtimeMs: number } | null]> = [
     ['no file', null],

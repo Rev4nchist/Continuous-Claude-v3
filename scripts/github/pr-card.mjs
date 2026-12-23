@@ -1,0 +1,330 @@
+#!/usr/bin/env node
+/**
+ * pr-card.mjs -- one plain card for one PR, in SHADOW (card prflow-one-tap, part two; Dave 2026-12-17 and 2026-12-22). It asks Dave nothing, gates nothing,
+ * writes nothing to GitHub and calls no model. After 20 judged cards, `report` says if the card is right often enough to replace questions.
+ *
+ * Usage, from a checkout of main (the risk band comes from the router and the config beside this file):
+ *   node scripts/github/pr-card.mjs facts <pr>
+ *       prints the facts from GitHub as JSON. A read-only agent then reads the diff of that head and writes { "does": "...", "effect": "..." }, no more.
+ *   node scripts/github/pr-card.mjs save <pr> --head <the 40-character head the agent read> --text <file.json> [--planted wrong-path|wrong-effect]
+ *       reads GitHub again, fills in every other line, lints the card (pr-card-lint.mjs), saves the text and adds one row to cards.jsonl, a FAIL too.
+ *   node scripts/github/pr-card.mjs judge <card file> --wrong <n> [--note <text>]
+ *       adds the verdict of the judge on one saved text to verdicts.jsonl: how many facts on it are wrong. The judge gets the card file and read access to
+ *       the PR on GitHub, never the log folder. It reads the checks as of the time on the card. In the Title, Does and Effect lines, a claim about the
+ *       risk, the checks or the options is a wrong fact.
+ *   node scripts/github/pr-card.mjs report
+ *       pass = 20 judged PRs, 0 wrong facts, the planted wrong path caught by the lint and the planted wrong effect caught by the judge.
+ *   --dir <folder>  the log folder (default: .claudedocs/e2e-prflow-one-tap/shadow of the primary checkout, git-ignored).
+ * Exit 0 done, 1 the card failed its lint or the report is no pass, 2 an error (nothing saved), 3 the flag is off.
+ *
+ * The flag: oneTap in review-router.config.json. Only the word shadow turns this script on. `on` is no value yet: Dave decides it from the report.
+ * A listed (holdout) PR gets no card. A text that holds a listed id is refused before anything is printed or saved. Tests: pr-card.test.mjs.
+ */
+import { createHash } from 'node:crypto';
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readIdList } from '../coordination/board-mask.mjs';
+import { primaryRoot } from '../lib/resolve-deps.mjs';
+import { matchGlob } from './lib/answer-paths.mjs';
+import { countIdsIn } from './lib/holdout-ids.mjs';
+import { cardText, lintCard, mustHold, surfaceOf } from './pr-card-lint.mjs';
+import { DEFAULT_REPO, bandOf, changedPaths, classify, makeGh } from './review-router.mjs';
+import { pullLabelNames } from './review-status.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, '..', '..');
+const SHADOW_DIR = ['.claudedocs', 'e2e-prflow-one-tap', 'shadow'];
+const CARDS = 'cards.jsonl';
+const VERDICTS = 'verdicts.jsonl';
+const NEED = 20;
+const PAGE = 100;
+const MAX_PAGES = 40; // GitHub lists at most 3000 files of a PR
+const MAX_LINE = 400;
+const PLANTED = ['wrong-path', 'wrong-effect'];
+const FULL_SHA = /^[0-9a-f]{40}$/;
+/** A line break, another control character or an invisible one: it could make one line look like two, or hide a letter. */
+const ODD_CHAR = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+
+/** shadow or off. Every other value, `on` too, is off. */
+export const modeOf = (config) => (config?.oneTap === 'shadow' ? 'shadow' : 'off');
+
+const sumOf = (files, key) => files.reduce((n, f) => n + f[key], 0);
+/** countIdsIn finds a short number only after "PR" or "#", so the two longer ways to write that are made short first. */
+const refuseListed = (text, listedIds) => { if (countIdsIn(text.replace(/\b(?:pull\s+request|PR\s*:)\s*#?\s*/gi, 'PR '), listedIds) > 0) throw new Error('a listed id stands in the text: nothing was printed or saved'); };
+
+// ---------- facts: read from GitHub, never from the builder ----------
+
+/** Every row of a paged GitHub list. `rowsOf` takes the rows out of one answer. */
+async function readPages(gh, url, rowsOf) {
+  const out = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const rows = rowsOf(await gh(`${url}?per_page=${PAGE}&page=${page}`));
+    if (!Array.isArray(rows)) throw new Error('GitHub gave no list');
+    out.push(...rows);
+    if (rows.length < PAGE) return out;
+  }
+  throw new Error(`GitHub gave more than ${MAX_PAGES} pages`);
+}
+
+/** The changed files, only when the list is the whole list of this head: same number of files, same lines. The list names no head and can lag behind it. */
+async function readFiles(gh, pullUrl, pull) {
+  const files = await readPages(gh, `${pullUrl}/files`, (r) => r);
+  const paths = changedPaths(files, pull);
+  if (paths.some((p) => ODD_CHAR.test(p))) throw new Error('a file name holds a control character or an invisible one');
+  for (const key of ['additions', 'deletions']) if (sumOf(files, key) !== pull[key]) throw new Error(`the file list does not add up to the ${key} of the PR: run it again`);
+  return { files, paths };
+}
+
+/** { total, green } of the check runs and the commit statuses of one head. A skipped check is left out. Only a success is green: a neutral check is no pass. */
+async function readChecks(gh, repo, head) {
+  const readAll = async (name, key) => {
+    let told = 0;
+    const rows = await readPages(gh, `repos/${repo}/commits/${head}/${name}`, (r) => { told = r?.total_count; return r?.[key]; });
+    if (rows.length !== told) throw new Error(`check list incomplete (${rows.length} of ${told})`);
+    return rows;
+  };
+  const runs = (await readAll('check-runs', 'check_runs')).filter((r) => r.conclusion !== 'skipped');
+  const statuses = await readAll('status', 'statuses');
+  const green = runs.filter((r) => r.status === 'completed' && r.conclusion === 'success').length + statuses.filter((s) => s.state === 'success').length;
+  return { total: runs.length + statuses.length, green };
+}
+
+function refusePull(pull) {
+  if (!FULL_SHA.test(String(pull?.head?.sha))) throw new Error('the head of the PR is not a full sha');
+  if (pull.draft === true) throw new Error('the PR is a draft: it gets no card');
+  if (pull.state !== 'open' && pull.merged !== true) throw new Error('the PR was closed without a merge: it gets no card');
+}
+
+/** The parts of a PR that must stay the same while the pages are read. */
+const stampOf = (pull) => JSON.stringify([pull?.head?.sha, pull?.base?.ref, pull?.state, pull?.draft, pull?.changed_files, pull?.additions, pull?.deletions, pullLabelNames(pull).sort()]);
+const criticalOf = (paths, config) => paths.filter((p) => (config.checkpoint?.critical ?? []).some((g) => matchGlob(g.toLowerCase(), p.toLowerCase())));
+
+/**
+ * The facts of one PR. `gh(path)` gives the parsed answer of a GET. Throws when a fact is not certain, and when a listed id stands in one of them.
+ * tests is null: GitHub holds no test counts, so none are made up.
+ */
+export async function gatherFacts({ pr, repo, gh, config, listedIds, now = new Date() }) {
+  if (!Array.isArray(listedIds)) throw new Error('the listed ids are missing');
+  if (listedIds.includes(String(pr))) throw new Error('this PR is on the listed set: it gets no card');
+  const pullUrl = `repos/${repo}/pulls/${pr}`;
+  const pull = await gh(pullUrl);
+  refusePull(pull);
+  const { files, paths } = await readFiles(gh, pullUrl, pull);
+  const checks = await readChecks(gh, repo, pull.head.sha);
+  if (stampOf(await gh(pullUrl)) !== stampOf(pull)) throw new Error('the PR changed while its facts were read: run it again');
+  const band = bandOf(files, config, { labels: pullLabelNames(pull) });
+  if (!band) throw new Error('the config gives no risk band');
+  const facts = {
+    pr, title: String(pull.title ?? '').split(ODD_CHAR).join(' ').replace(/\s+/g, ' ').trim(), head: pull.head.sha, band: band.band,
+    readAt: now.toISOString(), critical: criticalOf(paths, config), database: classify(paths, config).class === 'r3',
+    files: files.map((f) => ({ path: f.filename, ...(f.previous_filename ? { was: f.previous_filename } : {}), additions: f.additions, deletions: f.deletions })),
+    checks, tests: null,
+  };
+  refuseListed(JSON.stringify(facts), listedIds);
+  return { ...facts, listedIds };
+}
+
+// ---------- the card: the agent writes two lines, code writes the rest ----------
+
+const isLine = (v) => typeof v === 'string' && v.trim() !== '' && v.length <= MAX_LINE && !ODD_CHAR.test(v);
+
+function agentText(text) {
+  const keys = text !== null && typeof text === 'object' ? Object.keys(text) : [];
+  if (keys.length !== 2 || !isLine(text.does) || !isLine(text.effect)) throw new Error(`the card text must hold does and effect, each one plain line of at most ${MAX_LINE} characters, and nothing else`);
+  return { does: text.does.trim(), effect: text.effect.trim() };
+}
+
+function notCheckedOf({ tests, checks }) {
+  const out = ['a model wrote the Does and Effect lines'];
+  if (tests === null) out.push('GitHub has no test counts');
+  if (checks.total === 0) out.push('the PR has no checks');
+  else if (checks.green < checks.total) out.push(`only ${checks.green} of ${checks.total} checks are green`);
+  return `Not checked: ${out.join('; ')}.`;
+}
+
+const rollbackOf = ({ database }) => (database
+  ? 'Rollback: revert the merge commit. That does not undo the database change: undo the migration by hand.'
+  : 'Rollback: revert the merge commit.');
+
+const optionsOf = (facts) => (mustHold(facts)
+  ? [{ label: 'Hold' }, { label: 'Approve and merge' }]
+  : [{ label: 'Approve and merge (Recommended)' }, { label: 'Hold' }]);
+
+function surfacesOf(files) {
+  const out = new Map();
+  for (const { path: file } of files) out.set(surfaceOf(file), [...(out.get(surfaceOf(file)) ?? []), file]);
+  return [...out].map(([surface, list]) => ({ surface, files: list }));
+}
+
+/** The card of one PR. `text` is the answer of the agent: exactly { does, effect }. */
+export function buildCard({ facts, text }) {
+  const { files } = facts;
+  return {
+    pr: facts.pr, head: facts.head, band: facts.band, title: facts.title, ...agentText(text),
+    readAt: facts.readAt, critical: facts.critical, surfaces: surfacesOf(files), renames: files.filter((f) => f.was).map((f) => ({ from: f.was, to: f.path })),
+    counts: { files: files.length, plus: sumOf(files, 'additions'), minus: sumOf(files, 'deletions'), tests: facts.tests, checks: facts.checks },
+    risk: { band: facts.band }, notChecked: notCheckedOf(facts), rollback: rollbackOf(facts), options: optionsOf(facts),
+  };
+}
+
+// ---------- the shadow log: append only ----------
+
+const sha256 = (text) => createHash('sha256').update(text).digest('hex');
+const append = (dir, name, row) => appendFileSync(path.join(dir, name), `${JSON.stringify(row)}\n`);
+
+/** The rows of a log file, [] when it does not exist. A line that is no JSON object throws: a report on a broken log is no report. */
+function readRows(dir, name) {
+  let text;
+  try { text = readFileSync(path.join(dir, name), 'utf8'); } catch (err) { if (err.code === 'ENOENT') return []; throw err; }
+  return text.split('\n').flatMap((line, i) => {
+    if (line.trim() === '') return [];
+    let row = null;
+    try { row = JSON.parse(line); } catch { /* the check below names the line */ }
+    if (row === null || typeof row !== 'object') throw new Error(`${name} line ${i + 1} cannot be read`);
+    return [row];
+  });
+}
+
+const kindOf = (row) => row.planted ?? null;
+
+/**
+ * Build, lint and save one card. `headNow` is the head of the PR now: another head than the facts gives a FAIL row (L5). `by` names the session that saves.
+ * The file name does not say that a card is planted, because the judge reads that file. So one text cannot be a real card and a planted one. Returns the row.
+ */
+export function saveCard({ dir, facts, text, headNow, planted = null, by = null, now = new Date() }) {
+  const card = buildCard({ facts, text });
+  const body = `${cardText(card)}\n`;
+  refuseListed(body, facts.listedIds);
+  const { ok, fails } = lintCard({ card, facts: { ...facts, head: headNow } });
+  const textSha256 = sha256(body);
+  const file = `${facts.pr}-${facts.head.slice(0, 7)}-${textSha256.slice(0, 8)}.txt`;
+  if (readRows(dir, CARDS).some((c) => c.file === file && kindOf(c) !== planted)) throw new Error('this text is saved already as a card of another kind');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, file), body);
+  const row = { at: now.toISOString(), by, pr: facts.pr, head: facts.head, band: facts.band, planted, lint: ok ? 'PASS' : 'FAIL', lintFails: fails.map((f) => f.rule), why: fails.map((f) => f.msg), textSha256, file };
+  append(dir, CARDS, row);
+  return row;
+}
+
+/** Save the verdict of the judge on one saved text. The text must still be the text of its row. Returns what the judge may see: not the kind of the card. */
+function saveVerdict({ dir, file, wrongFacts, note, listedIds, now = new Date() }) {
+  refuseListed(note ?? '', listedIds);
+  const card = readRows(dir, CARDS).findLast((c) => c.file === file);
+  if (!card) throw new Error('no saved card has this file name');
+  if (card.lint !== 'PASS') throw new Error('this card failed its lint: there is nothing to judge');
+  if (sha256(readFileSync(path.join(dir, card.file), 'utf8')) !== card.textSha256) throw new Error('the card text changed after it was saved');
+  append(dir, VERDICTS, { at: now.toISOString(), pr: card.pr, head: card.head, planted: kindOf(card), textSha256: card.textSha256, wrongFacts, note });
+  return { file, wrongFacts, note };
+}
+
+/** Same PR, same head, same text, same kind: a verdict on one text says nothing about another text of the same head. */
+const sameCard = (c, v) => c.pr === v.pr && c.head === v.head && kindOf(c) === kindOf(v) && (c.textSha256 ?? null) === (v.textSha256 ?? null);
+const prsOf = (list) => [...new Set(list.map((c) => c.pr))];
+
+/** The lint must stop every planted wrong path. The judge must find every planted wrong effect that the lint let through, each time it was asked. */
+function plantedCaught(cards, verdictsOn) {
+  const all = (list, isCaught) => list.length > 0 && list.every(isCaught);
+  const judgedWrong = (c) => all(verdictsOn(c), (v) => v.wrongFacts > 0);
+  return {
+    wrongPath: all(cards.filter((c) => kindOf(c) === 'wrong-path'), (c) => c.lint === 'FAIL' && (c.lintFails ?? []).includes('L1')),
+    wrongEffect: all(cards.filter((c) => kindOf(c) === 'wrong-effect' && c.lint === 'PASS'), judgedWrong),
+  };
+}
+
+/** The shadow report. One PR counts once. A card that failed its lint is never shown to Dave, so it does not count as judged; lintFailed lists those PRs. */
+export function reportOf({ cards, verdicts }) {
+  const counted = verdicts.filter((v) => Number.isInteger(v.wrongFacts) && v.wrongFacts >= 0);
+  const verdictsOn = (c) => counted.filter((v) => sameCard(c, v));
+  const real = cards.filter((c) => kindOf(c) === null);
+  const passed = real.filter((c) => c.lint === 'PASS');
+  const judged = prsOf(passed.filter((c) => verdictsOn(c).length > 0)).length;
+  const wrong = prsOf(passed.filter((c) => verdictsOn(c).some((v) => v.wrongFacts > 0)));
+  const planted = plantedCaught(cards, verdictsOn);
+  const lintFailed = prsOf(real.filter((c) => c.lint !== 'PASS')).filter((pr) => !passed.some((c) => c.pr === pr));
+  return { pass: judged >= NEED && wrong.length === 0 && planted.wrongPath && planted.wrongEffect, judged, need: NEED, wrong, planted, lintFailed };
+}
+
+// ---------- command line ----------
+
+const USAGE = 'usage: pr-card.mjs facts <pr> | save <pr> --head <sha> --text <file> [--planted wrong-path|wrong-effect] | judge <card file> --wrong <n> [--note <text>] | report  [--dir <folder>]';
+const isPr = (v) => /^[1-9]\d{0,8}$/.test(v);
+const isAny = (v) => v !== '';
+/** For each command: the check of its one argument (null: none), the options it needs and the options it may have. */
+const COMMANDS = {
+  facts: { arg: isPr, need: {}, may: {} },
+  save: { arg: isPr, need: { head: (v) => FULL_SHA.test(v), text: isAny }, may: { planted: (v) => PLANTED.includes(v) } },
+  judge: { arg: (v) => /^[\w-]+\.txt$/.test(v), need: { wrong: (v) => /^\d{1,3}$/.test(v) }, may: { note: isAny } },
+  report: { arg: null, need: {}, may: {} },
+};
+
+function parseArgs([cmd, ...rest]) {
+  const spec = Object.hasOwn(COMMANDS, String(cmd)) ? COMMANDS[cmd] : null;
+  const bad = () => { throw new Error(USAGE); };
+  if (!spec) bad();
+  const a = { cmd };
+  if (spec.arg) { a.arg = rest.shift(); if (typeof a.arg !== 'string' || !spec.arg(a.arg)) bad(); }
+  const known = { ...spec.need, ...spec.may, dir: isAny };
+  for (let i = 0; i < rest.length; i += 2) {
+    const key = rest[i].slice(2);
+    const value = rest[i + 1];
+    if (!rest[i].startsWith('--') || !Object.hasOwn(known, key) || Object.hasOwn(a, key) || typeof value !== 'string' || !known[key](value)) bad();
+    a[key] = value;
+  }
+  if (Object.keys(spec.need).some((k) => !Object.hasOwn(a, k))) bad();
+  return a;
+}
+
+/** The text file of the agent. The parse error of JSON quotes the file, so it is not passed on. */
+function readText(file) {
+  const raw = readFileSync(file, 'utf8');
+  try { return JSON.parse(raw); } catch { throw new Error('the text file is no JSON'); }
+}
+
+const reportCommand = ({ dir, out }) => {
+  const r = reportOf({ cards: readRows(dir, CARDS), verdicts: readRows(dir, VERDICTS) });
+  out(JSON.stringify(r, null, 2));
+  return r.pass ? 0 : 1;
+};
+const judgeCommand = ({ a, dir, listedIds, out }) => {
+  out(JSON.stringify(saveVerdict({ dir, file: a.arg, wrongFacts: Number(a.wrong), note: a.note ?? null, listedIds: listedIds() })));
+  return 0;
+};
+const factsCommand = async ({ live, out }) => {
+  const { listedIds: _hidden, ...facts } = await live();
+  out(JSON.stringify(facts, null, 2));
+  return 0;
+};
+const saveCommand = async ({ a, dir, live, out }) => {
+  const text = readText(a.text);
+  const now = await live();
+  const by = (process.env.CLAUDE_CODE_SESSION_ID ?? '').slice(0, 8) || null;
+  const row = saveCard({ dir, facts: { ...now, head: a.head }, text, headNow: now.head, planted: a.planted ?? null, by });
+  out(JSON.stringify(row));
+  return row.lint === 'PASS' ? 0 : 1;
+};
+const RUN = { report: reportCommand, judge: judgeCommand, facts: factsCommand, save: saveCommand };
+
+/** Runs one command and returns the exit code. `deps` holds fakes for the tests: gh, config, listedIds, now, out, err. */
+export async function main(argv, deps = {}) {
+  const out = deps.out ?? ((line) => console.log(line));
+  const err = deps.err ?? ((line) => console.error(line));
+  try {
+    const a = parseArgs(argv);
+    const config = deps.config ?? JSON.parse(readFileSync(path.join(REPO_ROOT, 'review-router.config.json'), 'utf8'));
+    if (a.cmd !== 'report' && modeOf(config) !== 'shadow') { err('pr-card: off (oneTap in review-router.config.json is not shadow). Nothing was read or saved.'); return 3; }
+    const dir = a.dir ? path.resolve(a.dir) : path.join(primaryRoot(REPO_ROOT), ...SHADOW_DIR);
+    const listedIds = () => deps.listedIds ?? readIdList(primaryRoot(REPO_ROOT));
+    const live = () => {
+      const run = deps.gh ? null : makeGh(); // the reader gets a path, so it can only GET
+      return gatherFacts({ pr: Number(a.arg), repo: DEFAULT_REPO, gh: deps.gh ?? ((url) => run(['api', url])), config, listedIds: listedIds(), now: deps.now });
+    };
+    return await RUN[a.cmd]({ a, dir, listedIds, live, out });
+  } catch (e) {
+    err(`pr-card: ${String(e?.message).split('\n')[0]}`);
+    return 2;
+  }
+}
+
+const isMain = (() => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
+if (isMain) process.exitCode = await main(process.argv.slice(2));
