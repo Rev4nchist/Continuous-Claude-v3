@@ -43,7 +43,7 @@ def build_presentation(
         "full_date": full_date,
         "week_num": week_num,
         "author": recipients.get("author", "David Hayes"),
-        "author_email": recipients.get("author_email", "david.hayes@fourth.com"),
+        "author_email": recipients.get("author_email", "user1@example.com"),
         "author_title": recipients.get("author_title", "AI Enablement Lead"),
         "recipient": recipients.get("primary", ""),
         # Metrics

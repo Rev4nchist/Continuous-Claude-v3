@@ -51,10 +51,8 @@ also `/log-work` the same item.
 
 ## The one-spine rule includes FourthOS work
 
-The scheduled `fourthos-weekly` sponsor run writes the Notion cockpit but historically did **not** log
-to the Tracker. Per the "one spine, two cuts" model: **any reportable FourthOS work should also land a
-Tracker row** (`Source=Code`, `Dashboard Section=Highlight`) so it appears in the team report too. If
-you ship sponsor-facing work outside the scheduled run, log it here.
+Per the "one spine, two cuts" model: **any reportable FourthOS work should also land a
+Tracker row** (`Source=Code`, `Dashboard Section=Highlight`) so it appears in the team report too.
 
 **Refresh the living card too.** After reportable work on a FourthOS project that has a living status
 card, run `/project-card refresh "<project>"` so its Notion card reflects the change (the daily
@@ -66,8 +64,6 @@ never hand-edit the card embed. See the `project-card` skill.
 
 - **Team dashboard** (`/weekly-report`): `collect_weekly_work_tracker` reads unpublished Tracker rows,
   groups them by `Dashboard Section`, and marks them published. Your rows ARE the report.
-- **Sponsor site** (`fourthos-weekly`): renders the VP/CTO cut; as the system unifies, the Tracker's
-  "what shipped" signal feeds the sponsor "What moved" lane.
 - **Prereq:** the `ai-reporting` MCP must be registered for `/weekly-report` to run (see overview §3 —
   currently unregistered; flag it if the collector errors).
 
@@ -106,7 +102,7 @@ Then, as needed:
 - **Next scheduled runs:** `schtasks /query /tn "<task>"` for the tasks below, or PowerShell
   `Get-ScheduledTaskInfo <task>`.
 - **Dated logs:** `~/.claude/logs/<pipeline>/<YYYY-MM-DD>.log` — pipelines: `health-check/`,
-  `fourthos-weekly/`, `dashboard-sync/`, `self-improvement/` (project-cards logs to
+  `dashboard-sync/`, `self-improvement/` (project-cards logs to
   `scripts/project-cards/sweep.jsonl`).
 - **Hub surfaces:** the Reports hub launcher + Reporting Health strip are machine-owned and
   refreshed by `refresh-pages.mjs` — if they lag the registry, that IS the finding (see heal).
@@ -116,7 +112,6 @@ Then, as needed:
 | Pipeline (registry type) | Scheduled task | Manual command |
 |---|---|---|
 | System Health | `CCv3-Health-Check` (daily 07:50) | `.claude\scripts\scheduled\scheduled-health-check.bat`; output `~/.claude/state/health/latest.json`; Notion mirror skipped (D3) |
-| FourthOS Sponsor | `CCv3-FourthOS-Weekly` (Thu 07:00) | `scripts\fourthos-weekly\scheduled-fourthos-weekly.bat` |
 | Team Dashboard | `CCv3-Dashboard-Sync` (daily) | `scripts\sync-tasks-dashboard.ps1` (LLM path; deterministic replacement is BLOCKED — see the 2026-07-17 efficiency handoff GAP-1..4) |
 | Project Portfolio (cards) | `CCv3-Project-Cards` (daily) | `node scripts/project-cards/sweep.mjs` (`--dry-run` is safe: no publishes, no claude spawn) |
 | Self-Improvement | none (no scheduled job is registered) | manual only: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\self-improvement\run-research.ps1`; digests queue in `docs/self-improvement/PENDING-DIGEST.md` for interactive Bridge sweep |
@@ -138,13 +133,12 @@ auto-refreshes that type's child page + hub launcher (proposal 02).
 Conventions that keep this trustworthy (enforced in `make-run.mjs`, proposal 08): corrective rows
 carry `backfill:`/`remap:` prefixes; artifact URLs must be durable http(s); one period format per
 cadence; every ACTIVE type has a watchdog schedule entry. Retired types (see `retiredTypes` in
-`report-runs.ids.json` — VP Weekly, retired 2026-07-25) keep their history and Notion child page
+`report-runs.ids.json` — for example VP Weekly, retired 2026-07-25) keep their history and Notion child page
 but are excluded from the schedule, drift check and hub table, so they never mint miss-rows.
 
 ## Related
 - `/log-work` — the row-creation primitive (field parsing, Source detection, dedup).
 - `notion-bridge` — the auto-mirror (step 3b) + Eve/Donna handoff queues.
 - `weekly-report` — the team dashboard half (Code data + Cowork/Desktop editorial).
-- `fourthos-weekly` — the scheduled sponsor site.
 - `docs/reporting/reporting-system-overview.md` — full map + "one spine, two cuts" proposal.
 - `docs/reporting/donna-reporting-addendum.md` — Donna's parallel rule (Source=Donna).

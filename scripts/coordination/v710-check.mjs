@@ -19,12 +19,18 @@
 // Check 3 (merge tree): each merge of the chain, against its own two parents, has the tree that `git merge-tree --write-tree` makes of them. Any other tree
 //   is an edit made inside the merge: exit 1, with the merge and the files. A real conflict is exit 1 too and says "conflict": a person fixed it, so it needs a new GO.
 //   One exception (seat ruling 2026-12-22): a new content of a dist file that check 2 permits for this card is a rebuild. It keeps the GO and the line names it.
-//   A new mode, a new type, an added or a deleted dist file is no rebuild. Check 1 still compares a dist file that --files lists, so a rebuild with new lines is exit 1 there.
+//   A new mode, a new type, an added or a deleted dist file is no rebuild. Nor is a dist file with a conflict that one side does not have, that is still as git left it, or that holds a marker line.
+//   So a good rebuild after a hook rename fails too when git moves the conflict to the new name: main never had that file. It costs one seat read.
+//   Check 1 still compares a dist file that --files lists, so a rebuild with new lines is exit 1 there.
 //   Git settings of a clone can change the merge and git's own merge in the same way, and then nothing differs. So the merge shape and check 3 read a temporary bare
 //   repository that borrows only the objects of the clone (isolatedGitRunner): no config, attributes, replace ref, graft or shallow list reaches them. Checks 1 and 2 read the
-//   clone, so the check ends with exit 2 and the cause when the clone has a replace ref, a grafts file, an info/attributes file, a merge driver or core.attributesFile
+//   clone, with no GIT_* variable of the caller and no global config (safeGitEnv): GIT_REPLACE_REF_BASE or GIT_GRAFT_FILE could hide a file from them.
+//   The check ends with exit 2 and the cause when the clone has a replace ref, a grafts file, an info/attributes file, a merge driver or core.attributesFile
 //   (replaceRefusal of the stamp carry). Known limits: an object file that was changed on disk, fork/main as this clone names it when the caller gives no forkMain, a
 //   short --go or --new that is also a branch name, and a session that changes the git program or this temporary repository. A merge rule in a committed .gitattributes is not read: a merge that used one fails and asks for a new GO.
+//   The clone still reaches checks 1 and 2 in three ways: diff.ignoreSubmodules in its config hides a submodule change outside the card from check 2 (this repository has no submodule),
+//   a textconv program in its config hides a line from check 1 (check 3 still sees an edit made inside a merge), and a forged commit-graph file moves their merge base.
+//   A .gitattributes with a conflict-marker-size under 7 makes marker lines that check 3 does not know. Check 3 does not look if the source of a rebuilt dist file still exists.
 // When check 1 fails it also prints one cap line: STOP cap when the next pre-pr will skip the CLI at the cap and the Open will be denied (see capLines), or
 //   "cap state not checked: <why>" when the counter or the branch cannot be read. The exit code is not changed by it.
 // Read-only: it changes no file, no index and no ref of the clone. git merge-tree writes its objects into the temporary repository, which goes away at the end.
@@ -32,7 +38,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { makeGit as makeCarryGit, replaceRefusal } from '../github/lib/stamp-keep-git.mjs';
+import { makeGit as makeCarryGit, replaceRefusal, safeGitEnv } from '../github/lib/stamp-keep-git.mjs';
 import { CR_RUN_LIMIT, countedRuns, crPaths, finishedRuns, partialEarnedFor } from '../github/pre-pr.mjs';
 import { gitRunner, isolatedGitRunner } from '../github/review-status.mjs';
 
@@ -77,9 +83,10 @@ export function ownLines(diff) {
   return out;
 }
 
+/** The git of checks 1 and 2. A GIT_* variable of the caller can show it another commit or other parents, so none reaches it. */
 function makeGit(cwd) {
   return (args, { okStatus = [0] } = {}) => {
-    const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
+    const r = spawnSync('git', args, { cwd, env: safeGitEnv(), encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
     if (r.error || !okStatus.includes(r.status)) throw new GitError(`git ${args[0]} failed: ${String(r.stderr || r.error?.message || '').split('\n')[0]}`);
     return { status: r.status, stdout: r.stdout };
   };
@@ -206,6 +213,19 @@ function mergeProblem({ conflict, names }, changes) {
   return `had a real conflict that was fixed by hand, so it needs a new GO: ${show(names) || 'git names no path'}${rest ? `; changed with no conflict: ${rest}` : ''}`;
 }
 
+/** A line that git writes into a file with a conflict: the start, the base, the separator or the end marker. */
+export const CONFLICT_LINE = /^(?:(?:<{7,}|\|{7,}|>{7,})(?: |\r?$)|={7,}\r?$)/m;
+
+/**
+ * The files of `names` (the files with a conflict) that no rebuild fixed: one side of the merge does not have the file, so no build makes it for both,
+ * or the content is still the one of git's own merge, or a marker line is left. A side that git cannot read counts as a side without the file.
+ */
+function openConflicts(git, { commit, first, second }, names, changes) {
+  const has = (side, name) => git(['cat-file', '-e', `${side}:${name}`], { okStatus: [0, 1, 128] }).status === 0;
+  return names.filter((n) => !has(first, n) || !has(second, n) || !changes.some((c) => c.path === n)
+    || CONFLICT_LINE.test(git(['cat-file', 'blob', `${commit}:${n}`]).stdout));
+}
+
 /** Check 3: each merge of the chain is the merge that git makes of its two parents. Only a rebuilt dist file of this card may differ, and the line names it. */
 function mergeTreeCheck(git, chain, files) {
   const allowed = permittedPaths(files);
@@ -219,12 +239,15 @@ function mergeTreeCheck(git, chain, files) {
     if (own.tree === tree && !own.conflict) continue;
     const changes = own.tree === tree ? [] : treeChanges(git, own.tree, tree);
     const names = unique([...own.names, ...changes.map((c) => c.path)]);
-    if (names.length && names.every(mayRebuild) && changes.every((c) => c.what === 'content')) {
+    const rebuild = names.length > 0 && names.every(mayRebuild) && changes.every((c) => c.what === 'content');
+    const open = rebuild ? openConflicts(git, { commit, first, second }, own.names, changes) : [];
+    if (rebuild && !open.length) {
       for (const n of names) rebuilt.add(n);
       conflicts ||= own.conflict;
       continue;
     }
-    lines.push(`FAIL check 3 (merge tree): merge ${commit.slice(0, 8)} ${mergeProblem(own, changes)}`);
+    const problem = open.length ? `has a dist conflict that is no rebuild (the conflict is still in the file, or one side has no such file): ${open.join(', ')}` : mergeProblem(own, changes);
+    lines.push(`FAIL check 3 (merge tree): merge ${commit.slice(0, 8)} ${problem}`);
   }
   if (lines.length) return { ok: false, lines };
   if (rebuilt.size) return { ok: true, lines: [`PASS check 3 with dist changes: ${[...rebuilt].join(', ')} (conflict: ${conflicts ? 'yes' : 'no'}); hooks-build in pre-pr and CI prove them`] };
@@ -268,14 +291,17 @@ export function capLines(cwd, head) {
 /** { exitCode, lines }: 0 keeps the GO, 1 needs a seat read, 2 is a usage or git error. */
 export function v710Check({ cwd, go, head, files, forkMain }) {
   if (!Array.isArray(files) || files.length === 0) return { exitCode: 2, lines: ['v710-check: --files is required: pass the card files (a,b)'] };
-  const git = makeGit(cwd);
   // forkMain (optional, 40 hex): the main a caller already proved. The merge is judged against that sha, not against the ref, which a session can move.
   // A pin that is not a full lowercase sha is a caller bug: exit 2, never a silent fall back to the ref (that would drop the pin). Empty or absent means no pin.
   if (forkMain !== undefined && forkMain !== '' && !/^[0-9a-f]{40}$/.test(forkMain)) return { exitCode: 2, lines: ['v710-check: forkMain must be a full 40-character lowercase sha'] };
   let isolated;
   try {
-    refuseHiddenEdits(cwd);
-    isolated = isolatedGit(cwd);
+    // Git reads the card paths from the folder it runs in: from a subfolder check 1 would compare nothing and pass. So every check runs in the top folder.
+    const top = makeGit(cwd)(['rev-parse', '--show-toplevel']).stdout.trim();
+    const git = makeGit(top);
+    if (git(['rev-parse', '--show-prefix']).stdout.trim()) throw new GitError(`core.worktree names a subfolder, so check 1 would compare nothing: ${top}`);
+    refuseHiddenEdits(top);
+    isolated = isolatedGit(top);
     const goSha = commitOf(git, isolated.git, go);
     const headSha = commitOf(git, isolated.git, head);
     const base = commitOf(git, isolated.git, forkMain ? forkMain : FORK_MAIN);

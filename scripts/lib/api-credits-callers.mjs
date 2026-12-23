@@ -79,7 +79,7 @@ const SDK_BASELINE = Object.freeze([
   'scripts/coordination/reminder-tick-probe.mjs',
   'scripts/eval/review-eval/adjudicate-cr.test.mjs',
   'scripts/eval/review-eval/seed.cases.mjs',
-  'scripts/fourthos-weekly/scheduled-fourthos-weekly.bat',
+  '.claude/skills/_archive/2026-12-22/fourthos-weekly/scripts/scheduled-fourthos-weekly.bat',
   'scripts/github/cursor-review.mjs',
   'scripts/github/cursor-review.test.mjs',
   'scripts/github/local-review.mjs',
