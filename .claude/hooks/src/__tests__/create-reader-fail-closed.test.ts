@@ -112,9 +112,18 @@ const FIRES: Array<[string, string]> = [
   ['a wrapped substitution as the subcommand', "bash -c 'gh pr $(echo create) --fill'"],
   ['a wrapped merge beside an api call', `bash -c 'gh pr merge 12 && gh api repos/${R}/pulls -X POST ${T}'`],
   ['a wrapped PowerShell variable subcommand', 'pwsh -Command "gh pr checks 12; gh pr $sub --fill"'],
-  // CLI run 2: only a variable in double quotes, in a field that is not the query, leaves a GraphQL call alone.
+  // aegis on the first version of that fix: a harmless view in front must not cover a create that the wrapped shell builds.
+  ['a view before a wrapped create with an expanded pr', "bash -c 'gh pr view 1; gh p${U}r create --fill --draft'"],
+  ['a view before a wrapped create in PowerShell', 'pwsh -Command "gh pr view 1; gh p$()r create --fill --draft"'],
+  ['a view before a wrapped create with two expanded words', "bash -c 'gh pr view 1; g${U}h p${U}r create'"],
+  ['a view before a PowerShell joined word', 'pwsh -Command "gh pr view 1; gh (\'p\'+\'r\') create --fill"'],
+  ['a view before a word from a pipe', "bash -c 'gh pr view 1; echo rp | rev | xargs -I x gh x create'"],
+  // A GraphQL field with a variable stays a doubt, quoted or not: a quoted variable can still split into more words (`-F query=@file`).
   ['a GraphQL variable without quotes', "gh api graphql -f query='query { viewer { login } }' -f id=$ID"],
   ['a GraphQL variable from a substitution', 'gh api graphql -f query=\'query { viewer { login } }\' -f id="$(cat id.txt)"'],
+  ['a GraphQL variable in quotes', "gh api graphql -f query='query($id:ID!){node(id:$id){id}}' -f id=\"$ID\""],
+  ['a quoted array in a GraphQL field', 'A=(1 -F query=@m.graphql); gh api graphql -f x="${A[@]}"'],
+  ['a quoted nameref in a GraphQL field', 'declare -n r="A[@]"; gh api graphql -f x="$r"'],
   // CLI run 2: the override pre-pr-gate accepts without quotes is no part of the command.
   ['an unquoted PowerShell override', `$env:SKIP_PRE_PR_GATE=1; gh api repos/${R}/pulls -X POST ${T}`],
 ];
@@ -154,9 +163,9 @@ const QUIET: Array<[string, string]> = [
   ['a wrapped checks call in PowerShell', 'pwsh -Command "gh pr checks 12"'],
   ['a wrapped list under cmd', 'cmd /c "gh pr list"'],
   ['two wrapped calls that cannot create', "bash -c 'gh pr ready 12; gh -R o/r pr diff 12'"],
-  // CLI run 2: a GraphQL read with its variables in double quotes.
-  ['a GraphQL variable in quotes', "gh api graphql -f query='query($id:ID!){node(id:$id){id}}' -f id=\"$ID\""],
-  ['a GraphQL field quoted as a whole', "gh api graphql -f query='query { viewer { login } }' -f \"owner=$O\" -F number=\"$env:PR\""],
+  ['a wrapped call with a stderr redirect', "bash -c 'gh pr view 12' 2>&1"],
+  ['a wrapped call behind a shell flag', 'pwsh -NoProfile -Command "gh pr checks 12"'],
+  ['two wrapped calls joined by &&', 'bash -c "gh pr ready 12 && gh pr view 12"'],
 ];
 
 describe('the fail-closed trigger fires', () => {
