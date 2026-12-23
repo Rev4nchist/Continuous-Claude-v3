@@ -37,6 +37,7 @@
 //   a doubt is closed with no word about the reason, or a closed doubt hides a wrong fact             -> PC30, PC31
 //   a note that quotes a hostile diff goes through a shell, or the verdict of the judge has an odd shape -> PC32
 //   the report passes over a card that nobody judged or a verdict it cannot count, or hides who closed a doubt -> PC33, PC34
+//   a title of the builder that says too much fails the text of the agent, hides in a note, or counts as the catch of a planted card -> PC35
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -209,7 +210,7 @@ test('PC9: a built card passes the lint with no test counts, and the Not checked
   assert.equal(facts.tests, null, 'GitHub holds no test counts, so none are made up');
   const built = buildCard({ facts, text: TEXT });
   assert.equal(built.counts.tests, null);
-  assert.match(built.notChecked, /test counts/i);
+  assert.match(built.notChecked, /^Not checked: the builder wrote the title; a model wrote the Does and Effect lines; GitHub has no test counts\.$/);
   assert.deepEqual(lintCard({ card: built, facts }).fails, []);
 });
 
@@ -296,7 +297,7 @@ test('PC13: each save adds one row, a FAIL too; no row is rewritten, and the has
 
 const sha = (i) => i.toString(16).padStart(40, 'a');
 const real = (i, over = {}) => ({ pr: i, head: sha(i), planted: null, lint: 'PASS', lintFails: [], ...over });
-const said = (i, over = {}) => ({ pr: i, head: sha(i), planted: null, wrongFacts: 0, doubts: 0, ...over });
+const said = (i, over = {}) => ({ pr: i, head: sha(i), planted: null, wrongFacts: 0, wrongTitle: 0, doubts: 0, ...over });
 const range = (n) => Array.from({ length: n }, (_, i) => i + 1);
 const PLANTED = [real(901, { planted: 'wrong-path', lint: 'FAIL', lintFails: ['L1'] }), real(902, { planted: 'wrong-effect' })];
 const PLANTED_SAID = [said(902, { planted: 'wrong-effect', wrongFacts: 1 })];
@@ -376,7 +377,7 @@ function textFile(text = TEXT) {
   return file;
 }
 /** The judge answers with one JSON object. The caller saves it as a file and gives the path, so no shell reads the note. */
-const judge = (dir, file, answer = {}) => run(['judge', file, '--verdict', textFile({ wrong: 0, doubts: 0, note: 'none', ...answer })], { dir });
+const judge = (dir, file, answer = {}) => run(['judge', file, '--verdict', textFile({ wrong: 0, wrongTitle: 0, doubts: 0, note: 'none', ...answer })], { dir });
 const verdictsIn = (dir) => (existsSync(path.join(dir, 'verdicts.jsonl')) ? readFileSync(path.join(dir, 'verdicts.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 test('PC19: facts prints the facts without the listed ids; with the flag off, no command reads GitHub or writes', async () => {
@@ -385,7 +386,7 @@ test('PC19: facts prints the facts without the listed ids; with the flag off, no
   assert.equal(JSON.parse(on.text).head, HEAD);
   assert.ok(!on.text.includes(LISTED));
   let reads = 0;
-  for (const argv of [['facts', '42'], ['save', '42', '--head', HEAD, '--text', textFile()], ['judge', 'x.txt', '--verdict', textFile({ wrong: 0, doubts: 0, note: 'none' })]]) {
+  for (const argv of [['facts', '42'], ['save', '42', '--head', HEAD, '--text', textFile()], ['judge', 'x.txt', '--verdict', textFile({ wrong: 0, wrongTitle: 0, doubts: 0, note: 'none' })]]) {
     const off = await run(argv, { oneTap: 'on', gh: (u) => { reads += 1; return fakeGh()(u); } });
     assert.equal(off.code, 3, argv[0]);
     assert.deepEqual(readdirSync(off.dir), []);
@@ -401,7 +402,7 @@ test('PC20: save gives 0 for a good card and 1 for an old head; a wrong argument
   assert.equal(old.code, 1);
   assert.deepEqual(rowsIn(old.dir)[0].lintFails, ['L5']);
   for (const argv of [[], ['land', '42'], ['save', '42', '--text', textFile()], ['save', '42', '--head', HEAD.slice(0, 7), '--text', textFile()],
-    ['save', 'x', '--head', HEAD, '--text', textFile()], ['save', '42', '--head', HEAD, '--text', textFile(), '--planted', 'other'], ['judge', 'x.txt'], ['judge', '../x.txt', '--verdict', textFile({ wrong: 0, doubts: 0, note: 'none' })], ['facts', '42', '--force']]) {
+    ['save', 'x', '--head', HEAD, '--text', textFile()], ['save', '42', '--head', HEAD, '--text', textFile(), '--planted', 'other'], ['judge', 'x.txt'], ['judge', '../x.txt', '--verdict', textFile({ wrong: 0, wrongTitle: 0, doubts: 0, note: 'none' })], ['facts', '42', '--force']]) {
     const bad = await run(argv);
     assert.equal(bad.code, 2, argv.join(' '));
     assert.match(bad.text, /usage:/, argv.join(' '));
@@ -420,7 +421,7 @@ test('PC21: a verdict binds the exact text: a changed card file is refused, and 
   assert.equal(judged.code, 0, judged.text);
   assert.doesNotMatch(judged.text, /planted/i, 'the judge must not learn which card is planted');
   const [verdict] = verdictsIn(dir);
-  assert.deepEqual([verdict.pr, verdict.head, verdict.planted, verdict.wrongFacts, verdict.doubts, verdict.textSha256], [42, HEAD, null, 0, 0, row.textSha256]);
+  assert.deepEqual([verdict.pr, verdict.head, verdict.planted, verdict.wrongFacts, verdict.wrongTitle, verdict.doubts, verdict.textSha256], [42, HEAD, null, 0, 0, 0, row.textSha256]);
   assert.equal(reportOf({ cards: [row], verdicts: [verdict] }).judged, 1);
   assert.equal(reportOf({ cards: [{ ...row, textSha256: 'other' }], verdicts: [verdict] }).judged, 0);
   appendFileSync(path.join(dir, row.file), 'one more line');
@@ -521,8 +522,8 @@ test('PC31: the command that closes a doubt needs a note, and the first verdict 
 test('PC32: the verdict comes from a file: no note goes through a shell, its text is saved as it is, and an odd answer saves nothing', async () => {
   const { dir } = await run(['save', '42', '--head', HEAD, '--text', textFile()]);
   const [{ file }] = rowsIn(dir);
-  const good1 = { wrong: 0, doubts: 0, note: 'none' };
-  for (const bad of [{ ...good1, wrong: -1 }, { ...good1, wrong: 1.5 }, { ...good1, doubts: '0' }, { ...good1, note: null }, { wrong: 0, doubts: 0 }, { ...good1, planted: null }, null, [0, 0, 'none']]) {
+  const good1 = { wrong: 0, wrongTitle: 0, doubts: 0, note: 'none' };
+  for (const bad of [{ ...good1, wrongTitle: -1 }, { ...good1, wrongTitle: true }, { wrong: 0, doubts: 0, note: 'none' }, { ...good1, wrong: -1 }, { ...good1, wrong: 1.5 }, { ...good1, doubts: '0' }, { ...good1, note: null }, { wrong: 0, wrongTitle: 0, doubts: 0 }, { ...good1, planted: null }, null, [0, 0, 0, 'none']]) {
     const r = await run(['judge', file, '--verdict', textFile(bad)], { dir });
     assert.equal(r.code, 2, JSON.stringify(bad));
     assert.match(r.text, /the verdict must hold/, JSON.stringify(bad));
@@ -540,7 +541,7 @@ test('PC33: a card that nobody judged, or a verdict that the report cannot count
   assert.deepEqual([reportOf(g).unjudged, reportOf(g).odd], [[], []]);
   const more = reportOf({ ...g, cards: [...g.cards, real(21)] });
   assert.deepEqual([more.pass, more.judged, more.unjudged], [false, 20, [21]]);
-  for (const over of [{ doubts: undefined }, { doubts: -1 }, { doubts: '0' }, { wrongFacts: null }]) {
+  for (const over of [{ doubts: undefined }, { doubts: -1 }, { doubts: '0' }, { wrongFacts: null }, { wrongTitle: undefined }]) {
     const r = reportOf({ ...g, verdicts: [...g.verdicts, said(5, over)] });
     assert.deepEqual([r.pass, r.judged, r.odd], [false, 20, [5]], JSON.stringify(over));
   }
@@ -573,6 +574,23 @@ test('PC34: a verdict names the session that gave it, and the report names the o
     verdicts: [...swap(g.verdicts, 7, { doubts: 1 }), said(7, { by: 'bbbbbbbb' }), said(7, { ...other, doubts: 1 }), said(7, { ...other, by: 'cccccccc' })],
   });
   assert.deepEqual([two.pass, two.settled], [true, [{ pr: 7, by: 'bbbbbbbb' }, { pr: 7, by: 'cccccccc' }]], 'two texts of one PR, and one text that was saved two times');
+});
+
+test('PC35: a wrong title of the builder has its own count beside the pass: it does not stop the pass, and it is no catch of a planted card (seat, 2026-12-23)', async () => {
+  const { reportOf } = await card();
+  const g = good();
+  assert.deepEqual(reportOf(g).wrongTitles, { count: 0, prs: [] });
+  const verdicts = swap(swap(g.verdicts, 7, { wrongTitle: 1 }), 9, { wrongTitle: 2 });
+  const r = reportOf({ ...g, verdicts });
+  assert.deepEqual([r.pass, r.wrong, r.wrongTitles], [true, [], { count: 2, prs: [7, 9] }]);
+  assert.deepEqual(Object.keys(r).slice(0, 2), ['pass', 'wrongTitles'], 'the two stand side by side');
+  assert.deepEqual(reportOf({ ...g, verdicts: [...verdicts, said(7)] }).wrongTitles.prs, [7, 9], 'a later verdict does not clear a wrong title');
+  assert.deepEqual(reportOf({ ...g, verdicts: swap(g.verdicts, 902, { wrongFacts: 0, wrongTitle: 1 }) }).planted, { wrongPath: true, wrongEffect: false, missed: [902] });
+  assert.deepEqual(reportOf({ ...g, verdicts: swap(g.verdicts, 902, { wrongTitle: 1 }) }).wrongTitles.prs, [], 'only real cards count');
+  assert.match(r.beforeOn, /title/, 'the report says that nothing checks a title on a live card');
+  const { dir } = await run(['save', '42', '--head', HEAD, '--text', textFile()]);
+  assert.equal((await judge(dir, rowsIn(dir)[0].file, { wrongTitle: 1, note: 'the title says every' })).code, 0);
+  assert.equal(verdictsIn(dir)[0].wrongTitle, 1);
 });
 
 test('PC28: a planted wrong path is caught by the text of the agent only, not by a file name in the title', async () => {
