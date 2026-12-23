@@ -31,7 +31,7 @@ const HOUR = 60 * MIN;
 const TODAY = '2026-12-22';
 const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
 const SID_B = 'bbbbbbbb-0000-4000-8000-000000000002';
-const PAGE = 'RtrTNVfAq9uowmb2tfbzid';
+const PAGE = 'TestPageOfTheMainBoard';
 
 let tmp = '';
 let dir = '';
