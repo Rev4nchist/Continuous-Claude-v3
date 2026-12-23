@@ -10,6 +10,10 @@
  * The commit is facts.ref_sha, the one the build read. --ref is for proof runs on facts from before ref_sha.
  * R1  the page was built from the export of this run.
  * R2  commits and pull requests landed: the last 8 days, the totals, the 1, 7 and 14 day windows and the Today lands.
+ * R3  lanes created, closed and open at the day end for the last 8 full days, replayed from the lane events up to the export time.
+ *     Its own read-only query. --events <file> stands in for the database in the tests only (RECONCILE_TEST=1).
+ * R4  lanes held, blocked with no ask, new cards and lands are the same on Today and on Lane Progress.
+ * R5  blocked is parked to 2027 plus waiting.
  * R6  the age of each typed source (printed only).
  * A cell the listed-id scan blanked (held.json) is "held back, not compared". Its value is never printed.
  * held.json excuses a blank number only: a held name over a shown value fails.
@@ -19,6 +23,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// The connection only, never a counting rule: the replay below must be its own.
+import { openReadOnly } from '../coordination/export-dash-data.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DAY_MS = 864e5;
@@ -166,6 +172,86 @@ function checkWindows(input, git, today, out) {
   }
 }
 
+const BOARD = 'continuous-claude';
+const LANES_SQL = 'SELECT id, state, track, created_at FROM agentic_os.lane WHERE project_key = $1 AND created_at <= $2';
+// A done signal, or a sign that the lane is open again. The same two kinds as the exporter's rework rows, read here on their own.
+const EVENTS_SQL = `SELECT e.lane_id, e.occurred_at, (e.kind = 'done' OR (e.kind = 'kanban' AND e.detail->>'to' = 'done')) AS done
+FROM agentic_os.lane_event e JOIN agentic_os.lane l ON l.id = e.lane_id
+WHERE l.project_key = $1 AND e.occurred_at <= $2 AND (e.kind IN ('done', 'state_changed') OR (e.kind = 'kanban' AND e.detail->>'kind' = 'state'))
+ORDER BY e.occurred_at, e.id`;
+
+async function readLaneBoard(asofOfExport, eventsFile) {
+  if (eventsFile) return JSON.parse(readFileSync(eventsFile, 'utf8'));
+  const client = await openReadOnly();
+  try {
+    return { lanes: (await client.query(LANES_SQL, [BOARD, asofOfExport])).rows, events: (await client.query(EVENTS_SQL, [BOARD, asofOfExport])).rows };
+  } finally { await client.end().catch(() => {}); }
+}
+
+/** Per lane: its created day and its signals in order. Reminder lanes are on no page. */
+function replay({ lanes, events }) {
+  const signals = new Map();
+  for (const e of events) signals.set(e.lane_id, [...(signals.get(e.lane_id) ?? []), { day: dayOf(e.occurred_at), done: e.done === true }]);
+  return lanes.filter((l) => l.track !== 'reminders').map((l) => {
+    const own = signals.get(l.id) ?? [];
+    // Done with no signal at all: created as done, so never open.
+    return { created: dayOf(l.created_at), signals: own, bornDone: l.state === 'done' && !own.length };
+  });
+}
+
+/** created, closed (the last close of a lane that is done at the export) and open at the end of `day`. */
+function countsOn(lanes, day) {
+  let created = 0, closed = 0, open = 0;
+  for (const l of lanes) {
+    if (l.created === day) created += 1;
+    const last = l.signals.at(-1);
+    if (last?.done && last.day === day) closed += 1;
+    if (l.created > day || l.bornDone) continue;
+    if (!l.signals.filter((s) => s.day <= day).at(-1)?.done) open += 1;
+  }
+  return { created, closed, open_eod: open };
+}
+
+/** R3: the last 8 full days of history.csv against the replay. A held cell is named and its value never printed. */
+function checkLanes(input, lanes, today, { fail, note }) {
+  for (const day of daysBetween(addDays(today, -8), addDays(today, -1))) {
+    const row = input.history.get(day);
+    const want = countsOn(lanes, day);
+    for (const col of ['created', 'closed', 'open_eod']) {
+      const name = `history.${col}[${day}]`;
+      if (input.held.has(name)) { if (row?.[col] === '') note(`R3 ${name}: held back, not compared`); else fail(`R3 FAIL ${name}: named as held back, but the cell shows a value`); }
+      else if (row?.[col] === undefined || row[col] === '') fail(`R3 FAIL history.csv ${day} ${col}: blank or missing, and the build did not name it as held back`);
+      else if (Number(row[col]) !== want[col]) fail(`R3 FAIL history.csv ${day} ${col}: page ${row[col]}, events ${want[col]}`);
+    }
+  }
+}
+
+/** R4: Today counts from facts.json, Lane Progress from its own cells. New cards and lands are of the facts day. */
+function checkPages({ facts, history, rollup, held }, { fail }) {
+  const board = facts.board;
+  if (!board) throw new Error('the facts file holds no lane board: Today and Lane Progress cannot be compared');
+  const day = history.get(facts.day?.date);
+  const pairs = [
+    ['lanes held', (board.sessions ?? []).filter((s) => !s.lapsed && !s.apart).length, rollup.get('board.held')?.value, 'rollup.value[board.held]'],
+    ['blocked with no ask', board.blocked_no_ask, rollup.get('board.noask')?.value, 'rollup.value[board.noask]'],
+    ['new cards', board.new_cards, day?.created, `history.created[${facts.day?.date}]`],
+    ['lands', (facts.lands ?? []).filter((l) => l.pr !== null).length, day?.prs, `history.prs[${facts.day?.date}]`],
+  ];
+  for (const [label, todayCount, cell, name] of pairs) {
+    if (held.has(name)) continue;
+    if (cell === undefined || cell === '' || Number(cell) !== todayCount) fail(`R4 FAIL ${label}: Today ${todayCount}, Lane Progress ${cell === undefined || cell === '' ? 'no value' : cell}`);
+  }
+}
+
+/** R5: the parked split adds up. A held cell leaves the sum unprovable, so no number is printed. */
+function checkSplit({ rollup, held }, { fail, note }) {
+  const ids = ['board.blocked', 'board.blocked_2027', 'board.waiting'];
+  if (ids.some((id) => held.has(`rollup.value[${id}]`))) { note('R5 a part of the parked split is held back, not compared'); return; }
+  const [blocked, parked, waiting] = ids.map((id) => rollup.get(id)?.value);
+  if ([blocked, parked, waiting].some((v) => v === undefined || v === '')) fail('R5 FAIL blocked: the parked split is missing');
+  else if (Number(blocked) !== Number(parked) + Number(waiting)) fail(`R5 FAIL blocked: ${blocked} is not ${parked} parked and ${waiting} waiting`);
+}
+
 /** The lands on Today: first-parent pull request merges of the facts day, any owner, as the collector counts them. */
 function checkTodayLands({ facts }, git, { fail }) {
   const start = Date.parse(facts.day?.start), end = Date.parse(facts.day?.end);
@@ -196,8 +282,9 @@ function checkTodayOnly(factsFile, repo, refArg) {
   return failures.length ? 1 : 0;
 }
 
-function main() {
-  const factsFile = argOf('--facts'), progress = argOf('--progress');
+async function main() {
+  const factsFile = argOf('--facts'), progress = argOf('--progress'), events = argOf('--events');
+  if (events && process.env.RECONCILE_TEST !== '1') { console.error('reconcile: --events is for the tests: a run reads the database'); return 2; }
   // Exactly one of the two: a lost --progress must not pass as a smaller check.
   const todayOnly = process.argv.includes('--today-only');
   if (!factsFile || Boolean(progress) === todayOnly) { console.error('usage: reconcile.mjs --facts <facts.json> (--progress <run folder>/progress | --today-only) [--ref <git ref>] [--repo <dir>]'); return 2; }
@@ -214,13 +301,20 @@ function main() {
   checkTotals(input, git, daysBetween(FROM, today), out);
   checkWindows(input, git, today, out);
   checkTodayLands(input, git, out);
+  checkLanes(input, replay(await readLaneBoard(input.exportedAt, events && resolve(events))), today, out);
+  checkPages(input, out);
+  checkSplit(input, out);
   if (!r1) console.log('R1 ok: the page was built from the export of this run');
   for (const line of notes) console.log(line);
   for (const line of failures.slice(0, MAX_LINES)) console.log(line);
   if (failures.length > MAX_LINES) console.log(`and ${failures.length - MAX_LINES} more failures`);
-  if (failures.length === r1) console.log(`R2 ok: commits and lands agree with git to ${today}`);
+  const clean = (rule) => !failures.some((l) => l.startsWith(`${rule} FAIL`));
+  if (clean('R2')) console.log(`R2 ok: commits and lands agree with git to ${today}`);
+  if (clean('R3')) console.log('R3 ok: lanes created, closed and open agree with the lane events for the last 8 full days');
+  if (clean('R4')) console.log('R4 ok: Today and Lane Progress hold the same counts');
+  if (clean('R5')) console.log('R5 ok: blocked is parked plus waiting');
   for (const line of typedAges(repo, input.asof)) console.log(line);
   return failures.length ? 1 : 0;
 }
 
-try { process.exitCode = main(); } catch (e) { console.error(`reconcile: cannot check: ${String(e.message).split('\n')[0]}`); process.exitCode = 2; }
+try { process.exitCode = await main(); } catch (e) { console.error(`reconcile: cannot check: ${String(e.message).split('\n')[0]}`); process.exitCode = 2; }
