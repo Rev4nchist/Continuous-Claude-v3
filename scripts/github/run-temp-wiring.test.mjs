@@ -435,7 +435,7 @@ test('R15: a throw in main() after the root is open keeps the root and records k
   const s = scratch();
   const { cwd, body } = plainRepo(s);
   const samples = JSON.stringify({ free: [8, 8, 8], load: [10, 10, 10] });
-  const r = run([PRE_PR, '--body', body, '--skip-cr'], { cwd, env: envOf(s, { RUN_LOCK_TEST_SAMPLES: samples }) });
+  const r = run([PRE_PR, '--body', body, '--skip-cr'], { cwd, env: envOf(s, { RUN_LOCK_TEST_SAMPLES: samples, PRE_PR_NET_CHECK: 'off' }) });
   assert.equal(r.status, 3, `${r.stdout}\n${r.stderr}`);
   assert.match(r.stderr, /stopped by an error/);
   assert.equal(readdirSync(s.rec).length, 1, 'one record is left');

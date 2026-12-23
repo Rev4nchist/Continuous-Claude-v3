@@ -30,6 +30,8 @@ After the initial audit was committed, a confidence-firming pass surfaced **3 ad
 | F2 | 244 archival_memory rows (45 % of corpus) tagged `scope=PROJECT` + `project_id=NULL` — unfilterable under default `mode='project'` (dead) | P0 | Backfilled to `scope=GLOBAL` (content is general-purpose). Backup at `opc/tests/backfill-2026-05-21-pre-rows.csv` |
 | F3 | L0 quality gate too permissive — pure repetition (e.g. "phrase × 50") passed all existing checks | P1 | Added uniqueness-ratio repetition check (threshold 0.25, fires only for content ≥ 200 chars). 3 new tests pass. |
 
+Note 2026-12-22: in the F2 backup file, two names in one row text were replaced by roles. A restore writes the role text.
+
 ### Confidence verdict after firming pass
 
 **HIGH confidence** across:

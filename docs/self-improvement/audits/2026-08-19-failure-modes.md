@@ -164,10 +164,10 @@ The regex pass above is the cheap first filter and it under-counts badly (14 hit
   - "[Image #2] look at the formatting of these section types across the page and fix"
   - artifact section formatting broken, needs fix
 - **misread** | claude-fable-5 | 2026-08-13 | `C--Users-david-hayes-Projects-fourth-os/c60fb382`
-  - "I am NOT asking for you to hook up msft workiq for live answers right now?!! We need to create WHAT CHRISTIAN ASKED FOR - wtf... go back to square one"
+  - "I am NOT asking for you to hook up msft workiq for live answers right now?!! We need to create WHAT THE CTO ASKED FOR - wtf... go back to square one"
   - agent built wrong deliverable, misunderstood the actual ask
 - **misread** | claude-fable-5 | 2026-08-06 | `C--Users-david-hayes-continuous-claude/683bfb27`
-  - "confirm for Christian that the portal IS NOT JUST a documentation and onboarding experience. IT IS - the customer-facing operational control centre"
+  - "confirm for CTO that the portal IS NOT JUST a documentation and onboarding experience. IT IS - the customer-facing operational control centre"
   - agent's characterization of portal scope was too narrow
 - **misread** | claude-opus-5 | 2026-07-28 | `C--Users-david-hayes-continuous-claude/903600b6`
   - "I don't have any other sessions running in this directory for the nine files - take your recommended actions"

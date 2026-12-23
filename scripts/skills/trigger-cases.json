@@ -147,12 +147,6 @@
       ]
     },
     {
-      "prompt": "refresh the project card for iQ360",
-      "expect": [
-        "project-card"
-      ]
-    },
-    {
       "prompt": "how is reporting doing, any stale rows?",
       "expect": [
         "reporting"

@@ -130,7 +130,7 @@ const newCard = {
   tag: card.tag || "Sponsor Update",
   title: card.title || `FourthOS — ${humanDate(date)}`,
   description: card.description ||
-    "Weekly portfolio briefing for Carly and Christian — status, sponsor actions, risk radar, outcomes, and a flagship deep-dive.",
+    "Weekly portfolio briefing for VP and CTO — status, sponsor actions, risk radar, outcomes, and a flagship deep-dive.",
   href: `./fourthos/${date}/`,
   meta: card.meta || humanDate(date),
   date,
