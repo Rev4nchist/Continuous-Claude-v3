@@ -822,6 +822,8 @@ test('the v1 count says the day its evidence was written, and Today words its co
   assert.ok(html.includes('2026-12-02, as of 07:00'), 'the read time stands beside the date');
   assert.ok(html.includes('lanes held<br><span>at 07:00</span>') && !html.includes('<span>now</span>'));
   assert.ok(html.includes('</a> (evidence text of 12-06)'));
+  const past = renderToday(A2_FACTS({ day: { date: '2026-12-01', why: 'given' } }), { open_taps: [] });
+  assert.ok(past.includes('2026-12-01, as of 12-02 07:00'), 'a past day says the date of the clock time');
   assert.ok(html.includes('<h2>Held lanes (3, by 2 sessions), CCv3 board only</h2>'));
   for (const word of ['working', 'parked', 'waits']) assert.ok(html.includes(`<td>${word}</td>`), word);
   assert.ok(html.includes('Pre-pr: 9 starts: 6 PASS, 2 FAIL, 1 still on; 1 more ended from the day before.'));

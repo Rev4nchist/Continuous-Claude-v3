@@ -88,7 +88,7 @@ test('landsFromGit counts a merge and a squash land of the first parent, and no 
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('landsFromGit: a merge from another owner is listed with no PR number, as Lane Progress does not count it', () => {
+test('landsFromGit: a merge from another owner, or of a branch, is not a land, as on Lane Progress', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lands-owner-'));
   const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' });
   execFileSync('git', ['init', '-q', '-b', 'main', dir]);
@@ -101,9 +101,21 @@ test('landsFromGit: a merge from another owner is listed with no PR number, as L
     git('checkout', '-q', 'main');
     git('merge', '-q', '--no-ff', '-m', `Merge pull request #${n} from ${owner}/b${n}`, `b${n}`);
   }
+  git('checkout', '-q', '-b', 'side');
+  git('commit', '-q', '--allow-empty', '-m', 'work');
+  git('checkout', '-q', 'main');
+  git('merge', '-q', '--no-ff', '-m', 'Merge branch side', 'side');
   const lands = landsFromGit(dir, 'main', Date.now() - 3_600_000, Date.now() + 3_600_000);
-  assert.deepEqual(lands.map((l) => l.pr).sort(), [5, null]);
+  assert.deepEqual(lands.map((l) => l.pr), [5]);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a lapsed lease of a row that the held count leaves out is not stuck', () => {
+  const board = boardFacts([], Date.parse('2026-12-01T12:00:00Z'));
+  board.sessions.push({ lapsed: true, apart: true, idle_hours: null });
+  assert.deepEqual(stuckFrom(board, null), []);
+  board.sessions.push({ lapsed: true, apart: false, idle_hours: null });
+  assert.deepEqual(stuckFrom(board, null), [{ kind: 'lapsed-lease', n: 1 }]);
 });
 
 test('the fail-rate alert counts the same runs as the pre-pr line', () => {

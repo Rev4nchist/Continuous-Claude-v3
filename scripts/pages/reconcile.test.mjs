@@ -160,7 +160,7 @@ test('RC14: the recount of the Today lands leaves out a merge of another owner',
   const run = (args, when) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
     encoding: 'utf8', env: when ? { ...process.env, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when } : process.env,
   }).trim();
-  run(['remote', 'add', 'fork', 'https://github.com/Rev4nchist/x.git']);
+  run(['remote', 'add', 'fork', 'https://github.com/rev4nchist/x.git']);
   run(['checkout', '-q', '-b', 'theirs']);
   run(['commit', '--allow-empty', '-m', 'their work'], '2026-12-23T08:00:00-06:00');
   run(['checkout', '-q', 'main']);

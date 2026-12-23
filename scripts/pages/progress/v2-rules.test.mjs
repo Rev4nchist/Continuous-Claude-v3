@@ -298,6 +298,10 @@ test('pr days: parents tell a merge from a squash land, not the first word of th
   assert.deepEqual(prDaysOf(lines, 'Rev4nchist', chiDay), ['2026-11-30', '2026-12-01']);
 });
 
+test('pr days: the fork owner matches without letter case, as on GitHub', () => {
+  assert.deepEqual(prDaysOf(['2026-11-30T10:00:00-06:00\ta b\tMerge pull request #11 from Rev4nchist/a'], 'rev4nchist', chiDay), ['2026-11-30']);
+});
+
 test('ties:the best day is the latest of the tied days and says how many tie, the longest streak is the later one', () => {
   assert.deepEqual(rules.bestDay([{ day: 'd1', n: 42 }, { day: 'd2', n: 3 }, { day: 'd3', n: 42 }], 'n'), { value: 42, day: 'd3', tied: 2 });
   assert.deepEqual(rules.longestStreak([1, 1, 0, 1, 1]), { length: 2, end: 4 });
