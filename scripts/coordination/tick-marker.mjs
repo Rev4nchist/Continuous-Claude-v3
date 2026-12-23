@@ -18,8 +18,8 @@ export const NO_TICK = 'NO TICK';
 /** Under this many minutes of lease left, with the tick due, the tick has stopped. */
 export const TICK_MIN_LEASE_MINUTES = 40;
 
-/** A lease more than this far ahead is a park (the lease is the park, lane.mjs LEASE_MINUTES + 1). */
-const PARK_ABOVE_MINUTES = 91;
+/** A lease more than this far ahead is a park (the lease is the park, lane.mjs LEASE_MINUTES + 1). The board page uses it too. */
+export const PARK_ABOVE_MINUTES = 91;
 
 /** The tick runs 07:00 to 21:59 local; outside it a quiet seat is expected. */
 const inTickHours = (now) => now.getHours() >= 7 && now.getHours() < 22;
