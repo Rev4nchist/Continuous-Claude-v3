@@ -266,6 +266,23 @@ test('RC16: R5 counts the parked blocked lanes itself, and blocked is parked plu
   assert.match(sum.stdout, /R5 FAIL blocked: 3 is not 2 parked and 2 waiting/);
 });
 
+test('RC18: R4 and R5 also fail a held name over a shown value; a held blank cell is not compared', () => {
+  const shown = check(runFolder((run) => {
+    blockedToday(run);
+    run.held = ['rollup.value[board.on_2027_list]', 'rollup.value[board.blocked_2027]'];
+  }));
+  assert.match(shown.stdout, /R4 FAIL rollup\.value\[board\.on_2027_list\]: named as held back, but the cell shows a value/);
+  assert.match(shown.stdout, /R5 FAIL rollup\.value\[board\.blocked_2027\]: named as held back, but the cell shows a value/);
+  assert.equal(shown.status, 1, out(shown));
+  const blank = check(runFolder((run) => {
+    blockedToday(run);
+    run.rollup['board.blocked_2027'] = ['', ''];
+    run.held = ['rollup.value[board.blocked_2027]'];
+  }));
+  assert.equal(blank.status, 0, out(blank));
+  assert.match(blank.stdout, /R5 a part of the parked split is held back, not compared/);
+});
+
 test('RC17: R3 a lane closed after the export was open on the page; only a lane with no signal at all was never open', () => {
   const r = check(runFolder((run) => {
     reopened(run);
