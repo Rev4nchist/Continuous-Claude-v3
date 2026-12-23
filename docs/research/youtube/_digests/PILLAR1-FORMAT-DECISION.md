@@ -20,7 +20,7 @@ Totals across the three lenses:
 **What we are trading away, named:**
 
 - **Argued synthesis.** We get 70 words of read with a falsifier, not Design 3's developed thesis. A week where the corpus genuinely contains a strategic reframe will be under-served, and the escape hatch is an ESCALATE, which is a question, not an argument.
-- **A dedicated audit appendix.** Evidence is inline only. Christian can verify any single claim to the second, but he cannot scan one table to see the grade distribution beyond the header tally. This is a deliberate cost: the trace table was the single most expensive recurring item in the comparison and it duplicated the section.
+- **A dedicated audit appendix.** Evidence is inline only. CTO can verify any single claim to the second, but he cannot scan one table to see the grade distribution beyond the header tally. This is a deliberate cost: the trace table was the single most expensive recurring item in the comparison and it duplicated the section.
 - **A priced cost estimate.** Design 4's "~2 days" is demoted to a fixed five-term size band. We lose apparent precision to stop a fabricated number wearing citation-shaped authority in the entry that asks for a decision.
 - **Talk-level coverage.** No talk ever gets a heading, a stance label, or a summary. A reader cannot tell from the section which talks were watched, only how many, and what came out.
 
@@ -120,7 +120,7 @@ If a week genuinely produces a BUILT item off research, that line changes and na
 **D-n · <workstream> → <named artifact> · <VERDICT> · NEXT · confirms|extends|contradicts**
 
 <Sponsor line: ≤25 words, plain English, what it makes possible first, mechanism
-second. The only line Carly must read.>
+second. The only line VP must read.>
 
 `Change:` <what we would actually do, one sentence.>
 `Evidence:` 2–5 rows. Each row: <GRADE><bracket if D> <paraphrase> [vid:ID @M:SS]
@@ -240,7 +240,7 @@ The portal cannot publish installable tools without a security gate, and that ga
 
 `Weakest link:` nobody showed what the gate costs to run, or what it catches at a 300-tool internal scale rather than 2,000 community-authored skills.
 `Wrong if:` the portal ships read-only documentation with no installable tools — then the gate waits for a later phase.
-`Cost:` about a sprint to a first gate · owner unassigned · decision owner Carly · before portal scope is frozen.
+`Cost:` about a sprint to a first gate · owner unassigned · decision owner VP · before portal scope is frozen.
 
 **D-2 · Shared connector chassis → the write path, before NetSuite build starts · ESCALATE · NEXT · extends**
 
@@ -254,7 +254,7 @@ Two individually correct writers can produce one wrong outcome in a customer's f
 
 `Weakest link:` the mechanism and remedy are the speaker's. That they bite our chassis is my inference, drawn from the chassis crossing from read to write, and our exposure stays unmapped until we know which facts the chassis will own.
 `Wrong if:` the NetSuite and Zendesk connectors stay read-only — then this is a later-phase concern.
-`Cost:` hours to write, days to review · owner David · decision owner Carly, with Christian on the mechanism · before NetSuite kickoff.
+`Cost:` hours to write, days to review · owner David · decision owner VP, with CTO on the mechanism · before NetSuite kickoff.
 
 **D-3 · Internal agent harness → confirm-first gates on destructive and billable operations · ADOPT · NEXT · contradicts**
 
@@ -373,7 +373,7 @@ A right answer reached through dozens of redundant calls is a cost and latency p
 ## 6. OPEN QUESTIONS FOR DAVE
 
 1. **Card cap: 6 or 5?** Six fits this conference week honestly; five is kinder to the reader every other week. **Recommend: hard cap 6, target 4, with the "Held at the cap" line mandatory whenever it binds** — so the cap never becomes a silent filter.
-2. **Who owns an ESCALATE — Carly, or Carly and Christian?** The spec has one `decision owner` field. Two named owners on one row usually means neither decides. **Recommend: exactly one decision owner per ESCALATE, with the other named only when the mechanism needs their read (as in D-2).**
+2. **Who owns an ESCALATE — VP, or VP and CTO?** The spec has one `decision owner` field. Two named owners on one row usually means neither decides. **Recommend: exactly one decision owner per ESCALATE, with the other named only when the mechanism needs their read (as in D-2).**
 3. **Does Carried forward live in Pillar 1 or become a report-level block across all three pillars?** It duplicates in Pillar 1 what Pillars 2 and 3 arguably need too. **Recommend: keep it inside Pillar 1 until there are three weeks of history, then hoist it to a report-level block and leave Pillar 1 pointing at it.**
 4. **Fix the cost vocabulary at five terms — `hours` / `under a day` / `days` / `about a sprint` / `unpriced`?** This is what replaces an invented day count. **Recommend: yes, and ban any other figure in that field.** If a real estimate exists, it belongs in the escalation, not in a research card.
-5. **Should the D-5 audit result gate next week's report?** It is the falsifier for THE READ, and if it comes back clean the read was wrong and should be retracted in writing. **Recommend: yes — the retraction is worth more to Christian than a clean pass is.**
+5. **Should the D-5 audit result gate next week's report?** It is the falsifier for THE READ, and if it comes back clean the read was wrong and should be retracted in writing. **Recommend: yes — the retraction is worth more to CTO than a clean pass is.**

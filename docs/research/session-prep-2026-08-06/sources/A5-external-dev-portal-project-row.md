@@ -8,8 +8,8 @@
 Toma Busarov (Principal Architect) knowledge-transfer session held. Net position: the MCP server's shape and
 token model are understood, the scope is not. Two corrections to the prior working assumption. (1) The MCP
 server already exists and is being actively developed by Engineering — the likely expectation, as Toma read it,
-is that Dave defines and builds the developer-portal EXPERIENCE, not the server; Christian has not confirmed
-this. (2) The portal is not greenfield: Christian's "Otto" POC (marketing page, tool catalog with per-tool
+is that Dave defines and builds the developer-portal EXPERIENCE, not the server; CTO has not confirmed
+this. (2) The portal is not greenfield: CTO's "Otto" POC (marketing page, tool catalog with per-tool
 playground, chat workspace that auto-injects internal + configured external MCPs), the Performance Intelligence
 portal prototype, the Fourth360 developer/API-configuration section (API keys, MCP keys, webhooks, activity
 stats — still a raw prototype) and, per the docx record, token management and provisioning interfaces all
@@ -18,13 +18,13 @@ partial mock data and, per Toma, not all work reliably — a direct constraint o
 playground, and on persona testing (a failed sample call may be the tool, not the credentials). Architecture as
 described: a tools registry (a database) that both lists tools and routes each request to the correct backend
 API endpoint; most backend APIs newly created because adapting existing ones proved too complex; C#/.NET on
-Microsoft's maintainer package — stable, no built-in metrics, more standards-compliant than Christian's
+Microsoft's maintainer package — stable, no built-in metrics, more standards-compliant than CTO's
 original POC, which Claude analysed as non-compliant with the MCP protocol; plus a separate market API built at
-Christian's request. Naming standardised from tool.name to tool_name after client-compatibility problems, with
+CTO's request. Naming standardised from tool.name to tool_name after client-compatibility problems, with
 ADRs now in the repo. Progressive tool discovery already implemented by Engineering against a count discussed
-as roughly 300+. One pre-production gap logged separately for Christian + Engineering: at POC stage anyone who
-knows the token-acquisition APIs can obtain a token — named next step is a session with Michael and Christian
-on user provisioning. Blocker unchanged: the portal boundary, settable only by Christian; Dave to call him
+as roughly 300+. One pre-production gap logged separately for CTO + Engineering: at POC stage anyone who
+knows the token-acquisition APIs can obtain a token — named next step is a session with Michael and CTO
+on user provisioning. Blocker unchanged: the portal boundary, settable only by CTO; Dave to call him
 2026-07-30 (action item, not a booked slot). Note the two records disagree on whether Fourth360 and
 PerformanceOS are the same surface — unresolved, and it matters to where the boundary is drawn.
 
@@ -35,7 +35,7 @@ understood — registry-based tool routing, C#/.NET on Microsoft's MCP package, 
 customer-wide vs user-scoped tokens with scopes filtered at both customer and token level. What is still
 unsettled, across multiple meetings, is the boundary: what belongs to the Developer Portal vs the Fourth360 /
 PerformanceOS front-end already in build (Vance, Cisco and others) vs the Landing Zone / Integration Hub. Only
-Christian can set that line. Going into the 07-30 call with Toma's three-part reading of Christian's vision as
+CTO can set that line. Going into the 07-30 call with Toma's three-part reading of CTO's vision as
 a proposal to confirm, narrow or reject — Documentation Hub, Access Management, Tool Catalog — rather than a
 blank sheet. Not covered by the session and still uncollected: the developer onboarding journey itself (steps
 to a first successful tool call, sandbox vs production data, documentation ownership), so no portal content
@@ -43,13 +43,13 @@ decision should be made off it yet.
 
 ## Next Milestone
 
-Christian's scope answer captured in writing, sent back to him, and acknowledged — not "meeting happened". Four
+CTO's scope answer captured in writing, sent back to him, and acknowledged — not "meeting happened". Four
 checks: (1) scoping call held (target 2026-07-30) with his answer recorded to one question — is the portal
 primarily a documentation and onboarding experience, or the customer-facing operational control centre for MCP
 integrations, token management and tool discovery; (2) boundary written down across Developer Portal /
 Fourth360-PerformanceOS / Landing Zone, including whether the portal mirrors the API-key and webhook config
 already prototyped in Fourth360, how much token management is exposed vs automated, and how delegated
-consultant administration works; (3) Dave's written statement of Christian's vision sent and confirmed at the
+consultant administration works; (3) Dave's written statement of CTO's vision sent and confirmed at the
 following week's session; (4) persona-test access in hand — MCP server repo link, both hosted app links + API
 keys, Confluence space access, QAI MCP server URL with its demo/testing and market-only keys — then one sample
 authenticated tool call replayed (MCP Inspector is the existing path). Milestone fails if the scoping call
@@ -64,9 +64,9 @@ would forfeit the pillar's whole point, and is the standing Portal-decay risk ch
 
 ## Sponsors / Stakeholders
 
-Christian Berthelsen (CTO) — assigned the portal, owns the scope decision that currently blocks it. Toma
+the CTO — assigned the portal, owns the scope decision that currently blocks it. Toma
 Busarov (Principal Architect) — described the MCP server architecture and auth model. Michael — user
-provisioning; joint session with Christian pending. Carly Hodges (VP Enterprise Transformation & Technology) —
+provisioning; joint session with CTO pending. VP (Enterprise Transformation & Technology) —
 mandate sponsor. Vance, Cisco and others — building out the migrated POC in Fourth360 / PerformanceOS. Nisha
 (verify spelling) — prepared test queries and scenarios; outreach pending. Mark, Balaji — named for a dedicated
 MCP server architecture discussion.

@@ -26,8 +26,8 @@ Every decision below is NEXT. Research produces decisions; a badge upgrades when
 
 The 08-05 report was skipped (`no-new-source-data`); no 07-30 checkpoint outcome is recorded. Every line is due.
 
-- **D-1 ESCALATE** ordered write path — slipped: escalated to Carly, no recorded decision, kickoff status unrecorded — ask Dave.
-- **D-2 ESCALATE** portal tool-catalog security gate — slipped: owner unassigned, chained to Christian's open portal question — ask Dave.
+- **D-1 ESCALATE** ordered write path — slipped: escalated to VP, no recorded decision, kickoff status unrecorded — ask Dave.
+- **D-2 ESCALATE** portal tool-catalog security gate — slipped: owner unassigned, chained to CTO's open portal question — ask Dave.
 - **D-3 ADOPT** third answer state in the 13-role test — slipped: no implementation trace — ask Dave.
 - **D-4 PILOT** five-question live-trace audit — slipped: checkpoint missed, no artifact; D-8 consumes its logs — ask Dave.
 - **D-5 ADOPT** confirm-first gate audit — slipped: no artifact, known gaps live — ask Dave.
@@ -65,7 +65,7 @@ A right answer reached through dozens of redundant calls is cost and latency the
 
 **D-9 · NetSuite connector → the planning epic as a decision-ticket map · PILOT · NEXT · new**
 
-NetSuite planning decisions become tracked tickets with blocking order, so Christian's architecture review can trace why each call was made.
+NetSuite planning decisions become tracked tickets with blocking order, so CTO's architecture review can trace why each call was made.
 
 `Change:` run one NetSuite planning epic as typed decision tickets; the spec links back to each ticket.
 `Evidence:`

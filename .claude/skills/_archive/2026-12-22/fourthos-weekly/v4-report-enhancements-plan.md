@@ -49,7 +49,7 @@ Each week's Tier-3 "FourthOS Update Package — YYYY-MM-DD" page already carries
 - **New Step 2b — Compute deltas:** after refreshing §9, fetch the prior week's package §9, diff, and
   populate velocity / whatMoved / stallWatch / asks / cbConfidence per the rules above.
 - **New narration rule — the So-What Ladder** (see `SKILL.md` v4 §4): every sponsor sentence in the
-  package is produced by climbing Raw → Capability → Value(one axis) → Sponsor sentence. **Carly text =
+  package is produced by climbing Raw → Capability → Value(one axis) → Sponsor sentence. **VP text =
   rung 4; CB text = rung 3 + a soundness number.** Enforce the 5-gate honesty rubric + jargon banlist
   (ACA, SOQL, revision, OBO, serializer, …). Applies to Latest-Update + D&O narration.
 - **Update G2** to expect ≥2 active projects.
@@ -64,8 +64,8 @@ Each week's Tier-3 "FourthOS Update Package — YYYY-MM-DD" page already carries
   trajectory glyph + trailing health dot, sorted by shipRate); add the **Stall Watch** panel
   (waiting/aging/parked, oldest-first; waiting rows deep-link to `#sponsor-actions`); add the **CB
   confidence chip** near the top (`cbConfidence`).
-- **Carly / CB lens toggle:** reuse the proven 3-view governed-report toggle (`fourthos/2026-06-24/`) —
-  Carly default = rung-4 outcomes/asks; CB default = rung-3 + soundness. Same data, different stop-rung.
+- **VP / CB lens toggle:** reuse the proven 3-view governed-report toggle (`fourthos/2026-06-24/`) —
+  VP default = rung-4 outcomes/asks; CB default = rung-3 + soundness. Same data, different stop-rung.
 
 ## Build order
 1. Snapshot-diff read (prior §9) + cold-start handling.

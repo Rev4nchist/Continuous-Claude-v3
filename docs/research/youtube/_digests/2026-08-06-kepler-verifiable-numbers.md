@@ -14,7 +14,7 @@ corpus_path: docs/research/youtube/ai-engineer
 # The model may never emit the number
 
 **Scope.** One talk — *How Kepler Built Verifiable AI for Financial Services*, Vinoo Ganesh
-[vid:Tt2kX2sgQio] — read against Pillar 1 of the Carly & Christian weekly sponsor update. Already
+[vid:Tt2kX2sgQio] — read against Pillar 1 of the VP & CTO weekly sponsor update. Already
 in the corpus since 2026-07-29 and never cited. Out of scope: the FDE track by the same speaker,
 which shipped separately in the 2026-08-06 digest.
 

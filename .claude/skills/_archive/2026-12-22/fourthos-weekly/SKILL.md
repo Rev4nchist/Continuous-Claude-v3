@@ -1,17 +1,17 @@
 ---
 name: fourthos-weekly
-description: Generates the weekly FourthOS sponsor update (Carly/Christian) from Notion data and publishes it to a local OneDrive folder. Use when asked to generate, build, preview, or promote the FourthOS weekly sponsor update, or when the scheduled task runs.
+description: Generates the weekly FourthOS sponsor update (VP/CTO) from Notion data and publishes it to a local OneDrive folder. Use when asked to generate, build, preview, or promote the FourthOS weekly sponsor update, or when the scheduled task runs.
 disable-model-invocation: true
 ---
 
 # FourthOS Weekly Sponsor Update Pipeline
 
 Operationalizes the existing Notion "Update Package Generator" intent into a scheduled,
-multi-tier, **draft-and-notify** artifact pipeline for sponsors **Carly** (VP Enterprise
-Transformation & Technology) and **Christian** (CTO, dotted line).
+multi-tier, **draft-and-notify** artifact pipeline for sponsors **VP** (Enterprise
+Transformation & Technology) and **CTO** (CTO, dotted line).
 
 **Mental model:** Dave stays editor-in-chief. The pipeline auto-builds everything to an
-*unlisted* preview each Wednesday morning and pings Dave (Dave's Carly/Christian meetings
+*unlisted* preview each Wednesday morning and pings Dave (Dave's VP/CTO meetings
 moved to Thursday MORNING as of 2026-08-04, so review happens Wednesday); nothing reaches
 sponsors until Dave promotes it. The "teach what we build/research" mandate is carried by the Tier 2 **Concept
 Spotlight** module.
@@ -149,7 +149,7 @@ variables needed).
 
 Structure, every week:
 - **Sec-dek + source line**: one sentence framing ("The role is built on three pillars of equal
-  strategic weight..."), then `Source: <a href="https://app.notion.com/p/34076fd7ac82805dac89dd26476e2c47">FourthOS — Principal AI Mandate</a>, Carly's formal role proposal.`
+  strategic weight..."), then `Source: <a href="https://app.notion.com/p/34076fd7ac82805dac89dd26476e2c47">FourthOS — Principal AI Mandate</a>, VP's formal role proposal.`
 - **Balance strip** (`.balance`) — the section's actual finding, not decoration: a count of active
   initiatives per pillar this week (Research / Prototyping / Portal-direct) + a segmented bar + one
   honest sentence explaining any imbalance. A `0` in Portal-direct is common and NOT itself bad news —
@@ -182,7 +182,7 @@ built, dashed). The Salesforce connector is **"live in ALPHA"** (released for al
 never "live in production"). Reporting hosted distribution + the feedback auto-alert are DESIGNED·NEXT;
 the report engine + feedback capture/store/pull are BUILT IN-REPO. **No real person names** (HMAC
 pseudonyms / counts only) — role titles for owners ("Program lead", "NetSuite admins", "IT"); the two
-addressed sponsors, **Carly and Christian, are the sanctioned exception** (they are the audience).
+addressed sponsors, **VP and CTO, are the sanctioned exception** (they are the audience).
 **Claim calibration:** a 16-case adversarial suite is "demonstrated"/"held 16/16"/"boundary-tested" —
 never "proven"/"secure". The HTML is grep-audited for these rules before publish. Showcase patterns
 (reusable, proven in `fourthos/2026-06-24/`): the interactive 3-view governed-report toggle and the
@@ -197,7 +197,7 @@ to compress a week of dense, technical work into bite-sized units two busy leade
 pass. Clarity beats completeness: cut a true-but-opaque detail rather than ship a sentence they cannot
 decode.
 
-**Know the readers.** Carly (VP) and Christian (CTO) are the audience, and they are **NOT inside the
+**Know the readers.** VP and CTO are the audience, and they are **NOT inside the
 projects.** A term that is obvious to the builder means nothing to them. Every sentence is read cold by
 a smart non-technical leader. If a sentence needs project context to parse, it fails — rewrite it.
 
@@ -224,8 +224,8 @@ Every unit answers two questions in plain words:
 **Method — the So-What Ladder (now MANDATORY here; it is no longer a "v4-planned" idea).** Climb every
 technical item four rungs: **Raw** (version / test count / bug — never shown) → **Capability** (plain verb:
 what it can now do) → **Value** (pick ONE axis: Trust · Usefulness · Risk retired · Readiness · Speed) →
-**Sponsor sentence** (≤25 words, one evidence anchor, the honesty badge, names the beneficiary). Carly
-reads the Sponsor sentence; Christian reads Capability + one soundness number.
+**Sponsor sentence** (≤25 words, one evidence anchor, the honesty badge, names the beneficiary). VP
+reads the Sponsor sentence; CTO reads Capability + one soundness number.
 
 **Calibration — before → after. This IS the bar; match it every week.**
 
@@ -234,10 +234,10 @@ reads the Sponsor sentence; Christian reads Capability + one soundness number.
 | "Semantic layer Phase A code-complete; 1,144 tests green; picklist visibility + governed dictionary shipped." | "The connector now checks each business term against a verified dictionary before it answers, so a question like 'top EMEA deals by value' returns the same correct number for any team instead of a confident guess." |
 | "Reframed model-routing into a governed agent-delivery platform with reusable Agent Packs." | "We now have a plan to assemble automations from reusable, pre-governed building blocks, which means future AI tools ship faster and are all controlled the same way, instead of being hand-built one at a time." |
 | "NetSuite Spike A0 unblocked, no admin dependency." | "We can decide NetSuite's technical approach this week without waiting on admin access — removing a dependency that would otherwise stall the third connector." |
-| "Architecture review still unscheduled (3rd week)." | "The architecture review with Christian still is not booked (third week). Until it happens, three connectors keep building on a design he has not signed off, so a late correction gets more expensive each week. This is the one thing we need from you." |
+| "Architecture review still unscheduled (3rd week)." | "The architecture review with CTO still is not booked (third week). Until it happens, three connectors keep building on a design he has not signed off, so a late correction gets more expensive each week. This is the one thing we need from you." |
 
 **Pre-publish clarity check (run alongside the banned-word grep, before staging):**
-1. Read each Tier-1 sentence as Carly. Any term she would have to ask about? Define it, replace it, or cut it.
+1. Read each Tier-1 sentence as VP. Any term she would have to ask about? Define it, replace it, or cut it.
 2. Does every progress / outcome / focus item name a benefit AND a beneficiary? If not, fix or cut.
 3. Is the outcome first and the mechanism second?
 4. Could any sentence be halved? Halve it.
@@ -245,7 +245,7 @@ reads the Sponsor sentence; Christian reads Capability + one soundness number.
 ## Language rules (MANDATORY — Dave, 2026-07-02) — the mechanics that serve the Clarity Contract above
 
 The writing must be **intelligent and clear** — no dumbing down, and no insider shorthand. A smart
-non-engineer (Carly) reads every sentence cold; a CTO (Christian) reads for soundness.
+non-engineer (VP) reads every sentence cold; a CTO reads for soundness.
 - **BANNED WORDS:** "topology" (always — say "where the reports are hosted" / "hosting setup").
 - **Technical terms must be defined on first use or replaced.** Standard replacements:
   | Jargon | Write instead |
@@ -390,18 +390,18 @@ Everything else reads existing cockpit data.
    "Clarity Contract" section above; they apply every week regardless of the rest of v4.** Climb
    every technical item 4 rungs: **Raw** (version/test/bug — never shown) → **Capability** (plain
    verb) → **Value** (pick ONE axis: Trust/Usefulness/Risk-retired/Readiness) → **Sponsor
-   sentence** (≤25 words, one evidence anchor, honesty badge). **Carly reads rung 4; CB reads rung
+   sentence** (≤25 words, one evidence anchor, honesty badge). **VP reads rung 4; CB reads rung
    3 + a soundness number** — same ladder, different stop, so this ONE engine powers both the
    dual-audience split and the translation. Honesty rubric (all must pass): evidence-trace (no
    D&O row → no claim), jargon-zero (banlist: ACA, SOQL, revision, OBO, serializer…),
    so-what test, no-overstatement (verbs "demonstrated" not "secure"; badge = LIVE/BUILT/NEXT),
    grandparent-readable. Worked example — "W1/W2/W3+F1, rev 0000020, 16/16 boundary test" →
-   Carly: *"We pressure-tested the connector's security — 16 deliberate attempts to leak one
+   VP: *"We pressure-tested the connector's security — 16 deliberate attempts to leak one
    user's data to another, all blocked — and fixed the empty/wrong answers, so it's safer and more
    useful ahead of widening the pilot."*
 5. **CB confidence chip + Decision Latency.** One CTO-lens soundness signal (e.g. "isolation
    16/16 · 1055 tests green"). **Decision Latency** = days an Ask has waited ON the sponsor
-   (symmetric — holds Carly/CB accountable, not just Dave). Other honest indicators to consider:
+   (symmetric — holds VP/CB accountable, not just Dave). Other honest indicators to consider:
    blocked-days ledger, weeks-in-red, proof-point countdown, first-time-right/rework.
 
 **Build order when green-lit:** snapshot persistence → add `whatMoved[] / stallWatch[] /

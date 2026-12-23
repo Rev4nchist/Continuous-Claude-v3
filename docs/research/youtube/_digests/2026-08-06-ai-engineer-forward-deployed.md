@@ -96,7 +96,7 @@ Verified against `docs/research/session-prep-2026-08-06/pillar1-research.md` as 
 3. Watchlist: add `@aiDotEngineer` so the 983-video channel stops being pulled by hand.
 
 Knowing it worked: D-12 appears in the NetSuite kickoff with a number in it; D-1's escalation to
-Carly records "not MCP tasks this quarter" as a stated constraint rather than an open question.
+VP records "not MCP tasks this quarter" as a stated constraint rather than an open question.
 
 ## 5. Sources
 

@@ -111,7 +111,7 @@ def build_prompt(snapshot: dict, previous: dict | None) -> str:
             dec_list = "\n".join(f"  - {d['content']}" for d in decisions[:5])
             memory_text += f"\n## Decisions Made (from memory)\n{dec_list}"
 
-    return f"""You are writing a weekly AI Enablement status report for Carly Hodges, VP Enterprise Transformation & Technology at Fourth. The author is David Hayes, AI Enablement Lead.
+    return f"""You are writing a weekly AI Enablement status report for VP Enterprise Transformation & Technology at Fourth. The author is David Hayes, AI Enablement Lead.
 
 CRITICAL: You are writing for a VP who does not know what a git commit, hook, or agent is. Translate ALL technical activity into business outcomes.
 

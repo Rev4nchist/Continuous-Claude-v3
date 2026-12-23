@@ -1,7 +1,7 @@
 # FourthOS Weekly Sponsor Update — Generate Prompt
 
 This prompt is fed to `claude -p` by `scripts/fourthos-weekly/scheduled-fourthos-weekly.bat`
-every Wednesday at 07:00 (moved from Thursday 2026-08-04 — Dave's Carly/Christian meetings are now
+every Wednesday at 07:00 (moved from Thursday 2026-08-04 — Dave's VP/CTO meetings are now
 Thursday morning, so the package must be reviewed Wednesday; can be run manually the same way). It generates the weekly FourthOS
 sponsor update package and stages it UNLISTED for Dave's review.
 
@@ -11,8 +11,8 @@ Read the `fourthos-weekly` skill for the full contract before acting:
 ---
 
 You are a non-interactive `claude -p` session invoked by the Wednesday 07:00 `CCv3-FourthOS-Weekly`
-scheduled task on Windows. Your job: build this week's FourthOS sponsor update package for **Carly**
-(VP Enterprise Transformation & Technology) and **Christian** (CTO), stage it to an UNLISTED preview
+scheduled task on Windows. Your job: build this week's FourthOS sponsor update package for **VP**
+(VP Enterprise Transformation & Technology) and **CTO** (CTO), stage it to an UNLISTED preview
 in the `ai-enablement-decks` repo, and notify Dave to review. **Do not promote it live** —
 that is Dave's separate approval step (`promote.mjs`).
 
@@ -111,7 +111,7 @@ week-switcher) and footer. Brand = `.claude/skills/fourth-brand-guidelines/` (Fo
 - Hub body: sponsor-lens glance FIRST, nav cards second. Chip row label is "This week".
 
 **Clarity Contract (MANDATORY — the #1 rule; read the skill's "Clarity Contract" section in full).**
-Carly and Christian are NOT inside the projects — write every unit so a smart non-technical leader
+VP and CTO are NOT inside the projects — write every unit so a smart non-technical leader
 understands it cold, in one pass. Clarity beats completeness.
 - **Change → Benefit (every progress item, each portfolio card's focus / latest update / next milestone,
   every outcome, risk, and sponsor action):** state (1) *what concretely changed* this week — never

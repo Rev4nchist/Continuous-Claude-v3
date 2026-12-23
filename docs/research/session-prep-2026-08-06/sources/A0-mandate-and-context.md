@@ -2,7 +2,7 @@
 
 > Extracted 2026-08-05 from the FourthOS - Principal AI Mandate Notion page (`34076fd7…`). This is the
 > orienting context every synthesis agent reads first. The session goal: prep Dave's Thursday-morning
-> (2026-08-06) session with sponsors Carly (VP Enterprise Transformation & Technology) and Christian (CTO),
+> (2026-08-06) session with sponsors VP (Enterprise Transformation & Technology) and CTO,
 > covering Pillar 1 (Research) and Pillar 3 (External Dev Portal), and a proposal for the weekly sponsor
 > update. Pillar 2 is handled by Dave separately.
 
@@ -10,7 +10,7 @@
 
 Dave = **Principal AI Research & Enablement Lead** — "the translation layer between Fourth's AI strategy and
 shipped organisational capability." Senior principal IC: high influence, high ambiguity, hands-on delivery.
-Reports to Carly (VP), dotted line to Christian (CTO). Fourth's problem is not AI activity but fragmentation:
+Reports to VP, dotted line to CTO. Fourth's problem is not AI activity but fragmentation:
 duplicated effort, uneven standards, scattered experimentation.
 
 ## Three pillars of equal strategic weight
@@ -61,7 +61,7 @@ carried-forward, not re-shipped as new): `docs/research/youtube/_digests/2026-07
 - Salesforce connector: live in ALPHA (never say "production GA"); semantic layer shipped; 13-role business
   test exists.
 - Connector Ecosystem program: chassis/mold pattern; Zendesk and NetSuite are next connectors; architecture
-  review with Christian repeatedly unscheduled.
+  review with CTO repeatedly unscheduled.
 - The existing weekly pipeline (`fourthos-weekly` skill): Wed 07:00 generate → unlisted preview → Dave promotes.
   Tier 1 briefing + Tier 2 deep-dive + Tier 3 Notion archive. Honesty badges LIVE / BUILT IN-REPO /
   DESIGNED·NEXT. Clarity Contract: Change → Benefit with named beneficiary, So-What Ladder, jargon replaced.
