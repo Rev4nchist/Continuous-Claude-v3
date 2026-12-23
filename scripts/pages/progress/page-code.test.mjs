@@ -314,3 +314,9 @@ test('P24: the windows end on window_end, and on the data day for data from befo
   assert.equal(LB.windowEnd({ today: '2026-12-23' }), '2026-12-23');
   assert.equal(LB.windowEnd({ today: '2026-12-23', window_end: '' }), '2026-12-23');
 });
+
+test('P25: no drawing element starts hidden: the host never runs it, so it can never show itself', () => {
+  const stuck = [...readText(join(HERE, 'page-src.html')).matchAll(/<[^>]*\bdata-draw="([^"]*)"[^>]*>/g)]
+    .filter((m) => /\shidden(?=[\s>=/])/.test(m[0])).map((m) => m[1]);
+  assert.deepEqual(stuck, []);
+});
