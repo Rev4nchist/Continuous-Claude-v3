@@ -136,6 +136,19 @@ describe('buildSnapshotRow', () => {
   });
 });
 
+describe('reopenSpans', () => {
+  it('keeps one span per reopen, from its earliest close, and drops a done that was never reopened', () => {
+    // Breaks if two done signals before one reopen count the lane as closed twice (card pages-v2-data-run-export, step 5).
+    const rows = [
+      { lane_id: 'a', done_at: '2026-11-03T16:00:00Z', reopen_at: '2026-11-05T16:00:00Z' },
+      { lane_id: 'a', done_at: '2026-11-04T16:00:00Z', reopen_at: '2026-11-05T16:00:00Z' },
+      { lane_id: 'a', done_at: '2026-11-06T16:00:00Z', reopen_at: '2026-11-07T05:00:00Z' },
+      { lane_id: 'b', done_at: '2026-11-03T16:00:00Z', reopen_at: null },
+    ];
+    assert.deepEqual([...exportMod.reopenSpans(rows)], [['a', [{ done_day: '2026-11-03', reopen_day: '2026-11-05' }, { done_day: '2026-11-06', reopen_day: '2026-11-06' }]]]);
+  });
+});
+
 const rules = () => compileRules({
   version: 1,
   projects: [
