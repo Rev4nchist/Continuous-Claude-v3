@@ -254,13 +254,17 @@ export function nextGoal(rule, laneById) {
   return rule.next_goal_day ? `${rule.next_goal} (typed ${niceDay(rule.next_goal_day)})` : rule.next_goal;
 }
 
-/** The state of one goal. `open` counts its open lanes and `onList` the parked ones; `mapParked` is the map's park of the program goal. */
-export function goalStatus({ closedDay, parkedProject, mapParked, replaced, gates, fDone, fTotal, open, onList }) {
+/** The open lanes that a session can work on: not parked, not blocked and not the master card. */
+export const openForWork = (lanes) => lanes.filter((l) => l.on_2027_list !== 'y' && !['done', 'blocked', 'master'].includes(l.state)).length;
+
+/** The state of one goal. `open` counts its open lanes and `onList` the parked ones; `mapParked` is the map's park of the program goal,
+ * which holds only while none of its lanes is open for work (`working`). */
+export function goalStatus({ closedDay, parkedProject, mapParked, replaced, gates, fDone, fTotal, open, onList, working = 0 }) {
   const is = (code, status, why) => ({ code, status, why });
   if (closedDay) return is('closed', `Closed ${niceDay(closedDay)}`, 'Closed on that day. No work is planned.');
   if (parkedProject)return is('parked', 'Parked', 'Parked on the board. No work is planned now.');
   if (open > 0 && onList === open) return is('parked', 'Parked to 2027', 'Every open lane of this goal waits for 2027. No forecast is made.');
-  if (mapParked) return is('parked', 'Parked to 2027', 'The map parks this program to 2027. No forecast is made.');
+  if (mapParked && !working) return is('parked', 'Parked to 2027', 'The map parks this program to 2027. No forecast is made.');
   if (replaced) return is('replaced', 'Finish line replaced', `The map replaced its finish lane with ${gates} gates. The project config still names the old lane, so it is not met.`);
   if (!fTotal) return is('no_end', 'No finish line', 'No finish lanes are set, so this goal shows counts only.');
   if (fDone >= fTotal && open) return is('finish_open', 'Finish lanes done, done-when not checked', 'All finish lanes are done on the board. The done-when text of this goal is not checked. The lane count is not readiness.');
