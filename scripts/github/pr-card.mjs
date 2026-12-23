@@ -260,16 +260,13 @@ function plantedCaught(cards, verdictsOn) {
   };
 }
 
-/** The verdict that closed the last doubt on a text: the first one after it. Undefined: there was no doubt, or it is open. */
-function closerOf(list) {
-  const last = list.findLastIndex((v) => v.doubts > 0);
-  return last < 0 ? undefined : list[last + 1];
-}
+/** The verdicts on one text that closed a doubt: each one with no doubt that comes right after one with a doubt. */
+const closersIn = (list) => list.filter((v, i) => v.doubts === 0 && list[i - 1]?.doubts > 0);
 
 /**
  * The shadow report. One PR counts once. A card that failed its lint is never shown to Dave, so it does not count as judged; lintFailed lists those PRs.
- * A wrong fact stays in the count after a later verdict. A doubt is open until the last verdict on the same text has none. `settled` says for each PR which
- * session closed its doubt. `unjudged` and `odd` list what the counts leave out: a card with no verdict, and a verdict with no whole numbers.
+ * A wrong fact stays in the count after a later verdict. A doubt is open until the last verdict on the same text has none. `settled` names the session of
+ * each verdict that closed a doubt. `unjudged` and `odd` list what the counts leave out: a card with no verdict, and a verdict with no whole numbers.
  */
 export function reportOf({ cards, verdicts }) {
   const isWhole = (v) => isCount(v.wrongFacts) && isCount(v.doubts);
@@ -279,7 +276,8 @@ export function reportOf({ cards, verdicts }) {
   const judged = prsOf(passed.filter((c) => verdictsOn(c).length > 0)).length;
   const wrong = prsOf(passed.filter((c) => verdicts.some((v) => sameCard(c, v) && v.wrongFacts > 0)));
   const doubts = prsOf(passed.filter((c) => verdictsOn(c).at(-1)?.doubts > 0));
-  const settled = Object.fromEntries(passed.flatMap((c) => { const v = closerOf(verdictsOn(c)); return v ? [[c.pr, v.by ?? null]] : []; }));
+  const texts = passed.filter((c, i) => passed.findIndex((d) => sameCard(d, c)) === i); // one text can be saved two times
+  const settled = texts.flatMap((c) => closersIn(verdictsOn(c))).map((v) => ({ pr: v.pr, by: v.by ?? null }));
   const unjudged = prsOf(passed.filter((c) => verdictsOn(c).length === 0));
   const odd = prsOf(verdicts.filter((v) => !isWhole(v)));
   const planted = plantedCaught(cards, verdictsOn);
