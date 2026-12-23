@@ -212,7 +212,7 @@ function mergeProblem({ conflict, names }, changes) {
 }
 
 /** A line that git writes into a file with a conflict: the start, the base or the end marker. */
-const CONFLICT_LINE = /^(?:<{7,}|\|{7,}|>{7,})(?: |\r?$)/m;
+export const CONFLICT_LINE = /^(?:<{7,}|\|{7,}|>{7,})(?: |\r?$)/m;
 
 /** The files of `names` (the files with a conflict) that still hold it: the content is the one of git's own merge, or a marker line is left. */
 const openConflicts = (git, commit, names, changes) => names.filter((n) => !changes.some((c) => c.path === n)

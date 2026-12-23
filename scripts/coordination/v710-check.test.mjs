@@ -20,7 +20,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rm
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { v710Check } from './v710-check.mjs';
+import { CONFLICT_LINE, v710Check } from './v710-check.mjs';
 import { GIT } from './test-git.mjs';
 import { crPaths } from '../github/pre-pr.mjs';
 
@@ -729,6 +729,9 @@ test('M5: an older merge brings a side branch that is not on fork/main: the chec
 //   one of two dist files with a conflict was rebuilt, and the other one still holds its conflict                            -> T26
 //   a dist file was edited but still holds marker lines                                                                      -> T27
 //   main deleted the dist file and the card changed it: a conflict with no marker line, committed as git left it             -> T30
+//   one form of a marker line is not known: start, base, separator or end                                                    -> T31
+//   one side deleted the dist file, and the kept file was edited: no build made it, and it counts as a rebuild (aegis)       -> T32
+//   git cannot write markers into a binary file and keeps one side: committed as it is, it counts as a rebuild               -> T33
 //   GIT_GRAFT_FILE gives a commit other parents, so check 2 compares with the wrong base and misses a file outside the card  -> T28
 //   GIT_REPLACE_REF_BASE shows check 2 another head, with no word about the file outside the card (engine major on eebe9c54) -> T29
 const treeLine = (res) => res.lines.find((l) => /check 3/.test(l)) ?? `no line of check 3 in:\n${res.lines.join('\n')}`;
@@ -873,12 +876,11 @@ test('T8: a conflict only in the build list of the card\'s hook keeps the GO, an
   } finally { r.done(); }
 });
 
-const CONFLICT = ['<<<<<<< HEAD', 'export const h = 2;', '=======', 'export const h = 3;', '>>>>>>> fork/main'];
 /** The card's hook merge with a conflict in the dist file, and in the build list when `list` is true. `fix` edits the files before the commit. The result of the check. */
-function distConflict(r, { list = false, fix = () => {} }) {
+function distConflict(r, { list = false, fix = () => {}, marker = /^<<<<<<< /m }) {
   const go = hookCard(r, () => { r.put(DIST, ['export const h = 3;', 'export const other = 0;']); if (list) r.put(BUILD, ['{"other":1}']); });
   const head = mergeWith(r, 'merge with a dist conflict', () => { fix(); r.git('add', '-A'); });
-  assert.match(r.git('show', `${head}:${DIST}`), /^<<<<<<< /m, 'control: the committed dist file holds a marker');
+  assert.match(r.git('show', `${head}:${DIST}`), marker, 'control: the committed dist file holds a marker');
   const res = v710Check({ cwd: r.dir, go, head, files: [SRC] });
   assert.match(res.lines.join('\n'), /PASS check 1[^]*PASS check 2/, 'checks 1 and 2 do not see it');
   return { res, head };
@@ -903,10 +905,10 @@ test('T26: one of two dist files with a conflict is rebuilt and the other keeps 
   } finally { r.done(); }
 });
 
-test('T27: a dist file with a conflict was edited but still holds the marker lines: check 3 fails', () => {
+test('T27: a dist file with a conflict was edited, and only the end marker is left: check 3 fails', () => {
   const r = makeRepo();
   try {
-    const { res, head } = distConflict(r, { fix: () => { r.put(DIST, [...CONFLICT, 'export const other = 1;']); } });
+    const { res, head } = distConflict(r, { marker: /^>>>>>>> /m, fix: () => { r.put(DIST, ['export const h = 2;', '>>>>>>> fork/main', 'export const other = 1;']); } });
     assert.equal(res.exitCode, 1, res.lines.join('\n'));
     assert.equal(treeLine(res), stillOpen(head));
   } finally { r.done(); }
@@ -918,6 +920,40 @@ test('T30: main deleted the dist file that the card changed, a conflict with no 
     const go = hookCard(r, () => { r.git('rm', '-q', DIST); });
     const head = mergeWith(r, 'merge that keeps the deleted file', () => { r.git('add', '-A'); });
     assert.equal(r.git('rev-parse', `${head}:${DIST}`), r.git('rev-parse', `${go}:${DIST}`), 'control: the file is the one of the card, with no marker');
+    const res = v710Check({ cwd: r.dir, go, head, files: [SRC] });
+    assert.equal(res.exitCode, 1, res.lines.join('\n'));
+    assert.equal(treeLine(res), stillOpen(head));
+  } finally { r.done(); }
+});
+
+test('T31: each form of a marker line is one, and code that only looks like it is none', () => {
+  for (const line of ['<<<<<<< HEAD', '||||||| 1a2b3c4', '=======', '>>>>>>> fork/main', '<<<<<<<<< HEAD', '=======\r', '>>>>>>>']) assert.ok(CONFLICT_LINE.test(`a\n${line}\nb\n`), JSON.stringify(line));
+  for (const line of ['<<<<<< six', '  <<<<<<< indented', "const bar = '=======';", '======= title', '>>>>>>>x', 'a >>>>>>> b']) assert.ok(!CONFLICT_LINE.test(`a\n${line}\nb\n`), JSON.stringify(line));
+});
+
+test('T32: the card deleted the hook and main changed its dist file: an edited kept file is no rebuild, because no source is there to build it', () => {
+  const r = makeRepo();
+  try {
+    r.git('rm', '-q', SRC, DIST);
+    const go = r.commit('the card removes the hook');
+    r.moveMain(() => { r.put(DIST, ['export const h = 1;', 'export const other = 5;']); });
+    const head = mergeWith(r, 'merge that keeps and edits the dist file', () => { r.put(DIST, ['export const h = 1;', 'export const other = 6;']); r.git('add', '-A'); });
+    const res = v710Check({ cwd: r.dir, go, head, files: [SRC] });
+    assert.match(res.lines.join('\n'), /PASS check 1[^]*PASS check 2/, 'checks 1 and 2 do not see it');
+    assert.equal(res.exitCode, 1, res.lines.join('\n'));
+    assert.equal(treeLine(res), stillOpen(head));
+  } finally { r.done(); }
+});
+
+test('T33: a conflict in a binary dist file gets no marker line: the side that git keeps is no rebuild', () => {
+  const r = makeRepo();
+  try {
+    r.put(SRC, ['export const h = 2;']);
+    r.put(DIST, ['card\0']);
+    const go = r.commit('hook change and a binary build');
+    r.moveMain(() => { r.put(DIST, ['main\0']); });
+    const head = mergeWith(r, 'merge with a binary conflict', () => { r.git('add', '-A'); });
+    assert.equal(r.git('rev-parse', `${head}:${DIST}`), r.git('rev-parse', `${go}:${DIST}`), 'control: git kept the file of the card');
     const res = v710Check({ cwd: r.dir, go, head, files: [SRC] });
     assert.equal(res.exitCode, 1, res.lines.join('\n'));
     assert.equal(treeLine(res), stillOpen(head));
