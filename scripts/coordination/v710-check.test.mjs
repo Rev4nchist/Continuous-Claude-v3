@@ -720,7 +720,7 @@ test('M5: an older merge brings a side branch that is not on fork/main: the chec
 //     a .gitattributes file in the work tree, not committed, holds a union rule                                              -> T20
 //     GIT_REPLACE_REF_BASE moves the replace refs to a place where the refusal does not look                                 -> T21
 //     the same variable hides a second parent that is not on fork/main                                                       -> T22
-//     a forged commit-graph file says that a side commit is a parent of main                                                 -> T23
+//     a forged commit-graph file says that a side commit is a parent of an older commit of main                              -> T23
 //   the FAIL line calls a silent edit beside a conflict a fixed conflict                                                     -> T16
 //   a dist file of a hook that the card does not own counts as a rebuild                                                     -> T17
 //   nobody knows that check 1 still judges a rebuilt dist file when the GO row lists it                                      -> T18
@@ -1014,7 +1014,11 @@ function seesTheConflict(r, { go, head }) {
   assert.match(treeLine(res), /^FAIL check 3 .*conflict.*new GO: a\.mjs$/);
 }
 
-test('T19: attr.tree in the repo config names a tree with a union rule: check 3 still sees the conflict', () => {
+/** attr.tree came with git 2.43. An older git does not know the setting, so the case cannot happen there. */
+const gitVersion = /(\d+)\.(\d+)/.exec(execFileSync(GIT, ['--version'], { encoding: 'utf8', windowsHide: true })).slice(1).map(Number);
+const noAttrTree = gitVersion[0] * 1000 + gitVersion[1] < 2043 && 'attr.tree needs git 2.43';
+
+test('T19: attr.tree in the repo config names a tree with a union rule: check 3 still sees the conflict', { skip: noAttrTree }, () => {
   const r = makeRepo();
   try {
     seesTheConflict(r, silentJoin(r, () => {
@@ -1101,17 +1105,18 @@ function forgeParent(dir, child, parent) {
   writeFileSync(file, buf);
 }
 
-test('T23: a forged commit-graph says that a side commit is a parent of main: the shape check still names it', () => {
+test('T23: a forged commit-graph says that a side commit is a parent of an older main commit: the shape check still names it', () => {
   const r = makeRepo();
   try {
     const { go, side } = cardAndSide(r);
     const m1 = r.moveMain(() => { r.edit('b.mjs', 5, 'main change in b'); });
+    const m2 = r.moveMain(() => { r.put('c.mjs', ['second main change']); }); // git reads the tip from its object, so the forged commit lies below it
     r.git('merge', '-q', '--no-edit', 'side');
     const head = r.git('rev-parse', 'HEAD');
     r.git('commit-graph', 'write', '--reachable');
     forgeParent(r.dir, m1, side);
-    r.git('merge-base', '--is-ancestor', side, m1); // control: plain git believes the file (it throws on "no")
-    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'], forkMain: m1 });
+    r.git('merge-base', '--is-ancestor', side, m2); // control: plain git believes the file (it throws on "no")
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'], forkMain: m2 });
     assert.equal(res.exitCode, 1, res.lines.join('\n'));
     assert.match(res.lines.join('\n'), new RegExp(`FAIL shape: the second parent ${side.slice(0, 8)}`));
   } finally { r.done(); }

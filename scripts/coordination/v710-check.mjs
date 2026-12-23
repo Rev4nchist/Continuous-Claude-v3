@@ -23,7 +23,8 @@
 //   Git settings of a clone can change the merge and git's own merge in the same way, and then nothing differs. So the merge shape and check 3 read a temporary bare
 //   repository that borrows only the objects of the clone (isolatedGitRunner): no config, attributes, replace ref, graft or shallow list reaches them. Checks 1 and 2 read the
 //   clone, so the check ends with exit 2 and the cause when the clone has a replace ref, a grafts file, an info/attributes file, a merge driver or core.attributesFile
-//   (replaceRefusal of the stamp carry). Known limits: an object file that was changed on disk, and fork/main as this clone names it when the caller gives no forkMain.
+//   (replaceRefusal of the stamp carry). Known limits: an object file that was changed on disk, fork/main as this clone names it when the caller gives no forkMain, and a
+//   short --go or --new that is also a branch name. A merge rule in a committed .gitattributes is not read: a merge that used one fails and asks for a new GO.
 // When check 1 fails it also prints one cap line: STOP cap when the next pre-pr will skip the CLI at the cap and the Open will be denied (see capLines), or
 //   "cap state not checked: <why>" when the counter or the branch cannot be read. The exit code is not changed by it.
 // Read-only: it changes no file, no index and no ref. git merge-tree writes loose objects that nothing points to; git gc removes them.
