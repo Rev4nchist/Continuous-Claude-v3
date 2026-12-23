@@ -116,18 +116,33 @@ test('Lane Progress data is a title check only: a newer marker does not stop it,
   });
 });
 
-// A Dashboard-store page read holds the title of the type. The page's own title is in its store, and the skill passes it.
-test('a Dashboard-store page passes on the store title, and a wrong page still stops', () => {
-  withRun(5, ({ file, argv }) => {
+// A Dashboard-store page read holds the title of the type. The page's own title is in its store: the script reads it from the saved record.
+test('a Dashboard-store page passes on the title in its saved store record, and a wrong page still stops', () => {
+  withRun(5, ({ dir, file, argv }) => {
     const p = file('p.html', progress('Dashboard'));
     const other = file('o.html', progress('Some other page'));
-    const own = 'progress=CCv3 Lane Progress';
-    assert.equal(run(argv('--page', `progress=${p}`, '--store-title', own)).code, 0);
-    assert.equal(run(argv('--page', `progress=${p}`)).code, 1, 'the type title with no store title stops');
-    assert.equal(run(argv('--page', `progress=${p}`, '--store-title', 'progress=Another dashboard')).code, 1, 'a wrong store title stops');
-    assert.equal(run(argv('--page', `progress=${other}`, '--store-title', own)).code, 1, 'a saved read of another page stops');
+    const own = `progress=${file('meta.json', JSON.stringify({ lang: 'en', title: 'CCv3 Lane Progress' }))}`;
+    assert.equal(run(argv('--page', `progress=${p}`, '--store-meta', own)).code, 0);
+    assert.equal(run(argv('--page', `progress=${p}`)).code, 1, 'the type title with no store record stops');
+    assert.equal(run(argv('--page', `progress=${other}`, '--store-meta', own)).code, 1, 'a saved read of another page stops');
     const t = file('t.html', today('Dashboard', '2026-12-06T16:00:00Z'));
-    assert.equal(run(argv('--page', `today=${t}`, '--store-title', 'today=Today')).code, 2, 'a page with no store takes no store title');
+    assert.equal(run(argv('--page', `today=${t}`, '--store-meta', own.replace('progress=', 'today='))).code, 2, 'a page with no store takes no store record');
+    assert.equal(run(argv('--page', `progress=${p}`, '--store-meta', own, '--store-meta', own)).code, 2, 'the record is given once');
+    assert.equal(run(argv('--page', `progress=${p}`, '--store-title', 'progress=CCv3 Lane Progress')).code, 2, 'a typed title is no longer an argument');
+
+    const bad = [
+      ['no file', path.join(dir, 'absent.json'), /missing or unreadable/],
+      ['not JSON', file('a.json', 'CCv3 Lane Progress'), /missing or unreadable/],
+      ['no title', file('b.json', JSON.stringify({ lang: 'en' })), /no title in the store record/],
+      ['blank title', file('c.json', JSON.stringify({ title: '  ' })), /no title in the store record/],
+      ['title not text', file('d.json', JSON.stringify({ title: ['CCv3 Lane Progress'] })), /no title in the store record/],
+      ['another title', file('e.json', JSON.stringify({ title: 'Another dashboard' })), /is not one of/],
+    ];
+    for (const [why, meta, says] of bad) {
+      const r = run(argv('--page', `progress=${p}`, '--store-meta', `progress=${meta}`));
+      assert.equal(r.code, 1, why);
+      assert.match(r.lines.join('\n'), says, why);
+    }
   });
 });
 

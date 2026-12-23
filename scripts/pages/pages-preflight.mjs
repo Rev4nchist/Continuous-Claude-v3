@@ -3,11 +3,12 @@
  * pages-preflight -- step 1 of /pages-update as code. It fails closed before any publish.
  * It reads no claude.ai page and sends nothing. The seat saves each Artifact read output as a byte copy in the run folder; this script parses the copies.
  *
- * Usage: node scripts/pages/pages-preflight.mjs --base <iso> [--page <name>=<saved read file>]... [--store-title <name>=<title>]... [--budget-dir <dir>] [--now <iso>] [--artifacts <file>]
+ * Usage: node scripts/pages/pages-preflight.mjs --base <iso> [--page <name>=<saved read file>]... [--store-meta <name>=<saved store record>]... [--budget-dir <dir>] [--now <iso>] [--artifacts <file>]
  *   --base   the as-of of the build base (facts.asof.iso). A live page whose as-of is newer stops the run.
  *   --page   a pinned page name (today, progress) and its saved read. At least one is required. A name with no pin, or a repeated name, is a usage error.
- *   --store-title  for a page whose entry has content_model dashboard-store: the title that its store gives (dash/meta). A read of such a page
- *            holds the title of the type ("Dashboard"), so the check compares this value with the pinned titles.
+ *   --store-meta  for a page whose entry has content_model dashboard-store: the store record dash/meta as ArtifactData saves it (get with out_dir).
+ *            A read of such a page holds the title of the type ("Dashboard"), so the check takes the title from that file. A record that cannot
+ *            be read, or that holds no title, stops the run.
  *   --now    tests only: it needs the env flag PAGES_PREFLIGHT_TEST=1, else exit 2. The run takes the clock from the machine.
  *   --artifacts  tests only, same flag: a registry file in place of .claude/artifacts.json.
  * Prints one clock line, one line per check, the publish count line of publish-count.mjs, and a last line "preflight: PASS" or "preflight: STOP".
@@ -87,11 +88,11 @@ export function checkPage(name, pin, text, baseMs, storeTitle) {
 const usage = (why) => { console.error(`pages-preflight: ${why}`); return 2; };
 
 export function main(argv) {
-  const opts = { pages: [], storeTitles: [] };
+  const opts = { pages: [], storeMetas: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i]; const v = argv[i + 1];
     if (a === '--base' || a === '--now' || a === '--budget-dir' || a === '--artifacts') { if (v === undefined) return usage(`${a} needs a value`); opts[a.slice(2)] = v; i += 1; }
-    else if (a === '--store-title') { if (v === undefined) return usage('--store-title needs name=title'); opts.storeTitles.push(v); i += 1; }
+    else if (a === '--store-meta') { if (v === undefined) return usage('--store-meta needs name=file'); opts.storeMetas.push(v); i += 1; }
     else if (a === '--page') { if (v === undefined) return usage('--page needs name=file'); opts.pages.push(v); i += 1; }
     else return usage(`unknown argument ${a}`);
   }
@@ -113,13 +114,14 @@ export function main(argv) {
     if (seen.has(name)) return usage(`--page ${name} is given twice`);
     seen.add(name); jobs.push({ name, file: p.slice(eq + 1) });
   }
-  const storeTitles = new Map();
-  for (const s of opts.storeTitles) {
+  const storeMetas = new Map();
+  for (const s of opts.storeMetas) {
     const eq = s.indexOf('=');
     const name = eq > 0 ? s.slice(0, eq) : '';
-    if (!name || eq === s.length - 1) return usage(`--store-title ${s}: use name=title`);
-    if (!seen.has(name) || !pins[name].store) return usage(`--store-title ${name}: give it only with --page ${name}, for a dashboard-store page`);
-    storeTitles.set(name, s.slice(eq + 1));
+    if (!name || eq === s.length - 1) return usage(`--store-meta ${s}: use name=file`);
+    if (!seen.has(name) || !pins[name].store) return usage(`--store-meta ${name}: give it only with --page ${name}, for a dashboard-store page`);
+    if (storeMetas.has(name)) return usage(`--store-meta ${name} is given twice`);
+    storeMetas.set(name, s.slice(eq + 1));
   }
 
   const c = chicago(nowMs); const d = pickDay(nowMs);
@@ -129,7 +131,13 @@ export function main(argv) {
   for (const { name, file } of jobs) {
     let text;
     try { text = fs.readFileSync(path.resolve(file), 'utf8'); } catch { console.log(`STOP ${name}: the saved read is missing or unreadable: ${file}`); stopped = true; continue; }
-    const r = checkPage(name, pins[name], text, baseMs, storeTitles.get(name));
+    let storeTitle;
+    if (storeMetas.has(name)) {
+      const meta = storeMetas.get(name);
+      try { storeTitle = JSON.parse(fs.readFileSync(path.resolve(meta), 'utf8'))?.title; } catch { console.log(`STOP ${name}: the store record is missing or unreadable: ${meta}`); stopped = true; continue; }
+      if (typeof storeTitle !== 'string' || !storeTitle.trim()) { console.log(`STOP ${name}: no title in the store record: ${meta}`); stopped = true; continue; }
+    }
+    const r = checkPage(name, pins[name], text, baseMs, storeTitle);
     r.lines.forEach((l) => console.log(l));
     if (!r.ok) stopped = true;
   }
