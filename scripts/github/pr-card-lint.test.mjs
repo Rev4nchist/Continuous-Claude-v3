@@ -6,6 +6,7 @@
 //   a changed file is missing from the Surfaces lines, or listed under another surface   -> L2a, L2b
 //   the band on the card is not the band bandOf gave (title band or Risk band)           -> L3
 //   a count (files, plus, minus, tests, checks) is not the source number                 -> L4
+//   the card leaves out a required job that did not run, or names another one             -> L4c
 //   the head or the number on the card is not the head or the number of the PR           -> L5
 //   Rollback or Not checked is missing                                                   -> L6
 //   the card has 150 words or more; a surface with many files and many renames count as one number -> L7, L7b, L7c
@@ -118,6 +119,16 @@ test('L4b: a card with no test counts passes only when the source has none; made
   assert.deepEqual(failsOf(none, facts({ tests: null })), [], 'none on both sides');
   assert.deepEqual(failsOf(goodCard(), facts({ tests: null })), ['L4'], 'made up');
   assert.deepEqual(failsOf(none), ['L4'], 'dropped');
+});
+
+test('L4c: the jobs that did not run must be the ones of the source, and the card text names them', () => {
+  const at = (missing) => ({ total: 10, green: 8, ...(missing ? { missing } : {}) });
+  const c = (missing) => goodCard({ counts: { ...goodCard().counts, checks: at(missing) } });
+  const f = facts({ checks: at(['hooks', 'agentic-os']) });
+  assert.deepEqual(failsOf(c(['hooks', 'agentic-os']), f), []);
+  assert.match(cardText(c(['hooks', 'agentic-os'])), /8 of 10 checks are green\. Did not run: hooks, agentic-os\./);
+  for (const bad of [null, [], ['hooks'], ['hooks', 'trivy']]) assert.deepEqual(failsOf(c(bad), f), ['L4'], JSON.stringify(bad));
+  assert.deepEqual(failsOf(c('hooks'), f), ['L0'], 'a text is no list');
 });
 
 test('L5: a head that is not the PR head fails, also a short sha', () => {
