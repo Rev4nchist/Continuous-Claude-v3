@@ -123,6 +123,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { netCheck } from './lib/net-check.mjs';
 import { findOsv as defaultFindOsv, osvAdvisory } from './lib/osv-advisory.mjs';
 import { findPssa as defaultFindPssa, pssaAdvisory } from './lib/pssa-advisory.mjs';
 import { findZizmor as defaultFindZizmor, zizmorAdvisory } from './lib/zizmor-advisory.mjs';
@@ -291,7 +292,7 @@ const COORD_DRILL_TESTS = [
 const PROJECT_CARDS_TESTS = ['aliases', 'assemble', 'bind', 'cockpit-pair', 'cockpit', 'digest', 'history', 'mobile-brief', 'notion-create', 'notion-query', 'notion-section', 'page-lock', 'pm-notes-queue', 'queue', 'refresh-batch', 'state', 'sweep', 'triage', 'util'].map((n) => `scripts/project-cards/test/${n}.test.mjs`);
 const REPORT_REGISTRY_TESTS = ['artifact-url', 'backfill', 'check-drift', 'conventions', 'detector-coverage-matrix', 'emit-run', 'health-mirror', 'make-run', 'reconcile', 'refresh-pages', 'trust-metrics', 'upsert', 'watchdog', 'weekend-plan'].map((n) => `scripts/report-registry/test/${n}.test.mjs`);
 // Step 2b: small test files of folders that had no gate. Each ran alone in under 4 s (1.5 s for most).
-const SCRIPTS_MISC_TESTS = ['scripts/check-agent-model-drift.test.mjs', 'scripts/hooks/hook-trace-report.test.mjs', 'scripts/hooks/trace-marker-check.test.mjs', 'scripts/tools/test/safe-replace.test.mjs', 'scripts/usage/token-report.test.mjs', 'scripts/tri-model/sync-current-state.test.mjs', 'scripts/fourthos-weekly/test/publish-local.test.mjs', 'scripts/work-tracker/test/apply-rows.test.mjs', '.claude/skills/session-review/scripts/test/extract.test.mjs', '.claude/skills/session-review/scripts/test/render-html.test.mjs'];
+const SCRIPTS_MISC_TESTS = ['scripts/check-agent-model-drift.test.mjs', 'scripts/hooks/hook-trace-report.test.mjs', 'scripts/hooks/trace-marker-check.test.mjs', 'scripts/tools/test/safe-replace.test.mjs', 'scripts/usage/token-report.test.mjs', 'scripts/tri-model/sync-current-state.test.mjs', 'scripts/work-tracker/test/apply-rows.test.mjs', '.claude/skills/session-review/scripts/test/extract.test.mjs', '.claude/skills/session-review/scripts/test/render-html.test.mjs'];
 const coordTest = (name) => `scripts/coordination/${name}.test.mjs`;
 // Step 3 of card coord-test-gate-coverage (Dave, 2026-11-17: a pre-pr gate on Windows, not CI): the files that only `npm run test:scripts`
 // names, by name (a missing file fails the gate). Card coord-test-list-one-source: the names are the unmarked lines of scripts/github/test-scripts.list,
@@ -423,7 +424,7 @@ export const SURFACES = [
   // Step 2b of card coord-test-gate-coverage. One gate for ten files of folders with no gate of their own.
   {
     id: 'scripts-misc',
-    globs: ['scripts/check-agent-model-drift*', 'scripts/hooks/**', 'scripts/tools/**', 'scripts/usage/**', 'scripts/tri-model/**', 'scripts/fourthos-weekly/**', 'scripts/work-tracker/**', '.claude/skills/session-review/**'],
+    globs: ['scripts/check-agent-model-drift*', 'scripts/hooks/**', 'scripts/tools/**', 'scripts/usage/**', 'scripts/tri-model/**', 'scripts/work-tracker/**', '.claude/skills/session-review/**'],
     gates: [{ id: 'scripts-misc-tests', cmd: 'node', args: ['--test', ...SCRIPTS_MISC_TESTS], cwd: '.', timeoutMs: 5 * MIN }],
   },
   { id: 'project-cards', globs: ['scripts/project-cards/**'], gates: [{ id: 'project-cards-tests', cmd: 'node', args: ['--test', ...PROJECT_CARDS_TESTS], cwd: '.', timeoutMs: 5 * MIN }] },
@@ -562,7 +563,7 @@ export const SURFACES = [
     id: 'liveness-predicate',
     // The GUARDED list of the guard, and the guard itself.
     globs: ['.claude/hooks/src/shared/db-utils-pg.ts', '.claude/hooks/src/lane-context.ts', 'scripts/coordination/lane.mjs', 'scripts/coordination/render-board.mjs',
-      'opc/scripts/dashboard/routers/file_claims.py', 'opc/scripts/core/cleanup_sessions.py', 'scripts/coordination/t3-to-seat.mjs', 'scripts/coordination/liveness-predicate-guard.mjs'],
+      'opc/scripts/dashboard/routers/file_claims.py', 'opc/scripts/core/cleanup_sessions.py', 'scripts/coordination/t3-to-seat.mjs', 'scripts/coordination/board-read.mjs', 'scripts/coordination/liveness-predicate-guard.mjs'],
     gates: [cheapGate('liveness-predicate', 'scripts/coordination/liveness-predicate-guard.mjs')],
   },
   {
@@ -2078,6 +2079,9 @@ function savedReviewFor(e2e, short) {
 /** A run that starts no CLI review: the skip flag, or an app whose contract does not ask for one. */
 const crSkipOf = ({ mode, app, skipCr }) => skipCr || (mode === 'app' && app?.contract?.cli_review !== true);
 
+/** The hosts that a run of this kind needs (card small-fixes-1223): the review host only when the CLI review runs. */
+export const netHosts = (run) => ['https://github.com/', 'https://api.github.com/', ...(crSkipOf(run) ? [] : ['https://app.coderabbit.ai/'])];
+
 /**
  * Will this run ask for Dave's run-2 tap (card prepr-run2-peek)? It reads and writes nothing, and it never uses the tap. { needed, reason, tapped }.
  * Needed is true only when every exit before the claim that it can read cheaply is ruled out; a read that throws gives 'unknown', and the claim in
@@ -3011,7 +3015,7 @@ function repoRoot() {
   return r.status === 0 && r.stdout.trim() ? path.resolve(r.stdout.trim()) : null;
 }
 
-const EXIT_HELP = 'exit codes: exit 0 pass; exit 1 fail, no stamp; exit 2 usage error, an unreadable body file, or not inside a git repository (nothing ran); exit 3 stopped by an error; exit 75 the run lock said wait';
+const EXIT_HELP = 'exit codes: exit 0 pass; exit 1 fail, no stamp; exit 2 usage error, an unreadable body file, or not inside a git repository (nothing ran); exit 3 stopped by an error; exit 75 the run lock said wait, or a host did not answer (nothing ran)';
 
 const EXIT_LOCK_WAIT = 75; // "the run lock said wait". Same code as the run-lock CLI (EXIT_WAIT in run-lock.mjs).
 
@@ -3369,6 +3373,10 @@ async function main() {
     }
     process.exit(1);
   }
+  // Card small-fixes-1223: a dead network stops the run here, in seconds, before it takes a place. Exit 75: nothing ran, try again later.
+  const app = mode === 'app' ? appRunOf(makeGit(root)) : null;
+  const net = await netCheck({ hosts: netHosts({ mode, app, skipCr: args.includes('--skip-cr') }), limitMs: 5000 });
+  if (!net.ok) { console.error(`pre-pr: ${net.line}. Nothing ran and no place was taken.`); process.exit(EXIT_LOCK_WAIT); }
   const held = await takeRunLock({ bodyPath, wait, factsOf: () => {
     const git = makeGit(root);
     const remote = mode === 'app' ? appRunOf(git).contract?.remote : null;

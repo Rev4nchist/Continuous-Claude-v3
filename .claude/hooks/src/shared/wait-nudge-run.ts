@@ -9,8 +9,8 @@
  *      <stateDir>/<session id>.json {seen: {<hash of the note text>: ms}}, and it is written BEFORE the block is returned. A record that cannot
  *      be written gives no block (a block with no record would repeat). A new note text blocks once more.
  *
- * The caller (lane-board-stop-gate.ts main) runs it only after the publish gate gave no block. `deps` makes every outside effect a seam
- * for the tests; realDeps() holds the real ones: the pg read (shared/pg-client.ts) and the wake-watch heartbeat file.
+ * The caller (lane-board-stop-gate.ts main) runs it only after the pending-file gate gave no block, also when the database ask blocks.
+ * `deps` makes every outside effect a seam for the tests; realDeps() holds the real ones: the pg read (shared/pg-client.ts) and the wake-watch heartbeat file.
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -18,6 +18,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { waitNudge } from './wait-nudge.js';
 import { withPgClientOrFallback } from './pg-client.js';
+import { withBudget } from './with-budget.js';
 
 type Env = Record<string, string | undefined>;
 
@@ -47,13 +48,6 @@ const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof
 const isSdk = (env: Env): boolean => (env.CLAUDE_CODE_ENTRYPOINT ?? '').startsWith('sdk');
 const safeName = (sid: string): string => sid.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
 const hashOf = (text: string): string => crypto.createHash('sha1').update(text).digest('hex').slice(0, 16);
-
-function withBudget<T>(p: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const cap = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms); });
-  p.catch(() => { /* the race reports it */ });
-  return Promise.race([p, cap]).finally(() => { if (timer) clearTimeout(timer); });
-}
 
 function readSeen(file: string): Record<string, number> {
   try {

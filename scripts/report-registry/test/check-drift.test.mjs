@@ -124,17 +124,17 @@ test('parseMaxAgeHours reads flag forms and defaults', () => {
 test('checkDrift default is PER-CADENCE: a ~100h-old WEEKLY row is fresh; a ~100h-old DAILY row is drift', () => {
   const now = Date.parse('2026-07-21T12:00:00Z');
   // 2026-07-17T08:00Z -> ~100h before now (4d4h).
-  const rows = [dsRow('FourthOS Sponsor', '2026-07-17T08:00:00Z'), dsRow('Team Dashboard', '2026-07-17T08:00:00Z')];
+  const rows = [dsRow('System Health', '2026-07-17T08:00:00Z'), dsRow('Team Dashboard', '2026-07-17T08:00:00Z')];
   const report = checkDrift({ query: () => rows, now }); // no explicit maxAgeHours -> per-cadence
-  assert.equal(report.find((r) => r.type === 'FourthOS Sponsor').drift, false); // weekly 192h -> fresh
+  assert.equal(report.find((r) => r.type === 'System Health').drift, false); // weekly 192h -> fresh
   assert.equal(report.find((r) => r.type === 'Team Dashboard').drift, true); // daily 48h -> drift
 });
 
 test('checkDrift with an explicit flat maxAgeHours overrides ALL types (documented --max-age-hours behavior)', () => {
   const now = Date.parse('2026-07-21T12:00:00Z');
-  const rows = [dsRow('FourthOS Sponsor', '2026-07-17T08:00:00Z')]; // ~100h
+  const rows = [dsRow('System Health', '2026-07-17T08:00:00Z')]; // ~100h
   const flat = checkDrift({ maxAgeHours: 48, query: () => rows, now });
-  assert.equal(flat.find((r) => r.type === 'FourthOS Sponsor').drift, true); // flat 48 ignores cadence
+  assert.equal(flat.find((r) => r.type === 'System Health').drift, true); // flat 48 ignores cadence
 });
 
 // --- T9.2: synthetic-row exclusion (the 2026-08-02 audit false-green fix) --------

@@ -120,7 +120,7 @@ const FX_STATE = mkdtempSync(path.join(os.tmpdir(), 'prepr-cursor-env-'));
 process.env.CURSOR_REVIEW_LEDGER = path.join(FX_STATE, 'cursor-review-ledger.jsonl');
 process.env.CCV3_GROK_SLOTS_FILE = path.join(FX_STATE, 'grok-slots.json');
 registerTempCleanup(); // card temp-run-owned: the PFL9 case below makes its folders with makeTempDir; they go when the file ends
-const LOCK_SAMPLES_ENV ={ ...process.env, RUN_LOCK_TEST_SAMPLES: JSON.stringify({ free: [8, 8, 8], load: [10, 10, 10] }) };
+const LOCK_SAMPLES_ENV ={ ...process.env, PRE_PR_NET_CHECK: 'off', RUN_LOCK_TEST_SAMPLES: JSON.stringify({ free: [8, 8, 8], load: [10, 10, 10] }) };
 const tempLedger = () =>path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-ledger-')), 'coderabbit-paid.jsonl');
 
 const HEAD = 'a'.repeat(40);

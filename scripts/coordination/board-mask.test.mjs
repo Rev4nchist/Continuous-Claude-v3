@@ -15,15 +15,20 @@
  *   - a hit left after the mask passes on any board
  *   - the failure line or the readIdList error holds file content or an id
  *   - the two file names or the sha rule drift from the hook (tie tests read the hook text)
+ *   - a board read gets a new number field that can hold a listed number of under 7 digits, which the mask leaves (the closed list)
+ *   - an id that stands right after an old token stays readable, because the token ends in a hex letter (CLI run of 2026-12-23)
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { countIdsIn, holdoutIdsOf } from '../github/lib/holdout-ids.mjs';
 import * as boardMask from './board-mask.mjs';
 import { DATASET_REL, EVAL_CONFIG_REL, TOKEN, countListed, finishPage, maskListed, readIdList } from './board-mask.mjs';
+import { readActivity, readBoard, readBoards, readCard } from './board-read.mjs';
+import { COMMENT, GOLD_SHA, KEY, IDS as CORPUS_IDS, KNOWN_NUMBERS, PR, WORD, ZERO_WIDTH, numberFields } from './fixtures/leak-corpus.mjs';
 
 // New export of card coord-board-mask-ids. Read off the namespace so the RED run on main fails per test, not at import.
 const maskLaneRows = (...a) => {
@@ -495,5 +500,182 @@ describe('coord-board-mask-ids: finishPage counts the display text too (D3, crit
   });
   it('a JSON block that does not parse is refused (the browser could not read it either)', () => {
     assert.equal(run(page('<script type="application/json" id="kb-data">[{"a":</script>')).exit, 3);
+  });
+});
+
+const at = new Date('2026-01-02T03:04:05Z');
+/** One row for every query. A column that is not here gives a number, so a new number field shows up and does not stay null. */
+const COLUMNS = {
+  now: at, has_dep: true, has_0007: true,
+  id: 'zz-lane', title: 'a title', track: 'ccv3', band: 'P1', branch: null, waits_on: [], held_now: true, due_at: null, remind_state: null,
+  note: 'a note', scope: 'a scope', rationale: null, done_when: null, blocked_reason: null,
+  owner_session_id: 'zz-session', owner_state: 'live', lease_expires_at: new Date('2026-01-02T03:34:05Z'), updated_at: at, done_at: at,
+  lane_id: 'zz-lane', kind: 'note', occurred_at: at, session_id: 'zz-session', body: 'a text', detail: { now: [], order: ['zz-lane'] },
+  depends_on: 'zz-other', met: false, sha: null, project: 'zz-board', project_key: 'zz-board',
+};
+const fakeDb = (over = {}) => ({
+  query: async (sql) => {
+    // The query of the open lanes also names state = 'done', for the dependencies: only the other queries with it are about done lanes.
+    const done = /state\s*=\s*'done'/.test(sql) && !/state\s*<>\s*'done'/.test(sql);
+    const row = { ...COLUMNS, ...over, state: done ? 'done' : over.state ?? 'ready' };
+    return { rows: [new Proxy(row, { get: (r, k) => (typeof k === 'symbol' || k in r ? r[k] : 7) })] };
+  },
+});
+
+// Card board-mcp-p1-read-core. This group stands here and not in the Playwright spec, because pre-pr runs this file when only board-read.mjs changes.
+describe('board-mcp-p1-read-core: the closed list of number fields in the board reads', () => {
+  const db = fakeDb();
+  const opts = { project: 'zz-board', nameOf: () => 'a session' }; // nameOf: no identity file is read
+  const readAll = async () => ({
+    board: await readBoard(db, { ...opts, done: true }), card: await readCard(db, { ...opts, laneId: 'zz-lane' }),
+    activity: await readActivity(db, opts), boards: await readBoards(db),
+  });
+
+  it('control: each read gives a row, and the collector finds a new number field in a card, a list and a nested object', async () => {
+    // Breaks when the fake rows stop reaching an answer, or when the collector skips a depth: the row below would then pass on nothing.
+    const { board, card, activity, boards } = await readAll();
+    assert.deepEqual([board.lanes.length, board.done.length, card.events.length, activity.events.length, boards.boards.length], [1, 1, 1, 1, 1]);
+    const planted = { ...board, lanes: [{ ...board.lanes[0], new_a: 1 }], new_list: [[2]], owner: { deep: { new_b: 3 } } };
+    assert.deepEqual(numberFields(planted).filter((name) => !(name in KNOWN_NUMBERS)), ['new_a', 'new_b', 'new_list']);
+  });
+
+  it('the four reads hold exactly the number fields of KNOWN_NUMBERS', async () => {
+    // Breaks when a read gets a number field that nobody judged, or when a name in the list is no longer in any read.
+    assert.deepEqual(numberFields(await readAll()), Object.keys(KNOWN_NUMBERS).sort(),
+      'a new number field: read the comment of KNOWN_NUMBERS in fixtures/leak-corpus.mjs, then add the name with a reason');
+  });
+
+  it('each name in the list has a reason', () => {
+    assert.deepEqual(Object.entries(KNOWN_NUMBERS).filter(([, why]) => typeof why !== 'string' || why.trim().length < 10).map(([name]) => name), []);
+  });
+});
+
+// Review of 2026-12-22, finding F1. The reads cut a long reason and a long name, and the caller masks only after that.
+describe('review F1: the reads mask a text before a rule cuts it', () => {
+  const COMMENT_ID = '9000000123';
+  /** The cut after 199 characters keeps 9 of the 10 digits. */
+  const text = `Dave picks ${'x'.repeat(178)} ${COMMENT_ID} and some more text after it`;
+  /** "Waits on a, b, c, d, e": the same cut keeps 9 digits of the number in the fourth id. */
+  const waits = [`zz-a-${'x'.repeat(55)}`, `zz-b-${'x'.repeat(55)}`, `zz-c-${'x'.repeat(45)}`, `zz-d-${COMMENT_ID}`, 'zz-e-more'];
+  const mask = (t) => maskListed(t, IDS).text;
+  const cases = [
+    ['note', { state: 'blocked', note: `WAITS ON: ${text}` }, () => 'a session', (lane) => lane.column_why],
+    ['blocked_reason', { state: 'blocked', note: null, blocked_reason: text }, () => 'a session', (lane) => lane.column_why],
+    ['the open dependencies', { state: 'blocked', note: null, waits_on: waits }, () => 'a session', (lane) => lane.column_why],
+    ['the session name', {}, () => `fix PR ${COMMENT_ID}`, (lane) => lane.owner.label],
+  ];
+  /** The lane of readBoard and of readCard, and every other label of the two answers. */
+  const read = async (over, nameOf, more) => {
+    const opts = { project: 'zz-board', nameOf, ...more };
+    const board = await readBoard(fakeDb(over), opts);
+    const card = await readCard(fakeDb(over), { ...opts, laneId: 'zz-lane' });
+    return { lanes: [board.lanes[0], card.lane], labels: [board.seat.label, board.run_order.by, card.seat.label, ...card.events.map((e) => e.by)] };
+  };
+
+  it('control: with no mask each text is cut inside the number, as today', async () => {
+    // Breaks when a cut moves: the rows below would then pass with no mask at all.
+    for (const [name, over, nameOf, pick] of cases) for (const lane of (await read(over, nameOf)).lanes) assert.match(pick(lane), /900000012(?!3)/, name);
+  });
+
+  for (const [name, over, nameOf, pick] of cases) {
+    it(`with the option mask, ${name} leaves no part of the number`, async () => {
+      // Breaks when the option is not used, or when it runs on the text after the cut.
+      const { lanes, labels } = await read(over, nameOf, { mask });
+      for (const lane of lanes) assert.doesNotMatch(pick(lane), /\d{4,}/, name);
+      assert.doesNotMatch(JSON.stringify(labels), /\d{4,}/, 'a label of a session');
+    });
+  }
+
+  it('review G1: the mask does not move a card to another column', async () => {
+    // Breaks when the column is worked out from the masked note: the rule for "deferred:" allows 30 characters before it, and the token is longer.
+    const over = { state: 'blocked', note: `seat on PR ${IDS.find((id) => /^\d{4}$/.test(id))} after review: deferred: x` };
+    for (const more of [{}, { mask }]) for (const lane of (await read(over, () => 'a session', more)).lanes) assert.equal(lane.column, 'later', more.mask ? 'with the mask' : 'control: with no mask');
+  });
+
+  it('with the option mask, by in readActivity leaves no part of the number', async () => {
+    // Breaks when readActivity does not take the option: the /board page shows this name.
+    const opts = { project: 'zz-board', nameOf: () => `fix PR ${COMMENT_ID}` };
+    const by = async (more) => (await readActivity(fakeDb(), { ...opts, ...more })).events.map((e) => e.by);
+    assert.match((await by())[0], /900000012(?!3)/, 'control: with no mask the name is cut inside the number');
+    for (const name of await by({ mask })) assert.doesNotMatch(name, /\d{4,}/);
+  });
+});
+
+// CodeRabbit CLI run of 2026-12-23, finding 1. The token ends in "d", a hex letter: right after it a sha or a word id is part of a longer run for the matcher.
+describe('CLI run of 2026-12-23: an id that stands right after an old token', () => {
+  const { countDeep, maskDeep } = boardMask;
+  const glued = { 'a full sha': GOLD_SHA, 'the first 12 characters of a sha': GOLD_SHA.slice(0, 12), 'a word id': WORD };
+
+  it('control: the matcher finds each id alone, and not after the token', () => {
+    // Breaks when the token or the matcher changes so that the rows below prove nothing.
+    for (const [name, id] of Object.entries(glued)) assert.deepEqual([countListed(id, CORPUS_IDS) > 0, countListed(TOKEN + id, CORPUS_IDS)], [true, 0], name);
+  });
+
+  for (const [name, id] of Object.entries(glued)) {
+    it(`${name}: the last check sees it, and the mask takes it`, () => {
+      // Breaks when countDeep or maskDeep looks only at the text with the token in it.
+      const planted = { note: TOKEN + id };
+      assert.ok(countDeep(planted, CORPUS_IDS) > 0, 'the last check says 0 for a readable id');
+      assert.deepEqual(maskDeep(planted, CORPUS_IDS), { value: { note: TOKEN + TOKEN }, masked: 1 });
+    });
+  }
+
+  it('the mask leaves nothing that the last check sees, for every text of three parts', () => {
+    // Breaks when the mask stops after one pass, or skips a view that the last check has: one such card would refuse the whole board.
+    const parts = [TOKEN, GOLD_SHA, GOLD_SHA.slice(0, 7), WORD, COMMENT, KEY, `#${PR}`, ZERO_WIDTH, '7', 'd', ' ', 'x'];
+    const texts = parts.flatMap((a) => parts.flatMap((b) => parts.map((c) => a + b + c)));
+    const out = maskDeep(texts, CORPUS_IDS).value;
+    assert.deepEqual(texts.filter((_, i) => countDeep([out[i]], CORPUS_IDS) > 0).map((t) => JSON.stringify(t)), []);
+  });
+});
+
+describe('critic, 2026-12-23: an id that stands in the token itself', () => {
+  it('the mask ends, and the last check refuses the answer', () => {
+    // Breaks when maskText goes on although a round takes nothing away: the text then grows for ever and this test never ends.
+    for (const odd of ['id', 'masked']) {
+      const ids = [...CORPUS_IDS, odd];
+      const { value } = boardMask.maskDeep({ note: `a text with ${TOKEN} in it`, other: 'a clean text' }, ids);
+      assert.deepEqual(value, { note: TOKEN, other: 'a clean text' }, odd);
+      assert.ok(boardMask.countDeep(value, ids) > 0, odd);
+    }
+  });
+
+  it('a text that the reader view makes longer keeps its words', () => {
+    // Breaks when the guard compares the length of two views: the ellipsis gives three dots, and the whole note would be thrown away.
+    assert.deepEqual(boardMask.maskDeep({ note: `… … … PR${" ".repeat(7)}${PR} … … …` }, CORPUS_IDS), { value: { note: `... ... ... PR ${TOKEN} ... ... ...` }, masked: 1 });
+  });
+});
+
+// Finding 2 of the same run. No database and no server: the preload stands in for scratch-db.mjs and makes the removal of the temp folder fail.
+describe('CLI run of 2026-12-23: the probe drops its database also when its temp folder stays', () => {
+  const preload = `import cp from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const run = cp.spawnSync;
+cp.spawnSync = (cmd, args = [], opts) => {
+  const at = args.findIndex((a) => /scratch-db\\.mjs$/.test(String(a)));
+  if (at < 0) return run(cmd, args, opts);
+  process.stderr.write('scratch-db ' + args[at + 1] + '\\n');
+  return { status: 0, stderr: '', stdout: JSON.stringify({ name: 'lanes_pr1_zz', url: process.env.CONTINUOUS_CLAUDE_DB_URL }) };
+};
+fs.rmSync = (path) => { process.stderr.write('kept ' + path + '\\n'); throw Object.assign(new Error('in use'), { code: 'EBUSY' }); };
+syncBuiltinESMExports();`;
+
+  it('the drop runs, the summary is printed, and the folder that stays is named', () => {
+    // Breaks when the removal of the folder stands before the drop, or when its failure ends the run.
+    const env = { ...process.env, NODE_OPTIONS: '', CONTINUOUS_CLAUDE_DB_URL: 'postgresql://127.0.0.1:1/lanes_pr1_zz' };
+    const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, join(HERE, 'board-mcp-probe.mjs'), '--only', 'server-file'],
+      { env, encoding: 'utf8', windowsHide: true, timeout: 60_000 });
+    const kept = /^kept (.+board-mcp-probe-[^\\/\r\n]+)$/m.exec(r.stderr)?.[1];
+    try {
+      assert.match(r.stderr, /^scratch-db create$/m, `control: the stand-in was not used: ${r.stderr.slice(-300)}`);
+      assert.ok(kept, 'control: the probe did not try to remove its folder');
+      assert.match(r.stderr, /^scratch-db drop$/m, 'the database was not dropped');
+      assert.match(r.stdout, /1 passed, 0 failed.*Dropped lanes_pr1_zz\.$/m, 'no summary line');
+      assert.match(r.stdout, /^LEFT .*EBUSY$/m, 'the folder that stays is not named');
+      assert.equal(r.status, 0, 'a folder that stays is no failed check');
+    } finally {
+      if (kept) rmSync(kept, { recursive: true, force: true });
+    }
   });
 });

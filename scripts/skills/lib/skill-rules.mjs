@@ -550,7 +550,6 @@ export const REF_ALLOW = {
   reporting: ['sweep.jsonl'], // runtime output
   impeccable: ['scripts/build-sub-pages.js'], // example script in the user's project
   'skill-forge': ['scripts/helper.py'], // example name in the authoring guide
-  'scroll-craft': ['references/colors.md'], // lives in the fourth-brand-guidelines skill
 };
 
 export function mdFiles(dir, depth = 0) {

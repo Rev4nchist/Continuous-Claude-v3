@@ -41,7 +41,7 @@ output:
 recipients:
   primary: "Carly Hodges, VP Enterprise Transformation & Technology"
   author: "David Hayes"
-  author_email: "david.hayes@fourth.com"
+  author_email: "user1@example.com"
   author_title: "AI Enablement Lead"
 
 memory:

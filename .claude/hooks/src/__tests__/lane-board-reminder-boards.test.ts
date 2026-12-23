@@ -479,6 +479,16 @@ describe('R11: note|state|release|done in a cwd with no board use the board of t
     expect(call(cmd, nowhere, { ownedBoard: null }).decision.action).toBe('none');
   });
 
+  it('band is owner-keyed: the lookup runs, and the change is marked on the board of the lane the caller owns', async () => {
+    // Breaks if `band` leaves OWNER_KEYED_VERBS: lane.mjs band also uses projectForOwnedLane, so the band changes and no page is rendered.
+    const cmd = 'node lane.mjs band L1 P0';
+    const run = vi.fn().mockResolvedValue([{ project_key: 'continuous-claude' }]);
+    const ownedBoard = await ownedLaneBoard(bash(cmd, { session_id: SID, cwd: nowhere }), env, run);
+    expect(run.mock.calls[0]?.[1]).toEqual(['L1', SID]);
+    expect(call(cmd, nowhere, { ownedBoard }).decision).toMatchObject({ action: 'mark', board: 'continuous-claude', verb: 'band' });
+    expect(spawned).toHaveLength(1);
+  });
+
   it('a lane on a board with no phone page is render-only', () => {
     expect(call('node lane.mjs done L1', nowhere, { ownedBoard: 'zz-board' }).decision).toMatchObject({ action: 'render', board: 'zz-board' });
   });

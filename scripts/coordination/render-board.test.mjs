@@ -1554,6 +1554,29 @@ describe('render-board.mjs against a scratch database', () => {
       }
     });
 
+    it('a review lane on a normal lease is not parked: it says review and how long the lease has left, as lane.mjs does', async () => {
+      await sql((c) => c.query(`INSERT INTO agentic_os.lane (id, title, state, owner_session_id, lease_expires_at, project_key) VALUES
+        ('cols-held', 'review, normal lease', 'review', '${HOLDER}', now() + interval '60 minutes', $1),
+        ('cols-long', 'review, longer than one lease', 'review', '${HOLDER}', now() + interval '95 minutes', $1)`, [KEY]));
+      try {
+        const e = page('cols-held-edit', ['--interactive']);
+        const r = page('cols-held-ro');
+        for (const html of [e, r]) {
+          assert.match(card(html, 'cols-held'), /<span class="pill p-warn">review<\/span>/);
+          assert.doesNotMatch(card(html, 'cols-held'), /parked/);
+          assert.match(card(html, 'cols-long'), /<span class="pill p-warn">parked<\/span>/);
+          assert.match(card(html, 'cols-long'), /parked until /);
+        }
+        assert.match(card(e, 'cols-held'), /\d+m left/);
+        assert.match(card(r, 'cols-held'), /lease ends /);
+      } finally {
+        await sql(async (c) => {
+          await c.query(`SELECT set_config('lane.client_version', 'test', false)`); // the board trigger refuses a client with no version
+          await c.query(`DELETE FROM agentic_os.lane WHERE id IN ('cols-held', 'cols-long')`);
+        });
+      }
+    });
+
     it('the header counts the Blocked column and the deferred cards apart, and claimable by the rule of lane.mjs next', () => {
       assert.equal(counter(edit, 'blocked'), '4');
       assert.equal(counter(edit, 'deferred'), '1');
@@ -2277,6 +2300,12 @@ describe('render-board.mjs against a scratch database', () => {
       assert.equal(spanText(card, 'kb-wait'), 'waits on: zz-rb-a-d1');
       assert.equal(ddOf(card), 'zz-rb-a-d1');
       assert.equal(ddOf(laneDlOf(ro, 'zz-rb-a-w')), 'zz-rb-a-d1');
+    });
+
+    it('the Later heading counts as "can start" only the cards that claim accepts: not one with an open dependency', () => {
+      // Later holds six backlog cards. zz-rb-w-one and zz-rb-w-esc wait on something.
+      assert.match(html, /data-col="later" data-n="6"/);
+      assert.match(html, /<p class="kb-sub">4 can start, 0 deferred<\/p>/);
     });
 
     it('the claimable counter, the chip and the rows it shows are one list: ready or backlog, no open dependency, not before the due time', () => {
