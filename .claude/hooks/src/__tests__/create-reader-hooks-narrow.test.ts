@@ -212,6 +212,7 @@ describe('decision-gate with the parsed command, as its main() runs it', () => {
     ['a head bundled behind -i', `gh api repos/${REPO}/issues/$N/comments -X POST -ifhead=feat/other -f base=main -f title=t`],
     ['a head key as a glob set', `gh api repos/${REPO}/issues/$N/comments -X POST -f [h]ead=feat-other -f base=main -f title=t`],
     ['a head key with a glob mark', `gh api repos/${REPO}/issues/$N/comments -X POST -f hea?=feat-other -f base=main -f title=t`],
+    ['a head key as an array', `gh api repos/${REPO}/issues/$N/comments -X POST -f head[]=feat/other -f base=main -f title=t`],
   ])('stays refused: %s', async (_n, command) => {
     // Breaks when: the false-deny guard lets a path through that can still reach the pull list.
     expect(await dgParsed(command)).toBe('deny');
