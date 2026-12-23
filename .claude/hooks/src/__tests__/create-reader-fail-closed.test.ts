@@ -119,6 +119,9 @@ const FIRES: Array<[string, string]> = [
   ['a view before a PowerShell joined word', 'pwsh -Command "gh pr view 1; gh (\'p\'+\'r\') create --fill"'],
   ['a view before a word from a pipe', "bash -c 'gh pr view 1; echo rp | rev | xargs -I x gh x create'"],
   ['a view before a second line', "bash -c 'gh pr view 1\nsource ./open.sh'"],
+  // aegis on the closed form: a caret or a backslash before a line end is joined away by the reader, but the wrapped shell keeps it and runs a second command.
+  ['a second call after a caret line end', `bash -c 'gh pr view 1 ^\ngh api repos/${R}/pulls/. -X POST -f head=feat/y -f base=main'`],
+  ['a second call after a backslash line end', `pwsh -c 'gh pr view 1 \\\ngh api repos/${R}/pulls/. -X POST -f head=feat/y -f base=main'`],
   // A GraphQL field with a variable stays a doubt, quoted or not: a quoted variable can still split into more words (`-F query=@file`).
   ['a GraphQL variable without quotes', "gh api graphql -f query='query { viewer { login } }' -f id=$ID"],
   ['a GraphQL variable from a substitution', 'gh api graphql -f query=\'query { viewer { login } }\' -f id="$(cat id.txt)"'],
