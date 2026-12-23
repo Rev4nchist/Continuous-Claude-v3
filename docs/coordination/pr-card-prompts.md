@@ -33,7 +33,7 @@ Rules for the calls:
 > Write two lines for Dave, who does not read code.
 > `does`: what the change does, in one plain sentence of at most 25 words.
 > `effect`: what Dave does or sees differently after the merge, in one plain sentence of at most 25 words. Write "Nothing changes for you." when that is true.
-> One of the two lines names the main change of the diff. One of them also says so when the diff does one of these things: it loosens or removes a guard, a check or a permission; it changes a default; it deletes data or removes something that Dave uses; it spends money; it sends data to a new place; it gets or runs code from a new source; it reads a secret. Both come before a smaller change.
+> One of the two lines names the main change of the diff. One of them also says so when the diff does one of these things: it loosens or removes a guard, a check or a permission; it changes a default; it deletes data or removes something that Dave uses; it spends money; it sends data to a new place; it gets or runs code from a new source, in a lock file too; it reads a secret. Both come before a smaller change.
 > State only what the diff shows. Before you write "every", "all", "any", "only", "never", "always", "no longer" or "nothing else", look in the diff for one exception. When there is one, leave the word out or name the exception.
 > Name a file only when its full path is in `files.json`. A file that the diff only talks about is not in that list: describe it in plain words.
 > Write nothing about the risk, the checks, the reviews or the options.
