@@ -429,33 +429,22 @@ var init_trace_boot = __esm({
   }
 });
 
-// src/shared/wait-nudge.ts
-function parseLaneNote(note, cycleActive = false) {
-  const text = typeof note === "string" ? note : "";
-  const m = WAITS_RE.exec(text);
-  const value = m ? m[1].replace(/^[\s.,;:-]+|[\s.,;:-]+$/g, "") : "";
-  if (COMPACT_WAIT_RE.test(value) || cycleActive && AUTO_COMPACT_WAIT_RE.test(value)) return { waits: false, hasWaitsOn: false, next: NEXT_RE.test(text) };
-  const waits = m !== null && value !== "" && !NOTHING_RE.test(value);
-  return { waits, hasWaitsOn: m !== null, next: NEXT_RE.test(text) };
+// src/shared/with-budget.ts
+function withBudget(p, ms) {
+  let timer;
+  const cap = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms);
+  });
+  p.catch(() => {
+  });
+  return Promise.race([p, cap]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
-function waitNudge({ note, watcherLive, cycleActive = false }) {
-  const p = parseLaneNote(note, cycleActive);
-  if (p.waits) return watcherLive ? null : WAIT_NO_WATCHER_LINE;
-  if (p.hasWaitsOn && p.next) return NEXT_NO_WAIT_LINE;
-  return null;
-}
-var WAIT_NO_WATCHER_LINE, NEXT_NO_WAIT_LINE, WAITS_RE, NEXT_RE, NOTHING_RE, COMPACT_WAIT_RE, AUTO_COMPACT_WAIT_RE;
-var init_wait_nudge = __esm({
-  "src/shared/wait-nudge.ts"() {
+var init_with_budget = __esm({
+  "src/shared/with-budget.ts"() {
     "use strict";
     init_trace_boot();
-    WAIT_NO_WATCHER_LINE = "WAITS ON is in your lane note and no wake-watch runs. Start node C:/Users/dkhay/continuous-claude/scripts/coordination/wake-watch.mjs with run_in_background, once.";
-    NEXT_NO_WAIT_LINE = "Your lane note names a NEXT step and nothing it waits on. Do the NEXT step, or write what it waits on.";
-    WAITS_RE = /\bWAITS\s+ON\s*:\s*([\s\S]*?)(?=\bNEXT\s*:|$)/i;
-    NEXT_RE = /\bNEXT\s*:\s*\S/i;
-    NOTHING_RE = /^(?:nothing|none|n\/a)\b/i;
-    COMPACT_WAIT_RE = /^Dave\s+\/compact\b/i;
-    AUTO_COMPACT_WAIT_RE = /^auto\s+\/compact\b/i;
   }
 });
 
@@ -5935,6 +5924,76 @@ var init_pg_client = __esm({
   }
 });
 
+// src/shared/board-change-read.ts
+var board_change_read_exports = {};
+__export(board_change_read_exports, {
+  CHANGE_BUDGET_MS: () => CHANGE_BUDGET_MS,
+  CHANGE_SQL: () => CHANGE_SQL,
+  VISIBLE_KINDS: () => VISIBLE_KINDS,
+  realChangeDeps: () => realChangeDeps
+});
+function realChangeDeps() {
+  return {
+    budgetMs: CHANGE_BUDGET_MS,
+    changed: async (board, sinceMs, untilMs) => {
+      const { value, degraded } = await withPgClientOrFallback(
+        async (client) => {
+          const here = Date.now();
+          return (await client.query(CHANGE_SQL, [board, VISIBLE_KINDS, here - sinceMs, here - untilMs])).rows[0]?.changed === true;
+        },
+        false,
+        "boardChanged",
+        { quiet: true, totalMs: CHANGE_BUDGET_MS }
+      );
+      if (degraded) throw new Error("lane event read degraded");
+      return value;
+    }
+  };
+}
+var VISIBLE_KINDS, CHANGE_SQL, CHANGE_BUDGET_MS;
+var init_board_change_read = __esm({
+  "src/shared/board-change-read.ts"() {
+    "use strict";
+    init_trace_boot();
+    init_pg_client();
+    VISIBLE_KINDS = ["claimed", "done", "state_changed", "seeded", "band", "kanban", "order", "reminder"];
+    CHANGE_SQL = `SELECT EXISTS (SELECT 1 FROM agentic_os.lane_event
+  WHERE project_key = $1 AND kind = ANY($2::text[]) AND NOT (kind = 'kanban' AND detail->>'kind' IS NOT DISTINCT FROM 'note')
+    AND occurred_at > now() - $3::float8 * interval '1 millisecond' AND occurred_at <= now() - $4::float8 * interval '1 millisecond') AS changed`;
+    CHANGE_BUDGET_MS = 500;
+  }
+});
+
+// src/shared/wait-nudge.ts
+function parseLaneNote(note, cycleActive = false) {
+  const text = typeof note === "string" ? note : "";
+  const m = WAITS_RE.exec(text);
+  const value = m ? m[1].replace(/^[\s.,;:-]+|[\s.,;:-]+$/g, "") : "";
+  if (COMPACT_WAIT_RE.test(value) || cycleActive && AUTO_COMPACT_WAIT_RE.test(value)) return { waits: false, hasWaitsOn: false, next: NEXT_RE.test(text) };
+  const waits = m !== null && value !== "" && !NOTHING_RE.test(value);
+  return { waits, hasWaitsOn: m !== null, next: NEXT_RE.test(text) };
+}
+function waitNudge({ note, watcherLive, cycleActive = false }) {
+  const p = parseLaneNote(note, cycleActive);
+  if (p.waits) return watcherLive ? null : WAIT_NO_WATCHER_LINE;
+  if (p.hasWaitsOn && p.next) return NEXT_NO_WAIT_LINE;
+  return null;
+}
+var WAIT_NO_WATCHER_LINE, NEXT_NO_WAIT_LINE, WAITS_RE, NEXT_RE, NOTHING_RE, COMPACT_WAIT_RE, AUTO_COMPACT_WAIT_RE;
+var init_wait_nudge = __esm({
+  "src/shared/wait-nudge.ts"() {
+    "use strict";
+    init_trace_boot();
+    WAIT_NO_WATCHER_LINE = "WAITS ON is in your lane note and no wake-watch runs. Start node C:/Users/dkhay/continuous-claude/scripts/coordination/wake-watch.mjs with run_in_background, once.";
+    NEXT_NO_WAIT_LINE = "Your lane note names a NEXT step and nothing it waits on. Do the NEXT step, or write what it waits on.";
+    WAITS_RE = /\bWAITS\s+ON\s*:\s*([\s\S]*?)(?=\bNEXT\s*:|$)/i;
+    NEXT_RE = /\bNEXT\s*:\s*\S/i;
+    NOTHING_RE = /^(?:nothing|none|n\/a)\b/i;
+    COMPACT_WAIT_RE = /^Dave\s+\/compact\b/i;
+    AUTO_COMPACT_WAIT_RE = /^auto\s+\/compact\b/i;
+  }
+});
+
 // src/shared/wait-nudge-run.ts
 var wait_nudge_run_exports = {};
 __export(wait_nudge_run_exports, {
@@ -5949,17 +6008,6 @@ import * as crypto from "node:crypto";
 import * as fs5 from "node:fs";
 import * as os2 from "node:os";
 import * as path4 from "node:path";
-function withBudget(p, ms) {
-  let timer;
-  const cap = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms);
-  });
-  p.catch(() => {
-  });
-  return Promise.race([p, cap]).finally(() => {
-    if (timer) clearTimeout(timer);
-  });
-}
 function readSeen(file) {
   try {
     const j = JSON.parse(fs5.readFileSync(file, "utf8"));
@@ -6073,6 +6121,7 @@ var init_wait_nudge_run = __esm({
     init_trace_boot();
     init_wait_nudge();
     init_pg_client();
+    init_with_budget();
     NUDGE_BUDGET_MS = 500;
     SEEN_CAP = 50;
     HEARTBEAT_MAX_AGE_MS = 6e4;
@@ -6502,6 +6551,7 @@ function sweepStalePending(env = process.env, now = Date.now()) {
 }
 
 // src/lane-board-stop-gate.ts
+init_with_budget();
 var UNRECORDED_PAGE_ID = "unrecorded-default-board-page";
 var isObj4 = (v) => v !== null && typeof v === "object";
 var isPlain = (v) => isObj4(v) && !Array.isArray(v);
@@ -6510,6 +6560,7 @@ var VERB_CAP = 50;
 var ASK_WINDOW_MS = 10 * 6e4;
 var DAY_CAP = 150;
 var COVER_MARGIN_MS = 12e4;
+var LOOKBACK_MS = 24 * 36e5;
 var BUDGET_MAX_AGE_MS = 48 * 36e5;
 var CLOCK_SKEW_MS = 6e4;
 var LOCK_WAIT_MS = 200;
@@ -6670,15 +6721,19 @@ function sweepBudget(env = process.env, now = Date.now()) {
   } catch {
   }
 }
-function blockReason(board, env = process.env, foreign = false) {
+var WHY = {
+  own: (board) => `The lane board page for board ${board} is out of date: this session changed the lane DB and has not republished it. `,
+  foreign: (board) => `Another session changed the lane DB and did not publish. The lane board page for board ${board} is out of date. `,
+  database: (board) => `The lane database holds a change that the lane board page for board ${board} does not show. `
+};
+function blockReason(board, env = process.env, by = "own") {
   const a = boardArtifact(board, { env });
   if (!a) {
     const problem = boardArtifactProblem(board, { env });
     if (!problem) return "";
     return `The lane board page of ${board} is not recorded: ${problem}. Do not publish. Tell the seat (or Dave): the agentic-os-lane-board entry of ${primaryRepo(env)}/.claude/artifacts.json needs a fix.`;
   }
-  const why = foreign ? `Another session changed the lane DB and did not publish. The lane board page for board ${board} is out of date. ` : `The lane board page for board ${board} is out of date: this session changed the lane DB and has not republished it. `;
-  return why + `Other sessions update this page all day, so your held copy is old. In this order: 1. Read the live page with the Artifact tool, action read, url ${a.url}, without path (a read with path does not count). Do not open or paste the saved file. 2. Run ${renderBoardCmd(board, env)}. 3. At once publish ${primaryRepo(env)}/${a.publishFrom} with the Artifact tool to url ${a.url} (omit capabilities). If the publish is refused for any reason other than the daily publish limit, publish the same file again: the refusal counts as the read. If the refusal names the daily publish limit, do not publish again today. Then finish your turn.`;
+  return WHY[by](board) + `Other sessions update this page all day, so your held copy is old. In this order: 1. Read the live page with the Artifact tool, action read, url ${a.url}, without path (a read with path does not count). Do not open or paste the saved file. 2. Run ${renderBoardCmd(board, env)}. 3. At once publish ${primaryRepo(env)}/${a.publishFrom} with the Artifact tool to url ${a.url} (omit capabilities). If the publish is refused for any reason other than the daily publish limit, publish the same file again: the refusal counts as the read. If the refusal names the daily publish limit, do not publish again today. Then finish your turn.`;
 }
 var isSdk2 = (env) => (env.CLAUDE_CODE_ENTRYPOINT ?? "").startsWith("sdk");
 function isHeadless2(env) {
@@ -6741,7 +6796,7 @@ function decideStop(payload, env, entries, ctx = {}) {
   if (!candidates.length || view.limit || view.total >= DAY_CAP) return approve;
   const due = candidates.find((c) => now - lastTouch(view, c.pageId) >= ASK_WINDOW_MS);
   if (!due) return approve;
-  return { action: "block", reason: blockReason(due.board, env, due.foreign), board: due.board, pageId: due.pageId, foreign: due.foreign };
+  return { action: "block", reason: blockReason(due.board, env, due.foreign ? "foreign" : "own"), board: due.board, pageId: due.pageId, foreign: due.foreign };
 }
 var stateDir = pendingDir;
 var stateFile = pendingFile;
@@ -6837,6 +6892,34 @@ function stopGate(payload, env = process.env, now = Date.now()) {
   return { output: { decision: "block", reason: line ? `${d.reason}
 ${line}` : d.reason } };
 }
+async function askFromDatabase(payload, env, deps, now = Date.now()) {
+  const none = { output: null };
+  try {
+    if (!mayAsk(payload, env) || isSdk2(env) || !isUuid(payload.session_id)) return none;
+    const board = cwdBoard(payload, env);
+    const page = board ? boardArtifact(board, { env }) : null;
+    if (!board || !page) return none;
+    const closed = (v) => v.limit || v.total >= DAY_CAP || now - lastTouch(v, page.id) < ASK_WINDOW_MS;
+    const view = readBudgets(env, now);
+    if (closed(view)) return none;
+    const since = Math.max(
+      now - LOOKBACK_MS,
+      (view.lastPublish.get(page.id) ?? -Infinity) - COVER_MARGIN_MS,
+      (view.lastAsk.get(page.id) ?? -Infinity) - ASK_WINDOW_MS
+    );
+    if (!await withBudget(deps.changed(board, since, now - ASK_WINDOW_MS), deps.budgetMs ?? 500)) return none;
+    if (closed(readBudgets(env, now))) return none;
+    if (!updateBudget(payload.session_id, env, now, (b) => {
+      b.asked[page.id] = now;
+    })) return none;
+    const reason = blockReason(board, env, "database");
+    const line = fleetopsLine(env, now);
+    return { output: { decision: "block", reason: line ? `${reason}
+${line}` : reason } };
+  } catch {
+    return none;
+  }
+}
 async function readStdin() {
   return new Promise((resolve3) => {
     let data = "";
@@ -6854,12 +6937,12 @@ async function main() {
     console.log(JSON.stringify(output));
     return;
   }
+  const { realChangeDeps: realChangeDeps2 } = await Promise.resolve().then(() => (init_board_change_read(), board_change_read_exports));
+  const ask = await askFromDatabase(payload, process.env, realChangeDeps2());
   const { stopWaitNudge: stopWaitNudge2, realDeps: realDeps2 } = await Promise.resolve().then(() => (init_wait_nudge_run(), wait_nudge_run_exports));
   const nudge = await stopWaitNudge2(payload, process.env, realDeps2());
-  if (nudge.output) {
-    console.log(JSON.stringify(nudge.output));
-    return;
-  }
+  const reasons = [ask.output, nudge.output].flatMap((o) => isObj4(o) && typeof o.reason === "string" ? [o.reason] : []);
+  if (reasons.length) console.log(JSON.stringify({ decision: "block", reason: reasons.join("\n") }));
 }
 if (!process.env.VITEST && /(^|[\\/])lane-board-stop-gate\.(mjs|js|ts)$/.test(process.argv[1] || "")) {
   main().catch(() => {
@@ -6876,6 +6959,7 @@ export {
   PENDING_SHAPE,
   UNRECORDED_PAGE_ID,
   VERB_CAP,
+  askFromDatabase,
   blockReason,
   budgetDir,
   budgetFile,

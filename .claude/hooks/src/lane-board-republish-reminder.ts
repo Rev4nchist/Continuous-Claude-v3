@@ -19,7 +19,7 @@
  *     batch for the Stop gate). An ask verb emits the reminder when the file's verb list holds no ask verb
  *     yet: the page is out of date, the Stop gate asks for the publish, do not publish before it asks.
  *     An ask verb on a list that holds one is silent.
- *   - any other changing verb (say, note, add, state, ...): update the verb list, keep askAt and stopBlocked,
+ *   - any other changing verb (say, note, add, state, band, order set, ...): update the verb list, keep askAt and stopBlocked,
  *     stay silent. The file stays until an accepted publish clears it. A file with an ask verb and no askAt
  *     (written before askAt existed) gets askAt = its file time, so the rewrite does not move its change time.
  *   - Artifact call: only an ACCEPTED PAGE PUBLISH of a board page deletes that board's state (action `publish`
@@ -72,7 +72,7 @@ import { listPending, pendingDir, pendingFile, readPending } from './shared/lane
 import { maskQuoted } from './shared/mask-quotes.js';
 import { detectToolError, exitCodeOf } from './shared/tool-error.js';
 
-/** lane.mjs verbs that change the lane DB. Read-only verbs (board, next, inbox, ...) are absent. */
+/** lane.mjs verbs that change the lane DB. Read-only verbs (board, next, inbox, ...) are absent. `order` changes it only with set or clear. */
 export const CHANGING_VERBS = new Set([
   'claim',
   'release',
@@ -85,7 +85,10 @@ export const CHANGING_VERBS = new Set([
   'state',
   'seed',
   'park',
+  'band',
+  'order',
 ]);
+const ORDER_CHANGES = new Set(['set', 'clear']);
 
 /** Tools this hook accepts. Must match the settings.json.template matcher. */
 const HOOK_TOOLS = new Set(['Bash', 'PowerShell', 'Artifact']);
@@ -197,6 +200,8 @@ export function laneChange(command: string, tool: string): LaneChange | null {
     if (/--dry-run\b/.test(segment)) continue;
     const m = segment.match(LANE_RE);
     if (!m || !CHANGING_VERBS.has(m[2])) continue;
+    const laneId = laneIdAfterVerb(segment.slice(m[0].length));
+    if (m[2] === 'order' && !ORDER_CHANGES.has(laneId ?? '')) continue; // `order` alone prints the run order
     const flag = /--project(?:=|\s+)([A-Za-z0-9][\w-]*)/.exec(segment)?.[1];
     const envPrefix = /(?:^|\s)LANE_PROJECT=([A-Za-z0-9][\w-]*)/.exec(m[1])?.[1];
     const psEnv = /\$env:LANE_PROJECT\s*=\s*['"]?([A-Za-z0-9][\w-]*)/i.exec(command)?.[1];
@@ -204,7 +209,7 @@ export function laneChange(command: string, tool: string): LaneChange | null {
     const change: LaneChange = {
       verb: m[2],
       project: flag ?? envPrefix ?? psEnv ?? null,
-      laneId: laneIdAfterVerb(segment.slice(m[0].length)),
+      laneId,
       as,
     };
     // `note x; done x` in one command: the ask verb must not be lost behind the note.
