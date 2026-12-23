@@ -326,8 +326,8 @@ export function reopenSpans(rework) {
   return out;
 }
 
-/** The park list of the review engine map, from the ref the pages read. null when it cannot be read: no split then, never an empty list. */
-export function readParkIds(repo = REPO) {
+/** The park list of the review engine map, from the ref the pages read. null when it cannot be read: no split then, never an empty list. LANE_EXPORT_MAP_ROOT is for tests. */
+export function readParkIds(repo = process.env.LANE_EXPORT_MAP_ROOT || REPO) {
   try { return mapParkedIds(execFileSync('git', ['-C', repo, 'show', MAP_SPEC], { encoding: 'utf8', windowsHide: true, timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return null; }
 }
 

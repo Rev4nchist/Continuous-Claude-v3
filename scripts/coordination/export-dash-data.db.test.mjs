@@ -39,7 +39,7 @@ const S2 = 'bbbb2222-0000-4000-8000-000000000002';
 const S3 = 'abcdef12-3456-4890-abcd-ef1234567890';
 const HANDLES = ['aaaa1111', 'bbbb2222', 'abcdef12'];
 
-const state = { url: '', tmp: '', db: null, rules: '', ids: '', idRoot: '' };
+const state = { url: '', tmp: '', db: null, rules: '', ids: '', idRoot: '', mapRoot: '' };
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
 /** An ISO time `days` days and `hours` hours before the clock. Flow fixtures use it so they stay inside the grid. */
@@ -72,7 +72,7 @@ function runExport(args, extraEnv = {}) {
   const url = extraEnv.CONTINUOUS_CLAUDE_DB_URL ?? state.url;
   assertScratchUrl(url);
   // CCV3_IDENTITY_DIR: a temp folder, so the export never reads a live session name.
-  const env = { ...process.env, CONTINUOUS_CLAUDE_DB_URL: url, DATABASE_URL: url, OPC_POSTGRES_URL: url, CCV3_IDENTITY_DIR: state.ids, LANE_EXPORT_ID_ROOT: state.idRoot, ...extraEnv };
+  const env = { ...process.env, CONTINUOUS_CLAUDE_DB_URL: url, DATABASE_URL: url, OPC_POSTGRES_URL: url, CCV3_IDENTITY_DIR: state.ids, LANE_EXPORT_ID_ROOT: state.idRoot, LANE_EXPORT_MAP_ROOT: state.mapRoot, ...extraEnv };
   const r = spawnSync(process.execPath, [EXPORT, ...args], { env, encoding: 'utf8' });
   return { code: r.status, out: r.stdout, err: r.stderr, all: `${r.stdout}${r.stderr}` };
 }
@@ -112,6 +112,15 @@ before(async () => {
   fs.mkdirSync(path.join(state.idRoot, 'scripts', 'eval', 'review-eval'), { recursive: true });
   fs.writeFileSync(path.join(state.idRoot, '.claudedocs', '2026-11-01-pr-review-dataset.json'), JSON.stringify({ findings: [{ pr: 4242, round: 'abcdef1' }] }));
   fs.writeFileSync(path.join(state.idRoot, 'scripts', 'eval', 'review-eval', 'config.json'), '{}');
+  // A map root with its own `main`: a CI checkout has no local main, and the blocked split needs the map from that ref.
+  state.mapRoot = path.join(state.tmp, 'maproot');
+  fs.mkdirSync(path.join(state.mapRoot, 'docs', 'review-engine'), { recursive: true });
+  fs.writeFileSync(path.join(state.mapRoot, 'docs', 'review-engine', 'map.md'), '## Parked to 2027\n');
+  const git = (...args) => spawnSync('git', ['-C', state.mapRoot, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=no-hooks', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' });
+  for (const args of [['init', '-q', '-b', 'main'], ['add', '.'], ['commit', '-q', '-m', 'map']]) {
+    const r = git(...args);
+    assert.equal(r.status, 0, r.stderr);
+  }
   fs.writeFileSync(path.join(state.ids, `${S1}.json`), JSON.stringify({ uuid: S1, name: 'Builder one' }));
   fs.writeFileSync(path.join(state.ids, `${S3}.json`), JSON.stringify({ uuid: S3, name: 'Gone session' }));
   fs.writeFileSync(state.rules, JSON.stringify({
