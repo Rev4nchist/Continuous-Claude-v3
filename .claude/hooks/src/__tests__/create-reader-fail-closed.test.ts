@@ -106,10 +106,21 @@ const FIRES: Array<[string, string]> = [
   ['a quoted > before a variable, in a substitution', `echo "$(gh api repos/${R}/pulls -H 'X-A: >' $M)"`],
   ['a quoted < before a splat, in a subshell', `(gh api repos/${R}/pulls -H 'X-A: <' @p)`],
   ['an escaped quote before a quoted >', `(gh api repos/${R}/pulls -H "X-A: \\" > " $M)`],
+  // The full run on ae669c167 (MR2, MR3): a wrapped merge is no create. Every gh pr call of the wrapped text is judged, so one bad one keeps the refusal.
+  ['a wrapped merge beside a create', "bash -c 'gh pr merge 12; gh pr create --fill'"],
+  ['a wrapped merge beside a variable subcommand', "bash -c 'gh pr merge 12; gh pr $X'"],
+  ['a wrapped substitution as the subcommand', "bash -c 'gh pr $(echo create) --fill'"],
+  ['a wrapped merge beside an api call', `bash -c 'gh pr merge 12 && gh api repos/${R}/pulls -X POST ${T}'`],
+  ['a wrapped PowerShell variable subcommand', 'pwsh -Command "gh pr checks 12; gh pr $sub --fill"'],
+  // CLI run 2: only a variable in double quotes, in a field that is not the query, leaves a GraphQL call alone.
+  ['a GraphQL variable without quotes', "gh api graphql -f query='query { viewer { login } }' -f id=$ID"],
+  ['a GraphQL variable from a substitution', 'gh api graphql -f query=\'query { viewer { login } }\' -f id="$(cat id.txt)"'],
+  // CLI run 2: the override pre-pr-gate accepts without quotes is no part of the command.
+  ['an unquoted PowerShell override', `$env:SKIP_PRE_PR_GATE=1; gh api repos/${R}/pulls -X POST ${T}`],
 ];
 
 /** The rows the narrow reader accepts. Every other FIRES row is unread. */
-const READS = new Set(['control, the accepted form', '-X GET inside a title', 'a lower-case method']);
+const READS = new Set(['control, the accepted form', '-X GET inside a title', 'a lower-case method', 'an unquoted PowerShell override']);
 /** Accepted in Bash only: PowerShell splits a word where a quote is glued to it. */
 const READS_BASH_ONLY = new Set(['round 2: a quote split in pulls', 'round 2: a glued quoted path']);
 
@@ -137,6 +148,15 @@ const QUIET: Array<[string, string]> = [
   ['a comment below a pull request named by a parameter expansion', `gh api repos/${R}/pulls/\${url##*/}/comments -f body=x`],
   ['a read of the pull list into a variable path', `gh api repos/${R}/pulls > "$OUT"`],
   ['a read of the pull list, appended below a variable folder', `gh api repos/${R}/pulls >> $env:TEMP/p.json`],
+  // The full run on ae669c167: a wrapped call whose subcommand cannot create.
+  ['a wrapped merge', `bash -c 'gh pr merge 12 --match-head-commit ${'a'.repeat(40)}'`],
+  ['a wrapped view', 'bash -c "gh pr view 12 --json title"'],
+  ['a wrapped checks call in PowerShell', 'pwsh -Command "gh pr checks 12"'],
+  ['a wrapped list under cmd', 'cmd /c "gh pr list"'],
+  ['two wrapped calls that cannot create', "bash -c 'gh pr ready 12; gh -R o/r pr diff 12'"],
+  // CLI run 2: a GraphQL read with its variables in double quotes.
+  ['a GraphQL variable in quotes', "gh api graphql -f query='query($id:ID!){node(id:$id){id}}' -f id=\"$ID\""],
+  ['a GraphQL field quoted as a whole', "gh api graphql -f query='query { viewer { login } }' -f \"owner=$O\" -F number=\"$env:PR\""],
 ];
 
 describe('the fail-closed trigger fires', () => {

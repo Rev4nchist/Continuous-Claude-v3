@@ -110,7 +110,7 @@ export const EXTRA: [string, Want, Want][] = [
   [`gh pr create --draft --head feat/y ${B} | tee out.txt`, U('command'), U('command')],
   // Body path (aegis 6): a path that starts with / is rewritten by Git Bash before gh sees it. A drive path and /<letter>/ read.
   [`gh pr create --draft --head feat/x --body-file /tmp/b.md`, U('command'), U('command')], // narrow design: gh pr create and gh pr new are unread (field command); only the gh api form reads
-  [`${API} -f head=feat/x -F body=@/tmp/b.md`, U('body'), R('feat/x')],
+  [`${API} -f head=feat/x -F body=@/tmp/b.md`, process.platform === 'win32' ? U('body') : R('feat/x'), R('feat/x')],
   [`gh pr create --draft --head feat/x --body-file /c/work/b.md`, U('command'), U('command')], // narrow design: gh pr create and gh pr new are unread (field command); only the gh api form reads
   [`MSYS_NO_PATHCONV=1 gh pr create --draft --head feat/x ${B}`, U('command'), U('command')], // narrow design: something comes before gh, or the create is not the only command
   [`gh pr create --draft --head feat/x --body-file fork/x:y.md`, U('command'), U('command')], // narrow design: gh pr create and gh pr new are unread (field command); only the gh api form reads

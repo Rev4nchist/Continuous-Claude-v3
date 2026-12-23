@@ -109,6 +109,18 @@ describe('RC3: one body file, nothing else (T5, aegis 6)', () => {
     // Breaks when: a body the stamp did not check can reach the create.
     for (const tool of ['Bash', 'PowerShell']) check(tool, command, U('body'));
   });
+  it('RC3b2: a body path that starts with a slash is refused only where Git Bash rewrites it', () => {
+    // Breaks when: Linux or macOS refuses a normal absolute path, or Windows stops refusing a path Git Bash rewrites before gh reads it.
+    const command = `${API} -f head=feat/x -F body=@/tmp/b.md`;
+    const real = process.platform;
+    const on = (value: string): void => { Object.defineProperty(process, 'platform', { value, configurable: true }); };
+    try {
+      on('linux');
+      expect(one('Bash', command).verdict).toBe('read');
+      on('win32');
+      check('Bash', command, U('body'));
+    } finally { on(real); }
+  });
   const badPrCreate: [string, string][] = [
     ['stdin', 'gh pr create --draft --head feat/x --body-file -'],
     ['--fill', 'gh pr create --draft --head feat/x --fill'],

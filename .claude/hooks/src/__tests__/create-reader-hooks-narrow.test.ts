@@ -219,6 +219,22 @@ describe('decision-gate with the parsed command, as its main() runs it', () => {
   }, 60_000);
 });
 
+// CLI run 2: the override must not lift an unread create when a folder cannot be read for another reason than "not a repository".
+describe('the override beside a folder git cannot read', () => {
+  it('is refused', () => {
+    // Breaks when: any git failure counts as "no CCv3 checkout here".
+    const git = (cwd: string, args: string[]) => {
+      if (args.join(' ') !== 'remote -v') return { status: 1, stdout: '' };
+      const notRepo = cwd.replace(/\\/g, '/').endsWith('/norepo');
+      return { status: 128, stdout: '', stderr: notRepo ? 'fatal: not a git repository' : 'fatal: detected dubious ownership in repository' };
+    };
+    const deps = { git, readFile: () => null, now: () => NOW, env: { SKIP_PRE_PR_GATE: '1' }, decisionRead: () => null, decisionUse: () => ({ ok: true }) } as unknown as PgDeps;
+    const command = `cd /norepo && ${API} ${F('feat/other')}`;
+    const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'cs-pg', tool_input: { command }, cwd: ROOT }), deps) || '{}');
+    expect(out.hookSpecificOutput?.permissionDecision ?? 'allow').toBe('deny');
+  });
+});
+
 describe('ordinary commands are left alone by both hooks', () => {
   it.each([
     'git status',
