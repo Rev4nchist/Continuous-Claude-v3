@@ -227,18 +227,21 @@ function countsOn(lanes, day) {
   return { created, closed, open_eod: open };
 }
 
-/** R3: the last 8 full days of history.csv against the replay. A held cell is named and its value never printed. */
+/** R3: the last 8 full days of history.csv against the replay, and the closes of today so far. A held value is never printed. */
 function checkLanes(input, lanes, today, { fail, note }) {
-  for (const day of daysBetween(addDays(today, -8), addDays(today, -1))) {
+  const compare = (day, cols) => {
     const row = input.history.get(day);
     const want = countsOn(lanes, day);
-    for (const col of ['created', 'closed', 'open_eod']) {
+    for (const col of cols) {
       const name = `history.${col}[${day}]`;
       if (input.held.has(name)) { if (row?.[col] === '') note(`R3 ${name}: held back, not compared`); else fail(`R3 FAIL ${name}: named as held back, but the cell shows a value`); }
       else if (row?.[col] === undefined || row[col] === '') fail(`R3 FAIL history.csv ${day} ${col}: blank or missing, and the build did not name it as held back`);
       else if (Number(row[col]) !== want[col]) fail(`R3 FAIL history.csv ${day} ${col}: page ${row[col]}, events ${want[col]}`);
     }
-  }
+  };
+  for (const day of daysBetween(addDays(today, -8), addDays(today, -1))) compare(day, ['created', 'closed', 'open_eod']);
+  // The closes of today are on no other check: new cards and lands of today are R4 pairs.
+  compare(today, ['closed']);
 }
 
 /** R4: Today counts from facts.json, Lane Progress from its own cells. New cards and lands are of the facts day. */

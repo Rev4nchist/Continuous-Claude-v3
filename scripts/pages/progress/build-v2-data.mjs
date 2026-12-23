@@ -293,7 +293,8 @@ for (const w of [1, 7, 14]) {
     o.claimed = claimRows.filter((a) => sessionClaim(a) && inWin(a.day, w, off)).length;
     o.prs = prDays.filter((d) => inWin(d, w, off)).length; o.commits = commitDays.filter((d) => inWin(d, w, off)).length;
     const hh = closed.map(hrs).filter((x) => x !== null); o.cycle = r1(median(hh)); o.cycle_n = hh.length;
-    const prior = off ? blockedPrior(snapAt(T - w), dayOf(T - w)) : { value: split.waiting, text: '' };
+    // The earlier value is of the last day of the earlier window, as for every other metric.
+    const prior = off ? blockedPrior(snapAt(to), dayOf(to)) : { value: split.waiting, text: '' };
     o.blocked = prior.value; o.blocked_day = prior.text;
   }
   for (const side of ['now', 'prior']) for (const [m, x] of Object.entries(v[side])) if (m !== 'blocked_day') put(`w${w}.${side}.${m}`, x, m === 'blocked' ? v[side].blocked_day : '');

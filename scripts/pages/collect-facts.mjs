@@ -332,10 +332,10 @@ export function collect(argv, env = process.env) {
   let board = null;
   try { board = exp && JSON.parse(exp); } catch { /* ok:false below */ }
   let age = null;
-  if (board && Array.isArray(board.rows)) {
-    // The same park list that the export and the build read. Unreadable: the export's own `later` flags still park their lanes.
-    let parkIds = new Set();
-    try { parkIds = mapParkedIds(sh('git', ['-C', repo, 'show', MAP_SPEC], repo)); } catch { /* no map on this repo */ }
+  // The same park list that the export and the build read. Unreadable is unknown, never empty: no lane facts then.
+  let parkIds = null;
+  try { parkIds = mapParkedIds(sh('git', ['-C', repo, 'show', MAP_SPEC], repo)); } catch { /* unknown */ }
+  if (parkIds && board && Array.isArray(board.rows)) {
     facts.board = boardFacts(board.rows, nowMs, parkIds, Date.parse(board.exportedAt) || nowMs);
     facts.board.new_cards = board.rows.filter((r) => isBoardLane(r) && r.created_day === day).length;
     age = exportAge(board.exportedAt, nowMs);
