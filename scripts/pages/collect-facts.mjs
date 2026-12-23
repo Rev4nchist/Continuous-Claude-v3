@@ -83,7 +83,8 @@ export function landRows(text, start, end) {
 }
 
 /** Board facts from the lane export rows: open pile, asks with the oldest age, blocked lanes with no ask. */
-export function boardFacts(rows, nowMs, parkIds = new Set()) {
+export function boardFacts(rows, nowMs, parkIds = new Set(), leaseAtMs = nowMs) {
+  // Leases are judged at the export time, as Lane Progress judges them: the two pages hold one set of held lanes.
   // One base with Lane Progress (lane-base.mjs): reminder lanes are out of the counts, the master card is apart, parked is not waiting.
   const board = rows.filter(isBoardLane);
   const open = board.filter((r) => r.state !== 'done');
@@ -104,8 +105,8 @@ export function boardFacts(rows, nowMs, parkIds = new Set()) {
       over_limit: asks.filter((r) => age(r) > ASK_LIMIT_DAYS).length,
       rows: asks.map((r) => ({ id: r.id, title: r.title, band: r.band || null, age_days: age(r) })).sort((a, b) => b.age_days - a.age_days),
     },
-    blocked_no_ask: blockedSplit(rows, parkIds, nowMs).waiting_no_ask,
-    parked: open.filter((r) => onLaterList(r, parkIds, nowMs)).length,
+    blocked_no_ask: blockedSplit(rows, parkIds, leaseAtMs).waiting_no_ask,
+    parked: open.filter((r) => onLaterList(r, parkIds, leaseAtMs)).length,
     sessions: held.map((r) => ({
       // The master card and a reminder stay in the session list and out of the held count. A park note says the holder put it aside.
       ...(isBoardLane(r) && !MASTER_CARDS.has(r.id) ? {} : { apart: true }), ...(r.parked === true ? { parked_note: true } : {}),
@@ -115,7 +116,7 @@ export function boardFacts(rows, nowMs, parkIds = new Set()) {
       has_next: typeof r.has_next === 'boolean' ? r.has_next : null,
       // B2: a session that wrote a note is not idle. The idle time counts from the newer of the last work and the last note.
       idle_hours: Number.isFinite(lastSign(r)) ? Math.floor((nowMs - lastSign(r)) / HOUR) : null,
-      lapsed: Number.isFinite(when(r.lease_expires_at)) ? when(r.lease_expires_at) < nowMs : false,
+      lapsed: Number.isFinite(when(r.lease_expires_at)) ? when(r.lease_expires_at) <= leaseAtMs : false,
     })),
   };
 }
@@ -307,7 +308,7 @@ export function collect(argv, env = process.env) {
     // The same park list that the export and the build read. Unreadable: the export's own `later` flags still park their lanes.
     let parkIds = new Set();
     try { parkIds = mapParkedIds(sh('git', ['-C', repo, 'show', MAP_SPEC], repo)); } catch { /* no map on this repo */ }
-    facts.board = boardFacts(board.rows, nowMs, parkIds);
+    facts.board = boardFacts(board.rows, nowMs, parkIds, Date.parse(board.exportedAt) || nowMs);
     facts.board.new_cards = board.rows.filter((r) => isBoardLane(r) && r.created_day === day).length;
     age = exportAge(board.exportedAt, nowMs);
     note('lane-export', age.ok, board.exportedAt || null);

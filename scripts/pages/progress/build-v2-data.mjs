@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, clockAndRef, runName, staleAfterHours, isParked, goIdleAlert, parseAreaMap, staleMapRows, flagOf, areaRollup, requireExportOfRun, dayWindow, currentStreak, areaFor, openAtEndOf, boardSplit, alertLanes, blockedPrior, goalStatus, goalTallies, weeksLeft, rowState } from './v2-rules.mjs';
+import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, clockAndRef, runName, staleAfterHours, isParked, goIdleAlert, parseAreaMap, staleMapRows, flagOf, areaRollup, requireExportOfRun, dayWindow, currentStreak, areaFor, openAtEndOf, boardSplit, alertLanes, blockedPrior, goalStatus, goalTallies, weeksLeft, rowState, splitLost } from './v2-rules.mjs';
 import { canonicalFolder } from '../collect-facts.mjs';
 import { laneState, mapParkedIds, onLaterList } from '../lane-base.mjs';
 
@@ -142,8 +142,9 @@ const raw = allRows.filter((l) => l.track !== 'reminders').map((l) => ({ ...l })
 // Parked to 2027 is read before the mask: the map names lanes by their full id.
 const PARK_IDS = mapParkedIds(mapText);
 for (const l of raw) l.on_list = onLaterList(l, PARK_IDS, NOW);
-// A split that reads nobody as parked while the map still parks the program is a broken split, not a cleared list.
-if (isParked(mapText) && !raw.some((l) => l.on_list)) { console.error('build-v2: no lane reads as parked to 2027 while the map is parked; nothing written'); process.exit(2); }
+// A split that reads nobody as put aside while the map still parks the program is a broken split, not a cleared list.
+if (splitLost(allRows, mapText)) { console.error('build-v2: no lane of the export is flagged as later while the map is parked; nothing written'); process.exit(2); }
+console.log(`parked to 2027: ${raw.filter((l) => l.on_list).length} open lanes`);
 maskedN += maskLaneRows({ lanes: raw }, IDS);
 raw.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1));
 // The lane key holds no digit: a 3-digit key would collide with listed numbers (the seat scan counts every 3+ digit run).
@@ -382,7 +383,7 @@ const goals = ORDER.map((k) => projects.find((p) => p.key === k)).filter(Boolean
     net7w: r1(net(7)), net14w: r1(net14w), net28w: r1(net(28)),
     weeks_left: weeksLeft({ code, left: activeL.length, net14w }),
     gap_nodw: activeL.filter((l) => ['ready', 'held', 'active'].includes(l.state) && !l.has_done_when).length,
-    gap_noask: activeL.filter((l) => l.state === 'blocked' && !l.ask_day).length, gap_noband: open.filter((l) => !l.band).length,
+    gap_noask: activeL.filter((l) => l.state === 'blocked' && !l.ask_day).length, gap_noband: activeL.filter((l) => !l.band).length,
     program_done: p.key === 'review-engine' ? (bs.done ?? 0) : '', program_open: p.key === 'review-engine' ? program.counts.lanes - (bs.done ?? 0) : '',
     goal: clean(p.goal, CUT_GOAL), next_goal: clean(p.next_goal ?? '', CUT_GOAL),
   };

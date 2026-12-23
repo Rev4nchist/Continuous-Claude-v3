@@ -227,7 +227,7 @@ export function renderToday(facts, notes = {}, v1 = null) {
   const stuck = stuckEntries(facts, notes).map((s) => (STUCK_TEXT[s.kind] || (() => s.kind))(s.n));
   const stuckBox = stuck.length ? `<div class="stuck"><b>Stuck:</b> ${esc(stuck.join('; '))}.${notes.stuck_cause ? ` ${esc(notes.stuck_cause)}` : ''}</div>` : '';
   // Parked lanes are put aside on purpose: a plain line, never part of the red box.
-  const parkedLine = facts.board?.parked ? `<p class="sub">On the 2027 list: ${esc(facts.board.parked)}, parked on purpose.</p>` : '';
+  const parkedLine = facts.board?.parked ? `<p class="sub">On the 2027 list: ${esc(facts.board.parked)} open lanes, parked on purpose.</p>` : '';
   const notToday = (notes.not_today || []).slice(0, 5).map((t) => `<li>${esc(t)}</li>`).join('');
   // A day with no land reads no gh data: that is "nothing to read", not a failed source.
   const nothingToRead = (s) => s.name === 'gh' && !s.ok && !facts.lands.length;

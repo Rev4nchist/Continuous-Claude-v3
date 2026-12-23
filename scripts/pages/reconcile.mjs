@@ -25,6 +25,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // The connection only, never a counting rule: the replay below must be its own.
 import { openReadOnly } from '../coordination/export-dash-data.mjs';
+// What "parked" means has one definition, the phone board's and the map's. The lanes it is applied to are read here.
+import { blockedReasonSql, isDeferred } from '../coordination/board-columns.mjs';
+import { mapParkedIds, MAP_SPEC } from './lane-base.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DAY_MS = 864e5;
@@ -173,7 +176,11 @@ function checkWindows(input, git, today, out) {
 }
 
 const BOARD = 'continuous-claude';
-const LANES_SQL = 'SELECT id, state, track, created_at FROM agentic_os.lane WHERE project_key = $1 AND created_at <= $2';
+const MASTER = 're-program';
+// silent: no done and no state signal ever, so a lane that is done now was created as done.
+const LANES_SQL = `SELECT l.id, l.state, l.track, l.created_at, l.note, l.owner_session_id, l.lease_expires_at, ${blockedReasonSql('l')} AS blocked_reason,
+  NOT EXISTS (SELECT 1 FROM agentic_os.lane_event e WHERE e.lane_id = l.id AND (e.kind IN ('done', 'state_changed') OR (e.kind = 'kanban' AND e.detail->>'kind' = 'state'))) AS silent
+FROM agentic_os.lane l WHERE l.project_key = $1 AND l.created_at <= $2`;
 // A done signal, or a sign that the lane is open again. The same two kinds as the exporter's rework rows, read here on their own.
 const EVENTS_SQL = `SELECT e.lane_id, e.occurred_at, (e.kind = 'done' OR (e.kind = 'kanban' AND e.detail->>'to' = 'done')) AS done
 FROM agentic_os.lane_event e JOIN agentic_os.lane l ON l.id = e.lane_id
@@ -194,8 +201,8 @@ function replay({ lanes, events }) {
   for (const e of events) signals.set(e.lane_id, [...(signals.get(e.lane_id) ?? []), { day: dayOf(e.occurred_at), done: e.done === true }]);
   return lanes.filter((l) => l.track !== 'reminders').map((l) => {
     const own = signals.get(l.id) ?? [];
-    // Done with no signal at all: created as done, so never open.
-    return { created: dayOf(l.created_at), signals: own, bornDone: l.state === 'done' && !own.length };
+    // Done with no signal at all, also none after the export: created as done, so never open.
+    return { created: dayOf(l.created_at), signals: own, bornDone: l.state === 'done' && l.silent === true };
   });
 }
 
@@ -235,6 +242,7 @@ function checkPages({ facts, history, rollup, held }, { fail }) {
     ['lanes held', (board.sessions ?? []).filter((s) => !s.lapsed && !s.apart).length, rollup.get('board.held')?.value, 'rollup.value[board.held]'],
     ['blocked with no ask', board.blocked_no_ask, rollup.get('board.noask')?.value, 'rollup.value[board.noask]'],
     ['new cards', board.new_cards, day?.created, `history.created[${facts.day?.date}]`],
+    ['parked lanes', board.parked, rollup.get('board.on_2027_list')?.value, 'rollup.value[board.on_2027_list]'],
     ['lands', (facts.lands ?? []).filter((l) => l.pr !== null).length, day?.prs, `history.prs[${facts.day?.date}]`],
   ];
   for (const [label, todayCount, cell, name] of pairs) {
@@ -243,13 +251,29 @@ function checkPages({ facts, history, rollup, held }, { fail }) {
   }
 }
 
-/** R5: the parked split adds up. A held cell leaves the sum unprovable, so no number is printed. */
-function checkSplit({ rollup, held }, { fail, note }) {
+/** The blocked lanes that are parked, from the lanes read here: no reminder, not the master card, not held at the export. */
+function parkedBlocked(lanes, mapIds, atMs) {
+  const held = (l) => !!l.owner_session_id && !(Date.parse(l.lease_expires_at) <= atMs);
+  return lanes.filter((l) => l.state === 'blocked' && l.track !== 'reminders' && l.id !== MASTER && !held(l))
+    .filter((l) => mapIds.has(l.id) || isDeferred({ state: l.state, blocked_reason: l.blocked_reason, note: l.note })).length;
+}
+
+/**
+ * R5: the parked count is the one counted here, and parked plus waiting is blocked. The sum alone proves nothing: the build takes
+ * parked as blocked minus waiting. A held cell leaves both unprovable, so no number is printed.
+ */
+function checkSplit({ rollup, held }, own, { fail, note }) {
   const ids = ['board.blocked', 'board.blocked_2027', 'board.waiting'];
   if (ids.some((id) => held.has(`rollup.value[${id}]`))) { note('R5 a part of the parked split is held back, not compared'); return; }
   const [blocked, parked, waiting] = ids.map((id) => rollup.get(id)?.value);
-  if ([blocked, parked, waiting].some((v) => v === undefined || v === '')) fail('R5 FAIL blocked: the parked split is missing');
-  else if (Number(blocked) !== Number(parked) + Number(waiting)) fail(`R5 FAIL blocked: ${blocked} is not ${parked} parked and ${waiting} waiting`);
+  if ([blocked, parked, waiting].some((v) => v === undefined || v === '')) { fail('R5 FAIL blocked: the parked split is missing'); return; }
+  if (Number(parked) !== own) fail(`R5 FAIL parked and blocked: page ${parked}, the board has ${own}`);
+  if (Number(blocked) !== Number(parked) + Number(waiting)) fail(`R5 FAIL blocked: ${blocked} is not ${parked} parked and ${waiting} waiting`);
+}
+
+/** The park list of the map, read from the ref the pages read. A repo with no such file parks nothing by map. */
+function parkList(repo) {
+  try { return mapParkedIds(execFileSync('git', ['-C', repo, 'show', MAP_SPEC], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return new Set(); }
 }
 
 /** The lands on Today: first-parent pull request merges of the facts day, any owner, as the collector counts them. */
@@ -301,9 +325,10 @@ async function main() {
   checkTotals(input, git, daysBetween(FROM, today), out);
   checkWindows(input, git, today, out);
   checkTodayLands(input, git, out);
-  checkLanes(input, replay(await readLaneBoard(input.exportedAt, events && resolve(events))), today, out);
+  const board = await readLaneBoard(input.exportedAt, events && resolve(events));
+  checkLanes(input, replay(board), today, out);
   checkPages(input, out);
-  checkSplit(input, out);
+  checkSplit(input, parkedBlocked(board.lanes, parkList(repo), Date.parse(input.exportedAt)), out);
   if (!r1) console.log('R1 ok: the page was built from the export of this run');
   for (const line of notes) console.log(line);
   for (const line of failures.slice(0, MAX_LINES)) console.log(line);

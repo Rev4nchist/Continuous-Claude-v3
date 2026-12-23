@@ -230,13 +230,20 @@ export function blockedPrior(snapshot, day) {
 export function goalStatus({ parkedProject, mapParked, replaced, gates, fDone, fTotal, open, onList }) {
   const is = (code, status, why) => ({ code, status, why });
   if (parkedProject) return is('parked', 'Parked', 'Parked on the board. No work is planned now.');
-  if (mapParked || (open > 0 && onList === open)) return is('parked', 'Parked to 2027', 'Every open lane of this goal waits for 2027. No forecast is made.');
+  if (open > 0 && onList === open) return is('parked', 'Parked to 2027', 'Every open lane of this goal waits for 2027. No forecast is made.');
+  if (mapParked) return is('parked', 'Parked to 2027', 'The map parks this program to 2027. No forecast is made.');
   if (replaced) return is('replaced', 'Finish line replaced', `The map replaced its finish lane with ${gates} gates. The project config still names the old lane, so it is not met.`);
   if (!fTotal) return is('no_end', 'No finish line', 'No finish lanes are set, so this goal shows counts only.');
   if (fDone >= fTotal && open) return is('finish_open', 'Finish lanes done, done-when not checked', 'All finish lanes are done on the board. The done-when text of this goal is not checked. The lane count is not readiness.');
   if (fDone >= fTotal) return is('met', 'Met (close reason not recorded)', 'All finish lanes are done and no lane is open.');
   return is('progress', 'In progress', 'Finish lanes are still open.');
 }
+
+/**
+ * The export's `later` flag depends on the words of a block reason. When the map still parks the program and no lane carries the flag,
+ * the words changed: the map's own list would still park some lanes, so a count of parked lanes would not show it.
+ */
+export const splitLost = (rows, mapText) => isParked(mapText) && !rows.some((l) => l.later === true);
 
 /** The state a finish or gate row shows: a lane parked to 2027 reads parked, whatever its board state says. */
 export const rowState = (lane, state) => (lane?.on_list ? 'parked' : state);
