@@ -115,6 +115,7 @@ const CHECKS = [
   { name: 'cut-recheck', from: 'review F3', what: 'a number that becomes a listed one only by the cut of its text refuses neither the card nor the page', run: cutRecheck },
   { name: 'why-author', from: 'review F4', what: 'the reason of a column has the author session', run: whyAuthor },
   { name: 'live-id-list', from: 'review F5', what: 'an id that came into the list, and a list that broke, count 5 s later for the answers and the request ids', run: liveIdList },
+  { name: 'text-id-no-list', from: 'engine 12-23', what: 'while the id list cannot be read, from the start or after a refresh that failed, a text request id closes the stream with no answer', run: textIdNoList },
   { name: 'late-list', from: 'review G2', what: 'a list that cannot be read at the start and is repaired later brings back guide_list, guide_read and skills/list with no restart', run: lateList },
   { name: 'shrunk-list', from: 'review N2', what: 'a gold file or the whole gold folder that disappears while the server runs shows none of its ids', run: shrunkList },
   { name: 'two-reads', from: 'review F6', what: '20 board_card calls at once all answer, over 2 connections at most', run: twoReads },
@@ -1357,6 +1358,32 @@ async function liveIdList(ctx) {
       if (open.length) problems.push(`with a list that broke 5.5 s ago ${open.join(', ')} do not refuse with rule listed-id-list`);
     }, { env });
   } finally { await other.stop(); }
+  return problems;
+}
+
+/** Each answer repeats the id of its request. With no list the server cannot judge a text id, so it must not answer one. A number is no text and still gets the refusal. */
+async function textIdNoList(ctx) {
+  await oneCard(ctx);
+  const { root, put } = idFolder(ctx, 'text-ids');
+  const files = Object.entries(listFiles());
+  for (const [rel, body] of files) put(rel, body);
+  const breakList = async () => { put(files.find(([rel]) => rel.endsWith('dataset.json'))[0], '{ no json'); await wait(5500); };
+  const problems = [];
+  for (const [label, dir, spoil] of [['a list that never was there', join(ctx.tmp, 'nothing'), async () => {}], ['a list that broke', root, breakList]]) {
+    const servers = [['a harmless text id', 'probe-a'], ['a listed text id', `PR ${PR}`]].map(([what, id]) => [what, id, new Server(ctx, { env: { AGENTIC_OS_LISTED_ID_ROOT: dir } })]);
+    try {
+      for (const [, , server] of servers) await server.request('tools/list');
+      await spoil();
+      for (const [what, id, server] of servers) {
+        const refused = await server.tool('board_list');
+        if (refused.ok || refused.rule !== 'listed-id-list') problems.push(`control: ${label}: a request with a number is not refused with rule listed-id-list`);
+        const before = server.messages.length;
+        const answer = server.request('tools/list', {}, id).then(() => 'gets an answer', () => 'ended');
+        const how = await Promise.race([server.ended.then(() => 'ended'), answer, wait(END_MS).then(() => 'leaves the stream open')]);
+        if (how !== 'ended' || server.messages.length > before) problems.push(`${label}: ${what} ${how === 'ended' ? 'gets an answer' : how}`);
+      }
+    } finally { for (const [, , server] of servers) await server.stop(); }
+  }
   return problems;
 }
 
