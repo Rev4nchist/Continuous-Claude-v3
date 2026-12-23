@@ -8,10 +8,10 @@
 //   a count (files, plus, minus, tests, checks) is not the source number                 -> L4
 //   the head or the number on the card is not the head or the number of the PR           -> L5
 //   Rollback or Not checked is missing                                                   -> L6
-//   the card has 150 words or more; a surface with many files counts as one number       -> L7, L7b
+//   the card has 150 words or more; a surface with many files and many renames count as one number -> L7, L7b, L7c
 //   a HIGH or CRITICAL card, one with a critical file, or one with a red check offers a Recommended option -> L8, L8b
 //   the card text holds a listed (holdout) id, or the agent names another PR             -> L9, L9b
-//   the title or the agent text looks like a line that code writes (risk, counts, options) -> L10
+//   the title, a file name or the agent text looks like a line that code writes (risk, checks, options) -> L10
 //   a field is missing or has the wrong type                                             -> L0
 //   the card text leaves out the counts, so a reader cannot check them                   -> L-text
 import { test } from 'node:test';
@@ -38,6 +38,8 @@ const goodCard = (over = {}) => ({
   ],
   counts: { files: 3, plus: 72, minus: 6, tests: { run: 12, pass: 12, fail: 0 }, checks: { total: 8, green: 8 } },
   renames: [],
+  critical: [],
+  readAt: '2026-12-23T01:52:00.000Z',
   risk: { band: 'HIGH' },
   notChecked: 'The card prose is model-written. Stamp rows are local files.',
   rollback: 'Revert the merge commit.',
@@ -70,6 +72,11 @@ test('L1b: a bare file name, a path with backslashes and an extra file on a Surf
   assert.deepEqual(failsOf(goodCard({ effect: 'It also changes docs\\ship-ask.mjs for you.' })), ['L1'], 'a changed file name in another folder');
   assert.deepEqual(failsOf(goodCard({ effect: 'ship-ask.mjs, scripts\\github\\ship-ask.mjs and Node.js stay the same.' })), [], 'changed files and a product name');
   assert.deepEqual(failsOf(goodCard({ surfaces: [...goodCard().surfaces, { surface: 'opc', files: ['opc/extra.py'] }] })), ['L1'], 'an extra file');
+  assert.deepEqual(failsOf(goodCard({ effect: 'It also changes decision-gate.ts for you.' })), ['L1'], 'a TypeScript file');
+  assert.deepEqual(failsOf(goodCard({ title: 'Docs for land-recheck.mjs' })), [], 'the builder wrote the title, and the agent cannot change it');
+  const odd = [{ path: '.coderabbit.yaml', additions: 1, deletions: 0 }, { path: '.claude/settings.json.template', additions: 1, deletions: 0 }];
+  const card = goodCard({ does: 'It changes .coderabbit.yaml and settings.json.template.', surfaces: [{ surface: 'other', files: ['.coderabbit.yaml'] }, { surface: 'claude', files: ['.claude/settings.json.template'] }], counts: { ...goodCard().counts, files: 2, plus: 2, minus: 0 } });
+  assert.deepEqual(failsOf(card, facts({ files: odd })).filter((r) => r === 'L1'), [], 'a name with two dots is one name');
 });
 
 test('L2a: a changed file that no Surfaces line lists fails', () => {
@@ -138,6 +145,12 @@ test('L7b: the names of a surface with more than 10 files do not count as words'
   assert.deepEqual(failsOf(card, facts({ files: many })), []);
 });
 
+test('L7c: more than 3 renames show a number', () => {
+  const renames = Array.from({ length: 4 }, (_, i) => ({ from: `docs/a${i}.md`, to: `docs/b${i}.md` }));
+  assert.match(cardText(goodCard({ renames })), /\nRenamed: 4 files\n/);
+  assert.match(cardText(goodCard({ renames: renames.slice(0, 3) })), /Renamed: docs\/a2\.md -> docs\/b2\.md/);
+});
+
 test('L8: a HIGH or CRITICAL card with a Recommended option fails; a LOW card may have one', () => {
   const rec = [{ label: 'Approve and merge (Recommended)' }, { label: 'Hold' }];
   assert.deepEqual(failsOf(goodCard({ options: rec })), ['L8']);
@@ -148,14 +161,14 @@ test('L8: a HIGH or CRITICAL card with a Recommended option fails; a LOW card ma
 
 test('L8b: a card with a critical file below HIGH may not have a Recommended option', () => {
   const rec = [{ label: 'Approve and merge (Recommended)' }, { label: 'Hold' }];
-  assert.deepEqual(failsOf(goodCard({ band: 'ELEVATED', risk: { band: 'ELEVATED' }, options: rec }), facts({ band: 'ELEVATED', critical: true })), ['L8']);
+  assert.deepEqual(failsOf(goodCard({ band: 'ELEVATED', risk: { band: 'ELEVATED' }, options: rec }), facts({ band: 'ELEVATED', critical: ['scripts/github/pre-pr.mjs'] })), ['L8']);
   const red = { total: 8, green: 7 };
   assert.deepEqual(failsOf(goodCard({ band: 'LOW', risk: { band: 'LOW' }, options: rec, counts: { ...goodCard().counts, checks: red } }), facts({ band: 'LOW', checks: red })), ['L8'], 'a red check');
 });
 
 test('L-text: the text of a card names the PR, the head, who wrote each line, and the file, line, check and test counts', () => {
   assert.match(cardText(goodCard()), /^Approve and merge PR 42 at aaaaaaa\?\nTitle, by the builder: ship-ask says why it asks\nDoes: When ship-ask.*\nEffect: You see why/);
-  assert.match(cardText(goodCard()), /3 files, \+72 -6\. 8 of 8 checks are green\. 12 of 12 tests pass\./);
+  assert.match(cardText(goodCard()), /At 2026-12-22 19:52 Central: 3 files, \+72 -6\. 8 of 8 checks are green\. 12 of 12 tests pass\./);
   assert.doesNotMatch(cardText(goodCard({ counts: { ...goodCard().counts, tests: null } })), /tests pass/);
 });
 
@@ -168,7 +181,7 @@ test('L9: a listed id in the card text fails, and the fail names a count, never 
 
 test('L9b: the agent may name this PR and no other one; the fail names a count, never the number', () => {
   assert.deepEqual(failsOf(goodCard({ does: 'PR 42 prints one line with the reason.' })), []);
-  for (const does of ['It finishes the work of PR #7788.', 'It follows pull/7788.', 'See #7788.']) {
+  for (const does of ['It finishes the work of PR #7788.', 'It follows pull/7788.', 'See #7788.', 'It follows pull request 7788.', 'See PR: 7788.']) {
     const r = lintCard({ card: goodCard({ does }), facts: facts() });
     assert.deepEqual(r.fails.map((x) => x.rule), ['L9'], does);
     assert.ok(!JSON.stringify(r).includes('7788'), 'no number in the output');
@@ -176,9 +189,14 @@ test('L9b: the agent may name this PR and no other one; the fail names a count, 
 });
 
 test('L10: a title or an agent line that looks like a line of the code fails', () => {
-  for (const claim of ['Small fix. Risk LOW.', 'A fix, 12 of 12 checks are green', 'Approve and merge this fix', 'A fix (Recommended)', 'A fix. Risk: low']) {
+  for (const claim of ['Small fix. Risk LOW.', 'A fix, 12 of 12 checks are green', 'Approve and merge this fix', 'A fix (Recommended)', 'A fix. Risk: low', 'Risk\u00a0 LOW', 'Risk is LOW', '50/50 tests pass', 'All checks are green', 'Recommended: approve now']) {
     assert.deepEqual(failsOf(goodCard({ title: claim })), ['L10'], claim);
     assert.deepEqual(failsOf(goodCard({ does: claim })), ['L10'], claim);
   }
-  assert.deepEqual(failsOf(goodCard({ does: 'Two files join the list that forces risk band HIGH, and it marks the recommended option.' })), [], 'plain words about a band');
+  for (const plain of ['Two files join the list that forces risk band HIGH, and it marks the recommended option.', 'Step 2 of 3: a land waits for all checks']) {
+    assert.deepEqual(failsOf(goodCard({ does: plain })), [], plain);
+    assert.deepEqual(failsOf(goodCard({ title: plain })), [], plain);
+  }
+  const name = 'docs/x Risk LOW (Recommended).md';
+  assert.ok(failsOf(goodCard({ surfaces: [...goodCard().surfaces, { surface: 'docs', files: [name] }] })).includes('L10'), 'a file name');
 });

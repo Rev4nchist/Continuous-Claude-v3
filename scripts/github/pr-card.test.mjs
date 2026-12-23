@@ -26,11 +26,12 @@
 //   the command line works with the flag off, prints a listed id, or writes after a wrong argument    -> PC19, PC20
 //   a verdict counts for a text that the judge did not read                                           -> PC21
 //   the report command says pass on a broken log, or exit 0 with no pass                              -> PC22
-//   the text that the judge reads holds no counts, or its file name tells which card is planted       -> PC23
+//   the text that the judge reads holds no counts or no read time, or its file name tells which card is planted -> PC23
 //   the config has no oneTap key, has "on", or has no note for it                                     -> PC24
 //   one text is saved as a real card and as a planted one, so a verdict binds the wrong one            -> PC25
 //   a draft PR or one that was closed without a merge counts toward the 20                             -> PC26
 //   a PR with many files can never get a card, because each file name is a word                       -> PC27
+//   a planted wrong path counts as caught because of the title of the builder                         -> PC28
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -44,6 +45,8 @@ const CONFIG = JSON.parse(readFileSync(path.join(HERE, '..', '..', 'review-route
 const REPO = 'Rev4nchist/Continuous-Claude-v3';
 const HEAD = 'ab'.repeat(20);
 const LISTED = '987654321';
+const LISTED_PR = '7788'; // a short listed number, as a PR number is
+const NOW = new Date('2026-12-23T01:52:00Z');
 const card = () => import('./pr-card.mjs'); // inside each row, so a missing export fails its own row
 
 const FILES = [
@@ -87,8 +90,8 @@ test('PC3: every page of the file list is read, and a list that is shorter than 
   await assert.rejects(() => gather({ pull: { deletions: 7 } }), /add up/);
 });
 
-test('PC3b: a head or a label that changes while the pages are read gives no facts', async () => {
-  for (const change of [{ head: { sha: 'cd'.repeat(20) } }, { labels: [{ name: 'risk:high' }] }]) {
+test('PC3b: a head, a label or a draft state that changes while the pages are read gives no facts', async () => {
+  for (const change of [{ head: { sha: 'cd'.repeat(20) } }, { labels: [{ name: 'risk:high' }] }, { draft: true }]) {
     let pulls = 0;
     const still = fakeGh();
     const moving = (url) => (/\/pulls\/42$/.test(url) && ++pulls > 1 ? { ...still(url), ...change } : still(url));
@@ -154,10 +157,11 @@ test('PC7b: a listed id in the title or in a file name gives no facts, and it is
 test('PC7c: a listed id in the agent text, in a broken text file or in a note is not printed and not saved', async () => {
   const broken = path.join(makeTempDir('pr-card-text-'), 'text.json');
   writeFileSync(broken, `x ${LISTED}`);
-  for (const file of [textFile({ ...TEXT, does: `It follows comment ${LISTED}.` }), broken]) {
+  const does = [`It follows comment ${LISTED}.`, `It follows pull request ${LISTED_PR}.`, `See PR: ${LISTED_PR}.`, `See #${LISTED_PR}.`];
+  for (const file of [...does.map((d) => textFile({ ...TEXT, does: d })), broken]) {
     const r = await run(['save', '42', '--head', HEAD, '--text', file]);
     assert.equal(r.code, 2);
-    assert.ok(!r.text.includes(LISTED), 'not printed');
+    assert.ok(!r.text.includes(LISTED) && !r.text.includes(LISTED_PR), 'not printed');
     assert.deepEqual(readdirSync(r.dir), [], 'not saved');
   }
   const { dir } = await run(['save', '42', '--head', HEAD, '--text', textFile()]);
@@ -212,10 +216,12 @@ test('PC11: Hold comes first and nothing is Recommended at HIGH and CRITICAL; a 
   assert.equal((await labels({ files: [FILES[1]] }))[0], 'Approve and merge (Recommended)');
 });
 
-test('PC11b: a critical file below HIGH also puts Hold first with nothing Recommended (design rule 8)', async () => {
+test('PC11b: a critical file below HIGH puts Hold first with nothing Recommended (design rule 8), and the card names the file', async () => {
   const { buildCard } = await card();
+  const { cardText } = await import('./pr-card-lint.mjs');
   const facts = await gather({ files: [{ filename: 'scripts/github/pre-pr.mjs', status: 'modified', additions: 1, deletions: 1 }] });
   assert.equal(facts.band, 'ELEVATED');
+  assert.match(cardText(buildCard({ facts, text: TEXT })), /Critical files: scripts\/github\/pre-pr\.mjs/);
   assert.deepEqual(buildCard({ facts, text: TEXT }).options.map((o) => o.label), ['Hold', 'Approve and merge']);
 });
 
@@ -323,7 +329,7 @@ async function run(argv, { dir = makeTempDir('pr-card-'), gh = fakeGh(), oneTap 
   const { main } = await card();
   const lines = [];
   const say = (s) => lines.push(String(s));
-  const code = await main([...argv, '--dir', dir], { gh, config: { ...CONFIG, oneTap }, listedIds: [LISTED], out: say, err: say });
+  const code = await main([...argv, '--dir', dir], { gh, config: { ...CONFIG, oneTap }, listedIds: [LISTED, LISTED_PR], now: NOW, out: say, err: say });
   return { code, dir, text: lines.join('\n') };
 }
 function textFile(text = TEXT) {
@@ -397,8 +403,7 @@ test('PC23: the saved text holds the counts, and neither the text nor the file n
   const [row] = rowsIn(dir);
   assert.equal(row.planted, 'wrong-effect');
   const body = readFileSync(path.join(dir, row.file), 'utf8');
-  assert.match(body, /2 files, \+42 -6/);
-  assert.match(body, /2 of 2 checks/);
+  assert.match(body, /At 2026-12-22 19:52 Central: 2 files, \+42 -6\. 2 of 2 checks are green\./, 'a check that ends later must not make this card wrong');
   assert.doesNotMatch(`${row.file} ${body}`, /planted|wrong-effect/i);
 });
 
@@ -427,4 +432,10 @@ test('PC27: a PR with 130 files gets a card that passes: a surface with many fil
   const built = buildCard({ facts, text: TEXT });
   assert.match(cardText(built), /docs: 130 files/);
   assert.deepEqual(lintCard({ card: built, facts }).fails, []);
+});
+
+test('PC28: a planted wrong path is caught by the text of the agent only, not by a file name in the title', async () => {
+  const gh = fakeGh({ pull: { title: 'Docs for land-recheck.mjs' } });
+  const { dir } = await run(['save', '42', '--head', HEAD, '--text', textFile(), '--planted', 'wrong-path'], { gh });
+  assert.equal(rowsIn(dir)[0].lint, 'PASS', 'the agent text names no wrong path, so this planted card is not caught');
 });
