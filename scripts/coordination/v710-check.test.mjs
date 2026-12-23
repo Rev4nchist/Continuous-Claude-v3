@@ -721,6 +721,7 @@ test('M5: an older merge brings a side branch that is not on fork/main: the chec
 //     GIT_REPLACE_REF_BASE moves the replace refs to a place where the refusal does not look                                 -> T21
 //     the same variable hides a second parent that is not on fork/main                                                       -> T22
 //     a forged commit-graph file says that a side commit is a parent of an older commit of main                              -> T23
+//     a replace ref turns a commit into a tag, and git follows the tag to another commit: the head, the GO head or main         -> T24
 //   the FAIL line calls a silent edit beside a conflict a fixed conflict                                                     -> T16
 //   a dist file of a hook that the card does not own counts as a rebuild                                                     -> T17
 //   nobody knows that check 1 still judges a rebuilt dist file when the GO row lists it                                      -> T18
@@ -1061,6 +1062,57 @@ test('T21: GIT_REPLACE_REF_BASE hides a replace ref from the refusal: check 3 st
       const res = v710Check({ cwd: r.dir, go, head: edited, files: ['a.mjs'] });
       assert.equal(res.exitCode, 1, res.lines.join('\n'));
       assert.match(treeLine(res), new RegExp(`^FAIL check 3 .*${edited.slice(0, 8)}.*a\\.mjs`));
+    });
+  } finally { r.done(); }
+});
+
+/** A new annotated tag object that points to `commit`. Its sha: a replace ref to it makes plain git read another commit at the replaced sha. */
+function tagTo(r, commit) {
+  const name = `t-${commit.slice(0, 12)}`;
+  r.git('tag', '-a', '-m', 'a tag', name, commit);
+  return r.git('rev-parse', name);
+}
+
+test('T24: a replace ref turns the edited merge into a tag of a clean merge: check 3 still reads the edited merge', () => {
+  const r = makeRepo();
+  try {
+    const go = cardAndMain(r);
+    const edited = mergeWith(r, 'merge that moves the own line', () => { r.put('a.mjs', withOwn(10)); r.git('add', '-A'); });
+    r.git('checkout', '-q', '-b', 'clean', go);
+    const clean = mergeWith(r, 'clean merge', () => {});
+    withHiddenReplace(r, edited, tagTo(r, clean), () => {
+      assert.equal(r.git('rev-parse', `${edited}^{commit}`), clean, 'control: plain git follows the tag');
+      const res = v710Check({ cwd: r.dir, go, head: edited, files: ['a.mjs'] });
+      assert.equal(res.exitCode, 1, res.lines.join('\n'));
+      assert.match(treeLine(res), new RegExp(`^FAIL check 3 .*${edited.slice(0, 8)}.*a\\.mjs`));
+    });
+  } finally { r.done(); }
+});
+
+test('T24: a replace ref turns the new head into a tag of the GO head: exit 2, not "same head"', () => {
+  const r = makeRepo();
+  try {
+    const go = cardAndMain(r);
+    const edited = mergeWith(r, 'merge that moves the own line', () => { r.put('a.mjs', withOwn(10)); r.git('add', '-A'); });
+    r.git('replace', '-f', edited, tagTo(r, go));
+    assert.equal(r.git('rev-parse', `${edited}^{commit}`), go, 'control: plain git reads the GO head at the sha of the edited merge');
+    const res = v710Check({ cwd: r.dir, go, head: edited, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 2, res.lines.join('\n'));
+    assert.ok(res.lines.join('\n').includes(`refs/replace/${edited}`), res.lines.join('\n'));
+  } finally { r.done(); }
+});
+
+test('T24: a replace ref turns the proven main into a tag of a side commit: the shape check still names the side commit', () => {
+  const r = makeRepo();
+  try {
+    const { go, side } = cardAndSide(r);
+    const main = r.moveMain(() => { r.put('c.mjs', ['main change']); });
+    r.git('merge', '-q', '--no-edit', 'side');
+    const head = r.git('rev-parse', 'HEAD');
+    withHiddenReplace(r, main, tagTo(r, side), () => {
+      const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'], forkMain: main });
+      assert.equal(res.exitCode, 1, res.lines.join('\n'));
+      assert.match(res.lines.join('\n'), new RegExp(`FAIL shape: the second parent ${side.slice(0, 8)}`));
     });
   } finally { r.done(); }
 });
