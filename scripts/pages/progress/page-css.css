@@ -130,6 +130,7 @@ color:var(--color-fg);font:400 var(--cds-font-size-body)/1.47 var(--font-anthrop
 .lb-key{width:10px;height:10px;border-radius:2px;flex:none}
 .lb .s-done{background:var(--lb-c0)}.lb .s-work{background:var(--lb-heat-4);box-shadow:inset 0 0 0 1.5px var(--color-fg)}.lb .s-ready{background:var(--lb-heat-1)}
 .lb .s-backlog{background:var(--lb-heat-0);box-shadow:inset 0 0 0 1px var(--lb-edge)}.lb .s-blocked{background:repeating-linear-gradient(135deg,var(--lb-slate) 0 3px,color-mix(in oklab,var(--lb-slate) 55%,var(--color-panel)) 3px 5px)}
+.lb .s-parked{background:radial-gradient(var(--lb-slate) 35%,transparent 40%) 0 0/4px 4px,var(--lb-raised);box-shadow:inset 0 0 0 1px var(--lb-edge)}.lb .s-master{background:var(--lb-slate)}
 .lb-track{flex:1;height:8px;border-radius:999px;background:var(--lb-raised);box-shadow:inset 0 0 0 1px var(--lb-edge);overflow:hidden}
 .lb-fill{height:100%;background:var(--lb-accent)}
 .lb-chart{position:relative;min-height:180px}

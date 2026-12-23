@@ -136,7 +136,10 @@ dash.calc('burnup', {
     if (markD !== null && a > markD) return chip('is-hl', text, sr(' since the ask'));
     return chip('', text, sr(' since the ask'));
   }
+  /* A lane parked to 2027 is not waiting: it is named so, never flagged. Data from before the split has no such cell. */
+  const onList = (r) => r.on_2027_list === 'y' && r.state !== 'done';
   function stateChip(r) {
+    if (onList(r)) return chip('', 'Parked to 2027');
     if (r.state === 'blocked') return flag(STATE.blocked);
     if (r.state === 'held') return chip('is-good', STATE.held);
     if (r.state === 'master') return chip('', STATE.master);
@@ -220,8 +223,11 @@ dash.calc('burnup', {
     'left-replaced': () => goal(P().p_goal)?.code === 'replaced',
     sofar: () => rv('today.closed') !== null,
     'left-weeks': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.weeks_left !== ''; },
-    'left-none': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.weeks_left === '' && N(g.open) > 0; },
+    'left-none': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.code !== 'parked' && g.weeks_left === '' && N(g.open) > 0; },
     'left-nothing': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.weeks_left === '' && !(N(g.open) > 0); },
+    'left-parked': () => { const g = goal(P().p_goal); return !!g && g.code === 'parked' && N(g.open) > 0; },
+    /* Data from before the parked split has no such cell: the page then keeps its old words. */
+    split: () => rv('board.blocked_2027') !== null, nosplit: () => rv('board.blocked_2027') === null,
   };
   function sync() {
     const p = P(), ok = D('rollup').status === 'ok' && D('goals').status === 'ok';
@@ -317,6 +323,12 @@ dash.calc('burnup', {
     if (Math.abs(now) < K.min_compare || Math.abs(prior) < K.min_compare) { fill(el, t('too few to compare')); return; }
     const diff = now - prior, rel = diff / Math.abs(prior);
     fill(el, diff * BETTER[m] > 0 && Math.abs(rel) >= K.better_pct / 100 ? chip('is-good', 'better') : diff * BETTER[m] < 0 && Math.abs(rel) >= K.worse_pct / 100 ? flag('worse') : t('about the same'));
+  }, { inline: true });
+  /* An earlier value: the number with the snapshot it comes from, or why there is none. A missing snapshot is never "not shown". */
+  draw('was', ['rollup'], (el) => {
+    const id = resolve(el.getAttribute('data-id')), v = rv(id), why = rt(id);
+    if (v === null) { fill(el, why.startsWith('no ') ? mark(h('span', null, why), 'rollup', 'text', W('id', id)) : notShown()); return; }
+    fill(el, rn(id, fmt, 'span'), why ? t(` (${why})`) : null);
   }, { inline: true });
   draw('cat', ['rollup'], (el) => { const id = el.getAttribute('data-id'), v = rv(id); el.classList.toggle('is-none', v === 0); fill(el, v === 0 ? h('span', null, 'None') : rn(id, fmt, 'span')); }, { inline: true });
   draw('fresh', ['freshness'], (el) => { const f = el.getAttribute('data-f'), v = fresh()[f] ?? '—'; fill(el, mark(h('span', null, el.getAttribute('data-fmt') === 'day' ? day(v) : v), 'freshness', f)); }, { inline: true });
@@ -432,7 +444,9 @@ dash.calc('burnup', {
   /* ================= goals ================= */
   /* Geometry comes from the lane rows (a dropped count cell still draws); the printed numbers are goal cells. */
   const goalLanes = (key) => (R('lanes') || []).filter((l) => l.project === key);
-  const PARTS = [['done', 'Done', 's-done', (l) => l.state === 'done'], ['inwork', 'In work', 's-work', (l) => l.state === 'held' || l.state === 'active'], ['ready', 'Ready', 's-ready', (l) => l.state === 'ready'], ['backlog', 'Backlog', 's-backlog', (l) => l.state === 'backlog'], ['blocked', 'Blocked', 's-blocked', (l) => l.state === 'blocked']];
+  /* The parts do not overlap: a parked lane is in Parked and nowhere else, and the master card has its own part. */
+  const inPart = (...states) => (l) => !onList(l) && states.includes(l.state);
+  const PARTS = [['done', 'Done', 's-done', (l) => l.state === 'done'], ['inwork', 'In work', 's-work', inPart('held', 'active')], ['ready', 'Ready', 's-ready', inPart('ready')], ['backlog', 'Backlog', 's-backlog', inPart('backlog')], ['blocked', 'Blocked', 's-blocked', inPart('blocked')], ['on_list', 'Parked to 2027', 's-parked', onList], ['master', 'Master card', 's-master', inPart('master')]];
   function ringSvg(g, size) {
     const r = size / 2 - 6, sw = 8, gates = g.gates_total !== '' && N(g.gates_total) > 0, ls = goalLanes(g.key);
     const share = gates ? N(g.gates_done) / N(g.gates_total) : ls.filter((l) => l.state === 'done').length / Math.max(1, ls.length);
@@ -450,7 +464,7 @@ dash.calc('burnup', {
   function stateBar(g, where) {
     const ls = goalLanes(g.key), total = PARTS.reduce((a, p) => a + ls.filter(p[3]).length, 0) || 1;
     const bar = h('div', 'lb-bar'); bar.setAttribute('role', 'img');
-    bar.setAttribute('aria-label', PARTS.map(([k, l]) => `${g[k] === '' ? 'not shown' : g[k]} ${l.toLowerCase()}`).join(', '));
+    bar.setAttribute('aria-label', PARTS.filter(([k]) => g[k] !== undefined).map(([k, l]) => `${g[k] === '' ? 'not shown' : g[k]} ${l.toLowerCase()}`).join(', '));
     const key = h('ul', 'lb-bar-key');
     for (const [k, l, cls, test] of PARTS) {
       const n = ls.filter(test).length; if (!n) continue;
@@ -517,9 +531,9 @@ dash.calc('burnup', {
       return h('li', null, name, t(': '), r.state === 'done' ? chip('', 'Done') : flag(STATE[r.state] || r.state), r.note ? flag(r.note) : null);
     }));
   });
-  const TABS = { blocked: 1, work: 1, ready: 1, backlog: 1, asks: 1, done7: 1 };
+  const TABS = { blocked: 1, work: 1, ready: 1, backlog: 1, parked: 1, asks: 1, done7: 1 };
   const tab = () => (TABS[P().p_tab] ? P().p_tab : 'blocked');
-  const tabRows = (g, tb) => goalLanes(g).filter((l) => (tb === 'work' ? l.state === 'held' || l.state === 'active' : tb === 'asks' ? l.state !== 'done' && l.ask_day : tb === 'done7' ? l.state === 'done' && inDays(l.done_day, lim('done_tab_days') ?? 7) : l.state === tb));
+  const tabRows = (g, tb) => goalLanes(g).filter((l) => (tb === 'work' ? inPart('held', 'active')(l) : tb === 'parked' ? onList(l) : tb === 'asks' ? l.state !== 'done' && l.ask_day : tb === 'done7' ? l.state === 'done' && inDays(l.done_day, lim('done_tab_days') ?? 7) : inPart(tb)(l)));
   draw('gd-lanes', LANES, (el) => {
     const g = P().p_goal; if (!g) { fill(el); return; }
     laneList(el, tabRows(g, tab()).sort((a, b) => (a.band || 'P9').localeCompare(b.band || 'P9') || N(a.rank) - N(b.rank)), { ask: tab() === 'asks', empty: 'No lanes in this tab.' });

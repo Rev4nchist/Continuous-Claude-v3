@@ -184,4 +184,77 @@ export function currentStreak(values) {
   return n;
 }
 
+// ---- parked apart from waiting, goal states and the open line (card pages-v2-data-run-export, steps 4 and 5) ----------------------------
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** A day as the page words it: "8 Dec". */
+export const niceDay = (day) => `${Number(day.slice(8))} ${MONTHS[Number(day.slice(5, 7)) - 1]}`;
+
+/**
+ * Open lanes at the end of `day`. A lane is closed then when it is done now and its last close is on or before the day, or when the day is
+ * inside a span that a reopen ended. A done lane with no done day was created as done: it was never open.
+ */
+export function openAtEndOf(lanes, day) {
+  let n = 0;
+  for (const l of lanes) {
+    if (!(l.created_day <= day)) continue;
+    const closed = (l.state === 'done' && (l.done_day || l.created_day) <= day) || (l.reopened ?? []).some((s) => s.done_day <= day && day < s.reopen_day);
+    if (!closed) n += 1;
+  }
+  return n;
+}
+
+/** The blocked lanes of the open rows: all, the parked ones of them, the waiting rest, and the waiting ones with no ask. on_list: every state. */
+export function boardSplit(openLanes) {
+  const onList = openLanes.filter((l) => l.on_2027_list === 'y');
+  const blocked = openLanes.filter((l) => l.state === 'blocked');
+  const waiting = blocked.filter((l) => l.on_2027_list !== 'y');
+  return { blocked: blocked.length, on_list: onList.length, blocked_2027: blocked.length - waiting.length, waiting: waiting.length, noask: waiting.filter((l) => !l.ask_day).length };
+}
+
+/** The lanes of the two lane alerts. A parked lane is not "never started and old", and a lane its holder parked is not idle. */
+export function alertLanes(openLanes, limits) {
+  return {
+    unbanded: openLanes.filter((l) => l.on_2027_list !== 'y' && !l.band && l.never_claimed && l.age_d > limits.unbanded_days),
+    idle: openLanes.filter((l) => l.state === 'held' && l.lease_live && !l.parked_note && l.idle_raw > limits.idle_alert_days),
+  };
+}
+
+/** The earlier blocked value of a window: the waiting count of that day's snapshot, or no number and the reason. Never "held back". */
+export function blockedPrior(snapshot, day) {
+  if (!snapshot) return { value: '', text: `no snapshot for ${niceDay(day)}` };
+  if (typeof snapshot.blocked_waiting !== 'number') return { value: '', text: `no earlier count: the snapshot of ${niceDay(snapshot.day)} has no parked split` };
+  return { value: snapshot.blocked_waiting, text: `snapshot of ${niceDay(snapshot.day)}` };
+}
+
+/** The state of one goal. `open` counts its open lanes and `onList` the parked ones; `mapParked` is the map's park of the program goal. */
+export function goalStatus({ parkedProject, mapParked, replaced, gates, fDone, fTotal, open, onList }) {
+  const is = (code, status, why) => ({ code, status, why });
+  if (parkedProject) return is('parked', 'Parked', 'Parked on the board. No work is planned now.');
+  if (mapParked || (open > 0 && onList === open)) return is('parked', 'Parked to 2027', 'Every open lane of this goal waits for 2027. No forecast is made.');
+  if (replaced) return is('replaced', 'Finish line replaced', `The map replaced its finish lane with ${gates} gates. The project config still names the old lane, so it is not met.`);
+  if (!fTotal) return is('no_end', 'No finish line', 'No finish lanes are set, so this goal shows counts only.');
+  if (fDone >= fTotal && open) return is('finish_open', 'Finish lanes done, done-when not checked', 'All finish lanes are done on the board. The done-when text of this goal is not checked. The lane count is not readiness.');
+  if (fDone >= fTotal) return is('met', 'Met (close reason not recorded)', 'All finish lanes are done and no lane is open.');
+  return is('progress', 'In progress', 'Finish lanes are still open.');
+}
+
+/** Weeks to the end at the 14-day pace, over the lanes that are not parked. No number for a parked or replaced goal, or with no pace. */
+export function weeksLeft({ code, left, net14w }) {
+  return code !== 'replaced' && code !== 'parked' && net14w > 0 && left > 0 ? Math.round((10 * left) / net14w) / 10 : '';
+}
+
+/** The area of a lane. The 2027 row holds the parked lanes and no other: a lane the area map files there but that is not parked is unmapped. */
+export function areaFor(laneId, map, onList) {
+  if (onList) return LATER;
+  const area = areaOf(laneId, map);
+  return area === LATER ? UNMAPPED : area;
+}
+
+/** The goal counts of the lede and the quick card. In work is a goal with a lane that a session holds, not a status. Unassigned is no goal. */
+export function goalTallies(all) {
+  const goals = all.filter((g) => g.key !== 'unassigned');
+  const n = (test) => goals.filter(test).length;
+  return { met: n((g) => g.code === 'met'), working: n((g) => g.held > 0), finish_open: n((g) => g.code === 'finish_open'), no_end: n((g) => g.code === 'no_end') };
+}
+
 export { dayNo, dayOf };

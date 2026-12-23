@@ -8,8 +8,9 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, clockAndRef, runName, staleAfterHours, isParked, goIdleAlert, parseAreaMap, areaOf, staleMapRows, flagOf, areaRollup, requireExportOfRun, dayWindow, currentStreak } from './v2-rules.mjs';
+import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, clockAndRef, runName, staleAfterHours, isParked, goIdleAlert, parseAreaMap, staleMapRows, flagOf, areaRollup, requireExportOfRun, dayWindow, currentStreak, areaFor, openAtEndOf, boardSplit, alertLanes, blockedPrior, goalStatus, goalTallies, weeksLeft } from './v2-rules.mjs';
 import { canonicalFolder } from '../collect-facts.mjs';
+import { laneState, mapParkedIds, onLaterList } from '../lane-base.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // Output goes to a per-run folder: --out <dir> (required), so the bytes scanned are the bytes that upload.
@@ -138,6 +139,11 @@ const mapText = run('git', ['show', 'main:docs/review-engine/map.md']);
 const allRows = readJson('lanes-all.json').rows;
 const remindersOut = allRows.filter((l) => l.track === 'reminders').length;
 const raw = allRows.filter((l) => l.track !== 'reminders').map((l) => ({ ...l }));
+// Parked to 2027 is read before the mask: the map names lanes by their full id.
+const PARK_IDS = mapParkedIds(mapText);
+for (const l of raw) l.on_list = onLaterList(l, PARK_IDS, NOW);
+// A split that reads nobody as parked while the map still parks the program is a broken split, not a cleared list.
+if (isParked(mapText) && !raw.some((l) => l.on_list)) { console.error('build-v2: no lane reads as parked to 2027 while the map is parked; nothing written'); process.exit(2); }
 maskedN += maskLaneRows({ lanes: raw }, IDS);
 raw.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1));
 // The lane key holds no digit: a 3-digit key would collide with listed numbers (the seat scan counts every 3+ digit run).
@@ -179,10 +185,8 @@ for (const [finish, gates] of REPLACED) for (const g of gates) {
 const gatePath = new Map();
 for (const g of gateList) for (const d of g.deps) gatePath.set(d, [...(gatePath.get(d) ?? []), String(g.wave)]);
 
-// A program's master card (CONTEXT.md: the coordinator seat holds it and does no build work under it) gets the state "master":
-// it is never counted as held or in work, and never fires the idle alert.
-const MASTER_CARDS = new Set(['re-program']);
-const dstate = (l) => (l.state === 'done' ? 'done' : MASTER_CARDS.has(l.id) ? 'master' : l.held ? 'held' : l.state);
+// One state rule for every count (lane-base.mjs): a program's master card is "master" (never held or in work), and held is a live lease.
+const dstate = (l) => laneState(l, NOW);
 const lanes = raw.map((l) => {
   const open = l.state !== 'done';
   const ask = open && l.dave_ask_at ? chiDay(l.dave_ask_at) : '';
@@ -197,7 +201,9 @@ const lanes = raw.map((l) => {
     ask_day: ask, ask_age_d: ask ? T - dayNo(ask) : '', has_done_when: !!l.has_done_when, terminal: !!l.terminal,
     claims: l.claims ?? 0, reassigned_n: reassignedN.get(l.id) ?? 0,
     done_day: l.done_day ?? '', first_claim_at: isoMin(l.first_claim_at), done_at: l.done_at ? isoMin(l.done_at) : '',
-    area: areaOf(l.id, AREAS), has_next: flagOf(l, 'has_next'), has_waits_on: flagOf(l, 'has_waits_on'),
+    on_2027_list: l.on_list ? 'y' : 'n', area: areaFor(l.id, AREAS, l.on_list), has_next: flagOf(l, 'has_next'), has_waits_on: flagOf(l, 'has_waits_on'),
+    // Read by the counts below, written to no dataset.
+    parked_note: l.parked === true, dropped: l.dropped === true, reopened: l.reopened ?? [],
     wave: pl ? pl.wave : '', gate_path: [...new Set(gatePath.get(l.id) ?? [])].join(' '),
     waits_on: pl ? pl.waitsOn.map((x) => kOf.get(x)).filter(Boolean).join(' ') : '',
     waits_on_n: pl ? pl.waitsOn.map((x) => kOf.get(x)).filter(Boolean).length : '',
@@ -235,13 +241,13 @@ const placeDay = tally(claimRows.filter((a) => a.by === 'owner').map((a) => a.da
 
 const history = [];
 const firstPr = prDays.length ? prDays.reduce((a, b) => (a < b ? a : b)) : TODAY;
-let openRun = 0;
 for (let n = dayNo(HISTORY_FROM); n <= T; n++) {
   const d = dayOf(n); const lane = d >= HSTART;
-  if (lane) openRun += (createdDay.get(d) ?? 0) - (closedDay.get(d) ?? 0);
   history.push({ day: d, commits: cDay.get(d) ?? 0, prs: d >= firstPr ? (pDay.get(d) ?? 0) : '', closed: lane ? (closedDay.get(d) ?? 0) : '', created: lane ? (createdDay.get(d) ?? 0) : '',
-    claims: lane ? (claimDay.get(d) ?? 0) : '', reclaims: lane ? (reclaimDay.get(d) ?? 0) : '', placements: lane ? (placeDay.get(d) ?? 0) : '', open_eod: lane ? openRun : '' });
+    claims: lane ? (claimDay.get(d) ?? 0) : '', reclaims: lane ? (reclaimDay.get(d) ?? 0) : '', placements: lane ? (placeDay.get(d) ?? 0) : '', open_eod: lane ? openAtEndOf(lanes, d) : '' });
 }
+// The day-end count of the data day is the open pile itself: a difference means the replay lost a lane, and no page is written.
+if (history.at(-1).open_eod !== openL.length) { console.error(`build-v2: open at the end of ${TODAY} is ${history.at(-1).open_eod} by the replay and ${openL.length} on the board; nothing written`); process.exit(2); }
 // Lens: per series, total, best month and day, streaks, and the heat level of each day (quartile breaks of active days).
 for (const s of ['prs', 'commits', 'closed']) {
   const rows = history.filter((h) => h[s] !== '');
@@ -267,7 +273,8 @@ put('board.open_peak', openPeak.open_eod, openPeak.day);
 
 // Windows of 1, 7 and 14 days, each against the window of the same length before it.
 const snapAt = (n) => snapshots.find((s) => s.day === dayOf(n));
-const blockedNow = openL.filter((l) => l.state === 'blocked').length;
+// Blocked is two things: parked to 2027, and waiting. Only waiting is compared, alerted and called worse.
+const split = boardSplit(openL);
 const hrs = (l) => (l.first_claim_at && l.done_at ? (Date.parse(l.done_at) - Date.parse(l.first_claim_at)) / 36e5 : null);
 for (const w of [1, 7, 14]) {
   const v = { now: {}, prior: {} };
@@ -275,11 +282,14 @@ for (const w of [1, 7, 14]) {
     const o = v[off ? 'prior' : 'now'];
     const closed = doneL.filter((l) => inWin(l.done_day, w, off));
     o.closed = closed.length; o.closed_unclaimed = closed.filter((l) => l.never_claimed).length;
-    o.created = lanes.filter((l) => inWin(l.created_day, w, off)).length; o.net = o.created - o.closed;
+    // Net is the difference of the two day-end open counts, so a reopened lane counts.
+    const { from, to } = dayWindow(T, w, off);
+    o.created = lanes.filter((l) => inWin(l.created_day, w, off)).length; o.net = openAtEndOf(lanes, dayOf(to)) - openAtEndOf(lanes, dayOf(from - 1));
     o.claimed = claimRows.filter((a) => sessionClaim(a) && inWin(a.day, w, off)).length;
     o.prs = prDays.filter((d) => inWin(d, w, off)).length; o.commits = commitDays.filter((d) => inWin(d, w, off)).length;
     const hh = closed.map(hrs).filter((x) => x !== null); o.cycle = r1(median(hh)); o.cycle_n = hh.length;
-    const s = snapAt(T - w); o.blocked = off ? (s ? s.blocked : '') : blockedNow; o.blocked_day = off && s ? nice(s.day) : '';
+    const prior = off ? blockedPrior(snapAt(T - w), dayOf(T - w)) : { value: split.waiting, text: '' };
+    o.blocked = prior.value; o.blocked_day = prior.text;
   }
   for (const side of ['now', 'prior']) for (const [m, x] of Object.entries(v[side])) if (m !== 'blocked_day') put(`w${w}.${side}.${m}`, x, m === 'blocked' ? v[side].blocked_day : '');
   // The change in percent, only where it reads plainly (an earlier value above 0, a count, and under 100 percent).
@@ -298,13 +308,15 @@ put('today.claimed', claimRows.filter((a) => sessionClaim(a) && a.day === TODAY)
 // Board counts.
 const asks = openL.filter((l) => l.ask_day);
 put('board.lanes', lanes.length); put('board.open', openL.length); put('board.done', doneL.length); put('board.share', Math.round((100 * doneL.length) / Math.max(1, lanes.length)));
-put('board.blocked', blockedNow); put('board.blocked_share', Math.round((100 * blockedNow) / Math.max(1, openL.length)));
+put('board.blocked', split.blocked); put('board.blocked_share', Math.round((100 * split.blocked) / Math.max(1, openL.length)));
+put('board.waiting', split.waiting); put('board.waiting_share', Math.round((100 * split.waiting) / Math.max(1, openL.length)));
+put('board.blocked_2027', split.blocked_2027); put('board.on_2027_list', split.on_list);
 put('board.held', openL.filter((l) => l.state === 'held').length); put('board.lapsed', openL.filter((l) => l.state === 'active').length);
 put('board.p0_open', openL.filter((l) => l.band === 'P0').length); put('board.older7', openL.filter((l) => l.age_d > 7).length);
 put('board.never', openL.filter((l) => l.never_claimed).length);
 put('board.asks', asks.length); put('board.asks_blocked', asks.filter((l) => l.state === 'blocked').length);
 put('board.ask_oldest_d', asks.length ? Math.max(...asks.map((l) => l.ask_age_d)) : 0);
-put('board.noask', openL.filter((l) => l.state === 'blocked' && !l.ask_day).length);
+put('board.noask', split.noask);
 put('board.churn', openL.filter((l) => l.claims >= LIMITS.churn_claims || l.reassigned_n > 0).length);
 put('board.claims_week', claimRows.filter((a) => sessionClaim(a) && inWin(a.day, 7, 0)).length);
 for (const [d, n] of tally(asks.map((l) => l.ask_day))) put(`ask.${d}`, n, n * 2 > asks.length ? 'set together' : '');
@@ -312,9 +324,8 @@ for (const [d, n] of tally(asks.map((l) => l.ask_day))) put(`ask.${d}`, n, n * 2
 const bs = program.counts.byState;
 // The park of the review engine is the map.md section (v2-rules.mjs PARKED_HEADING); a missing heading is not parked, so the alert shows.
 const goIdle = goIdleAlert(program, isParked(mapText));
-const idleHeld = openL.filter((l) => l.state === 'held' && l.lease_live && l.idle_raw > LIMITS.idle_alert_days);
+const { idle: idleHeld, unbanded: unbandedOld } = alertLanes(openL, LIMITS);
 const oldAsks = asks.filter((l) => l.ask_age_d > LIMITS.ask_alert_days);
-const unbandedOld = openL.filter((l) => !l.band && l.never_claimed && l.age_d > LIMITS.unbanded_days);
 put('alert.go_idle', goIdle ? 1 : 0); put('alert.idle', idleHeld.length, idleHeld[0]?.k ?? '');
 put('alert.idle_d', idleHeld.length ? Math.max(...idleHeld.map((l) => Number(l.idle_d))) : 0);
 put('alert.old_asks', oldAsks.length); put('alert.unbanded', unbandedOld.length);
@@ -353,39 +364,39 @@ const goals = ORDER.map((k) => projects.find((p) => p.key === k)).filter(Boolean
   const fDone = Number(p.terminal_done) || 0, fTotal = Number(p.terminal_total) || 0;
   const c = (w, off, f) => mine.filter((l) => inWin(l[f], w, off)).length;
   const net = (w) => (c(w, 0, 'done_day') - c(w, 0, 'created_day')) / (w / 7);
-  let code, status, why;
-  if (p.parked) { code = 'parked'; status = 'Parked'; why = 'Parked on the board. No work is planned now.'; }
-  else if (replaced.length) { code = 'replaced'; status = 'Finish line replaced'; why = `The map replaced its finish lane with ${gates.length} gates. The project config still names the old lane, so it is not met.`; }
-  else if (!fTotal) { code = 'no_end'; status = 'No finish line'; why = 'No finish lanes are set, so this goal shows counts only.'; }
-  else if (fDone >= fTotal && open.length) { code = 'finish_open'; status = 'Finish lanes done, done-when not checked'; why = 'All finish lanes are done on the board. The done-when text of this goal is not checked. The lane count is not readiness.'; }
-  else if (fDone >= fTotal) { code = 'met'; status = 'Met (close reason not recorded)'; why = 'All finish lanes are done and no lane is open.'; }
-  else { code = 'progress'; status = 'In progress'; why = 'Finish lanes are still open.'; }
+  const parkedL = open.filter((l) => l.on_2027_list === 'y'), activeL = open.filter((l) => l.on_2027_list !== 'y');
+  const inState = (...s) => activeL.filter((l) => s.includes(l.state)).length;
+  const { code, status, why } = goalStatus({ parkedProject: !!p.parked, mapParked: p.key === 'review-engine' && isParked(mapText), replaced: replaced.length, gates: gates.length, fDone, fTotal, open: open.length, onList: parkedL.length });
   const net14w = net(14);
+  const dropped = mine.filter((l) => l.state === 'done' && l.dropped).length;
   return {
     key: p.key, ord: i + 1, name: clean(p.name.replace(' (parked)', ''), 60), status, code, why, proposed: !!p.proposed, parked: !!p.parked,
     finish_done: fDone, finish_total: fTotal, gates_done: gatesDone, gates_total: gates.length,
     created: mine.length, done: mine.length - open.length, open: open.length, pct: Math.round((100 * (mine.length - open.length)) / Math.max(1, mine.length)),
-    inwork: open.filter((l) => l.state === 'held' || l.state === 'active').length, ready: open.filter((l) => l.state === 'ready').length,
-    backlog: open.filter((l) => l.state === 'backlog').length, blocked: open.filter((l) => l.state === 'blocked').length,
+    built: mine.length - open.length - dropped, dropped,
+    // The state parts do not overlap: parked lanes and the master card stand apart from in work, ready, backlog and blocked.
+    inwork: inState('held', 'active'), ready: inState('ready'), backlog: inState('backlog'), blocked: inState('blocked'),
+    held: inState('held'), on_list: parkedL.length, master: inState('master'),
     asks: open.filter((l) => l.ask_day).length, done7: c(LIMITS.done_tab_days, 0, 'done_day'), created14: c(14, 0, 'created_day'), done14: c(14, 0, 'done_day'),
     growing: c(14, 0, 'created_day') > c(14, 0, 'done_day'), never: open.filter((l) => l.never_claimed).length,
     net7w: r1(net(7)), net14w: r1(net14w), net28w: r1(net(28)),
-    weeks_left: code !== 'replaced' && net14w > 0 && open.length ? r1(open.length / net14w) : '',
-    gap_nodw: open.filter((l) => ['ready', 'held', 'active'].includes(l.state) && !l.has_done_when).length,
-    gap_noask: open.filter((l) => l.state === 'blocked' && !l.ask_day).length, gap_noband: open.filter((l) => !l.band).length,
+    weeks_left: weeksLeft({ code, left: activeL.length, net14w }),
+    gap_nodw: activeL.filter((l) => ['ready', 'held', 'active'].includes(l.state) && !l.has_done_when).length,
+    gap_noask: activeL.filter((l) => l.state === 'blocked' && !l.ask_day).length, gap_noband: open.filter((l) => !l.band).length,
     program_done: p.key === 'review-engine' ? (bs.done ?? 0) : '', program_open: p.key === 'review-engine' ? program.counts.lanes - (bs.done ?? 0) : '',
     goal: clean(p.goal, CUT_GOAL), next_goal: clean(p.next_goal ?? '', CUT_GOAL),
   };
 });
-const goalCounts = { met: goals.filter((g) => g.code === 'met').length, open: goals.filter((g) => ['progress', 'replaced', 'finish_open'].includes(g.code)).length, none: goals.filter((g) => ['no_end', 'parked'].includes(g.code)).length };
-put('goals.met', goalCounts.met); put('goals.working', goalCounts.open); put('goals.no_end', goalCounts.none);
-put('goals.finish_open', goals.filter((g) => g.code === 'finish_open').length);
+const tallies = goalTallies(goals);
+for (const [k, v] of Object.entries(tallies)) put(`goals.${k}`, v);
 
 // Finish lanes and gates, one row each.
 const finishRows = [];
 for (const p of projects) for (const f of String(p.terminal_lanes ?? '').split(',').map((s) => s.trim()).filter(Boolean)) {
   const ln = laneById.get(f); const rep = REPLACED.has(f);
-  finishRows.push({ goal: p.key, kind: 'finish', k: ln ? kOf.get(f) : `x${keyOf(finishRows.length)}`, lane: clean(f, 60), state: ln ? dstate(ln) : 'not on board', note: rep ? 'replaced in the map' : '', wave: '', deps_done: '', deps_total: '', deps_blocked: '', deps_inwork: '' });
+  // A dropped finish lane still counts as done on the board (a done-when may allow it), so the row says that it was dropped.
+  const note = ln?.dropped ? 'dropped, not built' : rep ? 'replaced in the map' : '';
+  finishRows.push({ goal: p.key, kind: 'finish', k: ln ? kOf.get(f) : `x${keyOf(finishRows.length)}`, lane: clean(f, 60), state: ln ? dstate(ln) : 'not on board', note, wave: '', deps_done: '', deps_total: '', deps_blocked: '', deps_inwork: '' });
 }
 for (const g of gateList) {
   const dp = gateDeps(g.deps, laneById, dstate);
@@ -451,12 +462,12 @@ const freshness = [{ exported_at: noMs(meta.exported_at), export_shown: stamp(me
   ref: REF_NAME, today: TODAY, window_end: dayOf(T - 1), lane_era_day: HSTART, lane_era_from: nice(HSTART), history_from: nice(HISTORY_FROM), reminders_out: remindersOut, stale_after_h: meta.stale_after_hours }];
 
 // ---- write ----------------------------------------------------------------------------------------------------------------------------------
-const LANE_COLS = ['k', 'lane', 'title', 'project', 'band', 'state', 'rank', 'created_day', 'age_d', 'first_claim_day', 'never_claimed', 'last_work_day', 'idle_d', 'lease_live', 'goal', 'ask_day', 'ask_age_d', 'has_done_when', 'terminal', 'claims', 'reassigned_n', 'done_day', 'first_claim_at', 'done_at', 'wave', 'gate_path', 'waits_on', 'waits_on_n', 'area', 'has_next', 'has_waits_on'];
+const LANE_COLS = ['k', 'lane', 'title', 'project', 'band', 'state', 'rank', 'created_day', 'age_d', 'first_claim_day', 'never_claimed', 'last_work_day', 'idle_d', 'lease_live', 'goal', 'ask_day', 'ask_age_d', 'has_done_when', 'terminal', 'claims', 'reassigned_n', 'done_day', 'first_claim_at', 'done_at', 'wave', 'gate_path', 'waits_on', 'waits_on_n', 'area', 'has_next', 'has_waits_on', 'on_2027_list'];
 const STALE_H = staleAfterHours(meta); // the export's own limit (meta.stale_after_hours), not a typed 36
 const DATASETS = {
   lanes: { cols: LANE_COLS, rows: lanes, title: 'Lanes of the board', description: 'One row per lane of the continuous-claude lane board, reminder lanes left out. Titles are masked and cut. k is a key in created order.' },
   claims: { cols: ['k', 'day', 'how', 'by', 'reassigned'], rows: claimRows, title: 'Claims and placements', description: 'One row per claim, reclaim or placement in Now or Next. "by" is only session or owner: the export holds no session name.' },
-  goals: { cols: ['key', 'ord', 'name', 'status', 'code', 'why', 'proposed', 'parked', 'finish_done', 'finish_total', 'gates_done', 'gates_total', 'created', 'done', 'open', 'pct', 'inwork', 'ready', 'backlog', 'blocked', 'asks', 'done7', 'created14', 'done14', 'growing', 'never', 'net7w', 'net14w', 'net28w', 'weeks_left', 'gap_nodw', 'gap_noask', 'gap_noband', 'program_done', 'program_open', 'goal', 'next_goal'], rows: goals, title: 'Project goals', description: 'One row per project goal with the status rule applied (a finish lane the map replaced is not met). Net pace is lanes per week.' },
+  goals: { cols: ['key', 'ord', 'name', 'status', 'code', 'why', 'proposed', 'parked', 'finish_done', 'finish_total', 'gates_done', 'gates_total', 'created', 'done', 'open', 'pct', 'inwork', 'ready', 'backlog', 'blocked', 'asks', 'done7', 'created14', 'done14', 'growing', 'never', 'net7w', 'net14w', 'net28w', 'weeks_left', 'gap_nodw', 'gap_noask', 'gap_noband', 'program_done', 'program_open', 'goal', 'next_goal', 'built', 'dropped', 'held', 'on_list', 'master'], rows: goals, title: 'Project goals', description: 'One row per project goal with the status rule applied (a finish lane the map replaced is not met). Net pace is lanes per week.' },
   finish: { cols: ['goal', 'kind', 'k', 'lane', 'state', 'note', 'wave', 'deps_done', 'deps_total', 'deps_blocked', 'deps_inwork'], rows: finishRows, title: 'Finish lanes and gates', description: 'Finish lanes of each goal, and the gates that replace a finish lane, with their dependency lanes done of total.' },
   rollup: { cols: ['id', 'value', 'text'], rows: roll, title: 'Counts', description: 'Every count the page prints that is not a row cell: board counts, alerts, the 1, 7 and 14 day windows against the window before each, the never-started grid, lens stats, the review engine program state, the fixed limits and the upgrades source check. A cell the listed-id scan would count is left blank.' },
   history: { cols: ['day', 'commits', 'prs', 'closed', 'created', 'claims', 'reclaims', 'placements', 'open_eod', 'lv_prs', 'lv_commits', 'lv_closed'], rows: history, title: 'Daily history', description: 'Per Chicago day since 9 Jan: commits on main, pull requests merged on main (first-parent merges of fork pull requests), and lane counts of the lane board (empty before it): lanes closed and created, session claims and reclaims, owner placements, open lanes at the end of the day. lv_ columns are each series heat level (0 to 4, quartiles of active days). A cell the listed-id scan would count is left blank.' },

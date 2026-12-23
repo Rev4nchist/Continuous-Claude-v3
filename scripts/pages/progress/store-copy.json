@@ -10,11 +10,11 @@
     "page-script.js": "51028e0428fe437da2e103eaec4b1d6380f616e45f12d9fd2a37a4d5353ec555"
   },
   "pending": {
-    "sha256": "85e9f9c024d02734d4388cb58e2dd05152f214a9b694a42155e132210947ef4e",
+    "sha256": "7c49a9af3fdce96662e73d03a536c22aaf16e243598701374782c8b819c7f409",
     "parts": {
-      "page-src.html": "08025016ed0fca69a0435d3509eee5f176d3ce9443a21543d41bb1292f8d27da",
-      "page-css.css": "5a53d84932fa4d2a115d3faaffadf51392b83e6c50678b8cdace6ee18522385a",
-      "page-script.js": "a7fdc55dea917ab7d8ae8fffb9579ccd90b2b11d51c18125a18eca9489fa8db8"
+      "page-src.html": "374a992112153a4153013995b06e021ef1e5947a2a32484989e6c0e1116dcc93",
+      "page-css.css": "dd81126552bc103b2130851481263a10a2555098c113021c3ef56b053f64f102",
+      "page-script.js": "a20435e42ec424de318a6068192a0eed5d2bce150e41bfe1ea0bb0568e199c38"
     }
   }
 }
