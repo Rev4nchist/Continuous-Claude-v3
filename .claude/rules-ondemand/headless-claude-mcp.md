@@ -21,4 +21,4 @@ Key-unset alone is NOT sufficient. The connector loading + OAuth session are rel
 
 ## Reference implementations
 
-`scripts/scheduled-health-check.bat` (grant + log), `scripts/project-cards/sweep.mjs` (per-child key-strip + scoped grant + retry-once — the pipeline that never had the bug).
+`scripts/scheduled-health-check.bat` (grant + log).

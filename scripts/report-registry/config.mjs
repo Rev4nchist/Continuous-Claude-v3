@@ -112,6 +112,7 @@ export const LOG_HINT_BY_TYPE = {
   'FourthOS Sponsor': '~/.claude/logs/fourthos-weekly/',
   'System Health': '~/.claude/logs/health-check/',
   'Team Dashboard': '.claude/logs/dashboard-sync/',
+  // Retired 2026-12-22.
   'Project Portfolio': '.claude/logs/project-cards/',
   'Self-Improvement': '.claude/logs/self-improvement/',
   // Same chain as System Health (weekend-plan.mjs runs inside scheduled-health-check.bat).

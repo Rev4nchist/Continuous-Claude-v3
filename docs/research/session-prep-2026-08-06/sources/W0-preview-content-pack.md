@@ -8,7 +8,7 @@
 
 ## NAME SCRUBBING (MANDATORY — public site; G3)
 
-Real person names never appear in Tiers 1–2 except **Carly** and **Christian** (the addressed sponsors).
+Real person names never appear in Tiers 1–2 except **VP** and **CTO** (the addressed sponsors).
 Replacements: Toma Busarov → "the Principal Architect (Architecture)" · Vance/Cisco → "Engineering" ·
 Ivan → "RevOps" · Danny → "IT/Admin" · Michael → "identity/provisioning lead" · Donna → "an independent
 second review" · Jeff → "CS" · Lee/Kobe → "RevOps" · Marianne/Aztec → "the NetSuite admins" · Nisha →
@@ -17,7 +17,7 @@ second review" · Jeff → "CS" · Lee/Kobe → "RevOps" · Marianne/Aztec → "
 ## Data model (v2 fields)
 
 - headline: "The portal has everything except one written answer"
-- subheadline: "The plumbing is live, the prototypes exist, Engineering is building. Thursday's job is capturing Christian's boundary decision in writing."
+- subheadline: "The plumbing is live, the prototypes exist, Engineering is building. Thursday's job is capturing CTO's boundary decision in writing."
 - date: 2026-08-05 (preview; meeting Thu 2026-08-06)
 - shipped[] (chips, each with anchor):
   1. { "Research: 25 talks → 5 pilot decisions", "briefing.html#outcomes" }
@@ -28,7 +28,7 @@ second review" · Jeff → "CS" · Lee/Kobe → "RevOps" · Marianne/Aztec → "
 
 ## Sponsor actions (For Your Decision — briefing #sponsor-actions)
 
-- **action-01 (Christian)** — "Set the portal boundary — in writing, in the meeting."
+- **action-01 (CTO)** — "Set the portal boundary — in writing, in the meeting."
   Recommendation: confirm/narrow/reject the three-part starting proposal (Documentation Hub · Access
   Management · Tool Catalog). Decide by: Thursday's session. Cost of waiting: Engineering starts its own
   customer token-request screens within weeks — every verbal week makes the eventual boundary more
@@ -36,14 +36,14 @@ second review" · Jeff → "CS" · Lee/Kobe → "RevOps" · Marianne/Aztec → "
   portal-decay risk). Detail: the framing question verbatim — "Is the Developer Portal primarily a
   documentation/onboarding experience, or the customer-facing operational control centre for MCP
   integrations, token management and tool discovery?" Also resolves in one question whether
-  "PerformanceOS" is a second platform or a naming artifact. Owner: Christian.
-- **action-02 (Christian, conditional)** — "Name an owner for the tool-catalog security gate."
+  "PerformanceOS" is a second platform or a naming artifact. Owner: CTO.
+- **action-02 (CTO, conditional)** — "Name an owner for the tool-catalog security gate."
   Recommendation: assign now if any tool catalog survives scoping (escalated 07-30, still unowned).
   About a sprint of work; a POC-grade gated-pipeline pattern already exists to point at. If the answer
   is docs-only, this dissolves. Decide by: Thursday. Cost of waiting: catalog scope freezes with no gate.
-- **action-03 (Christian + Carly)** — "Book the architecture review."
+- **action-03 (CTO + VP)** — "Book the architecture review."
   Recommendation: a dated slot within two weeks. Open for 3+ weeks; three connectors keep building on a
-  design Christian has not signed off — a late correction gets more expensive each week. Owner: sponsors.
+  design CTO has not signed off — a late correction gets more expensive each week. Owner: sponsors.
 - **FYI card (dashed .fyi variant)** — "Six research decisions from 07-30 get their checkpoint statuses
   in Thursday's meeting." The 08-05 auto-report correctly skipped (no recorded movement), so no
   checkpoint outcome exists on record for any of them; Dave states each status live and lands outcomes
@@ -62,13 +62,13 @@ second review" · Jeff → "CS" · Lee/Kobe → "RevOps" · Marianne/Aztec → "
 2. **External Developer Portal** · Shape · Yellow · DECISION NEEDED. Knowledge-transfer complete: the MCP
    server and token model are understood; the scope is not. The portal is not greenfield — a live tool
    server (300+ tools), a live 25-endpoint token-management API, and a working prototype of every portal
-   surface (on mock data) already exist. Blocked on exactly one thing: Christian's written boundary
+   surface (on mock data) already exist. Blocked on exactly one thing: CTO's written boundary
    answer (action-01). Three moves start regardless: walk-and-time a vendor's first tool call, an MCP
    tool-testing agent (generates the reliability data any catalog needs), a docs-from-registry spike.
 3. **NetSuite Connector** · Shape · Yellow · DECISION NEEDED. The architecture gate passed: the chosen
    approach is confirmed viable in Fourth's own tenant, with a written decision record — the build path
    is decided without waiting on further admin access. Admin dependency partially cleared (the fallback
-   path stays real). One governance finding worth a Christian-level conversation: the tenant already
+   path stays real). One governance finding worth a CTO-level conversation: the tenant already
    carries several active AI-labelled access roles today, ahead of this governed connector — a check is
    underway that none grants unrestricted data read. Next: secure the remaining admin items (sandbox
    access, integration rights, service tier).
@@ -89,7 +89,7 @@ second review" · Jeff → "CS" · Lee/Kobe → "RevOps" · Marianne/Aztec → "
    sponsor brief.
 9. **AI Platform Architecture Alignment** · Shape · Yellow · DECISION NEEDED → action-03.
 10. **AI Governance & Research Cadence** · Shape · Yellow. Reinstating the alternating weekly
-    Governance/Education and Research meetings; needs Carly's note to leadership to lock the cadence.
+    Governance/Education and Research meetings; needs VP's note to leadership to lock the cadence.
 11. **Zendesk Connector** · Shape · Yellow. Rebuild scoped on the Salesforce mold (~2 quarters out);
     interim manual report path confirmed for EBRs.
 

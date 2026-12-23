@@ -34,7 +34,7 @@ const FIXTURE = [
   h('heading_3', 'Sponsor staleness', 'b-digest-sub'),      // sub-heading INSIDE digest
   para('ProjA sponsor report 12d stale', 'b-digest-3'),
   h('heading_2', '📓 Capture', 'b-capture-h'),
-  para('human note: call Carly re budget', 'b-capture-1'),
+  para('human note: call VP re budget', 'b-capture-1'),
   para('human note: idea for v1 poller', 'b-capture-2'),
 ];
 
