@@ -39,7 +39,7 @@ import { bandOf } from './review-router.mjs';
 import { CR_CENTS_PER_FILE, CR_RUN_LIMIT, carriesNewCode, crPaths, makeGit, runUsesSlot } from './pre-pr.mjs';
 import { SUMMARY_REL, changeOf, hashOf, summaryFieldsOf } from './lib/pr-summary.mjs';
 import { canonRepo, repoOfFolder } from './lib/repo-of-folder.mjs';
-import { readRows } from '../coordination/seat-facts.mjs';
+import { checkGo, readRows } from '../coordination/seat-facts.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
@@ -690,9 +690,20 @@ function readBandFor(prHead, labels) {
   return null;
 }
 
-/** True when a go or go-kept row of the seat is at exactly this head. Any read error is false: the question is then asked. */
-function goRowAt(head) {
-  try { return Boolean(head) && readRows({ head }).some(({ row }) => ['go', 'go-kept'].includes(row.kind) && row.result === 'PASS'); } catch { return false; }
+/** One line: why this open-pr question was asked (prflow-one-tap). Printed to stderr by main, never put in the question text. */
+function openPrWhy(data, args, stampOk) {
+  const h7 = (x) => String(x ?? '').slice(0, 7);
+  const reasons = [];
+  if (!data.stampHead) reasons.push('no pre-pr stamp in this folder');
+  else if (String(data.stampHead).toLowerCase() !== String(data.head).toLowerCase()) reasons.push(`stamp head ${h7(data.stampHead)} is not the branch head ${h7(data.head)}`);
+  else if (data.fails > 0) reasons.push(`the stamp has ${data.fails} failed row${data.fails === 1 ? '' : 's'}`);
+  if (stampOk) {
+    if (data.ccv3 !== true) reasons.push('this folder is not a CCv3 checkout (the standing yes is for CCv3 only)');
+    if (data.enforced !== true) reasons.push('decisions.enforce is off, so the gate only warns');
+    if (data.ccv3 === true && data.goRow !== true) reasons.push(`no seat GO row at ${h7(data.head)}${data.goWhy ? ` (${data.goWhy})` : ''}`);
+  }
+  if (args?.gateDenied === true) reasons.unshift('decision-gate denied the create');
+  return reasons.join('; ') || 'the standing yes did not apply (no reason found)';
 }
 
 /** True when decisions.enforce is true. With the flag false the gate only warns, so the question is then asked. */
@@ -705,7 +716,37 @@ function isCcv3Folder() {
   try { return canonRepo(repoOfFolder(process.cwd(), { ccv3Root: ROOT, defaultRepo: DEFAULT_REPO }), DEFAULT_REPO) === DEFAULT_REPO; } catch { return false; }
 }
 
-/** { branch, head, stampHead, stampAt, rows, fails, change, cliDetail, costUsd, capLeftUsd, now, ccv3, goRow, enforced } for open-pr. */
+const KEPT_WALK = 11; // V7.10 keeps a GO over at most 10 merges: the GO head is within 11 first-parent steps of the head.
+const gitOut = (cwd, args) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }); return r.status === 0 ? r.stdout.trim() : null; };
+
+const plain = (s, n) => String(s ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, n);
+
+/**
+ * A kept head (prflow-one-tap, seat ruling 12-17): the head is a stored GO head plus merges of fork/main. The proof is the seat's own check-go
+ * verb (seat-facts.mjs checkGo: same lane, the seat's file list, v710-check on each merge). On a pass it writes the go-kept row that decision-gate
+ * reads, so "no question" is said only when the gate will allow the create. No file the builder wrote counts: the go row is seat-written.
+ * `rows` are the store rows already read (one scan). { ok, lane, go, why } - why is set when it is not ok.
+ */
+export function keptGoOf(head, cwd = process.cwd(), rows = null) {
+  try {
+    const top = gitOut(cwd, ['rev-parse', '--show-toplevel']) ?? cwd;
+    if (gitOut(top, ['rev-parse', '--verify', '--quiet', 'refs/remotes/fork/main']) === null) return { ok: false, why: 'refs/remotes/fork/main is missing: run git fetch fork' };
+    const chain = (gitOut(top, ['rev-list', '--first-parent', '-n', String(KEPT_WALK), head]) ?? '').split(/\r?\n/).filter(Boolean).slice(1);
+    const all = rows ?? readRows({});
+    const found = chain.map((c) => all.find(({ row }) => row.head === c && row.kind === 'go' && row.result === 'PASS')).find(Boolean);
+    if (!found) return { ok: false, why: 'no seat GO row on the first 10 parents either' };
+    const { lane, head: go } = found.row;
+    const r = checkGo({ lane, head, cwd: top });
+    if (r.exitCode === 0) return { ok: true, lane, go };
+    const causes = r.lines.map((l) => String(l).trim()).filter((l) => l.startsWith('cause:'));
+    const cause = causes.find((l) => /FAIL/.test(l) && !l.startsWith('cause: row ')) ?? causes[0] ?? r.lines[0];
+    return { ok: false, lane, go, why: `V7.10 check-go against GO head ${go.slice(0, 7)} did not keep it: ${plain(String(cause).replace(/^cause:\s*/, ''), 170)}` };
+  } catch (err) {
+    return { ok: false, why: `V7.10 not checked: ${plain(String(err.message).split('\n')[0], 80)}` };
+  }
+}
+
+/** { branch, head, stampHead, stampAt, rows, fails, change, cliDetail, costUsd, capLeftUsd, now, ccv3, goRow, goVia, goWhy, enforced } for open-pr. */
 export async function gatherOpenPr({ branch }) {
   const t = branchTarget(branch, process.cwd());
   const stamp = readStamp();
@@ -713,11 +754,28 @@ export async function gatherOpenPr({ branch }) {
   const cli = results.find((r) => r.step === 'coderabbit');
   const left = await capLeft();
   const ccv3 = isCcv3Folder();
-  const goRow = ccv3 && stamp?.head === t.head && goRowAt(t.head); // the store scan is slow: only when the skip can happen
+  const canSkip = ccv3 && String(stamp?.head ?? '').toLowerCase() === String(t.head ?? '').toLowerCase(); // the store scan is slow: only when the skip can happen
+  let goRow = false;
+  let goVia = null;
+  let goWhy = null;
+  if (canSkip) {
+    let rows = null;
+    try { rows = readRows({}); } catch { goWhy = 'the seat GO store could not be read'; }
+    if (rows !== null) {
+      goRow = rows.some(({ row }) => row.head === t.head && ['go', 'go-kept'].includes(row.kind) && row.result === 'PASS');
+      if (goRow) goVia = 'row';
+      else {
+        const kept = keptGoOf(t.head, process.cwd(), rows);
+        goRow = kept.ok;
+        goVia = kept.ok ? 'v710' : null;
+        goWhy = kept.ok ? null : kept.why;
+      }
+    }
+  }
   return {
     branch: t.name, head: t.head, missing: t.missing === true, stampHead: stamp?.head ?? null, stampAt: stamp?.at ?? null,
     rows: results.length, fails: results.filter((r) => r.status === 'FAIL').length, change: readChange(stamp), cliDetail: cli?.detail ?? null, costUsd: costOfDetail(cli?.detail),
-    capLeftUsd: left.usd, capWhy: left.why, now: new Date().toISOString(), ccv3, goRow, enforced: isEnforced(),
+    capLeftUsd: left.usd, capWhy: left.why, now: new Date().toISOString(), ccv3, goRow, goVia, goWhy, enforced: isEnforced(),
   };
 }
 
@@ -883,9 +941,10 @@ export function planOf(step, data, args) {
     // The standing yes (Dave, 12-08): decision-gate allows the create with no tap. A question here would spend a tap it does not need.
     // This is no check: decision-gate stays the only judge, and after its deny --gate-denied asks the tap.
     if (ok && data.ccv3 === true && data.goRow === true && data.enforced === true && args?.gateDenied !== true) {
-      return { refuse: 'No question needed: run the draft create alone (the form is in "Standing yes for a draft open"). Ask only if decision-gate denies it, with ship-ask open-pr --gate-denied --json.' };
+      const kept = data.goVia === 'v710' ? ' The GO is kept: seat-facts check-go ran V7.10 against the stored GO head and wrote the go-kept row the gate reads.' : '';
+      return { refuse: `No question needed: run the draft create alone (the form is in "Standing yes for a draft open"). Ask only if decision-gate denies it, with ship-ask open-pr --gate-denied --json.${kept}` };
     }
-    return { spec: ok ? openPrSpec(data) : rerunPrePrSpec(data), key: decisionKey({ branch: data.branch }), head: data.head, tree: null };
+    return { spec: ok ? openPrSpec(data) : rerunPrePrSpec(data), key: decisionKey({ branch: data.branch }), head: data.head, tree: null, why: openPrWhy(data, args, ok) };
   }
   if (step === 'cli-skip') {
     const same = data.stampHead && data.head && String(data.stampHead).toLowerCase() === String(data.head).toLowerCase();
@@ -973,9 +1032,10 @@ async function main() {
     const plan = planOf(o.step, await dataOf(o), o);
     if (plan.refuse) { console.error(`ship-ask: no question: ${plan.refuse}`); process.exit(1); }
     if (!plan.head || !plan.key) { console.error('ship-ask: no question: the head or the branch could not be read.'); process.exit(1); }
-    if (o.text) { console.log(`${textOf(plan.spec)}\nship-ask: no offer was written and no tap can be recorded from this text. Ask with --json.`); return; }
+    if (o.text) { if (plan.why) console.error(`ship-ask: asked because: ${plan.why}`); console.log(`${textOf(plan.spec)}\nship-ask: no offer was written and no tap can be recorded from this text. Ask with --json.`); return; }
     const w = offerWrite({ step: STORE_STEP[o.step], key: plan.key, head: plan.head, spec: plan.spec, tree: plan.tree, cwd: process.cwd() });
     if (!w.ok) { console.error(`ship-ask: the offer was not written (${w.reason}). Do not ask.`); process.exit(1); }
+    if (plan.why) console.error(`ship-ask: asked because: ${plan.why}`);
     console.log(JSON.stringify(plan.spec));
   } catch (err) {
     console.error(`ship-ask: could not build the question (${String(err.message).split('\n')[0]})`);
