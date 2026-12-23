@@ -227,7 +227,7 @@ const ALLOWED_LANE_KEYS = [
 const HELD_LANE_KEYS = [...ALLOWED_LANE_KEYS, 'goal', 'holder', 'holder_label', 'parked'].sort();
 /** The keys that may hold a session handle ("name #sid8"). Nothing else in any document may. */
 const LABEL_KEYS = ['by', 'closed_by', 'holder_label'];
-const laneKeys = (l) => [...(l.held ? HELD_LANE_KEYS : ALLOWED_LANE_KEYS), ...(l.state === 'done' ? ['closed_by', 'dropped'] : ['later']), ...(l.reopened ? ['reopened'] : [])].sort();
+const laneKeys = (l) => [...(l.held ? HELD_LANE_KEYS : ALLOWED_LANE_KEYS), ...(l.state === 'done' ? ['closed_by', 'dropped'] : ['later']), ...(l.reopened ? ['reopened'] : []), ...(l.holder_name ? ['holder_name'] : [])].sort();
 
 describe('export-dash-data.mjs against a scratch database', () => {
   let dir;

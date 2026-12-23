@@ -139,16 +139,17 @@ function tiles(f) {
   const taps = (f.notes.open_taps || []).length;
   const oldest = f.board.asks.count ? `oldest ${f.board.asks.oldest_days} d` : taps ? `${taps} open tap${taps === 1 ? '' : 's'}, no lane ask` : 'none waiting';
   const running = heldLanes(f.board);
+  const readAt = String(f.asof?.chicago || '').slice(11, 16);
   const model = decideModel(f, f.notes);
   // With a decisions map the tile counts the decide rows and prints the raw flagged count beside them.
   const waitTile = model
-    ? [model.decide.length + taps, 'decide today', `flagged ${model.flagged}${taps ? `, ${taps} open tap${taps === 1 ? '' : 's'}` : ''}`]
+    ? [model.decide.length + taps, 'open taps and asks', `flagged ${model.flagged}${taps ? `, ${taps} open tap${taps === 1 ? '' : 's'}` : ''}`]
     : [waits, 'wait on you', oldest];
   return [
     [f.lands.length, 'lands', f.day.date],
     waitTile,
     [f.board.new_cards ?? 'not checked', 'new cards', f.day.date],
-    [running, 'lanes held', 'now'],
+    [running, 'lanes held', readAt ? `at ${readAt}` : f.day.date],
   ].map(([n, label, sub]) => `<div class="tile"><b>${esc(n)}</b>${esc(label)}<br><span>${esc(sub)}</span></div>`).join('');
 }
 
@@ -183,13 +184,27 @@ const lastEvent = (s) => [s.last_work_at, s.last_note_at].filter((t) => Number.i
 /** The seat's typed next wins. "no NEXT in note" needs a real false: an export without the flag says nothing. */
 const nextCell = (s, typed) => typed || (s.has_next === false ? 'no NEXT in note' : '');
 
+/** What a held lane does now: a park note, work, or a wait (review, blocked). Empty on facts with no lane state. */
+const laneWord = (s) => (s.parked_note ? 'parked' : s.state === 'active' ? 'working' : s.state ? 'waits' : '');
+const heldTitle = (board) => `Held lanes (${board.sessions.length}, by ${new Set(board.sessions.map((s) => s.holder || 'no holder')).size} sessions), CCv3 board only`;
+
 function sessionsTable(f, notes) {
   const by = notes.sessions || {};
-  const rows = f.board.sessions.map((s) => {
+  // The lanes in work come first.
+  const ordered = [...f.board.sessions].sort((a, b) => Number(laneWord(b) === 'working') - Number(laneWord(a) === 'working'));
+  const rows = ordered.map((s) => {
     const at = lastEvent(s);
-    return `<tr><td>${esc(s.holder || 'no holder')}</td><td><code>${esc(s.lane)}</code></td><td>${esc((by[s.lane] || {}).goal || s.goal || s.title)}</td><td>${at ? stamp(at, f.day.date) : 'not checked'}</td><td>${esc(nextCell(s, (by[s.lane] || {}).next))}</td></tr>`;
+    return `<tr><td>${esc(s.holder || 'no holder')}</td><td><code>${esc(s.lane)}</code></td><td>${laneWord(s)}</td><td>${esc((by[s.lane] || {}).goal || s.goal || s.title)}</td><td>${at ? stamp(at, f.day.date) : 'not checked'}</td><td>${esc(nextCell(s, (by[s.lane] || {}).next))}</td></tr>`;
   });
-  return `<div class="scroll"><table><thead><tr><th>Session</th><th>Lane</th><th>Goal</th><th>Last event</th><th>Next</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+  return `<div class="scroll"><table><thead><tr><th>Session</th><th>Lane</th><th>State</th><th>Goal</th><th>Last event</th><th>Next</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+}
+
+/** The day's pre-pr runs in one line, each start accounted for. */
+function runsLine(runs) {
+  if (!runs) return 'not checked';
+  const p = runs.pair;
+  if (!p) return `${runs.starts} starts, ${runs.fail} FAIL of ${runs.ends} ended`;
+  return `${p.starts} starts: ${p.pass} PASS, ${p.fail} FAIL, ${p.running} still on${p.error ? `, ${p.error} ERROR` : ''}${p.lost ? `, ${p.lost} lost` : ''}${p.carried ? `; ${p.carried} more ended from the day before` : ''}`;
 }
 
 /**
@@ -202,7 +217,7 @@ function datedRead(tests, facts) {
   const open = tests.filter((t) => t.status !== 'met').map((t) => ({ ...t, date: dueDay(t.due, today) })).filter((t) => t.date)
     .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id, 'en', { numeric: true }));
   const first = open[0];
-  return first ? { ...first, overdue: first.date < today } : null;
+  return first ? { ...first, overdue: first.date < today, past: open.filter((t) => t.date < today).length } : null;
 }
 
 /** The link colour of the theme, written with the v1 lines only: they hold the one link style of the page. */
@@ -214,8 +229,11 @@ function v1Lines(facts, v1) {
   if (v1.broken) return '<p>v1 tests: not checked</p>';
   const link = (text) => `<a href="${esc(v1.url)}">${esc(text)}</a>`;
   const read = datedRead(v1.tests, facts);
-  const line = read ? `<p>${read.overdue ? 'Overdue' : 'Next dated'} read: ${esc(read.date.slice(5))}, ${esc(read.name)} (${esc(read.id)}). ${link('Path to done')}</p>` : '';
-  return `${V1_STYLE}<p>${link(`v1 tests met ${v1.counted.met} of ${v1.counted.total}`)}</p>${line}\n`;
+  const lead = !read ? '' : read.overdue ? `${read.past} dated ${read.past === 1 ? 'read is' : 'reads are'} past, the oldest is ${esc(read.date.slice(5))}: ` : `Next dated read: ${esc(read.date.slice(5))}, `;
+  const line = read ? `<p>${lead}${esc(read.name)} (${esc(read.id)}). ${link('Path to done')}</p>` : '';
+  // The count is as old as its evidence: the v1 notes say the day it was written.
+  const dated = v1.written ? ` (evidence written ${esc(String(v1.written).slice(5))})` : '';
+  return `${V1_STYLE}<p>${link(`v1 tests met ${v1.counted.met} of ${v1.counted.total}`)}${dated}</p>${line}\n`;
 }
 
 /**
@@ -233,7 +251,9 @@ export function renderToday(facts, notes = {}, v1 = null) {
   const nothingToRead = (s) => s.name === 'gh' && !s.ok && !facts.lands.length;
   const bad = (facts.sources || []).filter((s) => !s.ok && !nothingToRead(s)).map((s) => s.name);
   // The lane export is refreshed by a /pages-update run (collect --export) or the nightly snapshot, so its own read time prints: one clock stamp would hide an old export.
-  const src = (facts.sources || []).map((s) => (nothingToRead(s) ? 'gh: nothing to read' : `${s.name} ${s.ok ? `${s.stale ? 'stale' : 'ok'}${s.name === 'lane-export' && s.read_at ? ` (exported ${stamp(s.read_at, facts.day.date)})` : ''}` : 'not checked'}`)).join(', ');
+  const src = (facts.sources || []).map((s) => (nothingToRead(s) ? 'gh: nothing to read' : `${s.name} ${s.ok ? `${s.stale ? 'stale' : 'ok'}${s.name === 'lane-export' && s.read_at ? ` (exported ${stamp(s.read_at, facts.day.date)})` : ''}` : 'not checked'}`)).concat(v1 ? [`v1 ${v1.broken ? 'not checked' : 'ok'}`] : []).join(', ');
+  // The time of the read stands beside the date: the numbers below are of that minute, not of now.
+  const readAt = String(facts.asof?.chicago || '').slice(11, 16);
   // The T0 banner keys on the age of the lane export, not only on the build age: it shows at build time when the source is stale, and the page
   // script raises it when an open page passes the export limit.
   const laneSrc = (facts.sources || []).find((s) => s.name === 'lane-export' && s.ok && Number.isFinite(Date.parse(s.read_at)));
@@ -247,12 +267,12 @@ export function renderToday(facts, notes = {}, v1 = null) {
 <div class="wrap">
 <div class="banner" id="stale" hidden>This page is older than ${STALE_HOURS} hours. Run /pages-update.</div>
 ${exportBanner}
-<h1>${PAGE_TITLE}</h1><div class="sub">${esc(facts.day.date)}${facts.day.why !== 'today' && facts.day.why !== 'given' ? ` (${esc(facts.day.why)})` : ''}</div>
+<h1>${PAGE_TITLE}</h1><div class="sub">${esc(facts.day.date)}${readAt ? `, as of ${readAt}` : ''}${facts.day.why !== 'today' && facts.day.why !== 'given' ? ` (${esc(facts.day.why)})` : ''}</div>
 <p class="headline">${esc(notes.headline || (f.board ? `${facts.lands.length} lands on ${facts.day.date}. ${f.board.asks.count} lane asks wait on you.` : `${facts.lands.length} lands on ${facts.day.date}. Lane facts are not checked.`))}</p>
 ${v1Lines(facts, v1)}<div class="tiles">${tiles(f)}</div>${stuckBox}${parkedLine}
 <h2>Waits on you</h2>${waits(f, notes)}
-<h2>Lands</h2>${landsTable(f)}<p class="sub">PR taps today: ${facts.taps ? facts.taps.count : 'not checked'}. Pre-pr: ${facts.runs ? `${facts.runs.starts} starts, ${facts.runs.fail} FAIL of ${facts.runs.ends} ended` : 'not checked'}.</p>
-<h2>Sessions</h2>${f.board ? sessionsTable(f, notes) : `<p>${NO_BOARD}</p>`}
+<h2>Lands</h2>${landsTable(f)}<p class="sub">PR taps${readAt ? ` by ${readAt}` : ''}: ${facts.taps ? facts.taps.count : 'not checked'}. Pre-pr: ${runsLine(facts.runs)}.</p>
+<h2>${f.board ? esc(heldTitle(f.board)) : 'Sessions'}</h2>${f.board ? sessionsTable(f, notes) : `<p>${NO_BOARD}</p>`}
 ${notToday ? `<h2>Not today</h2><ul>${notToday}</ul>` : ''}
 <footer>Read at ${esc(facts.asof.chicago)} Chicago from the clock. Sources: ${esc(src)}.${bad.length ? ` Not checked: ${esc(bad.join(', '))}.` : ''}</footer>
 </div><script>var a=${JSON.stringify(Date.parse(facts.asof.iso))};var L=${STALE_HOURS * 3600000};var e=${exportMs === null ? 'null' : exportMs};var EL=${LANE_EXPORT_STALE_HOURS * 3600000};function chk(){var n=Date.now();if(n-a>L)document.getElementById('stale').hidden=false;if(e!==null&&n-e>EL){var x=document.getElementById('stale-export');x.hidden=false;x.textContent='The lane export is '+Math.floor((n-e)/3600000)+' hours old, so the asks, sessions and lease numbers may be old. Run /pages-update.';}}chk();setTimeout(chk,Math.max(0,a+L-Date.now())+1000);if(e!==null)setTimeout(chk,Math.max(0,e+EL-Date.now())+1000);document.addEventListener('visibilitychange',chk);</script>`;

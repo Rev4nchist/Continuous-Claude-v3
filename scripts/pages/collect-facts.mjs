@@ -111,7 +111,7 @@ export function boardFacts(rows, nowMs, parkIds = new Set(), leaseAtMs = nowMs) 
       // The master card and a reminder stay in the session list and out of the held count. A park note says the holder put it aside.
       ...(isBoardLane(r) && !MASTER_CARDS.has(r.id) ? {} : { apart: true }), ...(r.parked === true ? { parked_note: true } : {}),
       // holder is the session's chosen name (the export's `holder`); the label with its handle is the fallback. goal is the GOAL sentence of the note.
-      lane: r.id, holder: r.holder || r.holder_label || null, goal: r.goal || null, title: r.title, band: r.band || null,
+      lane: r.id, holder: r.holder_name || r.holder || r.holder_label || null, goal: r.goal || null, title: r.title, band: r.band || null, state: r.state || null,
       last_work_at: r.last_work_at || null, last_note_at: r.last_note_at || null, lease_expires_at: r.lease_expires_at || null,
       has_next: typeof r.has_next === 'boolean' ? r.has_next : null,
       // B2: a session that wrote a note is not idle. The idle time counts from the newer of the last work and the last note.
