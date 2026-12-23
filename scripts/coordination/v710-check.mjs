@@ -19,7 +19,10 @@
 // Check 3 (merge tree): each merge of the chain, against its own two parents, has the tree that `git merge-tree --write-tree` makes of them. Any other tree
 //   is an edit made inside the merge: exit 1, with the merge and the files. A real conflict is exit 1 too and says "conflict": a person fixed it, so it needs a new GO.
 //   One exception (seat ruling 2026-12-22): a new content of a dist file that check 2 permits for this card is a rebuild. It keeps the GO and the line names it.
-//   A new mode, a new type, an added or a deleted dist file is no rebuild.
+//   A new mode, a new type, an added or a deleted dist file is no rebuild. Check 1 still compares a dist file that --files lists, so a rebuild with new lines is exit 1 there.
+//   Git settings of the machine can change the merge and git's own merge in the same way, and then nothing differs. So the check ends with exit 2 and the cause when the
+//   repository has a replace ref, a grafts file, an info/attributes file, a merge driver or core.attributesFile (replaceRefusal of the stamp carry), and check 3 sets
+//   merge.default itself. Known limit: a .gitattributes file in the work tree of `cwd` that is not committed. The seat runs check-go in its own checkout.
 // When check 1 fails it also prints one cap line: STOP cap when the next pre-pr will skip the CLI at the cap and the Open will be denied (see capLines), or
 //   "cap state not checked: <why>" when the counter or the branch cannot be read. The exit code is not changed by it.
 // Read-only: it changes no file, no index and no ref. git merge-tree writes loose objects that nothing points to; git gc removes them.
@@ -27,12 +30,15 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { makeGit as makeCarryGit, replaceRefusal } from '../github/lib/stamp-keep-git.mjs';
 import { CR_RUN_LIMIT, countedRuns, crPaths, finishedRuns, partialEarnedFor } from '../github/pre-pr.mjs';
 
 const FORK_MAIN = 'refs/remotes/fork/main';
 const DIST_DIR = '.claude/hooks/dist/';
 const TREE_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const SHOW_MAX = 60;
+/** The limit of one git call of check 3. The 5 s of the stamp carry protect a lock. This check holds no lock, and a busy machine is slow. */
+const SAFE_GIT_LIMIT_MS = 60_000;
 
 class GitError extends Error {}
 
@@ -73,6 +79,21 @@ function makeGit(cwd) {
     const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
     if (r.error || !okStatus.includes(r.status)) throw new GitError(`git ${args[0]} failed: ${String(r.stderr || r.error?.message || '').split('\n')[0]}`);
     return { status: r.status, stdout: r.stdout };
+  };
+}
+
+/**
+ * The git of check 3: the runner of the stamp carry (no replace objects, no GIT_* variable, no system or global config), with a GitError in place of { ok: false }.
+ * It throws at once when the repository has a setting that can hide an edit from every read, checks 1 and 2 included.
+ */
+function makeSafeGit(cwd) {
+  const run = makeCarryGit(cwd, { timeoutMs: SAFE_GIT_LIMIT_MS });
+  const refusal = replaceRefusal(run);
+  if (refusal) throw new GitError(`${refusal}. No merge was judged: git's answers cannot be trusted here`); // the cause first: ship-ask.mjs cuts the text at 80 characters
+  return (args, opts) => {
+    const r = run(args, opts);
+    if (!r.ok) throw new GitError(`git ${args[0] === '-c' ? args[2] : args[0]} failed: ${r.err}`);
+    return r;
   };
 }
 
@@ -137,9 +158,10 @@ function ownLinesCheck(git, go, head, second, paths, merges = 1) {
 /**
  * The merge that git itself makes of two commits: { tree, conflict, names }, names = the files with a conflict. The exit code alone does not tell a conflict
  * from an error: git merge-tree exits 1 for both, and only a conflict prints a tree id first. No tree id is a git error, so it throws.
+ * merge.default=text: that setting names the merge rule of every file with no merge attribute, and "union" there joins a conflict with no word.
  */
-export function gitsOwnMerge(cwd, first, second) {
-  const r = makeGit(cwd)(['merge-tree', '--write-tree', '-z', '--name-only', '--no-messages', first, second], { okStatus: [0, 1] });
+export function gitsOwnMerge(cwd, first, second, git = makeSafeGit(cwd)) {
+  const r = git(['-c', 'merge.default=text', 'merge-tree', '--write-tree', '-z', '--name-only', '--no-messages', first, second], { okStatus: [0, 1] });
   const [tree, ...names] = r.stdout.split('\0');
   if (!TREE_ID.test(tree)) throw new GitError(`git merge-tree gave no tree for ${first.slice(0, 8)} and ${second.slice(0, 8)}`);
   return { tree, conflict: r.status === 1, names: unique(names.filter(Boolean)) };
@@ -158,6 +180,17 @@ function treeChanges(git, from, to) {
   return out;
 }
 
+/** The text of a merge that check 3 fails: the files with a conflict first, then the files that changed with none. */
+function mergeProblem({ conflict, names }, changes) {
+  const show = (paths) => paths.map((p) => {
+    const what = changes.find((c) => c.path === p)?.what ?? 'content';
+    return what === 'content' ? p : `${p} (${what})`;
+  }).join(', ');
+  const rest = show(changes.map((c) => c.path).filter((p) => !names.includes(p)));
+  if (!conflict) return `is not the merge that git makes of its two parents: ${rest || 'git names no path'}`;
+  return `had a real conflict that was fixed by hand, so it needs a new GO: ${show(names) || 'git names no path'}${rest ? `; changed with no conflict: ${rest}` : ''}`;
+}
+
 /** Check 3: each merge of the chain is the merge that git makes of its two parents. Only a rebuilt dist file of this card may differ, and the line names it. */
 function mergeTreeCheck(git, cwd, chain, files) {
   const allowed = permittedPaths(files);
@@ -166,7 +199,7 @@ function mergeTreeCheck(git, cwd, chain, files) {
   const rebuilt = new Set();
   let conflicts = false;
   for (const { commit, first, second } of chain) {
-    const own = gitsOwnMerge(cwd, first, second);
+    const own = gitsOwnMerge(cwd, first, second, git);
     const tree = git(['rev-parse', '--verify', '--quiet', `${commit}^{tree}`]).stdout.trim();
     if (own.tree === tree && !own.conflict) continue;
     const changes = own.tree === tree ? [] : treeChanges(git, own.tree, tree);
@@ -176,9 +209,7 @@ function mergeTreeCheck(git, cwd, chain, files) {
       conflicts ||= own.conflict;
       continue;
     }
-    const why = own.conflict ? 'had a real conflict that was fixed by hand, so it needs a new GO' : 'is not the merge that git makes of its two parents';
-    const shown = names.map((n) => { const what = changes.find((c) => c.path === n)?.what; return what && what !== 'content' ? `${n} (${what})` : n; });
-    lines.push(`FAIL check 3 (merge tree): merge ${commit.slice(0, 8)} ${why}: ${shown.join(', ') || 'git names no path'}`);
+    lines.push(`FAIL check 3 (merge tree): merge ${commit.slice(0, 8)} ${mergeProblem(own, changes)}`);
   }
   if (lines.length) return { ok: false, lines };
   if (rebuilt.size) return { ok: true, lines: [`PASS check 3 with dist changes: ${[...rebuilt].join(', ')} (conflict: ${conflicts ? 'yes' : 'no'}); hooks-build in pre-pr and CI prove them`] };
@@ -233,11 +264,12 @@ export function v710Check({ cwd, go, head, files, forkMain }) {
     git(['rev-parse', '--verify', '--quiet', base]);
     // The new head is the GO head: no merge came in, so nothing changed since the GO. The merge walk below needs at least one merge.
     if (goSha === headSha) return { exitCode: 0, lines: [`same head: ${headSha.slice(0, 8)} is the GO head, no merge to check`, 'V7.10: the GO stays'] };
+    const safeGit = makeSafeGit(cwd); // before the first look at a merge: a replace ref changes what checks 1 and 2 read too
     const shape = shapeProblems(git, goSha, headSha, base);
     if (shape.problems.length) return { exitCode: 1, lines: [...shape.problems, 'V7.10: the seat must read this head'] };
     const names = namesCheck(git, headSha, files, base);
     const own = ownLinesCheck(git, goSha, headSha, shape.second, files, shape.merges);
-    const tree = mergeTreeCheck(git, cwd, shape.chain, files);
+    const tree = mergeTreeCheck(safeGit, cwd, shape.chain, files);
     const ok = names.ok && own.ok && tree.ok;
     const cap = own.ok ? [] : capLines(cwd, headSha);
     return { exitCode: ok ? 0 : 1, lines: [own.lines, names.line, tree.lines, cap, ok ? 'V7.10: the GO stays' : 'V7.10: the seat must read this head'].flat() };
