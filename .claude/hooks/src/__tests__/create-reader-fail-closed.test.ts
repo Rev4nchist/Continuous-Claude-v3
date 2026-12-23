@@ -101,6 +101,11 @@ const FIRES: Array<[string, string]> = [
   ['a field after a redirect', `gh api repos/${R}/pulls 2>$null -f head=feat/y`],
   ['a method after a redirect to a variable', `gh api repos/${R}/pulls > "$OUT" -X POST -f head=feat/y`],
   ['an expanded word after a redirect target', `gh api repos/${R}/pulls > out.txt $F`],
+  // aegis on the first version of the redirect skip: a > or < inside quotes is text, and what follows it may be flags.
+  ['a quoted > before a variable, in a subshell', `(gh api repos/${R}/pulls -H 'X-A: >' $M)`],
+  ['a quoted > before a variable, in a substitution', `echo "$(gh api repos/${R}/pulls -H 'X-A: >' $M)"`],
+  ['a quoted < before a splat, in a subshell', `(gh api repos/${R}/pulls -H 'X-A: <' @p)`],
+  ['an escaped quote before a quoted >', `(gh api repos/${R}/pulls -H "X-A: \\" > " $M)`],
 ];
 
 /** The rows the narrow reader accepts. Every other FIRES row is unread. */

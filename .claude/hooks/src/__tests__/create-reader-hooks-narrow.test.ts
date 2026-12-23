@@ -189,6 +189,8 @@ describe('decision-gate with the parsed command, as its main() runs it', () => {
     ['an issue comment with a variable number', `gh api repos/${REPO}/issues/$N/comments -f body=hi`],
     ['a reply below one pull request with variables', `gh api repos/${REPO}/pulls/$PR/comments/$ID/replies -f body=hi`],
     ['an issue write with a variable number', `gh api repos/${REPO}/issues/$N -X PATCH -f state=closed`],
+    ['a comment body from a variable in double quotes', `gh api repos/${REPO}/issues/$N/comments -f body="$MSG"`],
+    ['a comment field in double quotes as a whole', `gh api "repos/${REPO}/issues/\${N}/comments" -f "body=$MSG"`],
   ])('is not a create: %s', async (_n, command) => {
     // Breaks when: any variable in an api path beside a field counts as a create.
     expect(await dgParsed(command)).toBe('allow');
@@ -198,6 +200,13 @@ describe('decision-gate with the parsed command, as its main() runs it', () => {
     ['the whole path from a variable', `gh api "$E" -X POST ${F('feat/other')}`],
     ['a variable owner before pulls', `gh api "repos/$O/Continuous-Claude-v3/pulls" -X POST ${F('feat/other')}`],
     ['a dot-dot that leaves the named call', `gh api "repos/${REPO}/issues/$N/../../pulls#x" -X POST ${F('feat/other')}`],
+    // aegis on the first version of the fix: a literal tail after an expansion proves no path, because the expansion can end the path.
+    ['a default that ends the path', `gh api "repos/${REPO}/\${X-pulls?}/comments" -X POST ${F('feat/other')}`],
+    ['a default below pulls', `gh api "repos/${REPO}/pulls/\${N-#}/merge" -X POST ${F('feat/other')}`],
+    ['a substitution that ends the path', `gh api "repos/${REPO}/$(printf 'pulls?')/comments" -X POST ${F('feat/other')}`],
+    ['a variable that ends the path', `gh api "repos/${REPO}/$P/comments" -X POST ${F('feat/other')}`],
+    ['a head on a call that reads as a comment', `gh api repos/${REPO}/issues/$N/comments -X POST ${F('feat/other')}`],
+    ['a value the shell may split into fields', `gh api repos/${REPO}/issues/$N/comments -f body=$MSG`],
   ])('stays refused: %s', async (_n, command) => {
     // Breaks when: the false-deny guard lets a path through that can still reach the pull list.
     expect(await dgParsed(command)).toBe('deny');
