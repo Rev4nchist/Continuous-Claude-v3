@@ -118,6 +118,7 @@ const FIRES: Array<[string, string]> = [
   ['a view before a wrapped create with two expanded words', "bash -c 'gh pr view 1; g${U}h p${U}r create'"],
   ['a view before a PowerShell joined word', 'pwsh -Command "gh pr view 1; gh (\'p\'+\'r\') create --fill"'],
   ['a view before a word from a pipe', "bash -c 'gh pr view 1; echo rp | rev | xargs -I x gh x create'"],
+  ['a view before a second line', "bash -c 'gh pr view 1\nsource ./open.sh'"],
   // A GraphQL field with a variable stays a doubt, quoted or not: a quoted variable can still split into more words (`-F query=@file`).
   ['a GraphQL variable without quotes', "gh api graphql -f query='query { viewer { login } }' -f id=$ID"],
   ['a GraphQL variable from a substitution', 'gh api graphql -f query=\'query { viewer { login } }\' -f id="$(cat id.txt)"'],
