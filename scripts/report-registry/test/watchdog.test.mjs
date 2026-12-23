@@ -24,7 +24,6 @@ function vpEntry() {
     grace: { h: 12, m: 0 }, periodFormat: 'isoWeek', crossesMidnight: false,
   };
 }
-function sponsorEntry() { return SCHEDULE.find((e) => e.type === 'FourthOS Sponsor'); }
 function healthEntry() { return SCHEDULE.find((e) => e.type === 'System Health'); }
 function dashboardEntry() { return SCHEDULE.find((e) => e.type === 'Team Dashboard'); }
 function portfolioEntry() { return SCHEDULE.find((e) => e.type === 'Project Portfolio'); }
@@ -74,13 +73,11 @@ test('weekly type IS due on its weekday after grace elapses, period = this week'
   assert.match(c.period, /^2026-W\d{2}$/);
 });
 
-test('FourthOS Sponsor (weekly, date-format period) due Wednesday afternoon (moved Thu->Wed 2026-08-04)', () => {
-  const wedAfternoon = new Date(2026, 6, 15, 13, 0, 0);
-  const c = computeCandidate(sponsorEntry(), wedAfternoon);
+test('System Health (weekly, date-format period) is due from the 14:00 grace edge, not before', () => {
+  assert.equal(computeCandidate(healthEntry(), new Date(2026, 6, 17, 13, 59, 0)).due, false);
+  const c = computeCandidate(healthEntry(), new Date(2026, 6, 17, 14, 0, 0));
   assert.equal(c.due, true);
-  assert.equal(c.period, '2026-07-15');
-  // The old weekday: a Thursday afternoon is no longer a due instant for this type.
-  assert.equal(computeCandidate(sponsorEntry(), new Date(2026, 6, 16, 13, 0, 0)).due, false);
+  assert.equal(c.period, '2026-07-17');
 });
 
 test('System Health (weekly Friday) is due Friday afternoon, not Thursday', () => {
@@ -274,9 +271,9 @@ test('evaluateEntry: query error is caught and reported, not thrown', () => {
 // --- maxAgeForType: per-cadence staleness threshold + guard ----------------------
 
 test('maxAgeForType: weekly -> MAX_AGE_HOURS_WEEKLY (192), daily -> DEFAULT (48)', () => {
-  assert.equal(maxAgeForType('FourthOS Sponsor'), MAX_AGE_HOURS_WEEKLY);
+  assert.equal(maxAgeForType('System Health'), MAX_AGE_HOURS_WEEKLY);
   assert.equal(MAX_AGE_HOURS_WEEKLY, 192);
-  assert.equal(maxAgeForType('System Health'), 192);
+  assert.equal(maxAgeForType('FourthOS Sponsor'), DEFAULT_MAX_AGE_HOURS);
   // RETIRED types have no SCHEDULE entry, so they hit the documented unknown-type
   // guard and get the DAILY default rather than undefined. Asserted explicitly so
   // the retirement's knock-on effect is pinned, not discovered later.

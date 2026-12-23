@@ -104,18 +104,6 @@
       ]
     },
     {
-      "prompt": "build the weekly FourthOS sponsor update",
-      "expect": [
-        "fourthos-weekly"
-      ]
-    },
-    {
-      "prompt": "make a Fourth-branded pptx for the QBR",
-      "expect": [
-        "fourth-presentation-suite"
-      ]
-    },
-    {
       "prompt": "explore how the lane board works in this codebase",
       "expect": [
         "explore"

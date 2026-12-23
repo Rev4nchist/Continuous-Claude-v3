@@ -20,7 +20,7 @@
       "hookFiles": 68,
       "hookEvents": 9,
       "hookUnparsed": 0,
-      "skills": 92,
+      "skills": 89,
       "agents": 35,
       "rulesSrc": 11,
       "rulesOnDemand": 26,
@@ -327,7 +327,7 @@
         "y": 110
       },
       "stats": {
-        "total": 92
+        "total": 89
       },
       "files": [
         ".claude/skills/*/SKILL.md",
@@ -2109,18 +2109,6 @@
       {
         "name": "fleetops-refresh",
         "description": "Rewrites Dave's FleetOps Notion page (a designed HTML embed plus a short summary) from the lane export. Use when Dave says \"refresh FleetOps\" or asks for a FleetOps refresh."
-      },
-      {
-        "name": "fourth-brand-guidelines",
-        "description": "Fourth brand voice, tone, color, and typography guidance for non-PPTX content. Use when the user says \"brand review\", \"is this on-brand\", \"Fourth brand guidelines\", or asks to write or review Fourth marketing, blog, or web content. Not for PowerPoint -- use fourth-presentation-builder."
-      },
-      {
-        "name": "fourth-presentation-suite",
-        "description": "Build Fourth-branded EBR/QBR and sales presentations, HTML design first then PPTX export. Use when the user asks for a Fourth presentation, deck, EBR, QBR, or sales slides."
-      },
-      {
-        "name": "fourthos-weekly",
-        "description": "Generates the weekly FourthOS sponsor update (Carly/Christian) from Notion data and publishes it to a local OneDrive folder. Use when asked to generate, build, preview, or promote the FourthOS weekly sponsor update, or when the scheduled task runs."
       },
       {
         "name": "frontend-slides",

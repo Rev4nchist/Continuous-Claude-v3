@@ -201,11 +201,6 @@ project root pointing at it and nothing moves.
    the brand has a folder in this repo, read it before generating anything, and
    obey its hard rules. A brand that forbids invented numbers means no stat
    counters, however good they look.
-3. **Fourth work (CCv3):** if the brand is Fourth, Fourth iQ or a Fourth
-   product, load the `fourth-brand-guidelines` skill and read
-   [references/fourth.md](references/fourth.md) before Step 1. It maps the
-   brand onto the layer contract: the focal subject is a person using the real
-   product, never technology without people.
 
 Copy `engine/scrollcraft.js` and `engine/scrollcraft.css` into the build folder.
 Never edit the engine per-project; it is the mechanism. Theme it with tokens and

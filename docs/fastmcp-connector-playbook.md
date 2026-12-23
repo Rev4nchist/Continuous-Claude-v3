@@ -427,7 +427,7 @@ SP_ID=$(az ad sp create --id $APP_ID --query id -o tsv)
 az ad sp update --id $SP_ID --set appRoleAssignmentRequired=true
 
 # 5. Assign initial users
-USER_OID=$(az ad user show --id "user@fourth.com" --query id -o tsv)
+USER_OID=$(az ad user show --id "user1@example.com" --query id -o tsv)
 az rest --method POST \
   --uri "https://graph.microsoft.com/v1.0/servicePrincipals/$SP_ID/appRoleAssignments" \
   --body "{\"principalId\":\"$USER_OID\",\"resourceId\":\"$SP_ID\",\"appRoleId\":\"$ROLE_ID\"}"
