@@ -23,11 +23,11 @@
 //   Git settings of a clone can change the merge and git's own merge in the same way, and then nothing differs. So the merge shape and check 3 read a temporary bare
 //   repository that borrows only the objects of the clone (isolatedGitRunner): no config, attributes, replace ref, graft or shallow list reaches them. Checks 1 and 2 read the
 //   clone, so the check ends with exit 2 and the cause when the clone has a replace ref, a grafts file, an info/attributes file, a merge driver or core.attributesFile
-//   (replaceRefusal of the stamp carry). Known limits: an object file that was changed on disk, fork/main as this clone names it when the caller gives no forkMain, and a
-//   short --go or --new that is also a branch name. A merge rule in a committed .gitattributes is not read: a merge that used one fails and asks for a new GO.
+//   (replaceRefusal of the stamp carry). Known limits: an object file that was changed on disk, fork/main as this clone names it when the caller gives no forkMain, a
+//   short --go or --new that is also a branch name, and a session that changes the git program or this temporary repository. A merge rule in a committed .gitattributes is not read: a merge that used one fails and asks for a new GO.
 // When check 1 fails it also prints one cap line: STOP cap when the next pre-pr will skip the CLI at the cap and the Open will be denied (see capLines), or
 //   "cap state not checked: <why>" when the counter or the branch cannot be read. The exit code is not changed by it.
-// Read-only: it changes no file, no index and no ref. git merge-tree writes loose objects that nothing points to; git gc removes them.
+// Read-only: it changes no file, no index and no ref of the clone. git merge-tree writes its objects into the temporary repository, which goes away at the end.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -105,7 +105,14 @@ export function isolatedGit(cwd) {
   return { git, close: run.close };
 }
 
-const commitOf = (git, rev) => git(['rev-parse', '--verify', '--quiet', `${rev}^{commit}`]).stdout.trim();
+/**
+ * The commit that `rev` names. The clone gives only the sha of the name. The isolated git reads the object behind it: a replace ref of the clone can turn
+ * a commit into a tag of another commit, and a `^{commit}` in the clone would follow that tag.
+ */
+const commitOf = (git, isolatedRun, rev) => {
+  const sha = git(['rev-parse', '--verify', '--quiet', rev]).stdout.trim();
+  return isolatedRun(['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]).stdout.trim();
+};
 
 /** The merge limit of one chain: more merges than this need a seat read. */
 const MAX_MERGES = 10;
@@ -267,13 +274,13 @@ export function v710Check({ cwd, go, head, files, forkMain }) {
   if (forkMain !== undefined && forkMain !== '' && !/^[0-9a-f]{40}$/.test(forkMain)) return { exitCode: 2, lines: ['v710-check: forkMain must be a full 40-character lowercase sha'] };
   let isolated;
   try {
-    const goSha = commitOf(git, go);
-    const headSha = commitOf(git, head);
-    const base = commitOf(git, forkMain ? forkMain : FORK_MAIN);
-    // The new head is the GO head: no merge came in, so nothing changed since the GO. The merge walk below needs at least one merge.
-    if (goSha === headSha) return { exitCode: 0, lines: [`same head: ${headSha.slice(0, 8)} is the GO head, no merge to check`, 'V7.10: the GO stays'] };
     refuseHiddenEdits(cwd);
     isolated = isolatedGit(cwd);
+    const goSha = commitOf(git, isolated.git, go);
+    const headSha = commitOf(git, isolated.git, head);
+    const base = commitOf(git, isolated.git, forkMain ? forkMain : FORK_MAIN);
+    // The new head is the GO head: no merge came in, so nothing changed since the GO. The merge walk below needs at least one merge.
+    if (goSha === headSha) return { exitCode: 0, lines: [`same head: ${headSha.slice(0, 8)} is the GO head, no merge to check`, 'V7.10: the GO stays'] };
     const shape = shapeProblems(isolated.git, goSha, headSha, base);
     if (shape.problems.length) return { exitCode: 1, lines: [...shape.problems, 'V7.10: the seat must read this head'] };
     const names = namesCheck(git, headSha, files, base);
