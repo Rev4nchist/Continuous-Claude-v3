@@ -43,7 +43,7 @@ const SAMPLES = JSON.stringify({ free: [8, 8, 8], load: [10, 10, 10] });
 // card run-lock-memory-only; no fixed gap exists now, so the refusal comes from the memory floor.
 const LOW_MEMORY = { RUN_LOCK_TEST_SAMPLES: JSON.stringify({ free: [2.5, 2.5, 2.5], load: [10, 10, 10] }) };
 const run =(sb, args, env = {}) => spawnSync(process.execPath, [PRE_PR, ...args], {
-  cwd: sb.repo, encoding: 'utf8', timeout: 120_000, env: { ...process.env, RUN_LOCK_DIR: sb.store, RUN_LOCK_TEST_SAMPLES: SAMPLES, ...env },
+  cwd: sb.repo, encoding: 'utf8', timeout: 120_000, env: { ...process.env, PRE_PR_NET_CHECK: 'off', RUN_LOCK_DIR: sb.store, RUN_LOCK_TEST_SAMPLES: SAMPLES, ...env },
 });
 const locks = (store) => readdirSync(store).filter((f) => f.endsWith('.lock') && f !== 'gate.lock');
 
@@ -112,4 +112,35 @@ test('--help and a missing body file take no lock', () => {
   assert.equal(run(sb, ['--help']).status, 0);
   assert.equal(run(sb, []).status, 2);
   assert.deepEqual(readdirSync(sb.store), []);
+});
+
+// Card small-fixes-1223: the network check runs before the lock. A preloaded fetch stands in for the network, so no test asks a live host.
+function netRun(sb, args, up) {
+  const asked = join(sb.store, 'asked.txt');
+  writeFileSync(asked, '');
+  const fake = `import { appendFileSync } from 'node:fs'; globalThis.fetch = async (u) => { appendFileSync(${JSON.stringify(asked)}, u + ' '); if (!${up}) throw new TypeError('fetch failed'); return new Response(null); };`;
+  writeFileSync(join(sb.store, 'MODE'), 'grant');
+  const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(fake)}`, PRE_PR, '--body', sb.body, ...args], {
+    cwd: sb.repo, encoding: 'utf8', timeout: 120_000, env: { ...process.env, PRE_PR_NET_CHECK: '', RUN_LOCK_DIR: sb.store, ...LOW_MEMORY },
+  });
+  return { status: r.status, out: `${r.stdout}\n${r.stderr}`, asked: readFileSync(asked, 'utf8') };
+}
+
+test('net check: a dead host stops the run before it asks for a place, and is named', () => {
+  // Fails if main() no longer calls netCheck, or calls it after takeRunLock.
+  const sb = sandbox();
+  const r = netRun(sb, [], false);
+  assert.equal(r.status, 75, r.out);
+  assert.match(r.out, /no answer within \d+ ms from github\.com/);
+  assert.doesNotMatch(r.out, /run-lock:|git:branch|RESULT/, 'no place asked, no check ran');
+  assert.equal(locks(sb.store).length, 0);
+});
+
+test('net check: with every host up the run goes on to the lock; --skip-cr leaves the review host out', () => {
+  const full = netRun(sandbox(), [], true);
+  assert.match(full.out, /run-lock: WAIT/, full.out);
+  assert.match(full.asked, /github\.com.*api\.github\.com.*app\.coderabbit\.ai/);
+  const skip = netRun(sandbox(), ['--skip-cr'], true);
+  assert.match(skip.asked, /api\.github\.com/);
+  assert.doesNotMatch(skip.asked, /coderabbit/);
 });
