@@ -5,8 +5,10 @@
 // Tests: pr-card-lint.test.mjs.
 //
 // card:  { pr, head, band, title, does, effect, surfaces: [{ surface, files[] }], renames: [{ from, to }], critical: [], readAt,
-//          counts: { files, plus, minus, tests: { run, pass, fail } | null, checks: { total, green } }, risk: { band }, notChecked, rollback, options: [{ label }] }
-// facts: { pr, head, band, critical: [], readAt, files: [{ path, was?, additions, deletions }], checks: { total, green }, tests: { run, pass, fail } | null, listedIds: [] }
+//          counts: { files, plus, minus, tests: { run, pass, fail } | null, checks: { total, green, missing?: [] } }, risk: { band }, notChecked, rollback,
+//          options: [{ label }] }
+// facts: { pr, head, band, critical: [], readAt, files: [{ path, was?, additions, deletions }], checks: { total, green, missing?: [] },
+//          tests: { run, pass, fail } | null, listedIds: [] }. `missing`: the required jobs that did not run. They are in `total` and never in `green`.
 // Result: { ok, fails: [{ rule, msg }] }. A fail names a rule and a count or a field, never a listed id.
 import { countIdsIn } from './lib/holdout-ids.mjs';
 
@@ -56,7 +58,7 @@ function shapeProblems(card) {
   if (!isListOf(card.surfaces, (s) => isStr(s.surface) && Array.isArray(s.files) && s.files.every(isStr))) out.push('field surfaces is not a list of { surface, files }');
   if (!isListOf(card.renames, (r) => isStr(r.from) && isStr(r.to))) out.push('field renames is not a list of { from, to }');
   if (!Array.isArray(card.critical) || !card.critical.every(isStr)) out.push('field critical is not a list of files');
-  if (!hasNums(c, ['files', 'plus', 'minus']) || !hasNums(c.checks, ['total', 'green']) || !(c.tests === null || hasNums(c.tests, ['run', 'pass', 'fail']))) out.push('field counts is incomplete');
+  if (!hasNums(c, ['files', 'plus', 'minus']) || !hasNums(c.checks, ['total', 'green']) || !(c.checks.missing ?? []).every?.(isStr) || !(c.tests === null || hasNums(c.tests, ['run', 'pass', 'fail']))) out.push('field counts is incomplete');
   if (!isObj(card.risk) || !isStr(card.risk.band)) out.push('field risk has no band');
   if (!isListOf(card.options, (o) => isStr(o.label)) || card.options.length === 0) out.push('field options is not a list of labels');
   return out;
@@ -67,7 +69,7 @@ function shapeProblems(card) {
 /** Checks end after a card is made, so the line says when they were read. Central time, as every time that Dave reads. */
 const centralOf = (iso) => `${new Date(iso).toLocaleString('sv-SE', { timeZone: 'America/Chicago' }).slice(0, 16)} Central`;
 const countsLine = ({ files, plus, minus, tests, checks }, readAt) =>
-  `At ${centralOf(readAt)}: ${files} files, +${plus} -${minus}. ${checks.green} of ${checks.total} checks are green.${tests ? ` ${tests.pass} of ${tests.run} tests pass.` : ''}`;
+  `At ${centralOf(readAt)}: ${files} files, +${plus} -${minus}. ${checks.green} of ${checks.total} checks are green.${checks.missing?.length > 0 ? ` Did not run: ${checks.missing.join(', ')}.` : ''}${tests ? ` ${tests.pass} of ${tests.run} tests pass.` : ''}`;
 
 /** The text that a reader sees. The word count (L7) and the id scan (L9) read this one text. */
 export function cardText(card) {
@@ -133,9 +135,11 @@ const wrongBand = ({ card, facts }) => (card.band !== facts.band || card.risk.ba
 /** No test counts on both sides is right: GitHub holds none. Counts on one side only are made up or dropped. */
 function wrongCounts({ card: { counts: c }, facts, files }) {
   const testsOf = (t) => (t ? `${t.run}/${t.pass}/${t.fail}` : 'none');
+  const missingOf = (checks) => (checks?.missing ?? []).join(' ') || 'none';
   const pairs = [
     ['files', c.files, files.length], ['plus', c.plus, sumOf(files, 'additions')], ['minus', c.minus, sumOf(files, 'deletions')],
     ['tests', testsOf(c.tests), testsOf(facts.tests)], ['checks', `${c.checks.green}/${c.checks.total}`, `${facts.checks?.green}/${facts.checks?.total}`],
+    ['jobs that did not run', missingOf(c.checks), missingOf(facts.checks)],
   ].filter(([, onCard, source]) => onCard !== source);
   return pairs.length > 0 ? `counts differ from the source: ${pairs.map(([k, onCard, source]) => `${k} ${onCard} vs ${source}`).join('; ')}` : '';
 }

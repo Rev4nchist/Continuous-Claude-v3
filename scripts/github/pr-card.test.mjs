@@ -474,6 +474,7 @@ test('PC29: an open doubt on one real card stops the pass, and the report names 
   assert.equal(reportOf({ ...g, verdicts: swap(g.verdicts, 902, { doubts: 2 }) }).pass, true, 'a doubt beside the wrong fact that the judge found on a planted card');
   assert.equal(reportOf({ ...g, verdicts: swap(g.verdicts, 902, { wrongFacts: 0, doubts: 1 }) }).pass, false, 'a doubt is not a catch');
   assert.equal(reportOf({ ...g, verdicts: g.verdicts.map(({ doubts: _none, ...v }) => v) }).judged, 0, 'a verdict with no doubt count, as in round one, does not count');
+  assert.deepEqual(reportOf({ ...g, verdicts: [{ pr: 7, head: sha(7), planted: null, wrongFacts: 1 }, ...g.verdicts] }).wrong, [7], 'its wrong fact does');
 });
 
 test('PC30: a later verdict closes a doubt; the wrong fact that it finds stops the pass; a new doubt opens it again', async () => {

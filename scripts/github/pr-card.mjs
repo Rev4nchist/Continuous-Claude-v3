@@ -3,17 +3,21 @@
  * pr-card.mjs -- one plain card for one PR, in SHADOW (card prflow-one-tap, part two; Dave 2026-12-17 and 2026-12-22). It asks Dave nothing, gates nothing,
  * writes nothing to GitHub and calls no model. After 20 judged cards, `report` says if the card is right often enough to replace questions.
  *
- * Usage, from a checkout of main (the risk band comes from the router and the config beside this file):
+ * Usage, from a checkout of main (the risk band comes from the router and the config beside this file). The prompts for the agent and the judge:
+ * docs/coordination/pr-card-prompts.md.
  *   node scripts/github/pr-card.mjs facts <pr>
  *       prints the facts from GitHub as JSON. A read-only agent then reads the diff of that head and writes { "does": "...", "effect": "..." }, no more.
  *   node scripts/github/pr-card.mjs save <pr> --head <the 40-character head the agent read> --text <file.json> [--planted wrong-path|wrong-effect]
  *       reads GitHub again, fills in every other line, lints the card (pr-card-lint.mjs), saves the text and adds one row to cards.jsonl, a FAIL too.
- *   node scripts/github/pr-card.mjs judge <card file> --wrong <n> [--note <text>]
- *       adds the verdict of the judge on one saved text to verdicts.jsonl: how many facts on it are wrong. The judge gets the card file and read access to
- *       the PR on GitHub, never the log folder. It reads the checks as of the time on the card. In the Title, Does and Effect lines, a claim about the
- *       risk, the checks or the options is a wrong fact.
+ *       After a FAIL, ask the agent one time for a new text. After a second FAIL the PR gets no card, and Dave gets the old questions.
+ *   node scripts/github/pr-card.mjs judge <card file> --wrong <n> --doubts <n> [--note <text>]
+ *       adds the verdict of the judge on one saved text to verdicts.jsonl: how many facts on it are wrong, and how many the judge is not sure about. The
+ *       judge gets the card file and read access to the PR on GitHub, never the log folder. It reads the checks as of the time on the card. In the Title,
+ *       Does and Effect lines, a claim about the risk, the checks or the options is a wrong fact. A doubt needs a note. A person or a second call settles
+ *       it with one more verdict on the same text: --doubts 0, the wrong facts it found, and a note that says why.
  *   node scripts/github/pr-card.mjs report
- *       pass = 20 judged PRs, 0 wrong facts, the planted wrong path caught by the lint and the planted wrong effect caught by the judge.
+ *       pass = 20 judged PRs, 0 wrong facts, no open doubt, the planted wrong path caught by the lint and the planted wrong effect caught by the judge.
+ *       A verdict with no doubt count (shadow round one) does not count.
  *   --dir <folder>  the log folder (default: .claudedocs/e2e-prflow-one-tap/shadow of the primary checkout, git-ignored).
  * Exit 0 done, 1 the card failed its lint or the report is no pass, 2 an error (nothing saved), 3 the flag is off.
  *
@@ -30,7 +34,7 @@ import { matchGlob } from './lib/answer-paths.mjs';
 import { countIdsIn } from './lib/holdout-ids.mjs';
 import { cardText, lintCard, mustHold, surfaceOf } from './pr-card-lint.mjs';
 import { DEFAULT_REPO, bandOf, changedPaths, classify, makeGh } from './review-router.mjs';
-import { pullLabelNames } from './review-status.mjs';
+import { REQUIRED_CHECK_RUNS, pullLabelNames } from './review-status.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..');
@@ -76,7 +80,10 @@ async function readFiles(gh, pullUrl, pull) {
   return { files, paths };
 }
 
-/** { total, green } of the check runs and the commit statuses of one head. A skipped check is left out. Only a success is green: a neutral check is no pass. */
+/**
+ * { total, green, missing } of the check runs and the commit statuses of one head. A skipped check is left out. Only a success is green: a neutral check is no
+ * pass. `missing` names the jobs that the land step needs and that did not run. They are in the total, so the card never says that all checks are green.
+ */
 async function readChecks(gh, repo, head) {
   const readAll = async (name, key) => {
     let told = 0;
@@ -87,7 +94,8 @@ async function readChecks(gh, repo, head) {
   const runs = (await readAll('check-runs', 'check_runs')).filter((r) => r.conclusion !== 'skipped');
   const statuses = await readAll('status', 'statuses');
   const green = runs.filter((r) => r.status === 'completed' && r.conclusion === 'success').length + statuses.filter((s) => s.state === 'success').length;
-  return { total: runs.length + statuses.length, green };
+  const missing = REQUIRED_CHECK_RUNS.filter((name) => !runs.some((r) => r.name === name && r.app?.slug === 'github-actions'));
+  return { total: runs.length + statuses.length + missing.length, green, missing };
 }
 
 function refusePull(pull) {
@@ -138,8 +146,7 @@ function agentText(text) {
 function notCheckedOf({ tests, checks }) {
   const out = ['a model wrote the Does and Effect lines'];
   if (tests === null) out.push('GitHub has no test counts');
-  if (checks.total === 0) out.push('the PR has no checks');
-  else if (checks.green < checks.total) out.push(`only ${checks.green} of ${checks.total} checks are green`);
+  if (checks.green < checks.total) out.push(`only ${checks.green} of ${checks.total} checks are green`);
   return `Not checked: ${out.join('; ')}.`;
 }
 
@@ -208,14 +215,16 @@ export function saveCard({ dir, facts, text, headNow, planted = null, by = null,
 }
 
 /** Save the verdict of the judge on one saved text. The text must still be the text of its row. Returns what the judge may see: not the kind of the card. */
-function saveVerdict({ dir, file, wrongFacts, note, listedIds, now = new Date() }) {
+function saveVerdict({ dir, file, wrongFacts, doubts, note, listedIds, now = new Date() }) {
   refuseListed(note ?? '', listedIds);
   const card = readRows(dir, CARDS).findLast((c) => c.file === file);
   if (!card) throw new Error('no saved card has this file name');
   if (card.lint !== 'PASS') throw new Error('this card failed its lint: there is nothing to judge');
   if (sha256(readFileSync(path.join(dir, card.file), 'utf8')) !== card.textSha256) throw new Error('the card text changed after it was saved');
-  append(dir, VERDICTS, { at: now.toISOString(), pr: card.pr, head: card.head, planted: kindOf(card), textSha256: card.textSha256, wrongFacts, note });
-  return { file, wrongFacts, note };
+  const before = readRows(dir, VERDICTS).findLast((v) => sameCard(card, v));
+  if (!note?.trim() && (doubts > 0 || before?.doubts > 0)) throw new Error('a doubt needs a note: what it is, or how it was settled');
+  append(dir, VERDICTS, { at: now.toISOString(), pr: card.pr, head: card.head, planted: kindOf(card), textSha256: card.textSha256, wrongFacts, doubts, note });
+  return { file, wrongFacts, doubts, note };
 }
 
 /** Same PR, same head, same text, same kind: a verdict on one text says nothing about another text of the same head. */
@@ -232,29 +241,36 @@ function plantedCaught(cards, verdictsOn) {
   };
 }
 
-/** The shadow report. One PR counts once. A card that failed its lint is never shown to Dave, so it does not count as judged; lintFailed lists those PRs. */
+/**
+ * The shadow report. One PR counts once. A card that failed its lint is never shown to Dave, so it does not count as judged; lintFailed lists those PRs.
+ * A wrong fact stays in the count after a later verdict. A doubt is open until the last verdict on the same text has none.
+ */
 export function reportOf({ cards, verdicts }) {
-  const counted = verdicts.filter((v) => Number.isInteger(v.wrongFacts) && v.wrongFacts >= 0);
+  const isCount = (n) => Number.isInteger(n) && n >= 0;
+  const counted = verdicts.filter((v) => isCount(v.wrongFacts) && isCount(v.doubts));
   const verdictsOn = (c) => counted.filter((v) => sameCard(c, v));
   const real = cards.filter((c) => kindOf(c) === null);
   const passed = real.filter((c) => c.lint === 'PASS');
   const judged = prsOf(passed.filter((c) => verdictsOn(c).length > 0)).length;
-  const wrong = prsOf(passed.filter((c) => verdictsOn(c).some((v) => v.wrongFacts > 0)));
+  const wrong = prsOf(passed.filter((c) => verdicts.some((v) => sameCard(c, v) && v.wrongFacts > 0)));
+  const doubts = prsOf(passed.filter((c) => verdictsOn(c).at(-1)?.doubts > 0));
   const planted = plantedCaught(cards, verdictsOn);
   const lintFailed = prsOf(real.filter((c) => c.lint !== 'PASS')).filter((pr) => !passed.some((c) => c.pr === pr));
-  return { pass: judged >= NEED && wrong.length === 0 && planted.wrongPath && planted.wrongEffect, judged, need: NEED, wrong, planted, lintFailed };
+  const pass = judged >= NEED && wrong.length === 0 && doubts.length === 0 && planted.wrongPath && planted.wrongEffect;
+  return { pass, judged, need: NEED, wrong, doubts, planted, lintFailed };
 }
 
 // ---------- command line ----------
 
-const USAGE = 'usage: pr-card.mjs facts <pr> | save <pr> --head <sha> --text <file> [--planted wrong-path|wrong-effect] | judge <card file> --wrong <n> [--note <text>] | report  [--dir <folder>]';
+const USAGE = 'usage: pr-card.mjs facts <pr> | save <pr> --head <sha> --text <file> [--planted wrong-path|wrong-effect] | judge <card file> --wrong <n> --doubts <n> [--note <text>] | report  [--dir <folder>]';
 const isPr = (v) => /^[1-9]\d{0,8}$/.test(v);
 const isAny = (v) => v !== '';
+const isSmallCount = (v) => /^\d{1,3}$/.test(v);
 /** For each command: the check of its one argument (null: none), the options it needs and the options it may have. */
 const COMMANDS = {
   facts: { arg: isPr, need: {}, may: {} },
   save: { arg: isPr, need: { head: (v) => FULL_SHA.test(v), text: isAny }, may: { planted: (v) => PLANTED.includes(v) } },
-  judge: { arg: (v) => /^[\w-]+\.txt$/.test(v), need: { wrong: (v) => /^\d{1,3}$/.test(v) }, may: { note: isAny } },
+  judge: { arg: (v) => /^[\w-]+\.txt$/.test(v), need: { wrong: isSmallCount, doubts: isSmallCount }, may: { note: isAny } },
   report: { arg: null, need: {}, may: {} },
 };
 
@@ -287,7 +303,7 @@ const reportCommand = ({ dir, out }) => {
   return r.pass ? 0 : 1;
 };
 const judgeCommand = ({ a, dir, listedIds, out }) => {
-  out(JSON.stringify(saveVerdict({ dir, file: a.arg, wrongFacts: Number(a.wrong), note: a.note ?? null, listedIds: listedIds() })));
+  out(JSON.stringify(saveVerdict({ dir, file: a.arg, wrongFacts: Number(a.wrong), doubts: Number(a.doubts), note: a.note ?? null, listedIds: listedIds() })));
   return 0;
 };
 const factsCommand = async ({ live, out }) => {
