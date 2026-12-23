@@ -15,18 +15,20 @@
  *   - a hit left after the mask passes on any board
  *   - the failure line or the readIdList error holds file content or an id
  *   - the two file names or the sha rule drift from the hook (tie tests read the hook text)
- *   - a board read gets a new number field that can hold a listed number of under 7 digits, which the mask leaves (the closed list, last group)
+ *   - a board read gets a new number field that can hold a listed number of under 7 digits, which the mask leaves (the closed list)
+ *   - an id that stands right after an old token stays readable, because the token ends in a hex letter (CLI run of 2026-12-23)
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { countIdsIn, holdoutIdsOf } from '../github/lib/holdout-ids.mjs';
 import * as boardMask from './board-mask.mjs';
 import { DATASET_REL, EVAL_CONFIG_REL, TOKEN, countListed, finishPage, maskListed, readIdList } from './board-mask.mjs';
 import { readActivity, readBoard, readBoards, readCard } from './board-read.mjs';
-import { KNOWN_NUMBERS, numberFields } from './fixtures/leak-corpus.mjs';
+import { COMMENT, GOLD_SHA, KEY, IDS as CORPUS_IDS, KNOWN_NUMBERS, PR, WORD, ZERO_WIDTH, numberFields } from './fixtures/leak-corpus.mjs';
 
 // New export of card coord-board-mask-ids. Read off the namespace so the RED run on main fails per test, not at import.
 const maskLaneRows = (...a) => {
@@ -596,5 +598,66 @@ describe('review F1: the reads mask a text before a rule cuts it', () => {
     const by = async (more) => (await readActivity(fakeDb(), { ...opts, ...more })).events.map((e) => e.by);
     assert.match((await by())[0], /900000012(?!3)/, 'control: with no mask the name is cut inside the number');
     for (const name of await by({ mask })) assert.doesNotMatch(name, /\d{4,}/);
+  });
+});
+
+// CodeRabbit CLI run of 2026-12-23, finding 1. The token ends in "d", a hex letter: right after it a sha or a word id is part of a longer run for the matcher.
+describe('CLI run of 2026-12-23: an id that stands right after an old token', () => {
+  const { countDeep, maskDeep } = boardMask;
+  const glued = { 'a full sha': GOLD_SHA, 'the first 12 characters of a sha': GOLD_SHA.slice(0, 12), 'a word id': WORD };
+
+  it('control: the matcher finds each id alone, and not after the token', () => {
+    // Breaks when the token or the matcher changes so that the rows below prove nothing.
+    for (const [name, id] of Object.entries(glued)) assert.deepEqual([countListed(id, CORPUS_IDS) > 0, countListed(TOKEN + id, CORPUS_IDS)], [true, 0], name);
+  });
+
+  for (const [name, id] of Object.entries(glued)) {
+    it(`${name}: the last check sees it, and the mask takes it`, () => {
+      // Breaks when countDeep or maskDeep looks only at the text with the token in it.
+      const planted = { note: TOKEN + id };
+      assert.ok(countDeep(planted, CORPUS_IDS) > 0, 'the last check says 0 for a readable id');
+      assert.deepEqual(maskDeep(planted, CORPUS_IDS), { value: { note: TOKEN + TOKEN }, masked: 1 });
+    });
+  }
+
+  it('the mask leaves nothing that the last check sees, for every text of three parts', () => {
+    // Breaks when the mask stops after one pass, or skips a view that the last check has: one such card would refuse the whole board.
+    const parts = [TOKEN, GOLD_SHA, GOLD_SHA.slice(0, 7), WORD, COMMENT, KEY, `#${PR}`, ZERO_WIDTH, '7', 'd', ' ', 'x'];
+    const texts = parts.flatMap((a) => parts.flatMap((b) => parts.map((c) => a + b + c)));
+    const out = maskDeep(texts, CORPUS_IDS).value;
+    assert.deepEqual(texts.filter((_, i) => countDeep([out[i]], CORPUS_IDS) > 0).map((t) => JSON.stringify(t)), []);
+  });
+});
+
+// Finding 2 of the same run. No database and no server: the preload stands in for scratch-db.mjs and makes the removal of the temp folder fail.
+describe('CLI run of 2026-12-23: the probe drops its database also when its temp folder stays', () => {
+  const preload = `import cp from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const run = cp.spawnSync;
+cp.spawnSync = (cmd, args = [], opts) => {
+  const at = args.findIndex((a) => /scratch-db\\.mjs$/.test(String(a)));
+  if (at < 0) return run(cmd, args, opts);
+  process.stderr.write('scratch-db ' + args[at + 1] + '\\n');
+  return { status: 0, stderr: '', stdout: JSON.stringify({ name: 'lanes_pr1_zz', url: process.env.CONTINUOUS_CLAUDE_DB_URL }) };
+};
+fs.rmSync = (path) => { process.stderr.write('kept ' + path + '\\n'); throw Object.assign(new Error('in use'), { code: 'EBUSY' }); };
+syncBuiltinESMExports();`;
+
+  it('the drop runs, the summary is printed, and the folder that stays is named', () => {
+    // Breaks when the removal of the folder stands before the drop, or when its failure ends the run.
+    const env = { ...process.env, NODE_OPTIONS: '', CONTINUOUS_CLAUDE_DB_URL: 'postgresql://127.0.0.1:1/lanes_pr1_zz' };
+    const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, join(HERE, 'board-mcp-probe.mjs'), '--only', 'server-file'],
+      { env, encoding: 'utf8', windowsHide: true, timeout: 60_000 });
+    const kept = /^kept (.+board-mcp-probe-[^\\/]+)$/m.exec(r.stderr)?.[1];
+    try {
+      assert.match(r.stderr, /^scratch-db create$/m, `control: the stand-in was not used: ${r.stderr.slice(-300)}`);
+      assert.ok(kept, 'control: the probe did not try to remove its folder');
+      assert.match(r.stderr, /^scratch-db drop$/m, 'the database was not dropped');
+      assert.match(r.stdout, /1 passed, 0 failed.*Dropped lanes_pr1_zz\.$/m, 'no summary line');
+      assert.match(r.stdout, /^LEFT .*EBUSY$/m, 'the folder that stays is not named');
+    } finally {
+      if (kept) rmSync(kept, { recursive: true, force: true });
+    }
   });
 });

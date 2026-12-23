@@ -80,6 +80,7 @@ const CHECKS = [
   { name: 'late-database', from: 'R2', what: 'the server opens no database connection before the first tool call, and with no database it still answers server/discover', run: lateDatabase },
   { name: 'stdin-close', from: 'R2', what: 'the process exits when its input closes', run: stdinClose },
   { name: 'fixed-errors', from: 'J17', what: 'an unknown tool and a bad input give a fixed text that does not repeat the input', run: fixedErrors },
+  { name: 'version-error', from: 'CLI run 12-23', what: 'an unknown protocol version gets -32022 with the versions that work, and no text of the request', run: versionError },
 
   { name: 'same-columns', from: 'section 5', what: 'board_list, all pages, gives the same lanes and the same column for each lane as lane.mjs board --json', run: sameColumns },
   { name: 'cut-at-500', from: 'read shapes', what: 'over 500 open lanes: truncated is true, and no lane in progress, next, waiting or scheduled is dropped', run: cutAt500 },
@@ -981,6 +982,26 @@ async function fixedErrors(ctx) {
     problems.push(...value.filter(([, n]) => n !== 1).map(([label]) => `${version}: the text for ${label} is not fixed`));
     if (/secret/.test(server.out + server.err)) problems.push(`${version}: an answer or stderr repeats the input`);
   }
+  return [...new Set(problems)];
+}
+
+/** A client picks another version from data.supported. The package reads the list only when `requested` is a text too. */
+async function versionError(ctx) {
+  await oneCard(ctx);
+  const ask = (server, version) => server.request('tools/list', { _meta: { 'io.modelcontextprotocol/protocolVersion': version } });
+  const problems = [];
+  const { value, server } = await withServer(ctx, async (server) => {
+    const got = [];
+    for (const version of ['1999-01-01', 'zz-secret-version']) got.push((await ask(server, version)).error);
+    return got;
+  });
+  for (const error of value) {
+    if (error?.code !== -32022) problems.push(`the code is ${error?.code}, and not -32022`);
+    else if (!error.data?.supported?.includes(MODERN)) problems.push(`data.supported does not name ${MODERN}`);
+    else if (typeof error.data.requested !== 'string') problems.push('data.requested is no text, so the package drops the list');
+  }
+  if (value[0]?.data && value[0].data.requested !== '1999-01-01') problems.push('data.requested does not name the version of the request');
+  if (/secret/.test(server.out + server.err)) problems.push('an answer or stderr repeats a version that is no date');
   return [...new Set(problems)];
 }
 
