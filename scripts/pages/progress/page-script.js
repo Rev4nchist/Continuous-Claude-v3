@@ -37,7 +37,7 @@ dash.calc('burnup', {
 
 (function () {
   const VIEWS = { overview: 'Overview', goals: 'Goals', assignments: 'Assignments' };
-  const STATE = { done: 'Done', held: 'Held', active: 'Lease lapsed', ready: 'Ready', backlog: 'Backlog', blocked: 'Blocked', master: 'Master card' };
+  const STATE = { done: 'Done', held: 'Held', active: 'Lease lapsed', ready: 'Ready', backlog: 'Backlog', blocked: 'Blocked', master: 'Master card', parked: 'Parked to 2027' };
   const N = LB.N;
   const REM = 16; /* chart sizes in rem steps of 16 px */
   /* Fixed references the words name; the k drawing prints them, so words and arithmetic cannot drift. */

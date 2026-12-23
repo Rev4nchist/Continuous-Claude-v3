@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, clockAndRef, runName, staleAfterHours, isParked, goIdleAlert, parseAreaMap, staleMapRows, flagOf, areaRollup, requireExportOfRun, dayWindow, currentStreak, areaFor, openAtEndOf, boardSplit, alertLanes, blockedPrior, goalStatus, goalTallies, weeksLeft } from './v2-rules.mjs';
+import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, clockAndRef, runName, staleAfterHours, isParked, goIdleAlert, parseAreaMap, staleMapRows, flagOf, areaRollup, requireExportOfRun, dayWindow, currentStreak, areaFor, openAtEndOf, boardSplit, alertLanes, blockedPrior, goalStatus, goalTallies, weeksLeft, rowState } from './v2-rules.mjs';
 import { canonicalFolder } from '../collect-facts.mjs';
 import { laneState, mapParkedIds, onLaterList } from '../lane-base.mjs';
 
@@ -396,13 +396,13 @@ for (const p of projects) for (const f of String(p.terminal_lanes ?? '').split('
   const ln = laneById.get(f); const rep = REPLACED.has(f);
   // A dropped finish lane still counts as done on the board (a done-when may allow it), so the row says that it was dropped.
   const note = ln?.dropped ? 'dropped, not built' : rep ? 'replaced in the map' : '';
-  finishRows.push({ goal: p.key, kind: 'finish', k: ln ? kOf.get(f) : `x${keyOf(finishRows.length)}`, lane: clean(f, 60), state: ln ? dstate(ln) : 'not on board', note, wave: '', deps_done: '', deps_total: '', deps_blocked: '', deps_inwork: '' });
+  finishRows.push({ goal: p.key, kind: 'finish', k: ln ? kOf.get(f) : `x${keyOf(finishRows.length)}`, lane: clean(f, 60), state: ln ? rowState(ln, dstate(ln)) : 'not on board', note, wave: '', deps_done: '', deps_total: '', deps_blocked: '', deps_inwork: '' });
 }
 for (const g of gateList) {
   const dp = gateDeps(g.deps, laneById, dstate);
   const ln = laneById.get(g.id);
   finishRows.push({ goal: goalOfFinish(projects, g.finish), kind: 'gate', k: kOf.get(g.id) ?? '', lane: clean(g.id, 60),
-    state: ln ? dstate(ln) : '', note: clean(g.label, 60), wave: g.wave, deps_done: dp.done, deps_total: dp.total,
+    state: ln ? rowState(ln, dstate(ln)) : '', note: clean(g.label, 60), wave: g.wave, deps_done: dp.done, deps_total: dp.total,
     deps_blocked: dp.blocked, deps_inwork: dp.inwork });
 }
 

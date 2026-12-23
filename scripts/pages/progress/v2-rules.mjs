@@ -238,6 +238,9 @@ export function goalStatus({ parkedProject, mapParked, replaced, gates, fDone, f
   return is('progress', 'In progress', 'Finish lanes are still open.');
 }
 
+/** The state a finish or gate row shows: a lane parked to 2027 reads parked, whatever its board state says. */
+export const rowState = (lane, state) => (lane?.on_list ? 'parked' : state);
+
 /** Weeks to the end at the 14-day pace, over the lanes that are not parked. No number for a parked or replaced goal, or with no pace. */
 export function weeksLeft({ code, left, net14w }) {
   return code !== 'replaced' && code !== 'parked' && net14w > 0 && left > 0 ? Math.round((10 * left) / net14w) / 10 : '';
