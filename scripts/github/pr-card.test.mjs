@@ -401,9 +401,10 @@ test('PC20: save gives 0 for a good card and 1 for an old head; a wrong argument
   assert.equal(old.code, 1);
   assert.deepEqual(rowsIn(old.dir)[0].lintFails, ['L5']);
   for (const argv of [[], ['land', '42'], ['save', '42', '--text', textFile()], ['save', '42', '--head', HEAD.slice(0, 7), '--text', textFile()],
-    ['save', 'x', '--head', HEAD, '--text', textFile()], ['save', '42', '--head', HEAD, '--text', textFile(), '--planted', 'other'], ['judge', 'x.txt'], ['judge', '../x.txt', '--verdict', textFile()], ['facts', '42', '--force']]) {
+    ['save', 'x', '--head', HEAD, '--text', textFile()], ['save', '42', '--head', HEAD, '--text', textFile(), '--planted', 'other'], ['judge', 'x.txt'], ['judge', '../x.txt', '--verdict', textFile({ wrong: 0, doubts: 0, note: 'none' })], ['facts', '42', '--force']]) {
     const bad = await run(argv);
     assert.equal(bad.code, 2, argv.join(' '));
+    assert.match(bad.text, /usage:/, argv.join(' '));
     assert.deepEqual(readdirSync(bad.dir), [], argv.join(' '));
   }
   const listed = await run(['facts', LISTED]);
@@ -543,6 +544,9 @@ test('PC33: a card that nobody judged, or a verdict that the report cannot count
     const r = reportOf({ ...g, verdicts: [...g.verdicts, said(5, over)] });
     assert.deepEqual([r.pass, r.judged, r.odd], [false, 20, [5]], JSON.stringify(over));
   }
+  const failed = (i) => real(i, { lint: 'FAIL', lintFails: ['L7'], textSha256: 'first text' });
+  const lint = reportOf({ cards: [...g.cards, failed(21), failed(3)], verdicts: g.verdicts });
+  assert.deepEqual([lint.pass, lint.unjudged, lint.lintFailed], [true, [], [21]], 'a card that failed its lint has nothing to judge, and a second text that passed takes its PR off the list');
 });
 
 test('PC34: a verdict names the session that gave it, and the report names the one that closed a doubt', async () => {
@@ -557,10 +561,18 @@ test('PC34: a verdict names the session that gave it, and the report names the o
   }
   assert.equal(verdictsIn(dir)[0].by, '3917a095');
   const g = good();
-  assert.deepEqual(reportOf(g).settled, {});
+  assert.deepEqual(reportOf(g).settled, []);
   const then = (...later) => reportOf({ ...g, verdicts: [...swap(g.verdicts, 7, { doubts: 1, by: 'aaaaaaaa' }), ...later.map((v) => said(7, v))] }).settled;
-  assert.deepEqual(then(), {}, 'an open doubt is not settled');
-  assert.deepEqual(then({ by: 'bbbbbbbb' }, { by: 'cccccccc' }), { 7: 'bbbbbbbb' }, 'the first verdict after the doubt closed it');
+  assert.deepEqual(then(), [], 'an open doubt is not settled');
+  assert.deepEqual(then({ doubts: 2, by: 'bbbbbbbb' }), [], 'more doubts settle nothing');
+  assert.deepEqual(then({ by: 'bbbbbbbb' }, { by: 'cccccccc' }), [{ pr: 7, by: 'bbbbbbbb' }], 'the first verdict after the doubt closed it');
+  assert.deepEqual(then({ by: 'bbbbbbbb' }, { doubts: 1 }, {}), [{ pr: 7, by: 'bbbbbbbb' }, { pr: 7, by: null }], 'a doubt that came back has its own closer');
+  const other = { textSha256: 'other text' };
+  const two = reportOf({
+    cards: [...g.cards, real(7), real(7, other)],
+    verdicts: [...swap(g.verdicts, 7, { doubts: 1 }), said(7, { by: 'bbbbbbbb' }), said(7, { ...other, doubts: 1 }), said(7, { ...other, by: 'cccccccc' })],
+  });
+  assert.deepEqual([two.pass, two.settled], [true, [{ pr: 7, by: 'bbbbbbbb' }, { pr: 7, by: 'cccccccc' }]], 'two texts of one PR, and one text that was saved two times');
 });
 
 test('PC28: a planted wrong path is caught by the text of the agent only, not by a file name in the title', async () => {
