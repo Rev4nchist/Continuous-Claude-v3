@@ -114,7 +114,7 @@ jobs:
         timeout-minutes: 5
         run: node --test scripts/ratchets/opc-lint-ratchet.test.mjs scripts/ratchets/ccv3-checks-guards-wire.test.mjs scripts/github/pre-pr-config-surface.test.mjs
       - name: tdd skill tidy unit tests
-        run: node --test scripts/skills/tdd-tidy.test.mjs scripts/skills/hooks-skill-template.test.mjs scripts/skills/retired-design-skills.test.mjs
+        run: node --test scripts/skills/tdd-tidy.test.mjs scripts/skills/hooks-skill-template.test.mjs scripts/skills/retired-design-skills.test.mjs scripts/skills/retired-status-tools.test.mjs
       - name: fleetops-refresh upload unit tests
         run: node --test .claude/skills/fleetops-refresh/upload-html.test.mjs
       - name: review-status unit tests
@@ -512,24 +512,10 @@ jobs:
         timeout-minutes: 5
         run: >-
           node --test
-          scripts/project-cards/test/aliases.test.mjs
-          scripts/project-cards/test/assemble.test.mjs
-          scripts/project-cards/test/bind.test.mjs
-          scripts/project-cards/test/cockpit-pair.test.mjs
-          scripts/project-cards/test/cockpit.test.mjs
-          scripts/project-cards/test/digest.test.mjs
-          scripts/project-cards/test/history.test.mjs
-          scripts/project-cards/test/mobile-brief.test.mjs
           scripts/project-cards/test/notion-create.test.mjs
           scripts/project-cards/test/notion-query.test.mjs
           scripts/project-cards/test/notion-section.test.mjs
           scripts/project-cards/test/page-lock.test.mjs
-          scripts/project-cards/test/pm-notes-queue.test.mjs
-          scripts/project-cards/test/queue.test.mjs
-          scripts/project-cards/test/refresh-batch.test.mjs
-          scripts/project-cards/test/state.test.mjs
-          scripts/project-cards/test/sweep.test.mjs
-          scripts/project-cards/test/triage.test.mjs
           scripts/project-cards/test/util.test.mjs
           scripts/report-registry/test/artifact-url.test.mjs
           scripts/report-registry/test/backfill.test.mjs
