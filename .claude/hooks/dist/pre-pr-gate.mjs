@@ -1561,7 +1561,7 @@ function parseApi(words, shell, d) {
 }
 function bodyProblem(path3, shell) {
   if (/:/.test(path3.replace(/^[A-Za-z]:(?=[\\/])/, ""))) return "the body path holds a colon that is not a drive letter";
-  if (shell === "bash" && /^[\\/]/.test(path3) && !/^\/[A-Za-z]\//.test(path3)) return "Git Bash rewrites a body path that starts with a slash before gh sees it";
+  if (shell === "bash" && process.platform === "win32" && /^[\\/]/.test(path3) && !/^\/[A-Za-z]\//.test(path3)) return "Git Bash rewrites a body path that starts with a slash before gh sees it";
   return null;
 }
 function firstProblem(list) {
@@ -1659,6 +1659,7 @@ var GH_PROGRAM = /(?:^|[\\/])gh(?:\.exe)?$/i;
 var COMMAND_PREFIX = /^(?:[A-Za-z_]\w*=.*|&|\.|call|env|command|exec|sudo|time|nohup)$/i;
 var API_VALUE_FLAGS = /* @__PURE__ */ new Set(["-H", "--header", "--hostname", "-q", "--jq", "-t", "--template", "--cache", "-p", "--preview"]);
 var API_FIELD_FLAGS = /* @__PURE__ */ new Set(["-f", "-F", "--field", "--raw-field"]);
+var QUERY_FILE = /^(?:-[A-Za-z]*[Ff]=?|--field=|--raw-field=)?query=@/;
 function endpointKind(path3) {
   const bare = path3.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, "").split(/[?#]/)[0];
   const segs = bare.split("/").filter((s) => s !== "" && s !== ".");
@@ -1696,7 +1697,6 @@ function apiMayCreate(after) {
   let fields = false;
   let endpoint = null;
   let flagsActive = false;
-  const fieldValues = /* @__PURE__ */ new Set();
   for (let j = 0; j < rest.length; j++) {
     const w = rest[j];
     const p = w.plain;
@@ -1718,10 +1718,7 @@ function apiMayCreate(after) {
     }
     if (API_FIELD_FLAGS.has(p)) {
       fields = true;
-      if (rest[j + 1]) {
-        fieldValues.add(rest[j + 1]);
-        j++;
-      }
+      j++;
       continue;
     }
     if (/^(?:-[fF]|--field=|--raw-field=)./.test(p)) {
@@ -1751,7 +1748,7 @@ function apiMayCreate(after) {
   if (endpoint.active) return canWrite && !otherCallBeforeExpansion(endpoint);
   const kind = endpointKind(endpoint.plain);
   if (kind === "graphql") {
-    return rest.some((w) => w.active || /^query=@/.test(w.plain) || w.plain === "--input" || w.plain.startsWith("--input="));
+    return rest.some((w) => w.active || QUERY_FILE.test(w.plain) || w.plain === "--input" || w.plain.startsWith("--input="));
   }
   return canWrite && (kind === "create" || kind === "unknown");
 }
@@ -1794,6 +1791,8 @@ function segmentMayOpen(seg) {
   return false;
 }
 var WRAPPER = /(?:^|[^\w.-])(?:bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?(?:\s[^|;&]*?)?\s(?:-c|-Command|\/c)(?![\w-])/i;
+var NO_CREATE_CALL = String.raw`gh(?:\.exe)?(?:[ \t]+(?:-R|--repo)[ \t]+[\w./:-]+)?[ \t]+pr[ \t]+(?:checkout|checks|close|comment|diff|edit|list|merge|ready|reopen|review|status|view)(?![\w-])(?:[ \t]+[\w./:=,-]+)*`;
+var WRAPPED_NO_CREATE = new RegExp(String.raw`^\s*(?:bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?(?:[ \t]+-[A-Za-z]+)*[ \t]+(?:-c|-Command|/c)[ \t]+(["'])[ \t]*${NO_CREATE_CALL}(?:[ \t]*(?:;|&&)[ \t]*${NO_CREATE_CALL})*[ \t]*\1(?:[ \t]+2>&1)?\s*$`, "i");
 function mayOpenPr(command) {
   try {
     const raw = String(command ?? "");
@@ -1809,7 +1808,7 @@ function mayOpenPr(command) {
           for (const [v, bare] of [[text, words], [text.replace(/[\\`^]/g, ""), words.replace(/[\\`^]/g, "")]]) {
             if (PR_CREATE.test(v) || ALIAS.test(v)) return true;
             if (PULLS.test(v) && (GH_API2.test(v) || GH_API_ANY.test(v)) && writes(v, bare)) return true;
-            if (WRAPPER.test(v) && /(?:^|[^\w.-])gh(?:\.exe)?(?![\w-])/i.test(v) && /(?:^|[\s(])(?:api|pr)(?![\w-])/i.test(v)) return true;
+            if (WRAPPER.test(v) && /(?:^|[^\w.-])gh(?:\.exe)?(?![\w-])/i.test(v) && /(?:^|[\s(])(?:api|pr)(?![\w-])/i.test(v) && (/[\r\n]/.test(raw) || !WRAPPED_NO_CREATE.test(seg.text))) return true;
           }
         }
       }
@@ -1819,7 +1818,7 @@ function mayOpenPr(command) {
     return true;
   }
 }
-var OVERRIDE = /^(?:SKIP_PRE_PR_GATE=1\s+|\$env:SKIP_PRE_PR_GATE\s*=\s*(['"])1\1\s*;\s*)/;
+var OVERRIDE = /^(?:SKIP_PRE_PR_GATE=1\s+|\$[Ee][Nn][Vv]:SKIP_PRE_PR_GATE\s*=\s*(['"]?)1\1\s*;\s*)/;
 var CD = /^cd[ \t]+(?:"[^"$`]*"|'[^']*'|[^\s;&|<>()$`"']+)[ \t]*&&[ \t]*/;
 var REDIRECT_END = /\s\d?>>?\s*[^\s"'<>|&;]+\s*$/;
 function accept(command, shell) {
@@ -2515,7 +2514,14 @@ function anyCcv3Candidate(command, input, deps) {
     const shell = shellOf2(input);
     const plan = planRun(command, cwd, shell, deps.env);
     const dirs = /* @__PURE__ */ new Set([...candidateDirs(command, cwd, shell), ...plan.dirs, ...plan.states, plan.final]);
-    return [...dirs].some((d) => isCcv3Dir(deps, d));
+    return [...dirs].some((d) => {
+      try {
+        return isCcv3Checkout(deps, d);
+      } catch (err) {
+        const code = err?.code;
+        return code !== NOT_A_REPO && code !== DIR_NOT_FOUND;
+      }
+    });
   } catch {
     return true;
   }

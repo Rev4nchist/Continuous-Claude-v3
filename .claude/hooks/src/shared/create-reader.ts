@@ -209,7 +209,8 @@ function parseApi(words: Word[], shell: ShellName, d: Draft): { isCreate: boolea
 /** Everything the text states about a body path that the shell may change before gh sees it (aegis 6, critic). */
 function bodyProblem(path: string, shell: ShellName): string | null {
   if (/:/.test(path.replace(/^[A-Za-z]:(?=[\\/])/, ''))) return 'the body path holds a colon that is not a drive letter';
-  if (shell === 'bash' && /^[\\/]/.test(path) && !/^\/[A-Za-z]\//.test(path)) return 'Git Bash rewrites a body path that starts with a slash before gh sees it';
+  // Git Bash is a Windows shell: on Linux and macOS a path that starts with a slash reaches gh as it is written.
+  if (shell === 'bash' && process.platform === 'win32' && /^[\\/]/.test(path) && !/^\/[A-Za-z]\//.test(path)) return 'Git Bash rewrites a body path that starts with a slash before gh sees it';
   return null;
 }
 
@@ -291,6 +292,8 @@ const COMMAND_PREFIX = /^(?:[A-Za-z_]\w*=.*|&|\.|call|env|command|exec|sudo|time
 /** gh flags that take their value in the next word, with the flags of `gh api` whose value is not an endpoint. */
 const API_VALUE_FLAGS = new Set(['-H', '--header', '--hostname', '-q', '--jq', '-t', '--template', '--cache', '-p', '--preview']);
 const API_FIELD_FLAGS = new Set(['-f', '-F', '--field', '--raw-field']);
+/** A `query` field read from a file: its own word, or glued to the field flag (`-Fquery=@f`, `-iF=query=@f`, `--field=query=@f`). */
+const QUERY_FILE = /^(?:-[A-Za-z]*[Ff]=?|--field=|--raw-field=)?query=@/;
 
 /** The kind of a literal api path: the pull list (a create when POSTed), GraphQL, another call, or one the reader cannot place. */
 function endpointKind(path: string): 'create' | 'graphql' | 'other' | 'unknown' {
@@ -353,14 +356,13 @@ function apiMayCreate(after: LooseWord[]): boolean {
   let fields = false;
   let endpoint: LooseWord | null = null;
   let flagsActive = false;
-  const fieldValues = new Set<LooseWord>();
   for (let j = 0; j < rest.length; j++) {
     const w = rest[j];
     const p = w.plain;
     if (p === '-X' || p === '--method') { if (rest[j + 1]) { methods.push(rest[j + 1].plain.toUpperCase()); if (rest[j + 1].active) flagsActive = true; j++; } continue; }
     if (/^-X./.test(p)) { methods.push(p.slice(2).toUpperCase()); continue; }
     if (/^--method=/i.test(p)) { methods.push(p.slice(9).toUpperCase()); continue; }
-    if (API_FIELD_FLAGS.has(p)) { fields = true; if (rest[j + 1]) { fieldValues.add(rest[j + 1]); j++; } continue; }
+    if (API_FIELD_FLAGS.has(p)) { fields = true; j++; continue; }
     if (/^(?:-[fF]|--field=|--raw-field=)./.test(p)) { fields = true; continue; }
     if (p === '--input' || p.startsWith('--input=')) { fields = true; if (p === '--input') j++; continue; }
     if (API_VALUE_FLAGS.has(p)) { j++; continue; }
@@ -376,7 +378,7 @@ function apiMayCreate(after: LooseWord[]): boolean {
   const kind = endpointKind(endpoint.plain);
   if (kind === 'graphql') {
     // A GraphQL call whose query is not a plain literal (an expansion, a file, stdin or a whole request body) may hold the createPullRequest mutation.
-    return rest.some((w) => w.active || /^query=@/.test(w.plain) || w.plain === '--input' || w.plain.startsWith('--input='));
+    return rest.some((w) => w.active || QUERY_FILE.test(w.plain) || w.plain === '--input' || w.plain.startsWith('--input='));
   }
   return canWrite && (kind === 'create' || kind === 'unknown');
 }
@@ -421,6 +423,11 @@ function segmentMayOpen(seg: string): boolean {
 
 // A shell or PowerShell started with a command text that holds gh with api or pr: the text is read again by that shell.
 const WRAPPER = /(?:^|[^\w.-])(?:bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?(?:\s[^|;&]*?)?\s(?:-c|-Command|\/c)(?![\w-])/i;
+// The one wrapped text that cannot open a PR, as a closed form: a shell with its flags, then only literal `gh pr <subcommand>` calls in one pair of
+// quotes, joined by ; or &&. No variable, bracket, glob, escape, pipe or new line can stand in it, so that shell has nothing to build a create from.
+// Inside the quotes only a space or a tab separates words: a new line there starts another command.
+const NO_CREATE_CALL = String.raw`gh(?:\.exe)?(?:[ \t]+(?:-R|--repo)[ \t]+[\w./:-]+)?[ \t]+pr[ \t]+(?:checkout|checks|close|comment|diff|edit|list|merge|ready|reopen|review|status|view)(?![\w-])(?:[ \t]+[\w./:=,-]+)*`;
+const WRAPPED_NO_CREATE = new RegExp(String.raw`^\s*(?:bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?(?:[ \t]+-[A-Za-z]+)*[ \t]+(?:-c|-Command|/c)[ \t]+(["'])[ \t]*${NO_CREATE_CALL}(?:[ \t]*(?:;|&&)[ \t]*${NO_CREATE_CALL})*[ \t]*\1(?:[ \t]+2>&1)?\s*$`, 'i');
 
 /** True when the text may open a PR. Broad on purpose: a true answer only means "it must be the accepted form". Linear, and never throws. */
 export function mayOpenPr(command: string): boolean {
@@ -442,7 +449,9 @@ export function mayOpenPr(command: string): boolean {
             if (PR_CREATE.test(v) || ALIAS.test(v)) return true;
             if (PULLS.test(v) && (GH_API.test(v) || GH_API_ANY.test(v)) && writes(v, bare)) return true;
             // A shell started with a command text that holds gh with api or pr reads that text again, so it is judged as the text of a create.
-            if (WRAPPER.test(v) && /(?:^|[^\w.-])gh(?:\.exe)?(?![\w-])/i.test(v) && /(?:^|[\s(])(?:api|pr)(?![\w-])/i.test(v)) return true;
+            // The one exception is the closed form above (a wrapped merge or view). It holds only for a command with no line end at all: the joins above
+            // remove a line end behind a caret, a backslash or a backtick, and the wrapped shell may keep it.
+            if (WRAPPER.test(v) && /(?:^|[^\w.-])gh(?:\.exe)?(?![\w-])/i.test(v) && /(?:^|[\s(])(?:api|pr)(?![\w-])/i.test(v) && (/[\r\n]/.test(raw) || !WRAPPED_NO_CREATE.test(seg.text))) return true;
           }
         }
       }
@@ -455,7 +464,7 @@ export function mayOpenPr(command: string): boolean {
 
 // ---------- accept ----------
 
-const OVERRIDE = /^(?:SKIP_PRE_PR_GATE=1\s+|\$env:SKIP_PRE_PR_GATE\s*=\s*(['"])1\1\s*;\s*)/;
+const OVERRIDE = /^(?:SKIP_PRE_PR_GATE=1\s+|\$[Ee][Nn][Vv]:SKIP_PRE_PR_GATE\s*=\s*(['"]?)1\1\s*;\s*)/;
 const CD = /^cd[ \t]+(?:"[^"$`]*"|'[^']*'|[^\s;&|<>()$`"']+)[ \t]*&&[ \t]*/;
 const REDIRECT_END = /\s\d?>>?\s*[^\s"'<>|&;]+\s*$/;
 

@@ -947,7 +947,13 @@ function anyCcv3Candidate(command: string, input: HookInput, deps: Deps): boolea
     // The plan resolves a relative cd after an earlier cd in order (`cd /a && cd ../ccv3`), which the cd targets alone cannot (critic round 2, high).
     const plan = planRun(command, cwd, shell, deps.env);
     const dirs = new Set([...candidateDirs(command, cwd, shell), ...plan.dirs, ...plan.states, plan.final]);
-    return [...dirs].some((d) => isCcv3Dir(deps, d));
+    return [...dirs].some((d) => {
+      try { return isCcv3Checkout(deps, d); } catch (err) {
+        // Only "no repository" and "no such folder" say the folder is no CCv3 checkout. Any other failure leaves it unknown, which counts as yes.
+        const code = (err as { code?: string } | null)?.code;
+        return code !== NOT_A_REPO && code !== DIR_NOT_FOUND;
+      }
+    });
   } catch {
     return true;
   }
