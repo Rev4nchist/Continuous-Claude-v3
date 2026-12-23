@@ -157,6 +157,15 @@ test('a store title with line breaks cannot write its own output line', () => {
   });
 });
 
+// The printed copy is cleaned, the compared title is not: a control character must never turn a wrong title into a pinned one.
+test('a store title that equals a pinned title only after cleaning still stops', () => {
+  withRun(5, ({ file, argv }) => {
+    const p = file('p.html', progress('Dashboard'));
+    const meta = file('meta.json', JSON.stringify({ title: 'CCv3\u001bLane Progress' }));
+    assert.equal(run(argv('--page', `progress=${p}`, '--store-meta', `progress=${meta}`)).code, 1);
+  });
+});
+
 test('an unknown page name or a missing --base is a usage error, exit 2', () => {
   withRun(5, ({ file, argv }) => {
     const f = file('x.html', today('Today', '2026-12-06T16:00:00Z'));

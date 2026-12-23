@@ -136,11 +136,20 @@ test('net check: a dead host stops the run before it asks for a place, and is na
   assert.equal(locks(sb.store).length, 0);
 });
 
-test('net check: with every host up the run goes on to the lock; --skip-cr leaves the review host out', () => {
+test('net check: with every host up the run goes on to the lock; a repo with no CLI review is not asked for the review host', () => {
+  // The temp repo is an app repo with no contract, so no CLI review runs in it. Fails if main() picks the hosts without crSkipOf.
   const full = netRun(sandbox(), [], true);
   assert.match(full.out, /run-lock: WAIT/, full.out);
-  assert.match(full.asked, /github\.com.*api\.github\.com.*app\.coderabbit\.ai/);
-  const skip = netRun(sandbox(), ['--skip-cr'], true);
-  assert.match(skip.asked, /api\.github\.com/);
-  assert.doesNotMatch(skip.asked, /coderabbit/);
+  assert.match(full.asked, /github\.com.*api\.github\.com/);
+  assert.doesNotMatch(full.asked, /coderabbit/);
+});
+
+test('net check: the review host is asked exactly when the CLI review runs', async () => {
+  const { netHosts } = await import('./pre-pr.mjs');
+  const review = (run) => netHosts(run).some((u) => u.includes('coderabbit'));
+  const app = (cli_review) => ({ contract: { cli_review } });
+  assert.equal(review({ mode: 'ccv3', skipCr: false }), true);
+  assert.equal(review({ mode: 'ccv3', skipCr: true }), false);
+  assert.equal(review({ mode: 'app', app: app(true), skipCr: false }), true);
+  assert.equal(review({ mode: 'app', app: app(false), skipCr: false }), false);
 });
