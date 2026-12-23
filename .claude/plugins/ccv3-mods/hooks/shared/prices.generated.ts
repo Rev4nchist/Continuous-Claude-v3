@@ -3,9 +3,9 @@
 
 export const PRICES = {
   "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
-  "fetchedAt": "2026-12-12T01:04:59.484Z",
+  "fetchedAt": "2026-12-23T14:10:00.749Z",
   "unit": "USD per million tokens",
-  "sectionHash": "96d4bbba972567dbf1692ca65125f9cf0aab8740b5203fce2a450b86df8a9891",
+  "sectionHash": "38e7906eacdf7a414138476dcf2d7087d48071c71ac928742c139090a232e5cc",
   "modifiers": {
     "webSearchPerRequest": 0.01,
     "usGeoMultiplier": 1.1,
@@ -75,6 +75,18 @@ export const PRICES = {
       "cacheHit": 1,
       "output": 50,
       "retired": false,
+      "geo": true
+    },
+    "claude-opus-5-6": {
+      "name": "Opus 5.6",
+      "input": 4,
+      "write5m": 5,
+      "write1h": 8,
+      "cacheHit": 0.2,
+      "output": 20,
+      "retired": false,
+      "fastInput": 8,
+      "fastOutput": 40,
       "geo": true
     },
     "claude-opus-5-5": {
@@ -160,6 +172,16 @@ export const PRICES = {
       "output": 75,
       "retired": true,
       "geo": false
+    },
+    "claude-sonnet-5-6": {
+      "name": "Sonnet 5.6",
+      "input": 2,
+      "write5m": 2.5,
+      "write1h": 4,
+      "cacheHit": 0.1,
+      "output": 10,
+      "retired": false,
+      "geo": true
     },
     "claude-sonnet-5-5": {
       "name": "Sonnet 5.5",
