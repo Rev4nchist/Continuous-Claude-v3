@@ -3986,6 +3986,14 @@ describe('pr-checkpoint v2: checkpoint.ledger on, the model asks the question (M
     expect(w.store.get(PENDING)).toBeUndefined()
   })
 
+  test('L1e a re-ask with no recorded tap says so, and never that the answer was wrong', async ($, on) => {
+    world(on, { files: LEDGER_ON, json: withLedger({ state: 'ask', ask: SPEC, reasked: 1, text: 'ask' }) })
+    await start($)
+    const told = await call($)
+    expect(told.text).toContain('No tap was recorded for the last question. This is re-ask 1 of 2.')
+    expect(told.text).not.toContain('matched no option')
+  })
+
   test('L1d a re-ask after a slot change tells the model why, so Dave hears it; the first ask has no such line', async ($, on) => {
     const note = 'The CodeRabbit slot changed. Your tap was not recorded.'
     const w = world(on, { files: LEDGER_ON, json: withLedger({ state: 'ask', ask: SPEC, reasked: 0, text: `${note} Call AskUserQuestion.`, note }) })

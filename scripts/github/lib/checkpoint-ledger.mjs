@@ -156,7 +156,7 @@ function askAgain(pr, triple, spec, d, note = null) {
   if (missed > d.MAX_REASKS) return { state: 'stop', text: `Stop. PR #${pr} stays a draft. Nothing was recorded. Tell Dave.` };
   const w = d.offerWrite({ ...triple, spec, tree: null, cwd: process.cwd() });
   if (!w.ok) return { state: 'stop', text: `Stop. The question could not be saved (${w.reason}). PR #${pr} stays a draft. Nothing was recorded. Tell Dave.` };
-  const again = missed > 0 ? ` No answer matched an option. This is re-ask ${missed} of ${d.MAX_REASKS}.` : '';
+  const again = missed > 0 ? ` No tap was recorded for the last question. This is re-ask ${missed} of ${d.MAX_REASKS}.` : '';
   const lead = note ? `${note} ` : '';
   return { state: 'ask', ask: printable(spec), reasked: missed, ...(note ? { note } : {}), text: `${lead}Call AskUserQuestion with ask, word for word, with the options in the order given.${again} Then call pr_checkpoint {pr} again.` };
 }
