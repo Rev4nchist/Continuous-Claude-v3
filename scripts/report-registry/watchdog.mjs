@@ -96,14 +96,8 @@ import {
 // Its schedule entry is removed deliberately: leaving it here while the type is gone
 // from REPORT_TYPES would keep minting a Failed miss-row every Thursday forever for a
 // report nobody runs. Historical rows + its Notion child page are kept as an archive.
+// FourthOS Sponsor was RETIRED 2026-12-22 the same way.
 export const SCHEDULE = [
-  {
-    // Moved Thursday -> Wednesday 2026-08-04: Dave's Carly/Christian meetings are
-    // now Thursday MORNING, so the report must exist Wednesday. Task Scheduler
-    // trigger changed the same day.
-    type: 'FourthOS Sponsor', source: 'FourthOS-Weekly', cadence: 'weekly', weekday: 3,
-    grace: { h: 12, m: 0 }, periodFormat: 'date', crossesMidnight: false,
-  },
   {
     type: 'System Health', source: 'Health-Check', cadence: 'weekly', weekday: 5,
     grace: { h: 14, m: 0 }, periodFormat: 'date', crossesMidnight: false,
