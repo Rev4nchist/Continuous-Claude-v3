@@ -7,6 +7,7 @@ Do not change settings while reading this guide.
 The server runs on this PC over standard input and output. Each client starts Node directly.
 The seven tools read only `continuous-claude`. Card answers can include session notes and scope. Each text is limited to 2000 characters.
 Session direct messages stay private. An actor label identifies a client and grants no approval.
+The server stops for a client that uses text as request ids while it cannot read the list of protected ids. Repair the list, then start the client again.
 
 ## Choose one registration per client
 

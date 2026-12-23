@@ -90,7 +90,7 @@ class BoardTransport extends StdioServerTransport {
   }
 
   // With no list there is nothing to compare with: send() then replaces every result
-  // that can hold data by a fixed refusal, and start() lets no text id in.
+  // that can hold data by a fixed refusal, and no text id gets in or out.
   unsafe(message, ids) {
     if (!ids) return false;
     const { id, ...body } = message;
@@ -99,6 +99,7 @@ class BoardTransport extends StdioServerTransport {
 
   async send(message) {
     const ids = this.getIds();
+    if (!ids && typeof message.id === 'string') return this.close(); // the list broke after this request came in
     let safe = message;
     if (message.error) safe = message.error.code === UNSUPPORTED_VERSION ? versionError(message) : fixedError(message.id, message.error.code);
     else if (!ids && message.result?.content) safe = failedTool(message, 'listed-id-list');
