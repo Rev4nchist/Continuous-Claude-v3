@@ -38,8 +38,9 @@ export function surfaceOf(file) {
   return 'other';
 }
 
-/** Hold comes first and nothing is Recommended: at HIGH, at CRITICAL, for a critical file (Dave's rule), and while a check is missing or not green. */
-export const mustHold = ({ band, critical, checks }) => band === 'HIGH' || band === 'CRITICAL' || critical?.length > 0 || !(checks?.total > 0 && checks.green === checks.total);
+/** Hold comes first and nothing is Recommended: at HIGH, at CRITICAL, for a critical file (Dave's rule), and while a check is not green or did not run. */
+export const mustHold = ({ band, critical, checks }) => band === 'HIGH' || band === 'CRITICAL' || critical?.length > 0
+  || checks?.missing?.length > 0 || !(checks?.total > 0 && checks.green === checks.total);
 
 // ---------- shape ----------
 
@@ -95,7 +96,7 @@ const PATH_TOKEN = /[\w.@-]+(?:\/[\w.@-]+)+\.[A-Za-z0-9]+/g;
 const WORD = /[\w.-]*\w/g;
 const FILE_NAME = /\.(?:mjs|cjs|ts|tsx|ps1|py|sh|bat|json|jsonl|md|ya?ml|sql|toml)(?:\.template)?$/;
 /** What only code may say on a card: the risk, the state of the checks or tests, and an option. The judge reads for other wordings. */
-const CODE_CLAIM = /\brisk(?:\s+is|:)?\s+(?:low|mid|elevated|high|critical)\b|\b\d+\s*(?:of|\/)\s*\d+\s+(?:checks|tests)\b|\ball\s+(?:checks|tests)\s+(?:are|pass|passed)\b|\bapprove\s+and\s+merge\b|\(recommended\)|\brecommended:/i;
+const CODE_CLAIM = /\brisk(?:\s+is|:)?\s+(?:low|mid|elevated|high|critical)\b|\b\d+\s*(?:(?:out\s+)?of|\/)\s*\d+\s+(?:checks|tests)\b|\bdid\s+not\s+run\s*:|\ball\s+(?:checks|tests)\s+(?:are|pass|passed)\b|\bapprove\s+and\s+merge\b|\(recommended\)|\brecommended:/i;
 const PR_REFERENCE = /(?:#|\bPR\s*[:#]?\s*|\bpulls?\/|\bpull\s+request\s*#?)(\d+)/gi;
 
 // ---------- rules: each one gives a message, or '' when the card keeps it ----------
