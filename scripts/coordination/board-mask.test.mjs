@@ -629,6 +629,23 @@ describe('CLI run of 2026-12-23: an id that stands right after an old token', ()
   });
 });
 
+describe('critic, 2026-12-23: an id that stands in the token itself', () => {
+  it('the mask ends, and the last check refuses the answer', () => {
+    // Breaks when maskText goes on although a round takes nothing away: the text then grows for ever and this test never ends.
+    for (const odd of ['id', 'masked']) {
+      const ids = [...CORPUS_IDS, odd];
+      const { value } = boardMask.maskDeep({ note: `a text with ${TOKEN} in it`, other: 'a clean text' }, ids);
+      assert.deepEqual(value, { note: TOKEN, other: 'a clean text' }, odd);
+      assert.ok(boardMask.countDeep(value, ids) > 0, odd);
+    }
+  });
+
+  it('a text that the reader view makes longer keeps its words', () => {
+    // Breaks when the guard compares the length of two views: the ellipsis gives three dots, and the whole note would be thrown away.
+    assert.deepEqual(boardMask.maskDeep({ note: `… … … PR${" ".repeat(7)}${PR} … … …` }, CORPUS_IDS), { value: { note: `... ... ... PR ${TOKEN} ... ... ...` }, masked: 1 });
+  });
+});
+
 // Finding 2 of the same run. No database and no server: the preload stands in for scratch-db.mjs and makes the removal of the temp folder fail.
 describe('CLI run of 2026-12-23: the probe drops its database also when its temp folder stays', () => {
   const preload = `import cp from 'node:child_process';
@@ -649,13 +666,14 @@ syncBuiltinESMExports();`;
     const env = { ...process.env, NODE_OPTIONS: '', CONTINUOUS_CLAUDE_DB_URL: 'postgresql://127.0.0.1:1/lanes_pr1_zz' };
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, join(HERE, 'board-mcp-probe.mjs'), '--only', 'server-file'],
       { env, encoding: 'utf8', windowsHide: true, timeout: 60_000 });
-    const kept = /^kept (.+board-mcp-probe-[^\\/]+)$/m.exec(r.stderr)?.[1];
+    const kept = /^kept (.+board-mcp-probe-[^\\/\r\n]+)$/m.exec(r.stderr)?.[1];
     try {
       assert.match(r.stderr, /^scratch-db create$/m, `control: the stand-in was not used: ${r.stderr.slice(-300)}`);
       assert.ok(kept, 'control: the probe did not try to remove its folder');
       assert.match(r.stderr, /^scratch-db drop$/m, 'the database was not dropped');
       assert.match(r.stdout, /1 passed, 0 failed.*Dropped lanes_pr1_zz\.$/m, 'no summary line');
       assert.match(r.stdout, /^LEFT .*EBUSY$/m, 'the folder that stays is not named');
+      assert.equal(r.status, 0, 'a folder that stays is no failed check');
     } finally {
       if (kept) rmSync(kept, { recursive: true, force: true });
     }

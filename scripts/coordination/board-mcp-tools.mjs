@@ -30,8 +30,19 @@ const tools = {
   guide_read: ['Read the exact URI returned by guide_list.', { uri: z.string().min(1).max(512) }],
 };
 
+const UNSUPPORTED_VERSION = -32022;
+
 function fixedError(id, code, message = 'Request refused') {
   return { jsonrpc: '2.0', id, error: { code, message } };
+}
+
+// A client picks another version from data.supported. The package reads that list only
+// when `requested` is a text too. A date is repeated, and no other text of the request (J17).
+function versionError({ id, error }) {
+  const { supported, requested } = error.data ?? {};
+  if (!Array.isArray(supported)) return fixedError(id, error.code);
+  const data = { supported, requested: /^\d{4}-\d{2}-\d{2}$/.test(requested) ? requested : 'unknown' };
+  return { jsonrpc: '2.0', id, error: { code: error.code, message: 'Unsupported protocol version', data } };
 }
 
 function failedTool(message, rule) {
@@ -86,7 +97,7 @@ class BoardTransport extends StdioServerTransport {
   async send(message) {
     const ids = this.getIds();
     let safe = message;
-    if (message.error) safe = fixedError(message.id, message.error.code);
+    if (message.error) safe = message.error.code === UNSUPPORTED_VERSION ? versionError(message) : fixedError(message.id, message.error.code);
     else if (!ids && message.result?.content) safe = failedTool(message, 'listed-id-list');
     else if (!ids && (message.result?.contents || message.result?.skills || message.result?.skill || message.result?.resources)) {
       safe = fixedError(message.id, -32603, 'listed-id-list');

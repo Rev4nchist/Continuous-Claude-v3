@@ -1694,9 +1694,10 @@ function scratchDb(base, ...args) {
   return JSON.parse(last(r.stdout));
 }
 
-/** Run one check and print its line. Returns 'passed', 'failed' or 'not built'. */
 /** run-probes.mjs shows the last line of a probe that passes, and the last 25 lines of one that fails. So the end of the output repeats each failure. */
 const failures = [];
+
+/** Run one check and print its line. Returns 'passed', 'failed' or 'not built'. */
 async function runCheck(check, ctx) {
   const line = (word, detail = '') => process.stdout.write(`${word.padEnd(9)} ${check.name.padEnd(20)} ${check.what}${detail && ` -- ${detail}`}\n`);
   if (!check.run) { line('NOT BUILT'); return 'not built'; }
@@ -1729,8 +1730,9 @@ async function main() {
     for (const c of checks) count[await runCheck(c, ctx)] += 1;
   } finally {
     for (const child of started) child.kill('SIGKILL'); // nothing happens to one that has ended
-    if (ctx.tmp) rmSync(ctx.tmp, { recursive: true, force: true });
     try { scratchDb(base, 'drop', ctx.url); dropped = true; } catch (e) { process.stdout.write(`FAIL      the scratch database ${ctx.name} was not dropped -- ${e.message}\n`); }
+    // On Windows a file that is still in use stops the removal. So the drop stands before it, and a folder that stays is named.
+    try { if (ctx.tmp) rmSync(ctx.tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { process.stdout.write(`LEFT      the temp folder ${ctx.tmp} -- ${e.code}\n`); }
   }
   for (const c of BY_HAND) process.stdout.write(`BY HAND   ${c.name.padEnd(20)} ${c.what}\n`);
   for (const f of failures) process.stdout.write(`FAILED    ${f}\n`);

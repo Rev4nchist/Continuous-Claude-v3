@@ -187,21 +187,44 @@ export const readerView = (s) => s.normalize('NFKC').replace(/\p{Default_Ignorab
 const freeMark = (s) => { for (let c = 0xe000; c < 0xf8ff; c++) if (!s.includes(String.fromCharCode(c))) return String.fromCharCode(c); return ''; };
 
 /**
- * One text, masked as a reader sees it. Two passes, composed: the raw text, then the reader view (white space collapsed, invisible marks gone, as the
- * browser shows it) of the masked text (critic pass 2, item 1: "PR", 7 spaces, a number escapes the 8-character look-back of the matcher). Never "the
- * bigger count": on equal counts that kept the raw text and left an id that only the reader view finds (CodeRabbit CLI run 1, agentic-os-listed-id-mask).
- * The token ends in a hex letter, so before the second pass it is swapped for one private-use character that the text does not hold, and swapped back
- * after: a folded fullwidth sha glued to the token must not make one long hex run (CodeRabbit CLI run 2, finding 1). With no free character the text
- * becomes the token alone (fail closed). Returns { text, masked }.
+ * The views of one text in which the matcher can find an id: as written, and as a reader sees it (white space collapsed, invisible marks gone), each with
+ * and without the token in it. The token ends in a hex letter, so right after it a sha or a word id is part of a longer run and the matcher does not see
+ * it (CodeRabbit CLI runs: a folded sha on agentic-os-listed-id-mask, a plain one on 2026-12-23). `mark` stands in for the token: no digit, no hex
+ * letter, no ":" and no white space.
+ */
+function viewsOf(text, mark) {
+  const bare = text.split(TOKEN).join(mark);
+  return new Set([bare, text, readerView(bare), readerView(text)]);
+}
+
+/** How many characters of a text stand outside the token and the mark. */
+const restOf = (text, mark) => text.split(TOKEN).join(mark).split(mark).join('').length;
+
+/**
+ * One text, masked in every view, until no view holds a listed id. One pass is not enough: "PR", 7 spaces, a number escapes the 8-character look-back of
+ * the matcher (critic pass 2, item 1), and a mask can bring out the id next to it. Never "the bigger count": on equal counts that kept the raw text and
+ * left an id that only the reader view finds (CodeRabbit CLI run 1, agentic-os-listed-id-mask). countText looks at the same views: what the mask leaves,
+ * the last check does not find. The text becomes the token alone (fail closed) when no character is free for the mark, and when a mask takes nothing
+ * away from its view: an id such as "id" stands in the token itself, and the text would grow for ever (critic, 2026-12-23). Compare inside one view:
+ * the reader view alone can make a text longer ("…" gives three dots). Returns { text, masked }.
  */
 export function maskText(text, ids) {
-  const m = maskListed(text, ids);
-  const mark = freeMark(m.text);
+  let now = String(text ?? '');
+  let masked = 0;
+  const mark = freeMark(now);
   if (mark === '') return { text: TOKEN, masked: 1 };
-  const swapped = m.text.split(TOKEN).join(mark);
-  const flat = readerView(swapped);
-  const f = flat === swapped ? { text: m.text, masked: 0 } : maskListed(flat, ids);
-  return { text: f.masked > 0 ? f.text.split(mark).join(TOKEN) : m.text, masked: m.masked + f.masked };
+  for (;;) {
+    let view;
+    let hit;
+    for (view of viewsOf(now, mark)) {
+      hit = maskListed(view, ids);
+      if (hit.masked > 0) break;
+    }
+    if (hit.masked === 0) return { text: now, masked };
+    masked += hit.masked;
+    if (restOf(hit.text, mark) >= restOf(view, mark)) return { text: TOKEN, masked };
+    now = hit.text.split(mark).join(TOKEN);
+  }
 }
 
 /**
@@ -286,10 +309,11 @@ function copyDeep(value, onText, onNumber) {
   return walk(value);
 }
 
-/** Listed ids in a text, as written plus as a reader sees it. Counts only: 0 means that neither view holds one. */
+/** Listed ids in the views of a text (viewsOf). Counts only: 0 means that no view holds one. An id can count more than once. */
 function countText(text, ids) {
-  const flat = readerView(text);
-  return countListed(text, ids) + (flat === text ? 0 : countListed(flat, ids));
+  let n = 0;
+  for (const view of viewsOf(text, '|')) n += countListed(view, ids);
+  return n;
 }
 
 /**
