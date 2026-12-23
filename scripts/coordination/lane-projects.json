@@ -160,9 +160,9 @@
       "key": "trex",
       "name": "TREX",
       "closed_day": "2026-12-01",
-      "goal": "Local review-finding verification bench (TREX). Verify P1 was KILLED 11-04; lanes parked on Dave's yes.",
-      "next_goal": "Parked. No next goal.",
-      "done": "Dave decides: revive or close. Close the 3 open lanes if he says close.",
+      "goal": "Local review-finding verification bench (TREX). Verify P1 was KILLED 11-04.",
+      "next_goal": "Closed. No next step.",
+      "done": "Closed by Dave on 12-01. All its lanes are done.",
       "idRe": "^trex-",
       "ids": [],
       "tracks": [

@@ -15,9 +15,9 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  */
 export function prDaysOf(lines, owner, chiDay) {
   const prRe = new RegExp(`^Merge pull request #\\d+ from ${owner ? `${escapeRe(owner)}/` : '[^/\\s]+/'}`);
-  const rows = lines.map((x) => x.split('\t'));
-  const first = Math.min(...rows.filter(([, s]) => prRe.test(s)).map(([t]) => Date.parse(t)));
-  const landed = ([t, s]) => prRe.test(s) || (!s.startsWith('Merge ') && /\(#\d+\)\s*$/.test(s) && Date.parse(t) > first);
+  const rows = lines.map((x) => { const [t, parents, ...s] = x.split('\t'); return [t, s.join('\t'), parents.includes(' ')]; });
+  const first = Math.min(...rows.filter(([, s, merge]) => merge && prRe.test(s)).map(([t]) => Date.parse(t)));
+  const landed = ([t, s, merge]) => (merge ? prRe.test(s) : /\(#\d+\)\s*$/.test(s) && Date.parse(t) > first);
   return rows.filter(landed).map(([t]) => chiDay(t));
 }
 
@@ -277,9 +277,9 @@ export const splitLost = (rows, mapText) => isParked(mapText) && !rows.some((l) 
 /** The state a finish or gate row shows: a lane parked to 2027 reads parked, whatever its board state says. */
 export const rowState = (lane, state) => (lane?.on_list ? 'parked' : state);
 
-/** Weeks to the end at the 14-day pace, over the lanes that are not parked. No number for a parked or replaced goal, or with no pace. */
+/** Weeks to the end at the 14-day pace, over the lanes that are not parked. No number for a closed, parked or replaced goal, or with no pace. */
 export function weeksLeft({ code, left, net14w }) {
-  return code !== 'replaced' && code !== 'parked' && net14w > 0 && left > 0 ? Math.round((10 * left) / net14w) / 10 : '';
+  return !['closed', 'parked', 'replaced'].includes(code) && net14w > 0 && left > 0 ? Math.round((10 * left) / net14w) / 10 : '';
 }
 
 /** The area of a lane. The 2027 row holds the parked lanes and no other: a lane the area map files there but that is not parked is unmapped. */

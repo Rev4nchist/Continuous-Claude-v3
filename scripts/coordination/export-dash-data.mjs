@@ -210,8 +210,8 @@ export function heldFields(l, exportedAt, nameOf = sessionName) {
 }
 
 /** `holder` keeps its short cut for its readers. A name that the cut shortened also comes whole, for Today, in the local lane file only. */
-function wholeHolder(l, held) {
-  const whole = held.holder ? fullName(sessionName(l.owner_session_id) ?? '') : '';
+export function wholeHolder(l, held, nameOf = sessionName) {
+  const whole = held.holder ? fullName(nameOf(l.owner_session_id) ?? '') : '';
   return whole && whole !== held.holder ? { holder_name: whole } : {};
 }
 
@@ -711,8 +711,7 @@ export async function collect(client, { rules, config }) {
     has_next: l.has_next === true, has_waits_on: l.has_waits_on === true,
     lease_expires_at: iso(l.lease_expires_at), held: l.held, has_done_when: l.has_done_when,
     terminal: terminal.has(l.id), claims: Number(l.claims),
-    ...heldFields(l, exportedAt),
-    ...wholeHolder(l, heldFields(l, exportedAt)),
+    ...((held) => ({ ...held, ...wholeHolder(l, held) }))(heldFields(l, exportedAt)),
     ...(listed && l.owner_session_id ? { holder_label: leaseLive(l, exportedAt) ? sessionLabel(l.owner_session_id) : null } : {}),
     ...(listed && l.state === 'done' ? { closed_by: sessionLabel(l.closed_session) } : {}),
     // `later` is the phone board's own rule (board-columns.mjs), so the pages and the board name the same lanes.

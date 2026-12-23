@@ -1,7 +1,7 @@
 // build-v2.mjs: builds the data of the lane progress dashboard v2 (CSV datasets, store-doc JSON, index.html). Local files only.
 // Reads (all read only): the lane export folder, `program.mjs status --json`, `lane.mjs board --json`, the committed review engine map,
 // git history of main. Writes only into this folder.
-// Every lane text is masked (maskLaneRows, then maskListed on the fields it does not cover) and cleaned (no PR numbers, no hex runs).
+// Every lane text is masked (maskLaneRows, then maskListed on the fields it does not cover) and cleaned (no PR numbers, no hex runs; a lane id is masked only).
 // Prints counts only. Exit 3: the listed-id list is not usable, or a listed id is left in an output file.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from 'node:fs';
@@ -148,6 +148,8 @@ for (const l of raw) l.on_list = onLaterList(l, PARK_IDS, NOW);
 // A split that reads nobody as put aside while the map still parks the program is a broken split, not a cleared list.
 if (splitLost(allRows, mapText)) { console.error('build-v2: no lane of the export is flagged as later while the map is parked; nothing written'); process.exit(2); }
 console.log(`parked to 2027: ${raw.filter((l) => l.on_list).length} open lanes`);
+// Taken before the mask: a next step's card is looked up by its real id, which is never printed.
+const cardById = new Map(raw.map((l) => [l.id, l]));
 maskedN += maskLaneRows({ lanes: raw }, IDS);
 raw.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1));
 // The lane key holds no digit: a 3-digit key would collide with listed numbers (the seat scan counts every 3+ digit run).
@@ -227,11 +229,11 @@ const nice = (d) => `${Number(d.slice(8))} ${months[Number(d.slice(5, 7)) - 1]}`
 for (const [k, v] of Object.entries(LIMITS)) put(`limit.${k}`, v);
 put('limit.p0_cap', targets.p0_cap ?? '');
 
-// git history of main: committer day in Chicago; PRs landed = first-parent merges of fork pull requests.
+// git history of main: committer day in Chicago; PRs landed = first-parent merges of fork pull requests, and squash lands.
 const remote = (() => { try { return run('git', ['remote', 'get-url', 'fork']).trim(); } catch { return ''; } })();
 const owner = (/github\.com[:/]([^/]+)\//.exec(remote) ?? [])[1] ?? '';
 const commitDays = run('git', ['log', REF, `--since=${HISTORY_FROM}T00:00:00-06:00`, '--format=%cI']).split(/\r?\n/).filter(Boolean).map(chiDay);
-const mergeLines = run('git', ['log', REF, '--first-parent', `--since=${HISTORY_FROM}T00:00:00-06:00`, '--format=%cI%x09%s']).split(/\r?\n/).filter(Boolean);
+const mergeLines = run('git', ['log', REF, '--first-parent', `--since=${HISTORY_FROM}T00:00:00-06:00`, '--format=%cI%x09%P%x09%s']).split(/\r?\n/).filter(Boolean);
 // An unreadable fork owner counts every pull request merge of main, not zero (v2-rules.mjs).
 const prDays = prDaysOf(mergeLines, owner, chiDay);
 const tally = (days) => { const m = new Map(); for (const d of days) m.set(d, (m.get(d) ?? 0) + 1); return m; };
@@ -393,7 +395,7 @@ const goals = ORDER.map((k) => projects.find((p) => p.key === k)).filter(Boolean
     gap_nodw: activeL.filter((l) => ['ready', 'held', 'active'].includes(l.state) && !l.has_done_when).length,
     gap_noask: activeL.filter((l) => l.state === 'blocked' && !l.ask_day).length, gap_noband: activeL.filter((l) => !l.band).length,
     program_done: p.key === 'review-engine' ? (bs.done ?? 0) : '', program_open: p.key === 'review-engine' ? program.counts.lanes - (bs.done ?? 0) : '',
-    goal: clean(p.goal, CUT_GOAL), next_goal: clean(nextGoal(RULE_OF.get(p.key), laneById), CUT_GOAL),
+    goal: clean(p.goal, CUT_GOAL), next_goal: clean(nextGoal(RULE_OF.get(p.key), cardById), CUT_GOAL),
   };
 });
 const tallies = goalTallies(goals);

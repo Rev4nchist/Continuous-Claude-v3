@@ -131,7 +131,10 @@ export function stuckFrom(board, runs) {
   const idle = board.sessions.filter((s) => !s.lapsed && !s.apart && !s.parked_note && s.idle_hours !== null && s.idle_hours >= IDLE_HOURS).length;
   if (idle) out.push({ kind: 'idle-live-lease', n: idle });
   // The threshold compares the exact rate; only the printed number rounds (7 of 23 is 30.4 percent, over the limit, and prints 30).
-  if (runs && runs.ends > 0 && (100 * runs.fail) / runs.ends > FAIL_PCT_LIMIT) out.push({ kind: 'fail-rate', n: Math.round((100 * runs.fail) / runs.ends) });
+  // The same runs as the pre-pr line of the page: with a pairing, a run that began before the day is not counted.
+  const p = runs?.pair;
+  const ran = p ? p.pass + p.fail + p.error : runs?.ends, failed = p ? p.fail : runs?.fail;
+  if (ran > 0 && (100 * failed) / ran > FAIL_PCT_LIMIT) out.push({ kind: 'fail-rate', n: Math.round((100 * failed) / ran) });
   return out;
 }
 
@@ -143,12 +146,16 @@ function readText(file) { try { return fs.readFileSync(file, 'utf8'); } catch { 
 export function landsFromGit(repo, ref, start, end) {
   const iso = (t) => new Date(t).toISOString();
   const raw = sh('git', ['-C', repo, 'log', ref, '--first-parent', `--since=${iso(start)}`, `--until=${iso(end - 1)}`, '--format=%H|%cI|%P|%s'], repo);
+  // Lane Progress counts the pull request merges of the fork owner only. A merge from another owner stays listed, with no number.
+  let owner = '';
+  try { owner = /github\.com[:/]([^/]+)\//.exec(sh('git', ['-C', repo, 'remote', 'get-url', 'fork'], repo))?.[1] ?? ''; } catch { owner = ''; }
   return raw.split('\n').filter(Boolean).flatMap((l) => {
     const [sha, at, parents, ...rest] = l.split('|');
     const subject = rest.join('|');
     const merge = parents.includes(' ');
-    const m = (merge ? /^Merge pull request #(\d+)/ : /\(#(\d+)\)\s*$/).exec(subject);
-    return merge || m ? [{ sha, merged_at: at, pr: m ? Number(m[1]) : null }] : [];
+    const m = (merge ? /^Merge pull request #(\d+)(?: from ([^/\s]+)\/)?/ : /\(#(\d+)\)\s*$/).exec(subject);
+    const pr = m && (!merge || !owner || m[2] === owner) ? Number(m[1]) : null;
+    return merge || pr !== null ? [{ sha, merged_at: at, pr }] : [];
   });
 }
 

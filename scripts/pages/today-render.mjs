@@ -139,7 +139,9 @@ function tiles(f) {
   const taps = (f.notes.open_taps || []).length;
   const oldest = f.board.asks.count ? `oldest ${f.board.asks.oldest_days} d` : taps ? `${taps} open tap${taps === 1 ? '' : 's'}, no lane ask` : 'none waiting';
   const running = heldLanes(f.board);
-  const readAt = String(f.asof?.chicago || '').slice(11, 16);
+  // The held lanes are of the export's minute, which is not the page's when an older export is read.
+  const exported = (f.sources || []).find((s) => s.name === 'lane-export' && s.ok && Number.isFinite(Date.parse(s.read_at)));
+  const readAt = exported ? stamp(exported.read_at, f.day.date) : String(f.asof?.chicago || '').slice(11, 16);
   const model = decideModel(f, f.notes);
   // With a decisions map the tile counts the decide rows and prints the raw flagged count beside them.
   const waitTile = model
@@ -184,14 +186,20 @@ const lastEvent = (s) => [s.last_work_at, s.last_note_at].filter((t) => Number.i
 /** The seat's typed next wins. "no NEXT in note" needs a real false: an export without the flag says nothing. */
 const nextCell = (s, typed) => typed || (s.has_next === false ? 'no NEXT in note' : '');
 
-/** What a held lane does now: a park note, work, or a wait (review, blocked). Empty on facts with no lane state. */
-const laneWord = (s) => (s.parked_note ? 'parked' : s.state === 'active' ? 'working' : s.state ? 'waits' : '');
-const heldTitle = (board) => `Held lanes (${board.sessions.length}, by ${new Set(board.sessions.map((s) => s.holder || 'no holder')).size} sessions), CCv3 board only`;
+/** What a listed lane does now. A row that the held count leaves out says why; then a park note, work, or a wait (review, blocked). */
+const laneWord = (s) => (s.apart ? 'not counted' : s.lapsed ? 'lease lapsed' : s.parked_note ? 'parked' : s.state === 'active' ? 'working' : s.state ? 'waits' : '');
+const WORD_ORDER = ['working', 'waits', 'parked', '', 'lease lapsed', 'not counted'];
+/** The title counts what the "lanes held" tile counts, and the named sessions that hold those lanes. */
+const heldTitle = (board) => {
+  const counted = liveSessions(board).filter((s) => !s.apart);
+  const sessions = new Set(counted.map((s) => s.holder).filter(Boolean)).size;
+  return `Held lanes (${counted.length}, by ${sessions} session${sessions === 1 ? '' : 's'}), CCv3 board only`;
+};
 
 function sessionsTable(f, notes) {
   const by = notes.sessions || {};
-  // The lanes in work come first.
-  const ordered = [...f.board.sessions].sort((a, b) => Number(laneWord(b) === 'working') - Number(laneWord(a) === 'working'));
+  // The lanes in work come first, and the rows that the count leaves out come last.
+  const ordered = [...f.board.sessions].sort((a, b) => WORD_ORDER.indexOf(laneWord(a)) - WORD_ORDER.indexOf(laneWord(b)));
   const rows = ordered.map((s) => {
     const at = lastEvent(s);
     return `<tr><td>${esc(s.holder || 'no holder')}</td><td><code>${esc(s.lane)}</code></td><td>${laneWord(s)}</td><td>${esc((by[s.lane] || {}).goal || s.goal || s.title)}</td><td>${at ? stamp(at, f.day.date) : 'not checked'}</td><td>${esc(nextCell(s, (by[s.lane] || {}).next))}</td></tr>`;
@@ -232,7 +240,7 @@ function v1Lines(facts, v1) {
   const lead = !read ? '' : read.overdue ? `${read.past} dated ${read.past === 1 ? 'read is' : 'reads are'} past, the oldest is ${esc(read.date.slice(5))}: ` : `Next dated read: ${esc(read.date.slice(5))}, `;
   const line = read ? `<p>${lead}${esc(read.name)} (${esc(read.id)}). ${link('Path to done')}</p>` : '';
   // The count is as old as its evidence: the v1 notes say the day it was written.
-  const dated = v1.written ? ` (evidence written ${esc(String(v1.written).slice(5))})` : '';
+  const dated = v1.written ? ` (evidence text of ${esc(String(v1.written).slice(5))})` : '';
   return `${V1_STYLE}<p>${link(`v1 tests met ${v1.counted.met} of ${v1.counted.total}`)}${dated}</p>${line}\n`;
 }
 

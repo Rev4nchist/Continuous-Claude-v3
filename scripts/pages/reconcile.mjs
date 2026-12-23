@@ -103,7 +103,9 @@ function readGit(repo, sha) {
   return {
     merges,
     commits: tally(lines(['log', sha, '--format=%cI']).map(dayOf)),
-    prs: tally(merges.filter((m) => ours(m) || (m.squash && m.at > firstOwn)).map((m) => dayOf(m.at))),
+    // The lands of one day, for Today: a squash land, or a merge of the fork owner.
+    todays: merges.filter((m) => m.squash || ours(m)),
+    prs:tally(merges.filter((m) => ours(m) || (m.squash && m.at > firstOwn)).map((m) => dayOf(m.at))),
   };
 }
 
@@ -282,11 +284,11 @@ function parkList(repo) {
   try { return mapParkedIds(execFileSync('git', ['-C', repo, 'show', MAP_SPEC], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return new Set(); }
 }
 
-/** The lands on Today: first-parent pull request merges of the facts day, any owner, as the collector counts them. */
+/** The lands on Today: the merges of the fork owner and the squash lands of the facts day. Another owner's merge has no number there. */
 function checkTodayLands({ facts }, git, { fail }) {
   const start = Date.parse(facts.day?.start), end = Date.parse(facts.day?.end);
   const shown = (facts.lands ?? []).filter((l) => l.pr !== null).length;
-  const want = git.merges.filter((m) => m.at >= start && m.at < end).length;
+  const want = git.todays.filter((m) => m.at >= start && m.at < end).length;
   if (!Number.isFinite(start) || shown !== want) fail(`R2 FAIL facts.lands: Today has ${shown}, git has ${want}`);
 }
 

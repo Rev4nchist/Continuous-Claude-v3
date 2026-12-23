@@ -230,7 +230,8 @@ dash.calc('burnup', {
     'left-replaced': () => goal(P().p_goal)?.code === 'replaced',
     sofar: () => rv('today.closed') !== null,
     'left-weeks': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.weeks_left !== ''; },
-    'left-none': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.code !== 'parked' && g.weeks_left === '' && N(g.open) > 0; },
+    'left-none': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.code !== 'parked' && g.code !== 'closed' && g.weeks_left === '' && N(g.open) > 0; },
+    'left-closed': () => { const g = goal(P().p_goal); return !!g && g.code === 'closed' && N(g.open) > 0; },
     'left-nothing': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.weeks_left === '' && !(N(g.open) > 0); },
     'left-parked': () => { const g = goal(P().p_goal); return !!g && g.code === 'parked' && N(g.open) > 0; },
     /* Data from before the parked split has no such row: the page then keeps its old words. A held-back value is still a row. */

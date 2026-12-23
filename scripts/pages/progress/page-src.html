@@ -163,6 +163,7 @@
         <table class="lb-t" data-source="history" data-row-key="day"><thead><tr><th data-field="day">Day</th><th class="n" data-field="prs">PRs landed</th><th class="n" data-field="commits">Commits</th><th class="n" data-field="closed">Lanes closed</th><th class="n" data-field="created">Lanes created</th></tr></thead><tbody data-draw="lens-table"></tbody></table>
       </div>
     </details>
+    <p class="lb-note">Since 23 Dec a squash land counts too, so PRs landed shows a higher total than before.</p>
   </section>
 </section>
 
@@ -173,7 +174,7 @@
       <h1 class="lb-h1" id="h-goals" tabindex="-1">Goals</h1>
       <p class="lb-lede" data-read lang="en"><span data-show="notmet">No goal is met by the finish-lane rule. <b class="dash-skeleton" data-draw="n" data-id="goals.finish_open">—</b> goals have every finish lane done but lanes still open.</span><span data-show="met" hidden><b class="dash-skeleton" data-draw="n" data-id="goals.met">—</b> goals are met by the finish-lane rule.</span> <span data-show="replaced"><b data-draw="gx" data-f="name">—</b> is not met: the map replaced its finish lane with <b data-draw="gx" data-f="gates_total">—</b> gates, and <b data-draw="gx" data-f="gates_done">—</b> of them are done.</span> Data to <span data-draw="fresh" data-f="export_shown">—</span>.</p>
     </div>
-    <button class="lb-btn" data-act="allgoals">All goals</button><p class="lb-note">These are board goals. A done finish lane is not a finish-line check, and a lane count is not readiness. What counts as met is on <a href="https://claude.ai/artifact/BHZ3CL52bwUeEAC4zo2Fzw" target="_blank" rel="noopener noreferrer">CCv3 v1 Done</a>.</p>
+    <button class="lb-btn" data-act="allgoals">All goals</button><p class="lb-note">These are board goals. On 23 Dec the goal rules changed, so some lanes moved to another goal. A done finish lane is not a finish-line check, and a lane count is not readiness. What counts as met is on <a href="https://claude.ai/artifact/BHZ3CL52bwUeEAC4zo2Fzw" target="_blank" rel="noopener noreferrer">CCv3 v1 Done</a>.</p>
   </header>
   <ul class="lb-bar-key" aria-hidden="true"><li><i class="lb-key s-done"></i>Done</li><li><i class="lb-key s-work"></i>In work</li><li><i class="lb-key s-ready"></i>Ready</li><li><i class="lb-key s-backlog"></i>Backlog</li><li><i class="lb-key s-blocked"></i>Blocked</li><li data-show="split" hidden><i class="lb-key s-parked"></i>Parked to 2027</li><li data-show="split" hidden><i class="lb-key s-master"></i>Master card</li></ul>
   <div class="lb-goals" data-draw="goal-cards"></div>
@@ -195,7 +196,7 @@
             <dt>Last 7 days</dt><dd><span data-draw="gn" data-f="net7w">—</span> a week</dd>
             <dt>Last 14 days</dt><dd><span data-draw="gn" data-f="net14w">—</span> a week</dd>
             <dt>Last 28 days</dt><dd><span data-draw="gn" data-f="net28w">—</span> a week</dd>
-            <dt>Open lanes left</dt><dd><span data-show="left-replaced" hidden>not projected: wave order and your decisions set the pace of this program</span><span data-show="left-weeks" hidden>weeks to go at the 14-day pace: <span data-draw="gn" data-f="weeks_left">—</span></span><span data-show="left-none" hidden>no finish at this pace</span><span data-show="left-nothing" hidden>nothing open</span><span data-show="left-parked" hidden>parked to 2027, so no forecast</span></dd>
+            <dt>Open lanes left</dt><dd><span data-show="left-replaced" hidden>not projected: wave order and your decisions set the pace of this program</span><span data-show="left-weeks" hidden>weeks to go at the 14-day pace: <span data-draw="gn" data-f="weeks_left">—</span></span><span data-show="left-none" hidden>no finish at this pace</span><span data-show="left-nothing" hidden>nothing open</span><span data-show="left-parked" hidden>parked to 2027, so no forecast</span><span data-show="left-closed" hidden>closed, so no forecast</span></dd>
             <dt data-show="split" hidden>Closed lanes</dt><dd data-show="split" hidden><span data-draw="gn" data-f="built">—</span> built, <span data-draw="gn" data-f="dropped">—</span> dropped</dd>
           </dl>
           <p class="lb-meta">Net pace is lanes closed minus lanes created, per week. A dropped lane counts as closed. The forecast leaves parked lanes out. Closes come in bursts, and a lane count does not measure effort.</p>
