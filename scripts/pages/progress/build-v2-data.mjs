@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, clockAndRef, runName, staleAfterHours, isParked, goIdleAlert, parseAreaMap, staleMapRows, flagOf, areaRollup, requireExportOfRun, dayWindow, currentStreak, areaFor, openAtEndOf, boardSplit, alertLanes, blockedPrior, goalStatus, goalTallies, weeksLeft, rowState, splitLost } from './v2-rules.mjs';
+import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, clockAndRef, runName, staleAfterHours, isParked, goIdleAlert, parseAreaMap, staleMapRows, flagOf, areaRollup, requireExportOfRun, dayWindow, currentStreak, areaFor, openAtEndOf, boardSplit, alertLanes, blockedPrior, goalStatus, goalTallies, weeksLeft, rowState, splitLost, bestDay, longestStreak } from './v2-rules.mjs';
 import { canonicalFolder } from '../collect-facts.mjs';
 import { laneState, mapParkedIds, onLaterList } from '../lane-base.mjs';
 
@@ -228,7 +228,7 @@ put('limit.p0_cap', targets.p0_cap ?? '');
 const remote = (() => { try { return run('git', ['remote', 'get-url', 'fork']).trim(); } catch { return ''; } })();
 const owner = (/github\.com[:/]([^/]+)\//.exec(remote) ?? [])[1] ?? '';
 const commitDays = run('git', ['log', REF, `--since=${HISTORY_FROM}T00:00:00-06:00`, '--format=%cI']).split(/\r?\n/).filter(Boolean).map(chiDay);
-const mergeLines = run('git', ['log', REF, '--first-parent', '--merges', `--since=${HISTORY_FROM}T00:00:00-06:00`, '--format=%cI%x09%s']).split(/\r?\n/).filter(Boolean);
+const mergeLines = run('git', ['log', REF, '--first-parent', `--since=${HISTORY_FROM}T00:00:00-06:00`, '--format=%cI%x09%s']).split(/\r?\n/).filter(Boolean);
 // An unreadable fork owner counts every pull request merge of main, not zero (v2-rules.mjs).
 const prDays = prDaysOf(mergeLines, owner, chiDay);
 const tally = (days) => { const m = new Map(); for (const d of days) m.set(d, (m.get(d) ?? 0) + 1); return m; };
@@ -258,13 +258,13 @@ for (const s of ['prs', 'commits', 'closed']) {
   for (const h of history) h[`lv_${s}`] = h[s] === '' ? '' : h[s] <= 0 ? 0 : h[s] <= q1 ? 1 : h[s] <= q2 ? 2 : h[s] <= q3 ? 3 : 4;
   const byMonth = new Map(); for (const h of rows) byMonth.set(h.day.slice(0, 7), (byMonth.get(h.day.slice(0, 7)) ?? 0) + h[s]);
   const bm = [...byMonth].sort((a, b) => b[1] - a[1])[0] ?? ['', 0];
-  const best = rows.reduce((a, h) => (h[s] > a[s] ? h : a), rows[0]);
-  let longest = 0, lEnd = '', cur = 0;
-  for (const h of rows) { cur = h[s] > 0 ? cur + 1 : 0; if (cur > longest) { longest = cur; lEnd = h.day; } }
+  const best = bestDay(rows, s);
+  const { length: longest, end } = longestStreak(rows.map((h) => h[s]));
+  const lEnd = end < 0 ? '' : rows[end].day;
   const current = currentStreak(rows.map((h) => h[s]));
   put(`lens.${s}.total`, rows.reduce((a, h) => a + h[s], 0), nice(rows[0].day));
   put(`lens.${s}.best_month`, bm[1], bm[0] ? months[Number(bm[0].slice(5)) - 1] : '');
-  put(`lens.${s}.best_day`, best[s], best.day);
+  put(`lens.${s}.best_day`, best.value, best.day); put(`lens.${s}.best_ties`, best.tied - 1);
   put(`lens.${s}.longest`, longest, longest ? `${dayOf(dayNo(lEnd) - longest + 1)} ${lEnd}` : '');
   put(`lens.${s}.current`, current);
   put(`lens.${s}.today`, history[history.length - 1][s] === '' ? 0 : history[history.length - 1][s]);

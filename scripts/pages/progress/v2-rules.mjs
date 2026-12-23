@@ -8,13 +8,31 @@ const dayOf = (n) => new Date(n * DAY_MS).toISOString().slice(0, 10);
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * The Chicago days of the pull requests landed on main. `mergeLines` are "<iso>\t<subject>" of first-parent merges.
- * With the fork owner unreadable the filter would drop every merge and print zero pull requests, a false fact:
- * the first-parent merges of main are the pull requests landed, so any owner counts then.
+ * The Chicago days of the pull requests landed on main. `lines` are "<iso>\t<subject>" of the first-parent commits: a merge of the fork
+ * owner, or a squash land, whose subject ends in "(#N)". With the fork owner unreadable the filter would drop every merge and print zero
+ * pull requests, a false fact: the first-parent merges of main are the pull requests landed, so any owner counts then.
  */
-export function prDaysOf(mergeLines, owner, chiDay) {
+export function prDaysOf(lines, owner, chiDay) {
   const prRe = new RegExp(`^Merge pull request #\\d+ from ${owner ? `${escapeRe(owner)}/` : '[^/\\s]+/'}`);
-  return mergeLines.map((x) => x.split('\t')).filter(([, s]) => prRe.test(s)).map(([t]) => chiDay(t));
+  const landed = (s) => prRe.test(s) || (!s.startsWith('Merge ') && /\(#\d+\)\s*$/.test(s));
+  return lines.map((x) => x.split('\t')).filter(([, s]) => landed(s)).map(([t]) => chiDay(t));
+}
+
+/** The best day of a series: the latest of the tied days, and how many days tie. `rows` are in day order. */
+export function bestDay(rows, key) {
+  const value = Math.max(...rows.map((r) => r[key]));
+  const tied = rows.filter((r) => r[key] === value);
+  return { value, day: tied.at(-1).day, tied: tied.length };
+}
+
+/** The longest run of days over 0, the later one on a tie. `end` is the index of its last day, -1 with no such day. */
+export function longestStreak(values) {
+  let length = 0, end = -1, run = 0;
+  for (let i = 0; i < values.length; i += 1) {
+    run = values[i] > 0 ? run + 1 : 0;
+    if (run && run >= length) { length = run; end = i; }
+  }
+  return { length, end };
 }
 
 /** The week windows, oldest first, `count` back from day number `to0`. A window that ends before the history start is left out. */

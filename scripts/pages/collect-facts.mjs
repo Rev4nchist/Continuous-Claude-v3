@@ -17,7 +17,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseDecisions, parseRuns, tapCounts, runCounts } from '../coordination/friction-counts.mjs';
+import { parseDecisions, parseRuns, tapCounts, runCounts, snapshot, aliveKeys } from '../coordination/friction-counts.mjs';
 import { blockedSplit, isBoardLane, mapParkedIds, onLaterList, MAP_SPEC, MASTER_CARDS } from './lane-base.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -139,16 +139,34 @@ const sh = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', 
 
 function readText(file) { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } }
 
-/** The merges on the ref in the window (first parent). Subject "Merge pull request #N ..." gives the PR number. */
+/** The lands on the ref in the window (first parent): every merge, and a squash land, which is one commit whose subject ends in "(#N)". */
 export function landsFromGit(repo, ref, start, end) {
   const iso = (t) => new Date(t).toISOString();
-  const raw = sh('git', ['-C', repo, 'log', ref, '--first-parent', '--merges', `--since=${iso(start)}`, `--until=${iso(end - 1)}`, '--format=%H|%cI|%s'], repo);
-  return raw.split('\n').filter(Boolean).map((l) => {
-    const [sha, at, ...rest] = l.split('|');
+  const raw = sh('git', ['-C', repo, 'log', ref, '--first-parent', `--since=${iso(start)}`, `--until=${iso(end - 1)}`, '--format=%H|%cI|%P|%s'], repo);
+  return raw.split('\n').filter(Boolean).flatMap((l) => {
+    const [sha, at, parents, ...rest] = l.split('|');
     const subject = rest.join('|');
-    const m = /^Merge pull request #(\d+)/.exec(subject);
-    return { sha, merged_at: at, pr: m ? Number(m[1]) : null };
+    const merge = parents.includes(' ');
+    const m = (merge ? /^Merge pull request #(\d+)/ : /\(#(\d+)\)\s*$/).exec(subject);
+    return merge || m ? [{ sha, merged_at: at, pr: m ? Number(m[1]) : null }] : [];
   });
+}
+
+/** The day's pre-pr runs, each start paired with its end by process. A run that began before the day ends apart (`carried`). */
+export function pairRuns(rows, start, end, live) {
+  const out = { starts: 0, pass: 0, fail: 0, error: 0, running: 0, lost: 0, carried: 0 };
+  const open = new Map();
+  for (const r of [...rows].sort((a, b) => a.ts - b.ts)) {
+    if (r.kind !== 'pre-pr' || r.ts < start || r.ts >= end) continue;
+    const key = `${r.kind}:${r.pid}`, n = open.get(key) ?? 0;
+    if (r.event === 'start') { out.starts += 1; open.set(key, n + 1); continue; }
+    if (!n) { out.carried += 1; continue; }
+    open.set(key, n - 1);
+    out[r.error ? 'error' : r.fail ? 'fail' : 'pass'] += 1;
+  }
+  // A start with no end: still on when its process holds the run lock, else lost.
+  for (const [key, n] of open) { const on = n && live.has(key) ? 1 : 0; out.running += on; out.lost += n - on; }
+  return out;
 }
 
 /**
@@ -290,11 +308,14 @@ export function collect(argv, env = process.env) {
     note('decision-log', true, facts.asof.iso);
   }
 
-  const runsText = readText(path.join(stateDir, 'run-locks', 'runs.jsonl'));
-  if (runsText === null) note('runs', false, null);
+  // The log and the lock files of one moment: a run that is still on holds a lock, so it is not lost.
+  const lockDir = path.join(stateDir, 'run-locks');
+  const snap = snapshot(() => { try { return fs.readdirSync(lockDir); } catch { return []; } }, () => readText(path.join(lockDir, 'runs.jsonl')), nowMs);
+  if (snap.text === null) note('runs', false, null);
   else {
-    const r = runCounts(parseRuns(runsText).rows, end, (end - start) / DAY);
-    facts.runs = { starts: r.starts, ends: r.ends, fail: r.fail, error: r.error, lost: r.lost, fail_pct: r.ends ? Math.round((100 * r.fail) / r.ends) : null };
+    const rows = parseRuns(snap.text).rows, live = aliveKeys(snap.keys);
+    const r = runCounts(rows, end, (end - start) / DAY, live);
+    facts.runs = { starts: r.starts, ends: r.ends, fail: r.fail, error: r.error, lost: r.lost, fail_pct: r.ends ? Math.round((100 * r.fail) / r.ends) : null, pair: pairRuns(rows, start, end, live) };
     note('runs', true, facts.asof.iso);
   }
 

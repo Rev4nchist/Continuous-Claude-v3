@@ -84,20 +84,23 @@ function readInputs(factsFile, progress, refArg) {
   };
 }
 
-/** Commit days and pull request merge times of one commit, from a full walk (no --since: git stops early on old branches). */
+/** Commit days and land times of one commit, from a full walk (no --since: git stops early on old branches). A squash land is a land. */
 function readGit(repo, sha) {
   const git = (args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 1 << 28, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const lines = (args) => git(args).split('\n').filter(Boolean);
   let owner = '';
   try { owner = /github\.com[:/]([^/]+)\//.exec(git(['remote', 'get-url', 'fork']))?.[1] ?? ''; } catch { owner = ''; }
-  const merges = lines(['log', sha, '--first-parent', '--merges', '--format=%cI%x09%s'])
-    .map((l) => l.split('\t')).map(([at, subject]) => ({ at: Date.parse(at), from: /^Merge pull request #\d+ from ([^/\s]+)\//.exec(subject)?.[1] }))
-    .filter((m) => m.from);
+  // A land of main: a pull request merge (two parents), or one squash commit whose subject ends in "(#N)".
+  const merges = lines(['log', sha, '--first-parent', '--format=%cI%x09%P%x09%s']).map((l) => {
+    const [at, parents, ...rest] = l.split('\t');
+    const subject = rest.join('\t'), two = parents.includes(' ');
+    return { at: Date.parse(at), from: two ? /^Merge pull request #\d+ from ([^/\s]+)\//.exec(subject)?.[1] : undefined, squash: !two && /\(#\d+\)\s*$/.test(subject) };
+  }).filter((m) => m.from || m.squash);
   const tally = (days) => days.reduce((m, d) => m.set(d, (m.get(d) ?? 0) + 1), new Map());
   return {
     merges,
     commits: tally(lines(['log', sha, '--format=%cI']).map(dayOf)),
-    prs: tally(merges.filter((m) => !owner || m.from === owner).map((m) => dayOf(m.at))),
+    prs: tally(merges.filter((m) => m.squash || !owner || m.from === owner).map((m) => dayOf(m.at))),
   };
 }
 
