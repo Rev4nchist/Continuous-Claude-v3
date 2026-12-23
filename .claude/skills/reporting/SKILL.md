@@ -6,7 +6,7 @@ description: Reporting discipline and /reporting ops (status, run, heal) for the
 # Reporting Discipline (Claude Code)
 
 **The whole system is "capture once, report many."** Reporting quality is a *capture* problem — the
-renderers (team dashboard + sponsor site) are already good. Your job here is to make sure every
+renderers (team dashboard) are already good. Your job here is to make sure every
 reportable unit of work lands in the **one spine**: the AI Enablement Weekly Work Tracker.
 
 See the full system map + improvement proposal: `docs/reporting/reporting-system-overview.md`.
