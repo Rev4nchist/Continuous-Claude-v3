@@ -299,7 +299,7 @@ def main():
         client_name="Torchy's Tacos",
         next_review_date="September 18, 2025",
         contact_name="Sarah Mitchell",
-        contact_email="sarah.mitchell@fourth.com",
+        contact_email="user1@example.com",
     )
 
     # ── 15. KPI (hero) ───────────────────────────────────────────────────
@@ -314,7 +314,7 @@ def main():
     builder.add_closing_slide(
         title="Thank You",
         subtitle="Torchy's Tacos  |  Quarterly Business Review",
-        contact_info="sarah.mitchell@fourth.com  |  fourth.com",
+        contact_info="user1@example.com  |  fourth.com",
     )
 
     # ── Save ─────────────────────────────────────────────────────────────
