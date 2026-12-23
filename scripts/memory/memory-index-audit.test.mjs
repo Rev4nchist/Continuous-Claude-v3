@@ -207,7 +207,23 @@ test('a board that cannot be read is a WARN row, never a clean result', () => {
   }
 });
 
-test('a cited repo path that is gone is REVIEW; an existing path, a ~/ path, a path of another folder and a pattern are not', () => {
+// The lane CLI needs a session id or --as. The weekly task has no session, so without --as its board was never read.
+test('with no --board and no session id the board is still read, through --as', () => {
+  const fx = fixture({ files: { 'alpha.md': body('alpha', 'hold until card-done lands') } });
+  const home = join(fx.root, 'home');
+  const scripts = join(home, '.claude', 'scripts');
+  mkdirSync(scripts, { recursive: true });
+  // A stand-in for lane.mjs with its identity rule: no session id and no --as is an error.
+  writeFileSync(join(scripts, 'lane.mjs'), `if (!process.env.CLAUDE_CODE_SESSION_ID && !process.argv.includes('--as')) process.exit(1);\nconsole.log(${JSON.stringify(readFileSync(fx.board, 'utf8'))});\n`);
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  delete env.CLAUDE_CODE_SESSION_ID;
+  const r = cli(['--memory', fx.memory, '--repo', fx.repo, '--today', DAY, '--report-dir', fx.reports, '--settle-ms', '0'], env);
+  const report = readFileSync(join(fx.reports, `${DAY}.md`), 'utf8');
+  assert.match(report, /\| REVIEW \| UNTIL_CARD_DONE \| alpha\.md:6 \|/, r.out);
+  assert.doesNotMatch(report, /BOARD_NOT_READ/);
+});
+
+test('a cited repo path that is gone is REVIEW;an existing path, a ~/ path, a path of another folder and a pattern are not', () => {
   const text = ['`scripts/real.mjs:12`', '`scripts/gone.mjs:12-14`', '~/.claude/scripts/gone.mjs', 'C:/x/scripts/gone.mjs', 'scripts/*.mjs', '.claude/state/gone.json', '**scripts/gone.mjs**', 'scripts/gone.mjs#L12'].join('\n');
   const r = audit(fixture({ files: { 'alpha.md': body('alpha', text) } }));
   assert.deepEqual(r.rows, ['REVIEW PATH_GONE alpha.md:7,12,13']);
