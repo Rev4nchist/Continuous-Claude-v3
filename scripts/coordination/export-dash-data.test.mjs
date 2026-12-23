@@ -123,6 +123,17 @@ describe('buildSnapshotRow', () => {
     assert.deepEqual({ p0: r.p0_open, p1: r.p1_open, p2: r.p2_open, none: r.unbanded_open }, { p0: 1, p1: 1, p2: 2, none: 1 });
     assert.equal(r.never_claimed_open, 2); // a and d
   });
+
+  it('splits blocked on one base, parked apart, and writes no split with no map', () => {
+    // Breaks if a reminder or the master card is counted, or if a parked lane reads as waiting (card pages-v2-data-run-export, step 4).
+    const lanes = [
+      lane({ id: 'p', state: 'blocked', later: true }), lane({ id: 'm', state: 'blocked' }), lane({ id: 'w', state: 'blocked' }),
+      lane({ id: 'r', state: 'blocked', track: 'reminders' }), lane({ id: 're-program', state: 'blocked' }),
+    ];
+    const r = buildSnapshotRow(lanes, T1, new Set(['m']));
+    assert.deepEqual([r.blocked, r.blocked_waiting, r.blocked_2027], [5, 1, 2]);
+    assert.equal('blocked_waiting' in buildSnapshotRow(lanes, T1), false);
+  });
 });
 
 const rules = () => compileRules({
