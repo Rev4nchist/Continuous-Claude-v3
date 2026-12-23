@@ -4,6 +4,7 @@
  * It imports nothing from the build rules: a wrong rule in the build must not be wrong here too.
  *
  *   node scripts/pages/reconcile.mjs --facts <facts.json> --progress <run folder>/progress [--ref <git ref>] [--repo <dir>]
+ *   node scripts/pages/reconcile.mjs --facts <facts.json> --today-only     mode v1 builds no Lane Progress data: the Today lands only
  *
  * It reads facts.json (asof, day, ref_sha, lands), <progress>/data/{history,rollup,freshness}.csv, <progress>/held.json and git.
  * The commit is facts.ref_sha, the one the build read. --ref is for proof runs on facts from before ref_sha.
@@ -11,6 +12,7 @@
  * R2  commits and pull requests landed: the last 8 days, the totals, the 1, 7 and 14 day windows and the Today lands.
  * R6  the age of each typed source (printed only).
  * A cell the listed-id scan blanked (held.json) is "held back, not compared". Its value is never printed.
+ * held.json excuses a blank number only: a held name over a shown value fails.
  * Exit 0 all pass | 1 a check failed: publish nothing | 2 it cannot check: publish nothing.
  */
 import { execFileSync } from 'node:child_process';
@@ -51,13 +53,18 @@ function parseCsv(text) {
   return body.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i] ?? ''])));
 }
 
-function readInputs(factsFile, progress, refArg) {
+function readFacts(factsFile, refArg) {
   const facts = JSON.parse(readFileSync(factsFile, 'utf8'));
   const asof = facts?.asof?.iso;
   if (!Number.isFinite(Date.parse(asof))) throw new Error('the facts file has no usable asof.iso');
   const sha = refArg ?? facts.ref_sha;
   if (!sha) throw new Error('the facts file names no commit (ref_sha): run collect-facts again');
-  const table = (name) => parseCsv(readFileSync(join(progress, 'data', `${name}.csv`), 'utf8'));
+  return { facts, asof, sha };
+}
+
+function readInputs(factsFile, progress, refArg) {
+  const { facts, asof, sha } = readFacts(factsFile, refArg);
+  const table =(name) => parseCsv(readFileSync(join(progress, 'data', `${name}.csv`), 'utf8'));
   const heldFile = join(progress, 'held.json');
   return {
     facts, asof, sha,
@@ -85,11 +92,15 @@ function readGit(repo, sha) {
   };
 }
 
+/** The page's export time is cut to whole seconds, so the lower bound takes one second more than the build's. */
 function checkExport({ asof, exportedAt }, fail) {
   const off = Date.parse(exportedAt) - Date.parse(asof);
-  const ok = Number.isFinite(off) && dayOf(exportedAt) === dayOf(asof) && off <= EXPORT_AFTER_MS && off >= -EXPORT_BEFORE_MS;
+  const ok = Number.isFinite(off) && dayOf(exportedAt) === dayOf(asof) && off <= EXPORT_AFTER_MS && off >= -(EXPORT_BEFORE_MS + 1000);
   if (!ok) fail(`R1 FAIL freshness.exported_at: the page was built from the export of ${exportedAt || 'no time'}, the facts are of ${asof}`);
 }
+
+/** A held name excuses a blank cell only. A value shown under it is a fault, and neither number is printed. */
+const heldCell = (name, shown, { fail, note }) => (shown === '' ? note(`R2 ${name}: held back, not compared`) : fail(`R2 FAIL ${name}: named as held back, but the cell shows a value`));
 
 /** The history rows of the last 8 days: each day has a row, and each cell agrees or is named as held back. */
 function checkDays(input, git, days, { fail, note }) {
@@ -99,7 +110,7 @@ function checkDays(input, git, days, { fail, note }) {
     if (!row) { fail(`R2 FAIL history.csv ${day}: no row, git has ${git.prs.get(day) ?? 0} lands and ${git.commits.get(day) ?? 0} commits`); continue; }
     for (const col of ['commits', 'prs']) {
       const name = `history.${col}[${day}]`, want = git[col].get(day) ?? 0;
-      if (held.has(name)) note(`R2 ${name}: held back, not compared`);
+      if (held.has(name)) heldCell(name, row[col], { fail, note });
       else if (row[col] === '') { if (isFaultBlank(input, git, col, day)) fail(`R2 FAIL history.csv ${day} ${col}: blank, and the build did not name it as held back`); }
       else if (Number(row[col]) !== want) fail(`R2 FAIL history.csv ${day} ${col}: page ${row[col]}, git ${want}`);
     }
@@ -117,7 +128,7 @@ function checkCount(input, git, id, col, days, { fail, note }) {
   const cell = input.rollup.get(id);
   const want = sum(days.map((d) => git[col].get(d) ?? 0));
   const hidden = days.some((d) => isHidden(input, git, col, d));
-  if (input.held.has(`rollup.value[${id}]`)) note(`R2 rollup.value[${id}]: held back, not compared`);
+  if (cell && input.held.has(`rollup.value[${id}]`)) heldCell(`rollup.value[${id}]`, cell.value, { fail, note });
   else if (!cell || cell.value === '') fail(`R2 FAIL rollup ${id}: missing or blank, and the build did not name it as held back`);
   else if (Number(cell.value) !== want) fail(hidden ? `R2 FAIL rollup ${id}: differs from git (no values: the days hold a held-back cell)` : `R2 FAIL rollup ${id}: page ${cell.value}, git ${want}`);
 }
@@ -132,6 +143,9 @@ function checkTotals(input, git, days, out) {
     const rows = days.filter((d) => input.history.has(d) && !input.held.has(`history.${col}[${d}]`));
     const unnamed = rows.filter((d) => d < recent && isFaultBlank(input, git, col, d));
     if (unnamed.length) out.fail(`R2 FAIL history.csv ${col}: ${unnamed.length} blank cells are not named as held back, the first is ${unnamed[0]}`);
+    // A named cell is left out of both sums below, so a value that it still shows is checked here.
+    const loud = days.filter((d) => d < recent && input.held.has(`history.${col}[${d}]`) && (input.history.get(d)?.[col] ?? '') !== '');
+    if (loud.length) out.fail(`R2 FAIL history.csv ${col}: ${loud.length} older cells are named as held back but show a value, the first is ${loud[0]}`);
     const shown = rows.filter((d) => !isHidden(input, git, col, d));
     const page = sum(shown.map((d) => Number(input.history.get(d)[col]))), want = sum(shown.map((d) => git[col].get(d) ?? 0));
     if (page !== want) out.fail(`R2 FAIL history.csv ${col} total: page ${page}, git ${want} over the days that show a value`);
@@ -144,8 +158,9 @@ function checkWindows(input, git, today, out) {
   for (const w of WINDOWS) {
     const from = addDays(today, -w), to = addDays(today, -1);
     for (const [end, want] of [['from', from], ['to', to]]) {
-      const page = input.rollup.get(`w${w}.${end}`)?.text;
-      if (page !== want) out.fail(`R2 FAIL rollup w${w}.${end}: page ${page || 'no value'}, git ${want}`);
+      const name = `rollup.text[w${w}.${end}]`, page = input.rollup.get(`w${w}.${end}`)?.text;
+      if (input.held.has(name)) out.note(`R2 ${name}: held back, not compared`);
+      else if (page !== want) out.fail(`R2 FAIL rollup w${w}.${end}: page ${page || 'no value'}, git ${want}`);
     }
     for (const col of ['commits', 'prs']) checkCount(input, git, `w${w}.now.${col}`, col, daysBetween(from, to), out);
   }
@@ -171,10 +186,23 @@ function typedAges(repo, asof) {
   });
 }
 
+/** Mode v1 builds no Lane Progress data, so only the Today lands can be recounted. */
+function checkTodayOnly(factsFile, repo, refArg) {
+  const { facts, sha } = readFacts(factsFile, refArg);
+  const failures = [];
+  checkTodayLands({ facts }, readGit(repo, sha), { fail: (l) => failures.push(l) });
+  for (const line of failures) console.log(line);
+  if (!failures.length) console.log('R2 ok: the Today lands agree with git; Lane Progress not checked');
+  return failures.length ? 1 : 0;
+}
+
 function main() {
   const factsFile = argOf('--facts'), progress = argOf('--progress');
-  if (!factsFile || !progress) { console.error('usage: reconcile.mjs --facts <facts.json> --progress <run folder>/progress [--ref <git ref>] [--repo <dir>]'); return 2; }
+  // Exactly one of the two: a lost --progress must not pass as a smaller check.
+  const todayOnly = process.argv.includes('--today-only');
+  if (!factsFile || Boolean(progress) === todayOnly) { console.error('usage: reconcile.mjs --facts <facts.json> (--progress <run folder>/progress | --today-only) [--ref <git ref>] [--repo <dir>]'); return 2; }
   const repo = resolve(argOf('--repo') ?? join(HERE, '..', '..'));
+  if (todayOnly) return checkTodayOnly(resolve(factsFile), repo, argOf('--ref'));
   const input = readInputs(resolve(factsFile), resolve(progress), argOf('--ref'));
   const git = readGit(repo, input.sha);
   const failures = [], notes = [];
