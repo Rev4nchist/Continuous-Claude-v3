@@ -726,12 +726,14 @@ test('M5: an older merge brings a side branch that is not on fork/main: the chec
 //   a dist file of a hook that the card does not own counts as a rebuild                                                     -> T17
 //   nobody knows that check 1 still judges a rebuilt dist file when the GO row lists it                                      -> T18
 //   the check runs from a subfolder: git reads the card paths from there, check 1 compares nothing and says PASS             -> T34
+//   core.worktree makes git name a subfolder of another checkout as the top folder: the same (aegis)                         -> T36
 //   a conflict in a dist file of the card is committed as git left it, and it counts as a rebuild (engine major on eebe9c54)   -> T25
 //   one of two dist files with a conflict was rebuilt, and the other one still holds its conflict                            -> T26
 //   a dist file was edited but still holds marker lines                                                                      -> T27
 //   main deleted the dist file and the card changed it: a conflict with no marker line, committed as git left it             -> T30
 //   one form of a marker line is not known: start, base, separator or end                                                    -> T31
-//   one side deleted the dist file, and the kept file was edited: no build made it, and it counts as a rebuild (aegis)       -> T32
+//   the card deleted the dist file, and the kept file was edited: no build made it, and it counts as a rebuild (aegis)       -> T32
+//   main deleted the dist file, and the kept file was edited: the same from the other side (critic)                          -> T35
 //   git cannot write markers into a binary file and keeps one side: committed as it is, it counts as a rebuild               -> T33
 //   GIT_GRAFT_FILE gives a commit other parents, so check 2 compares with the wrong base and misses a file outside the card  -> T28
 //   GIT_REPLACE_REF_BASE shows check 2 another head, with no word about the file outside the card (engine major on eebe9c54) -> T29
@@ -886,7 +888,7 @@ function distConflict(r, { list = false, fix = () => {}, marker = /^<<<<<<< /m }
   assert.match(res.lines.join('\n'), /PASS check 1[^]*PASS check 2/, 'checks 1 and 2 do not see it');
   return { res, head };
 }
-const stillOpen = (head) => `FAIL check 3 (merge tree): merge ${head.slice(0, 8)} still holds the conflict of a dist file, so it is no rebuild: ${DIST}`;
+const stillOpen = (head) => `FAIL check 3 (merge tree): merge ${head.slice(0, 8)} has a dist conflict that is no rebuild (the conflict is still in the file, or one side has no such file): ${DIST}`;
 
 test('T25: a conflict in the dist file that is committed with its markers is no rebuild: check 3 fails and names the file', () => {
   const r = makeRepo();
@@ -928,7 +930,7 @@ test('T30: main deleted the dist file that the card changed, a conflict with no 
 });
 
 test('T31: each form of a marker line is one, and code that only looks like it is none', () => {
-  for (const line of ['<<<<<<< HEAD', '||||||| 1a2b3c4', '=======', '>>>>>>> fork/main', '<<<<<<<<< HEAD', '=======\r', '>>>>>>>']) assert.ok(CONFLICT_LINE.test(`a\n${line}\nb\n`), JSON.stringify(line));
+  for (const line of ['<<<<<<< HEAD', '||||||| 1a2b3c4', '=======', '>>>>>>> fork/main', '<<<<<<<<< HEAD', '|||||||||', '=========', '>>>>>>>>> x', '=======\r', '>>>>>>>']) assert.ok(CONFLICT_LINE.test(`a\n${line}\nb\n`), JSON.stringify(line));
   for (const line of ['<<<<<< six', '  <<<<<<< indented', "const bar = '=======';", '======= title', '>>>>>>>x', 'a >>>>>>> b']) assert.ok(!CONFLICT_LINE.test(`a\n${line}\nb\n`), JSON.stringify(line));
 });
 
@@ -956,6 +958,18 @@ test('T33: a conflict in a binary dist file gets no marker line: the side that g
     const head = mergeWith(r, 'merge with a binary conflict', () => { r.git('add', '-A'); });
     assert.equal(r.git('rev-parse', `${head}:${DIST}`), r.git('rev-parse', `${go}:${DIST}`), 'control: git kept the file of the card');
     const res = v710Check({ cwd: r.dir, go, head, files: [SRC] });
+    assert.equal(res.exitCode, 1, res.lines.join('\n'));
+    assert.equal(treeLine(res), stillOpen(head));
+  } finally { r.done(); }
+});
+
+test('T35: main deleted the dist file and the merge keeps an edited copy: no build made it for both sides, so it is no rebuild', () => {
+  const r = makeRepo();
+  try {
+    const go = hookCard(r, () => { r.git('rm', '-q', DIST); });
+    const head = mergeWith(r, 'merge that keeps and edits the deleted file', () => { r.put(DIST, ['export const h = 2;', 'export const other = 6;']); r.git('add', '-A'); });
+    const res = v710Check({ cwd: r.dir, go, head, files: [SRC] });
+    assert.match(res.lines.join('\n'), /PASS check 1[^]*PASS check 2/, 'checks 1 and 2 do not see it');
     assert.equal(res.exitCode, 1, res.lines.join('\n'));
     assert.equal(treeLine(res), stillOpen(head));
   } finally { r.done(); }
@@ -1143,6 +1157,21 @@ test('T34: from a subfolder of the checkout the check gives the same answer as f
     const top = from('.');
     assert.equal(top.exitCode, 1, 'control: from the top folder check 1 sees the new dist line');
     assert.deepEqual(from('.claude/hooks'), top);
+  } finally { r.done(); }
+});
+
+test('T36: core.worktree names a subfolder of another checkout: check 1 would compare nothing there, so the check ends with exit 2', () => {
+  const r = makeRepo();
+  try {
+    const go = hookCard(r, () => { r.edit('b.mjs', 5, 'main change in b'); });
+    const head = mergeWith(r, 'merge plus a rebuild', () => { r.put(DIST, ['export const h = 2;', 'export const other = 1;']); r.git('add', '-A'); });
+    const check = () => v710Check({ cwd: r.dir, go, head, files: [SRC, DIST, BUILD] });
+    assert.equal(check().exitCode, 1, 'control: check 1 sees the new dist line');
+    r.git('worktree', 'add', '-q', '--detach', 'linked', head);
+    r.git('config', 'core.worktree', path.join(r.dir, 'linked', '.claude', 'hooks').replaceAll('\\', '/'));
+    const res = check();
+    assert.equal(res.exitCode, 2, res.lines.join('\n'));
+    assert.match(res.lines.join('\n'), /core\.worktree names a subfolder/);
   } finally { r.done(); }
 });
 
