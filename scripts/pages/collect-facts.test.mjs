@@ -62,6 +62,13 @@ test('boardFacts counts one base: reminders out, parked apart, the master card a
   assert.deepEqual(stuckFrom(b, null).map((s) => s.kind), ['blocked-no-ask'], 'the master card and a lane its holder parked are not idle');
 });
 
+test('a lease is judged at the export time, the time Lane Progress uses', () => {
+  const rows = [{ id: 'a', state: 'active', held: true, lease_expires_at: '2026-12-01T12:00:15Z' }];
+  const clock = Date.parse('2026-12-01T12:00:00Z');
+  assert.equal(boardFacts(rows, clock).sessions[0].lapsed, false);
+  assert.equal(boardFacts(rows, clock, new Set(), Date.parse('2026-12-01T12:00:30Z')).sessions[0].lapsed, true);
+});
+
 test('landRows joins a land tap to its card by the lane field and ignores other steps and days', () => {
   const text = [
     { kind: 'tap', step: 'land', at: '2026-11-30T12:00:00Z', pr: 849, lane: ['card-a'] },

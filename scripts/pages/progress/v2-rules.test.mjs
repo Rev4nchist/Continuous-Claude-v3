@@ -257,6 +257,19 @@ test('forecast: only the lanes that are not parked are left to do, and a parked 
   assert.equal(rules.weeksLeft({ code: 'replaced', left: 2, net14w: 2 }), '');
 });
 
+test('a lost split stops the build: the map parks the program and no lane of the export carries the later flag', () => {
+  const map = '# Map\n## Parked to 2027 (Dave)\n- `a`\n';
+  assert.equal(rules.splitLost([{ id: 'a' }, { id: 'b', later: false }], map), true);
+  assert.equal(rules.splitLost([{ id: 'a' }, { id: 'b', later: true }], map), false);
+  assert.equal(rules.splitLost([{ id: 'a' }], '# Map\n'), false, 'nothing is parked, so nothing is lost');
+});
+
+test('goal status: a program that only the map parks does not claim that every lane waits', () => {
+  const at = (o) => rules.goalStatus({ parkedProject: false, mapParked: false, replaced: 0, gates: 0, fDone: 0, fTotal: 2, open: 3, onList: 0, ...o }).why;
+  assert.match(at({ mapParked: true }), /The map parks this program to 2027/);
+  assert.match(at({ onList: 3 }), /Every open lane/);
+});
+
 test('finish and gate rows: a parked lane reads parked, never Blocked', () => {
   assert.equal(rules.rowState({ on_list: true }, 'blocked'), 'parked');
   assert.equal(rules.rowState({ on_list: false }, 'blocked'), 'blocked');

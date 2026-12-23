@@ -56,7 +56,7 @@ function runFolder(change = () => {}) {
       asof: { iso: '2026-12-23T14:15:16.000Z' },
       day: { date: '2026-12-23', start: '2026-12-23T06:00:00.000Z', end: '2026-12-24T06:00:00.000Z' },
       ref: 'fork/main', ref_sha: TIP, lands: [{ pr: 2 }],
-      board: { sessions: [], blocked_no_ask: 0, new_cards: 0 },
+      board: { sessions: [], blocked_no_ask: 0, new_cards: 0, parked: 0 },
     },
     history,
     rollup: {
@@ -64,7 +64,7 @@ function runFolder(change = () => {}) {
       'w1.now.commits': [2, ''], 'w1.now.prs': [1, ''], 'w1.from': ['', '2026-12-22'], 'w1.to': ['', '2026-12-22'],
       'w7.now.commits': [3, ''], 'w7.now.prs': [1, ''], 'w7.from': ['', '2026-12-16'], 'w7.to': ['', '2026-12-22'],
       'w14.now.commits': [3, ''], 'w14.now.prs': [1, ''], 'w14.from': ['', '2026-12-09'], 'w14.to': ['', '2026-12-22'],
-      'board.held': [0, ''], 'board.noask': [0, ''], 'board.blocked': [0, ''], 'board.blocked_2027': [0, ''], 'board.waiting': [0, ''],
+      'board.held': [0, ''], 'board.noask': [0, ''], 'board.blocked': [0, ''], 'board.blocked_2027': [0, ''], 'board.waiting': [0, ''], 'board.on_2027_list': [0, ''],
     },
     exportedAt: '2026-12-23T14:15:17Z',
     held: [],
@@ -220,7 +220,8 @@ test('RC14: R3 replays the lane events: a reopened lane is open between its two 
 });
 
 test('RC15: R4 the two pages must hold the same held, blocked-with-no-ask, new-card and land counts', () => {
-  const r = check(runFolder((run) => { run.facts.board = { sessions: [{ lapsed: false }, { lapsed: false, apart: true }, { lapsed: true }], blocked_no_ask: 3, new_cards: 2 }; }));
+  const r = check(runFolder((run) => { run.facts.board = { sessions: [{ lapsed: false }, { lapsed: false, apart: true }, { lapsed: true }], blocked_no_ask: 3, new_cards: 2, parked: 4 }; }));
+  assert.match(r.stdout, /R4 FAIL parked lanes: Today 4, Lane Progress 0/);
   assert.equal(r.status, 1, out(r));
   assert.match(r.stdout, /R4 FAIL lanes held: Today 1, Lane Progress 0/);
   assert.match(r.stdout, /R4 FAIL blocked with no ask: Today 3, Lane Progress 0/);
@@ -228,10 +229,37 @@ test('RC15: R4 the two pages must hold the same held, blocked-with-no-ask, new-c
   assert.equal(check(runFolder((run) => { delete run.facts.board; })).status, 2, 'no Today board to compare with');
 });
 
-test('RC16: R5 blocked is parked plus waiting', () => {
-  const r = check(runFolder((run) => { run.rollup['board.blocked'] = [5, '']; run.rollup['board.blocked_2027'] = [2, '']; run.rollup['board.waiting'] = [2, '']; }));
-  assert.equal(r.status, 1, out(r));
-  assert.match(r.stdout, /R5 FAIL blocked: 5 is not 2 parked and 2 waiting/);
+/** Blocked lanes made today: two parked (a later-list reason, a deferred note), one waiting, and a reminder that counts nowhere. */
+function blockedToday(run) {
+  const lane = (id, o = {}) => ({ id, state: 'blocked', track: 'ops', created_at: '2026-12-23T07:00:00Z', ...o });
+  run.events = {
+    lanes: [lane('p', { blocked_reason: '2027 later list (cut list)' }), lane('n', { note: 'DEFERRED: not before 2027' }), lane('w'), lane('r', { track: 'reminders' })],
+    events: [],
+  };
+  Object.assign(run.rollup, { 'board.blocked': [3, ''], 'board.blocked_2027': [2, ''], 'board.waiting': [1, ''] });
+}
+
+test('RC16: R5 counts the parked blocked lanes itself, and blocked is parked plus waiting', () => {
+  const good = check(runFolder(blockedToday));
+  assert.equal(good.status, 0, out(good));
+  assert.match(good.stdout, /R5 ok/);
+  const moved = check(runFolder((run) => { blockedToday(run); run.rollup['board.blocked_2027'] = [3, '']; run.rollup['board.waiting'] = [0, '']; }));
+  assert.equal(moved.status, 1, out(moved));
+  assert.match(moved.stdout, /R5 FAIL parked and blocked: page 3, the board has 2/);
+  const sum = check(runFolder((run) => { blockedToday(run); run.rollup['board.waiting'] = [2, '']; }));
+  assert.match(sum.stdout, /R5 FAIL blocked: 3 is not 2 parked and 2 waiting/);
+});
+
+test('RC17: R3 a lane closed after the export was open on the page; only a lane with no signal at all was never open', () => {
+  const r = check(runFolder((run) => {
+    reopened(run);
+    // Both are done on the board now. 'late' has a done signal after the export, 'born' has none ever.
+    run.events.lanes.push({ id: 'late', state: 'done', track: 'ops', created_at: '2026-12-16T16:00:00Z', silent: false }, { id: 'born', state: 'done', track: 'ops', created_at: '2026-12-16T16:00:00Z', silent: true });
+    row(run, '2026-12-16').created = 3;
+    for (const [day, open] of [['16', 2], ['17', 1], ['18', 1], ['19', 2], ['20', 1], ['21', 1], ['22', 1]]) row(run, `2026-12-${day}`).open_eod = open;
+  }));
+  assert.equal(r.status, 0, out(r));
+  assert.match(r.stdout, /R3 ok/);
 });
 
 test('RC8: what cannot be checked exits 2, never 0', () => {
