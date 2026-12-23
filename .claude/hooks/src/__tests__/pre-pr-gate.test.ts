@@ -2146,12 +2146,9 @@ describe('B: the checkpoint gate (PR B)', () => {
       for (const tool of ['Bash', 'PowerShell']) {
         expect(denied(c, { config: ENFORCE }, tool)?.pattern, `enforce ${tool}: ${JSON.stringify(c)}`).toBe('ready');
       }
-      // Seat ruling 12-17 (round 3): a shell started with a command text that holds gh pr is read again by that shell, so the trigger may-opens it and the
-      // reader refuses it in warn mode too (create-unread). It stays denied in enforce mode with its ready text above.
-      if (/^bash -c /.test(c)) {
-        expect(JSON.parse(handle(payload(c), gdeps({ config: WARN_OFF }))).hookSpecificOutput.permissionDecision, `warn, wrapper: ${c}`).toBe('deny');
-        continue;
-      }
+      // Seat ruling 12-23 (a merge is not a create), in place of the 12-17 round 3 ruling for this closed form only: a wrapped text that holds only
+      // literal `gh pr` calls that cannot create, `ready` among them, is judged like the plain form, so warn mode logs it and lets it pass. Every
+      // other wrapped text keeps the create-unread refusal in warn mode too (create-reader-fail-closed.test.ts).
       let out = '';
       const rows = logged(() => { out = handle(payload(c), gdeps({ config: WARN_OFF })); });
       expect(out, `warn: ${JSON.stringify(c)}`).toBe('{}');
