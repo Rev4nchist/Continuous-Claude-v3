@@ -326,6 +326,8 @@ test('E6 session rows carry the goal and the holder name of the export, and the 
   assert.equal(b.sessions[0].goal, 'GOAL: ship it');
   assert.equal(b.sessions[1].holder, 'Other #ef012345', 'falls back to the label');
   assert.equal(b.sessions[1].goal, null, 'an empty goal is no goal');
+  const full = boardFacts([row({ holder: 'Lane board hando', holder_name: 'Lane board handoff plan', state: 'review' })], now).sessions[0];
+  assert.deepEqual([full.holder, full.state], ['Lane board handoff plan', 'review']);
 });
 
 test('E8 a command that ends in --export (no folder) is a usage error naming --export, not a read of the older export', (t) => {

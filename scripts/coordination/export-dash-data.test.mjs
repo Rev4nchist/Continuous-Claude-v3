@@ -630,6 +630,16 @@ describe('heldFields and holderName (fleetops-category-expand)', () => {
     assert.equal(f.goal, 'g.');
   });
 
+  it('a name that holder cuts comes whole in holder_name, and a very long one ends with an ellipsis', () => {
+    // Breaks if Today prints a cut name with no sign of the cut (card pages-v2-data-run-export, step 6). holder keeps its value: FleetOps reads it.
+    const named = (name) => heldFields(row(), EXP, () => name);
+    const mid = named('Lane board handoff plan');
+    assert.deepEqual([mid.holder.length <= 16, mid.holder_name], [true, 'Lane board handoff plan']);
+    const long = named('A very long session name that goes far past forty characters in all');
+    assert.ok(long.holder_name.endsWith('…') && long.holder_name.length <= 40, long.holder_name);
+    assert.equal('holder_name' in named('Short'), false);
+  });
+
   it('holderName clips to 16 characters and masks hex ids; empty gives null', () => {
     // Breaks if a name holding a session id or handle reaches the dashboard.
     assert.equal(holderName('FleetOps builder #b2b46d90'), 'FleetOps builder');
