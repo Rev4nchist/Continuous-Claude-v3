@@ -196,6 +196,59 @@ test('windows: 1, 7 and 14 days end on the day before the data day, and the earl
   assert.deepEqual(days(rules.dayWindow(today, 14)), ['2026-12-09', '2026-12-22']);
 });
 
+// Card pages-v2-data-run-export, steps 4 and 5: parked cards apart, one base, and the open line with its reopened lanes.
+const row = (o = {}) => ({ state: 'ready', on_2027_list: 'n', ask_day: '', band: 'P2', never_claimed: false, age_d: 1, idle_raw: null, lease_live: false, parked_note: false, ...o });
+
+test('open lanes at a day end: a reopened lane is open from its reopen to its next close, and a card created as done is never open', () => {
+  const lanes = [
+    { state: 'done', created_day: '2026-11-01', done_day: '2026-11-08', reopened: [{ done_day: '2026-11-03', reopen_day: '2026-11-05' }] },
+    { state: 'ready', created_day: '2026-11-04', done_day: '' },
+    { state: 'done', created_day: '2026-11-02', done_day: '' },
+  ];
+  const at = (day) => rules.openAtEndOf(lanes, day);
+  assert.deepEqual(['2026-11-01', '2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05', '2026-11-07', '2026-11-08'].map(at), [1, 1, 0, 1, 2, 2, 1]);
+});
+
+test('board split: a parked lane leaves waiting and no-ask; blocked stays the sum of parked and waiting', () => {
+  const open = [
+    row({ state: 'blocked', on_2027_list: 'y' }), row({ state: 'blocked', on_2027_list: 'y', ask_day: '2026-12-01' }),
+    row({ state: 'blocked' }), row({ state: 'blocked', ask_day: '2026-12-01' }), row({ state: 'backlog', on_2027_list: 'y' }),
+  ];
+  assert.deepEqual(rules.boardSplit(open), { blocked: 4, on_list: 3, blocked_2027: 2, waiting: 2, noask: 1 });
+});
+
+test('alerts: a parked lane is never unbanded and old, and a lane its holder parked is never idle', () => {
+  const limits = { unbanded_days: 14, idle_alert_days: 7 };
+  const old = { state: 'blocked', band: '', never_claimed: true, age_d: 30 };
+  const idle = { state: 'held', lease_live: true, idle_raw: 9 };
+  const a = rules.alertLanes([row({ ...old, id: 'u' }), row({ ...old, id: 'p', on_2027_list: 'y' }), row({ ...idle, id: 'i' }), row({ ...idle, id: 'n', parked_note: true })], limits);
+  assert.deepEqual([a.unbanded.map((l) => l.id), a.idle.map((l) => l.id)], [['u'], ['i']]);
+});
+
+test('blocked comparison: the parked split of the earlier snapshot, else a text that says why there is no number', () => {
+  assert.deepEqual(rules.blockedPrior({ day: '2026-12-15', blocked: 22, blocked_waiting: 4 }, '2026-12-15'), { value: 4, text: 'snapshot of 15 Dec' });
+  assert.deepEqual(rules.blockedPrior({ day: '2026-12-15', blocked: 22 }, '2026-12-15'), { value: '', text: 'no earlier count: the snapshot of 15 Dec has no parked split' });
+  assert.deepEqual(rules.blockedPrior(undefined, '2026-12-08'), { value: '', text: 'no snapshot for 8 Dec' });
+});
+
+test('goal status: only parked open lanes read Parked to 2027, the map parks the program, and a parked project stays Parked', () => {
+  const goal = (o) => rules.goalStatus({ parkedProject: false, mapParked: false, replaced: 0, gates: 0, fDone: 0, fTotal: 2, open: 3, onList: 0, ...o }).status;
+  assert.equal(goal({ onList: 3 }), 'Parked to 2027');
+  assert.equal(goal({ onList: 3, fDone: 2 }), 'Parked to 2027', 'parked comes before the finish lines');
+  assert.equal(goal({ onList: 2 }), 'In progress');
+  assert.equal(goal({ mapParked: true, replaced: 1, gates: 2 }), 'Parked to 2027');
+  assert.equal(goal({ parkedProject: true, onList: 3 }), 'Parked');
+  assert.equal(goal({ open: 0, fDone: 2 }), 'Met (close reason not recorded)');
+  assert.equal(goal({ replaced: 1, gates: 2 }), 'Finish line replaced');
+  assert.equal(goal({ fTotal: 0 }), 'No finish line');
+  assert.equal(goal({ fDone: 2 }), 'Finish lanes done, done-when not checked');
+});
+
+test('goal tallies: in work counts the goals with a held lane, not the status codes', () => {
+  const g = (code, held) => ({ code, held });
+  assert.deepEqual(rules.goalTallies([g('progress', 1), g('progress', 0), g('replaced', 0), g('finish_open', 2), g('met', 0), g('no_end', 1), g('parked', 0)]), { met: 1, working: 3, finish_open: 1, no_end: 1 });
+});
+
 test('streak: a zero on the data day does not end a streak, a zero before it does', () => {
   assert.equal(rules.currentStreak([0, 2, 3, 0]), 2, 'today is not over: count back from yesterday');
   assert.equal(rules.currentStreak([0, 2, 3, 1]), 3, 'a day with work counts today');
