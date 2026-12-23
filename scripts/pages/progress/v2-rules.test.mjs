@@ -257,6 +257,13 @@ test('forecast: only the lanes that are not parked are left to do, and a parked 
   assert.equal(rules.weeksLeft({ code: 'replaced', left: 2, net14w: 2 }), '');
 });
 
+test('finish and gate rows: a parked lane reads parked, never Blocked', () => {
+  assert.equal(rules.rowState({ on_list: true }, 'blocked'), 'parked');
+  assert.equal(rules.rowState({ on_list: false }, 'blocked'), 'blocked');
+  assert.equal(rules.rowState({ on_list: false }, 'done'), 'done');
+  assert.equal(rules.rowState(undefined, 'not on board'), 'not on board');
+});
+
 test('area of a lane: the 2027 row holds the parked lanes and no other', () => {
   const map = new Map([['mapped', 'guards'], ['seat-says-later', '2027']]);
   assert.equal(rules.areaFor('mapped', map, false), 'guards');
