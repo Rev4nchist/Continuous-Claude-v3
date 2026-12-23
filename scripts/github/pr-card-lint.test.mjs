@@ -9,9 +9,10 @@
 //   the head on the card is not the PR head                                              -> L5
 //   Rollback or Not checked is missing                                                   -> L6
 //   the card has 150 words or more                                                       -> L7
-//   a HIGH or CRITICAL card offers a Recommended option                                  -> L8
+//   a HIGH or CRITICAL card, or one with a critical file, offers a Recommended option    -> L8, L8b
 //   the card text holds a listed (holdout) id                                            -> L9
 //   a field is missing or has the wrong type                                             -> L0
+//   the card text leaves out the counts, so a reader cannot check them                   -> L-text
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MAX_WORDS, cardText, lintCard, surfaceOf } from './pr-card-lint.mjs';
@@ -126,6 +127,16 @@ test('L8: a HIGH or CRITICAL card with a Recommended option fails; a LOW card ma
   assert.deepEqual(failsOf(goodCard({ band: 'CRITICAL', risk: { band: 'CRITICAL' }, options: rec }), facts({ band: 'CRITICAL' })), ['L8']);
   const low = facts({ band: 'LOW' });
   assert.deepEqual(failsOf(goodCard({ band: 'LOW', risk: { band: 'LOW' }, options: rec }), low), []);
+});
+
+test('L8b: a card with a critical file below HIGH may not have a Recommended option', () => {
+  const rec = [{ label: 'Approve and merge (Recommended)' }, { label: 'Hold' }];
+  assert.deepEqual(failsOf(goodCard({ band: 'ELEVATED', risk: { band: 'ELEVATED' }, options: rec }), facts({ band: 'ELEVATED', critical: true })), ['L8']);
+});
+
+test('L-text: the text of a card names the file, line, check and test counts', () => {
+  assert.match(cardText(goodCard()), /3 files, \+72 -6\. 8 of 8 checks are green\. 12 of 12 tests pass\./);
+  assert.doesNotMatch(cardText(goodCard({ counts: { ...goodCard().counts, tests: null } })), /tests pass/);
 });
 
 test('L9: a listed id in the card text fails, and the fail names a count, never the id', () => {

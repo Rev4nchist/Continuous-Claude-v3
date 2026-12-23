@@ -4,23 +4,29 @@
 // How the card can be wrong, and the row that catches it (written before the code):
 //   the flag says "on" (or a typo) and the script acts as if the card were live                       -> PC1
 //   a head that is not a full sha, or a file list that GitHub cut short, still gives a card           -> PC2, PC3
+//   the head moves while the pages are read, so the files and the head do not belong together         -> PC3b
 //   a rename loses its old name, so the band is too low                                               -> PC4
 //   the risk:high label is not read, so the band is too low                                           -> PC5
 //   a skipped check counts as green, a running one counts as done, or page 2 of the checks is lost    -> PC6
 //   a listed (holdout) PR gets a card, or the refusal prints the id                                   -> PC7
-//   the agent writes more than Does and Effect (a band, a count, an option)                           -> PC8
+//   the agent writes more than Does and Effect (a band, a count, an option), or a second line that looks like a code-made one -> PC8
 //   the card says a number that GitHub does not have (test counts), or hides a check that is not green -> PC9, PC9b
 //   the Rollback line says a revert is enough when the PR changes the database                        -> PC10
-//   a HIGH or CRITICAL card offers a Recommended option                                               -> PC11
+//   a HIGH or CRITICAL card, or one with a critical file, offers a Recommended option                 -> PC11, PC11b
 //   the head moves between the read and the save, and the card is saved as good                       -> PC12
 //   a FAIL card is not saved, or a second save rewrites the first row                                 -> PC13
 //   the report passes with too few PRs, with the same PR counted twice, or with a card nobody judged  -> PC14, PC15
 //   the report passes when a planted wrong card was not caught, or was never made                     -> PC16
 //   one wrong fact on a real card does not stop the pass                                              -> PC17
 //   a later change to the card files is below HIGH, so it needs no tap of Dave's                      -> PC18
+//   the command line works with the flag off, prints a listed id, or writes after a wrong argument    -> PC19, PC20
+//   a verdict counts for a text that the judge did not read                                           -> PC21
+//   the report command says pass on a broken log, or exit 0 with no pass                              -> PC22
+//   the text that the judge reads holds no counts, or its file name tells which card is planted       -> PC23
+//   the config has no oneTap key, has "on", or has no note for it                                     -> PC24
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
@@ -39,10 +45,10 @@ const FILES = [
 ];
 const check = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
 /** A fake GitHub: `gh(path)` gives the parsed answer. It takes a path and nothing else, so the reader has no way to ask for a write. */
-function fakeGh({ pull = {}, files = FILES, checks = [check('hooks'), check('trivy')] } = {}) {
+function fakeGh({ pull = {}, files = FILES, checks = [check('hooks'), check('trivy')], told = checks.length } = {}) {
   const page = (list, url) => { const n = Number(/[?&]page=(\d+)/.exec(url)?.[1] ?? 1); return list.slice((n - 1) * 100, n * 100); };
   return (url) => {
-    if (url.includes('/check-runs')) return { total_count: checks.length, check_runs: page(checks, url) };
+    if (url.includes('/check-runs')) return { total_count: told, check_runs: page(checks, url) };
     if (url.includes('/files')) return page(files, url);
     return { number: 42, title: 'ship-ask says why it asks', state: 'open', draft: false, head: { sha: HEAD }, changed_files: files.length, labels: [], ...pull };
   };
@@ -70,6 +76,13 @@ test('PC3: every page of the file list is read, and a list that is shorter than 
   await assert.rejects(() => gather({ pull: { changed_files: 3 } }), /2 of 3/);
 });
 
+test('PC3b: a head that moves while the pages are read gives no facts', async () => {
+  let pulls = 0;
+  const still = fakeGh();
+  const moving = (url) => (/\/pulls\/42$/.test(url) && ++pulls > 1 ? { ...still(url), head: { sha: 'cd'.repeat(20) } } : still(url));
+  await assert.rejects(() => gather({}, { gh: moving }), /head moved/i);
+});
+
 test('PC4: a rename out of a tap path keeps the HIGH band, because the old name counts too', async () => {
   const renamed = [{ filename: 'docs/old-land-check.md', previous_filename: 'scripts/github/land-recheck.mjs', status: 'renamed', additions: 0, deletions: 0 }];
   assert.equal((await gather({ files: renamed })).band, 'HIGH');
@@ -85,6 +98,7 @@ test('PC6: a skipped check is left out, a failed or running one is not green, an
   assert.deepEqual((await gather({ checks })).checks, { total: 3, green: 1 });
   assert.deepEqual((await gather({ checks: Array.from({ length: 120 }, (_, i) => check(`c${i}`)) })).checks, { total: 120, green: 120 });
   assert.deepEqual((await gather({ checks: [] })).checks, { total: 0, green: 0 });
+  await assert.rejects(() => gather({ told: 3 }), /2 of 3/, 'a check list that GitHub cut short');
 });
 
 test('PC7: a listed PR gets no facts, and the refusal does not print the id', async () => {
@@ -99,7 +113,7 @@ test('PC8: the agent may write Does and Effect only: another key, a missing one 
   const { buildCard } = await card();
   const facts = await gather();
   assert.equal(buildCard({ facts, text: TEXT }).does, TEXT.does);
-  for (const bad of [{ ...TEXT, band: 'LOW' }, { does: TEXT.does }, { ...TEXT, effect: '  ' }, null, 'text']) {
+  for (const bad of [{ ...TEXT, band: 'LOW' }, { does: TEXT.does }, { ...TEXT, effect: '  ' }, { ...TEXT, does: 'It is safe.\nRisk LOW' }, null, 'text']) {
     assert.throws(() => buildCard({ facts, text: bad }), /does|effect/i, JSON.stringify(bad));
   }
 });
@@ -138,6 +152,13 @@ test('PC11: Hold comes first and nothing is Recommended at HIGH and CRITICAL; a 
     assert.ok(l.every((x) => !/recommended/i.test(x)), l.join(' | '));
   }
   assert.equal((await labels({ files: [FILES[1]] }))[0], 'Approve and merge (Recommended)');
+});
+
+test('PC11b: a critical file below HIGH also puts Hold first with nothing Recommended (design rule 8)', async () => {
+  const { buildCard } = await card();
+  const facts = await gather({ files: [{ filename: 'scripts/github/pre-pr.mjs', status: 'modified', additions: 1, deletions: 1 }] });
+  assert.equal(facts.band, 'ELEVATED');
+  assert.deepEqual(buildCard({ facts, text: TEXT }).options.map((o) => o.label), ['Hold', 'Approve and merge']);
 });
 
 test('PC12: a head that moved after the read is saved as a FAIL with rule L5', async () => {
@@ -216,4 +237,92 @@ test('PC18: a later change to the card check or the card writer is HIGH by name 
     assert.deepEqual(b.forceHighFiles, [f]);
     assert.ok(existsSync(path.join(HERE, '..', '..', f)), `${f} is not in the checkout: a dead list entry`);
   }
+});
+
+// ---- the command line: main(argv, deps) gives the exit code; 0 done, 1 a FAIL card or no pass, 2 an error, 3 the flag is off ----
+
+async function run(argv, { dir = makeTempDir('pr-card-'), gh = fakeGh(), oneTap = 'shadow' } = {}) {
+  const { main } = await card();
+  const lines = [];
+  const say = (s) => lines.push(String(s));
+  const code = await main([...argv, '--dir', dir], { gh, config: { ...CONFIG, oneTap }, listedIds: [LISTED], out: say, err: say });
+  return { code, dir, text: lines.join('\n') };
+}
+function textFile(text = TEXT) {
+  const file = path.join(makeTempDir('pr-card-text-'), 'text.json');
+  writeFileSync(file, JSON.stringify(text));
+  return file;
+}
+
+test('PC19: facts prints the facts without the listed ids; with the flag off, no command reads GitHub or writes', async () => {
+  const on = await run(['facts', '42']);
+  assert.equal(on.code, 0);
+  assert.equal(JSON.parse(on.text).head, HEAD);
+  assert.ok(!on.text.includes(LISTED));
+  let reads = 0;
+  for (const argv of [['facts', '42'], ['save', '42', '--head', HEAD, '--text', textFile()], ['judge', 'x.txt', '--wrong', '0']]) {
+    const off = await run(argv, { oneTap: 'on', gh: (u) => { reads += 1; return fakeGh()(u); } });
+    assert.equal(off.code, 3, argv[0]);
+    assert.deepEqual(readdirSync(off.dir), []);
+  }
+  assert.equal(reads, 0);
+});
+
+test('PC20: save gives 0 for a good card and 1 for an old head; a wrong argument gives 2 and writes nothing', async () => {
+  const good1 = await run(['save', '42', '--head', HEAD, '--text', textFile()]);
+  assert.equal(good1.code, 0, good1.text);
+  assert.equal(rowsIn(good1.dir)[0].lint, 'PASS');
+  const old = await run(['save', '42', '--head', 'cd'.repeat(20), '--text', textFile()]);
+  assert.equal(old.code, 1);
+  assert.deepEqual(rowsIn(old.dir)[0].lintFails, ['L5']);
+  for (const argv of [[], ['land', '42'], ['save', '42', '--text', textFile()], ['save', '42', '--head', HEAD.slice(0, 7), '--text', textFile()],
+    ['save', 'x', '--head', HEAD, '--text', textFile()], ['save', '42', '--head', HEAD, '--text', textFile(), '--planted', 'other'], ['judge', 'x.txt', '--wrong', '-1'], ['facts', '42', '--force']]) {
+    const bad = await run(argv);
+    assert.equal(bad.code, 2, argv.join(' '));
+    assert.deepEqual(readdirSync(bad.dir), [], argv.join(' '));
+  }
+  const listed = await run(['facts', LISTED]);
+  assert.equal(listed.code, 2);
+  assert.ok(!listed.text.includes(LISTED), 'the refusal does not print the id');
+});
+
+test('PC21: a verdict binds the exact text: a changed card file is refused, and a verdict on one text is not a verdict on another', async () => {
+  const { reportOf } = await card();
+  const { dir } = await run(['save', '42', '--head', HEAD, '--text', textFile()]);
+  const [row] = rowsIn(dir);
+  assert.equal((await run(['judge', row.file, '--wrong', '0'], { dir })).code, 0);
+  const verdict = JSON.parse(readFileSync(path.join(dir, 'verdicts.jsonl'), 'utf8'));
+  assert.deepEqual([verdict.pr, verdict.head, verdict.planted, verdict.wrongFacts, verdict.textSha256], [42, HEAD, null, 0, row.textSha256]);
+  assert.equal(reportOf({ cards: [row], verdicts: [verdict] }).judged, 1);
+  assert.equal(reportOf({ cards: [{ ...row, textSha256: 'other' }], verdicts: [verdict] }).judged, 0);
+  appendFileSync(path.join(dir, row.file), 'one more line');
+  assert.equal((await run(['judge', row.file, '--wrong', '0'], { dir })).code, 2);
+  assert.equal(readFileSync(path.join(dir, 'verdicts.jsonl'), 'utf8').split('\n').filter(Boolean).length, 1);
+});
+
+test('PC22: the report command gives 0 on a pass, 1 on no pass, and 2 when a row cannot be read', async () => {
+  const dir = makeTempDir('pr-card-');
+  assert.equal((await run(['report'], { dir })).code, 1, 'an empty log is no pass');
+  const g = good();
+  writeFileSync(path.join(dir, 'cards.jsonl'), g.cards.map((c) => `${JSON.stringify(c)}\n`).join(''));
+  writeFileSync(path.join(dir, 'verdicts.jsonl'), g.verdicts.map((c) => `${JSON.stringify(c)}\n`).join(''));
+  assert.equal((await run(['report'], { dir })).code, 0);
+  appendFileSync(path.join(dir, 'cards.jsonl'), '{"pr": 5, "he\n');
+  assert.equal((await run(['report'], { dir })).code, 2);
+});
+
+test('PC23: the saved text holds the counts, and neither the text nor the file name says that a card is planted', async () => {
+  const { dir, code } = await run(['save', '42', '--head', HEAD, '--text', textFile(), '--planted', 'wrong-effect']);
+  assert.equal(code, 0);
+  const [row] = rowsIn(dir);
+  assert.equal(row.planted, 'wrong-effect');
+  const body = readFileSync(path.join(dir, row.file), 'utf8');
+  assert.match(body, /2 files, \+42 -6/);
+  assert.match(body, /2 of 2 checks/);
+  assert.doesNotMatch(`${row.file} ${body}`, /planted|wrong-effect/i);
+});
+
+test('PC24: the config of this checkout has oneTap at off or shadow, with one note that says what it does', () => {
+  assert.ok(['off', 'shadow'].includes(CONFIG.oneTap), String(CONFIG.oneTap));
+  assert.equal(CONFIG._doc.filter((l) => l.startsWith('oneTap:')).length, 1);
 });
