@@ -6925,27 +6925,43 @@ function stopGate(payload, env = process.env, now = Date.now()) {
   return { output: { decision: "block", reason: line ? `${d.reason}
 ${line}` : d.reason } };
 }
+function pagedBoards(payload, env) {
+  const keys = /* @__PURE__ */ new Set([cwdBoard(payload, env), ...listPending(payload.session_id, env).map((e) => e.board)]);
+  return [...keys].flatMap((board) => {
+    const page = board ? boardArtifact(board, { env }) : null;
+    return board && page ? [{ board, pageId: page.id }] : [];
+  });
+}
 async function askFromDatabase(payload, env, deps, now = Date.now()) {
   const none = { output: null };
   try {
     if (!mayAsk(payload, env) || isSdk2(env) || !isUuid(payload.session_id)) return none;
-    const board = cwdBoard(payload, env);
-    const page = board ? boardArtifact(board, { env }) : null;
-    if (!board || !page) return none;
-    const closed = (v) => v.limit || v.total >= DAY_CAP || now - lastTouch(v, page.id) < ASK_WINDOW_MS;
+    const boards = pagedBoards(payload, env);
+    if (!boards.length) return none;
+    const closed = (v, pageId) => v.limit || v.total >= DAY_CAP || now - lastTouch(v, pageId) < ASK_WINDOW_MS;
     const view = readBudgets(env, now);
-    if (closed(view)) return none;
-    const since = Math.max(
-      now - LOOKBACK_MS,
-      (view.lastPublish.get(page.id) ?? -Infinity) - COVER_MARGIN_MS,
-      (view.lastAsk.get(page.id) ?? -Infinity) - ASK_WINDOW_MS
-    );
-    if (!await withBudget(deps.changed(board, since, now - ASK_WINDOW_MS), deps.budgetMs ?? 500)) return none;
-    if (closed(readBudgets(env, now))) return none;
+    let over = false;
+    const firstChanged = async () => {
+      for (const b of boards) {
+        if (over) break;
+        if (closed(view, b.pageId)) continue;
+        const since = Math.max(
+          now - LOOKBACK_MS,
+          (view.lastPublish.get(b.pageId) ?? -Infinity) - COVER_MARGIN_MS,
+          (view.lastAsk.get(b.pageId) ?? -Infinity) - ASK_WINDOW_MS
+        );
+        if (await deps.changed(b.board, since, now - ASK_WINDOW_MS)) return b;
+      }
+      return null;
+    };
+    const due = await withBudget(firstChanged(), deps.budgetMs ?? 500).finally(() => {
+      over = true;
+    });
+    if (!due || closed(readBudgets(env, now), due.pageId)) return none;
     if (!updateBudget(payload.session_id, env, now, (b) => {
-      b.asked[page.id] = now;
+      b.asked[due.pageId] = now;
     })) return none;
-    const text = blockReason(board, env, "database");
+    const text = blockReason(due.board, env, "database");
     const line = fleetopsLine(env, now);
     return { output: { decision: "block", reason: line ? `${text}
 ${line}` : text } };
@@ -7041,6 +7057,7 @@ var CHANGING_VERBS = /* @__PURE__ */ new Set([
   "seed",
   "park",
   "band",
+  "band-backfill",
   "order"
 ]);
 var ORDER_CHANGES = /* @__PURE__ */ new Set(["set", "clear"]);
@@ -7063,7 +7080,7 @@ var GLOBAL_FLAGS = `(?:\\s+(?:--(?:${VALUE_FLAGS})=\\S+|--(?:${VALUE_FLAGS})\\s+
 var LANE_RE = new RegExp(
   `^[(\\s]*(?:&\\s+)?((?:\\w+=\\S+\\s+)*)node(?:\\.exe)?(?:\\s+--?[\\w-]+(?:=\\S+)?)*\\s+(?:[^\\s;&|()]*[\\\\/])?lane\\.mjs${GLOBAL_FLAGS}\\s+([a-z][a-z-]*)`
 );
-var OWNER_KEYED_VERBS = /* @__PURE__ */ new Set(["note", "state", "release", "done", "park"]);
+var OWNER_KEYED_VERBS = /* @__PURE__ */ new Set(["note", "state", "release", "done", "park", "band"]);
 var OTHER_DB_ASSIGN = /(?<![\w-])(?:CONTINUOUS_CLAUDE_DB_URL|DATABASE_URL|OPC_POSTGRES_URL|LANE_REGISTRY_PATH)\s*=/;
 function laneIdAfterVerb(rest) {
   const tokens = rest.trim().split(/\s+/).filter(Boolean);

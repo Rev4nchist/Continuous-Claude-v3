@@ -64,8 +64,10 @@
  *      Known limit: with one session on a board, that is the session's next Stop after the window.
  *
  * Database ask (card board-publish-signal-db; askFromDatabase below, shared/board-change-read.ts). When the pending files give no block,
- * main() asks the lane database whether the board of payload.cwd has a visible change that its page does not show. This finds a lane
- * command that ran through a shell variable, and a change from another surface. The limits are the ones above: no read inside 10 minutes
+ * main() asks the lane database whether a board has a visible change that its page does not show. This finds a lane command that ran
+ * through a shell variable, and a change from another surface. The boards are the one of payload.cwd, then each board that this session
+ * changed (its pending files, also with no ask verb): so a `band` on another board, or from a folder with no board, asks too. The first
+ * board with a change gets the ask. All boards share one time budget. The limits are the ones above: no read inside 10 minutes
  * of a publish or an ask, none at the day's cap, never for a headless run (opted in or not) or a session id that is not a uuid.
  * A change counts when it is 10 minutes old or more, under 24 h old, newer than the last publish minus 120 s, and newer than the last ask
  * minus 10 minutes. That last start is where the range of the last database ask ended: this ask names each change one time, also when
@@ -76,6 +78,8 @@
  *   - Repeat: a change in the 120 s before a publish can be on the page already. It then costs one more ask, 10 minutes later.
  *   - Hole: a publish more than 120 s after its render misses a change that came between them, up to 120 s before the publish. No ask
  *     comes for that change. The next visible change repairs the page. Accepted (seat, 2026-12-22): it needs no new store.
+ * One more limit: the reminder hook does not track `remind`, so that verb leaves no pending file. A reminder change is asked at a Stop in
+ * a folder of its board, not at the Stop of a session that made it from another folder.
  * The read has 500 ms. A slow read, any error or a failed stamp: no block, no output.
  *
  * Wait nudge (card comms-latency, part 2; shared/wait-nudge.ts and shared/wait-nudge-run.ts). When the publish gate gives no block, main()
@@ -684,27 +688,44 @@ export function stopGate(payload: unknown, env: Env = process.env, now: number =
   return { output: { decision: 'block', reason: line ? `${d.reason}\n${line}` : d.reason } };
 }
 
-/** The ask that needs no pending file: the lane database holds a change that the page of the cwd's board does not show. Never throws. */
+/** The boards a database ask looks at: the board of the cwd, then each board this session changed (its pending files). Only boards with a page. */
+function pagedBoards(payload: Record<string, unknown> & { session_id: string }, env: Env): { board: string; pageId: string }[] {
+  const keys = new Set([cwdBoard(payload, env), ...listPending(payload.session_id, env).map((e) => e.board)]);
+  return [...keys].flatMap((board) => {
+    const page = board ? boardArtifact(board, { env }) : null;
+    return board && page ? [{ board, pageId: page.id }] : [];
+  });
+}
+
+/** The ask that needs no ask verb in a pending file: the lane database holds a change that the page of a board does not show. Never throws. */
 export async function askFromDatabase(payload: unknown, env: Env, deps: ChangeDeps, now: number = Date.now()): Promise<{ output: object | null }> {
   const none = { output: null };
   try {
     if (!mayAsk(payload, env) || isSdk(env) || !isUuid(payload.session_id)) return none;
-    const board = cwdBoard(payload, env);
-    const page = board ? boardArtifact(board, { env }) : null;
-    if (!board || !page) return none;
-    const closed = (v: BudgetView): boolean => v.limit || v.total >= DAY_CAP || now - lastTouch(v, page.id) < ASK_WINDOW_MS;
+    const boards = pagedBoards(payload, env);
+    if (!boards.length) return none;
+    const closed = (v: BudgetView, pageId: string): boolean => v.limit || v.total >= DAY_CAP || now - lastTouch(v, pageId) < ASK_WINDOW_MS;
     const view = readBudgets(env, now);
-    if (closed(view)) return none;
-    const since = Math.max(
-      now - LOOKBACK_MS,
-      (view.lastPublish.get(page.id) ?? -Infinity) - COVER_MARGIN_MS,
-      (view.lastAsk.get(page.id) ?? -Infinity) - ASK_WINDOW_MS,
-    );
-    if (!(await withBudget(deps.changed(board, since, now - ASK_WINDOW_MS), deps.budgetMs ?? 500))) return none;
-    if (closed(readBudgets(env, now))) return none;
+    let over = false;
+    const firstChanged = async (): Promise<{ board: string; pageId: string } | null> => {
+      for (const b of boards) {
+        if (over) break;
+        if (closed(view, b.pageId)) continue;
+        const since = Math.max(
+          now - LOOKBACK_MS,
+          (view.lastPublish.get(b.pageId) ?? -Infinity) - COVER_MARGIN_MS,
+          (view.lastAsk.get(b.pageId) ?? -Infinity) - ASK_WINDOW_MS,
+        );
+        if (await deps.changed(b.board, since, now - ASK_WINDOW_MS)) return b;
+      }
+      return null;
+    };
+    // One time budget for all boards. `over` stops the loop after it: withBudget only stops the wait. A read that fails ends the ask.
+    const due = await withBudget(firstChanged(), deps.budgetMs ?? 500).finally(() => { over = true; });
+    if (!due || closed(readBudgets(env, now), due.pageId)) return none;
     // The stamp comes before the block: a block with no stamp would repeat at the next Stop of every session.
-    if (!updateBudget(payload.session_id, env, now, (b) => { b.asked[page.id] = now; })) return none;
-    const text = blockReason(board, env, 'database');
+    if (!updateBudget(payload.session_id, env, now, (b) => { b.asked[due.pageId] = now; })) return none;
+    const text = blockReason(due.board, env, 'database');
     const line = fleetopsLine(env, now);
     return { output: { decision: 'block', reason: line ? `${text}\n${line}` : text } };
   } catch {
