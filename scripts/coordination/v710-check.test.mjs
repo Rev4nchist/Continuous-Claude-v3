@@ -711,6 +711,14 @@ test('M5: an older merge brings a side branch that is not on fork/main: the chec
 //   a dist rebuild hides a changed source line                                                                              -> T9
 //   a clean merge prints nothing about check 3                                                                              -> T10
 //   a dist file changes its mode, its type or goes away in the merge, and it counts as a rebuild                             -> T11
+//   git settings of this machine change the merge and the control merge in the same way, so nothing differs (reviews of 48ebdf36):
+//     a replace ref shows a clean merge in place of the edited one                                                           -> T12
+//     a union rule in .git/info/attributes joins a real conflict in silence                                                  -> T13
+//     merge.default=union in the repo config does the same with no driver and no attributes file                             -> T14
+//     a grafts file, a merge driver or an attributes file in the repo config is not refused                                  -> T15
+//   the FAIL line calls a silent edit beside a conflict a fixed conflict                                                     -> T16
+//   a dist file of a hook that the card does not own counts as a rebuild                                                     -> T17
+//   nobody knows that check 1 still judges a rebuilt dist file when the GO row lists it                                      -> T18
 const treeLine = (res) => res.lines.find((l) => /check 3/.test(l)) ?? `no line of check 3 in:\n${res.lines.join('\n')}`;
 /** Merge fork/main into the card, let `edit` change the tree before the commit, and commit exactly what is in the index after `edit`. */
 function mergeWith(r, msg, edit) {
@@ -846,7 +854,7 @@ test('T8: a conflict only in the build list of the card\'s hook keeps the GO, an
   } finally { r.done(); }
 });
 
-test('T9: a dist rebuild plus a moved source line fails and names both files; a dist file of another hook is no rebuild of this card', () => {
+test('T9: a dist rebuild plus a moved source line fails and names both files', () => {
   const r = makeRepo();
   try {
     r.put('a.mjs', withOwn(3, false));
@@ -857,8 +865,6 @@ test('T9: a dist rebuild plus a moved source line fails and names both files; a 
     assert.equal(res.exitCode, 1, res.lines.join('\n'));
     assert.match(treeLine(res), /^FAIL check 3/);
     for (const name of [DIST, 'a.mjs']) assert.ok(treeLine(res).includes(name), `${name} is not named: ${treeLine(res)}`);
-    // The same merge judged for a card that does not own the hook: the dist file is not permitted there.
-    assert.match(treeLine(v710Check({ cwd: r.dir, go, head, files: ['a.mjs', 'b.mjs'] })), /^FAIL check 3/);
   } finally { r.done(); }
 });
 
@@ -890,3 +896,103 @@ for (const [what, change, word] of [
     } finally { r.done(); }
   });
 }
+
+test('T12: a replace ref shows a clean merge in place of the edited one: exit 2, and the line names the ref', () => {
+  const r = makeRepo();
+  try {
+    const go = cardAndMain(r);
+    const edited = mergeWith(r, 'merge that moves the own line', () => { r.put('a.mjs', withOwn(10)); r.git('add', '-A'); });
+    r.git('checkout', '-q', '-b', 'clean', go);
+    const clean = mergeWith(r, 'clean merge', () => {});
+    assert.notEqual(r.git('rev-parse', `${edited}^{tree}`), r.git('rev-parse', `${clean}^{tree}`), 'control: the two merges differ');
+    r.git('replace', edited, clean); // from here plain git reads the clean merge at the sha of the edited one, and a push still sends the edited one
+    const res = v710Check({ cwd: r.dir, go, head: edited, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 2, res.lines.join('\n'));
+    assert.ok(res.lines.join('\n').includes(`refs/replace/${edited}`), res.lines.join('\n'));
+  } finally { r.done(); }
+});
+
+/** The card and main each add a line at the same place, a real conflict. `rule` makes git join both lines with no word, so checks 1 and 2 pass. { go, head }. */
+function silentJoin(r, rule) {
+  r.put('a.mjs', withOwn(3, false));
+  const go = r.commit('card change');
+  r.moveMain(() => { const l = [...TWENTY]; l.splice(3, 0, 'main new line'); r.put('a.mjs', l); });
+  assert.throws(() => r.git('merge-tree', '--write-tree', go, 'fork/main'), 'control: without the rule this is a conflict');
+  rule();
+  r.git('merge', '-q', '--no-edit', 'fork/main'); // throws on a conflict
+  return { go, head: r.git('rev-parse', 'HEAD') };
+}
+
+test('T13: a union rule in .git/info/attributes joins a real conflict in silence: exit 2, and the line names the file', () => {
+  const r = makeRepo();
+  try {
+    const { go, head } = silentJoin(r, () => { r.put('.git/info/attributes', ['a.mjs merge=union']); });
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 2, res.lines.join('\n'));
+    assert.match(res.lines.join('\n'), /info\/attributes/);
+  } finally { r.done(); }
+});
+
+test('T14: merge.default=union in the repo config joins a real conflict in silence: check 3 still sees the conflict', () => {
+  const r = makeRepo();
+  try {
+    const { go, head } = silentJoin(r, () => { r.git('config', 'merge.default', 'union'); });
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+    assert.match(res.lines.join('\n'), /PASS check 1/, 'check 1 does not see it');
+    assert.equal(res.exitCode, 1, res.lines.join('\n'));
+    assert.match(treeLine(res), /^FAIL check 3 .*conflict.*new GO: a\.mjs$/);
+  } finally { r.done(); }
+});
+
+for (const [what, plant, word] of [
+  ['a grafts file', (r) => r.put('.git/info/grafts', ['']), /info\/grafts/],
+  ['a merge driver in the repo config', (r) => r.git('config', 'merge.keep.driver', 'true'), /merge\.keep\.driver/],
+  ['an attributes file in the repo config', (r) => r.git('config', 'core.attributesFile', 'my-attributes'), /core\.attributesFile/],
+]) {
+  test(`T15: ${what} is refused with exit 2 and its name, also when the merge is clean`, () => {
+    const r = makeRepo();
+    try {
+      const go = cardAndMain(r);
+      const head = mergeWith(r, 'clean merge', () => {});
+      plant(r);
+      const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+      assert.equal(res.exitCode, 2, res.lines.join('\n'));
+      assert.match(res.lines.join('\n'), word);
+    } finally { r.done(); }
+  });
+}
+
+test('T16: a silent edit beside a conflict: the line names the conflict file and the changed file apart', () => {
+  const r = makeRepo();
+  try {
+    r.put('a.mjs', withOwn(3, false));
+    const go = hookCard(r, () => { r.put(BUILD, ['{"other":1}']); r.edit('a.mjs', 18, 'main change at line 18'); });
+    const head = mergeWith(r, 'fixed list and a moved line', () => { r.put(BUILD, ['{"h":2,"other":1}']); r.put('a.mjs', withOwn(10)); r.git('add', '-A'); });
+    const res = v710Check({ cwd: r.dir, go, head, files: [SRC, 'a.mjs'] });
+    assert.equal(res.exitCode, 1, res.lines.join('\n'));
+    assert.ok(treeLine(res).endsWith(`so it needs a new GO: ${BUILD}; changed with no conflict: a.mjs`), treeLine(res));
+  } finally { r.done(); }
+});
+
+test('T17: a changed dist file of a hook that the card does not own is no rebuild: check 3 fails and names it', () => {
+  const r = makeRepo();
+  try {
+    const go = hookCard(r, () => { r.edit('b.mjs', 5, 'main change in b'); });
+    const head = mergeWith(r, 'only the dist file changes', () => { r.put(DIST, ['export const h = 2;', 'export const other = 1;']); r.git('add', '-A'); });
+    const line = treeLine(v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] })); // the hook source is not in the list, and no other file differs
+    assert.match(line, /^FAIL check 3/);
+    assert.ok(line.endsWith(`: ${DIST}`), line);
+  } finally { r.done(); }
+});
+
+test('T18: with the full list of a GO row (source and dist files) a rebuild passes check 3, but check 1 compares its lines and the seat reads the head', () => {
+  const r = makeRepo();
+  try {
+    const go = hookCard(r, () => { r.edit('b.mjs', 5, 'main change in b'); });
+    const head = mergeWith(r, 'merge plus a rebuild', () => { r.put(DIST, ['export const h = 2;', 'export const other = 1;']); r.git('add', '-A'); });
+    const res = v710Check({ cwd: r.dir, go, head, files: [SRC, DIST, BUILD] });
+    assert.match(treeLine(res), /^PASS check 3 with dist changes/);
+    assert.match(res.lines.join('\n'), /FAIL check 1/);
+    assert.equal(res.exitCode, 1, 'check 1 did not change with check 3');
+  } finally { r.done(); }
+});
