@@ -22,7 +22,8 @@ const run = (script, args) => spawnSync(process.execPath, [join(HERE, script), .
 test('P1: the repo page code builds the text that the store held at the recorded version', () => {
   const r = checkPage(HERE);
   assert.deepEqual(r.files, []);
-  assert.equal(r.builtSha, readRecord(HERE).sha256);
+  const rec = readRecord(HERE);
+  assert.equal(r.builtSha, (rec.pending ?? rec).sha256);
   assert.equal(r.ok, true);
 });
 
@@ -245,4 +246,45 @@ test('P16: a blank weekly cell draws no segment, marks its week not shown and ad
   assert.equal(w2.held, false, 'every cell of the week is shown');
   assert.equal(w2.h, 10);
   assert.deepEqual(weekRank(WK), [['g2', 9], ['g1', 6], ['g3', 2]], 'a blank cell adds no 0 and no count to the rank');
+});
+
+// Card pages-v2-data-run-export: a PR changes the page code, and Dave publishes after the land. The record then names the one page that waits for publish.
+const setPending = (dir) => run('build-page.mjs', ['--pending', '--dir', dir]);
+
+test('P20: an edited page passes the check only after --pending names that exact page', () => {
+  const s = scratch();
+  try {
+    edit(s.dir, 'page-css.css', (t) => `${t}\n/* waits for publish */`);
+    assert.equal(checkPage(s.dir).ok, false, 'an unnamed edit fails');
+    assert.equal(setPending(s.dir).status, 0);
+    const r = checkPage(s.dir);
+    assert.equal(r.ok, true);
+    assert.equal(r.pending, true);
+    assert.equal(readRecord(s.dir).sha256, readRecord(HERE).sha256, 'the record of what the store holds does not change');
+    assert.equal(readRecord(s.dir).version, readRecord(HERE).version);
+  } finally { s.done(); }
+});
+
+test('P21: an edit after --pending fails again and names the file', () => {
+  const s = scratch();
+  try {
+    edit(s.dir, 'page-css.css', (t) => `${t}\n/* first */`);
+    setPending(s.dir);
+    edit(s.dir, 'page-css.css', (t) => `${t}\n/* second */`);
+    const r = checkPage(s.dir);
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.files, ['page-css.css']);
+  } finally { s.done(); }
+});
+
+test('P22: recording the store write clears the pending name', () => {
+  const s = scratch();
+  try {
+    edit(s.dir, 'page-css.css', (t) => `${t}\n/* published */`);
+    setPending(s.dir);
+    recordPage(s.dir, readRecord(HERE).version + 1, sha256(buildPage(s.dir)));
+    assert.equal(readRecord(s.dir).pending, undefined);
+    assert.equal(checkPage(s.dir).ok, true);
+    assert.equal(checkPage(s.dir).pending, false);
+  } finally { s.done(); }
 });
