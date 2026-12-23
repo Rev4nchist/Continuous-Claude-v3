@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, clockAndRef, runName, staleAfterHours, isParked, goIdleAlert, parseAreaMap, staleMapRows, flagOf, areaRollup, requireExportOfRun, dayWindow, currentStreak, areaFor, openAtEndOf, boardSplit, alertLanes, blockedPrior, goalStatus, goalTallies, weeksLeft, rowState, splitLost, bestDay, longestStreak } from './v2-rules.mjs';
+import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, clockAndRef, runName, staleAfterHours, isParked, goIdleAlert, parseAreaMap, staleMapRows, flagOf, areaRollup, requireExportOfRun, dayWindow, currentStreak, areaFor, openAtEndOf, boardSplit, alertLanes, blockedPrior, goalStatus, goalTallies, weeksLeft, rowState, splitLost, bestDay, longestStreak, nextGoal } from './v2-rules.mjs';
 import { canonicalFolder } from '../collect-facts.mjs';
 import { laneState, mapParkedIds, onLaterList } from '../lane-base.mjs';
 
@@ -120,6 +120,8 @@ const csv = (id, cols, rows) => [cols.join(','), ...rows.map((r) => cols.map((c)
 
 // ---- sources --------------------------------------------------------------------------------------------------------------------------------
 const projects = readJson('projects.json').rows;
+// The typed fields the export does not carry: the day a goal was closed, and the card and day of its typed next step.
+const RULE_OF = new Map(JSON.parse(readFileSync(join(ROOT, 'scripts', 'coordination', 'lane-projects.json'), 'utf8')).projects.map((p) => [p.key, p]));
 // lane-export-retention: assignments.json holds the recent days only; assignments-all.json holds every row (local). Fall back to the capped file when the archive is not there yet.
 const assignments = (() => { try { return readJson('assignments-all.json').rows; } catch (e) { if (e?.code !== 'ENOENT') throw e; return readJson('assignments.json').rows; } })();
 const snapshots = readJson('snapshots.json').rows;
@@ -367,7 +369,7 @@ const goals = ORDER.map((k) => projects.find((p) => p.key === k)).filter(Boolean
   const net = (w) => (c(w, 0, 'done_day') - c(w, 0, 'created_day')) / (w / 7);
   const parkedL = open.filter((l) => l.on_2027_list === 'y'), activeL = open.filter((l) => l.on_2027_list !== 'y');
   const inState = (...s) => activeL.filter((l) => s.includes(l.state)).length;
-  const { code, status, why } = goalStatus({ parkedProject: !!p.parked, mapParked: p.key === 'review-engine' && isParked(mapText), replaced: replaced.length, gates: gates.length, fDone, fTotal, open: open.length, onList: parkedL.length });
+  const { code, status, why } = goalStatus({ closedDay: RULE_OF.get(p.key)?.closed_day, parkedProject: !!p.parked,mapParked: p.key === 'review-engine' && isParked(mapText), replaced: replaced.length, gates: gates.length, fDone, fTotal, open: open.length, onList: parkedL.length });
   const net14w = net(14);
   const dropped = mine.filter((l) => l.state === 'done' && l.dropped).length;
   return {
@@ -385,7 +387,7 @@ const goals = ORDER.map((k) => projects.find((p) => p.key === k)).filter(Boolean
     gap_nodw: activeL.filter((l) => ['ready', 'held', 'active'].includes(l.state) && !l.has_done_when).length,
     gap_noask: activeL.filter((l) => l.state === 'blocked' && !l.ask_day).length, gap_noband: activeL.filter((l) => !l.band).length,
     program_done: p.key === 'review-engine' ? (bs.done ?? 0) : '', program_open: p.key === 'review-engine' ? program.counts.lanes - (bs.done ?? 0) : '',
-    goal: clean(p.goal, CUT_GOAL), next_goal: clean(p.next_goal ?? '', CUT_GOAL),
+    goal: clean(p.goal, CUT_GOAL), next_goal: clean(nextGoal(RULE_OF.get(p.key), laneById), CUT_GOAL),
   };
 });
 const tallies = goalTallies(goals);

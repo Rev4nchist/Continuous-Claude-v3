@@ -247,10 +247,18 @@ export function blockedPrior(snapshot, day) {
   return { value: snapshot.blocked_waiting, text: `snapshot of ${niceDay(snapshot.day)}` };
 }
 
+/** A goal's typed next step: shown with the day it was typed while its card is open, gone when the card is done, parked or unknown. */
+export function nextGoal(rule, laneById) {
+  const lane = rule?.next_goal_card ? laneById.get(rule.next_goal_card) : undefined;
+  if (!rule?.next_goal || !lane || lane.state === 'done' || lane.on_list) return '';
+  return rule.next_goal_day ? `${rule.next_goal} (typed ${niceDay(rule.next_goal_day)})` : rule.next_goal;
+}
+
 /** The state of one goal. `open` counts its open lanes and `onList` the parked ones; `mapParked` is the map's park of the program goal. */
-export function goalStatus({ parkedProject, mapParked, replaced, gates, fDone, fTotal, open, onList }) {
+export function goalStatus({ closedDay, parkedProject, mapParked, replaced, gates, fDone, fTotal, open, onList }) {
   const is = (code, status, why) => ({ code, status, why });
-  if (parkedProject) return is('parked', 'Parked', 'Parked on the board. No work is planned now.');
+  if (closedDay) return is('closed', `Closed ${niceDay(closedDay)}`, 'Closed on that day. No work is planned.');
+  if (parkedProject)return is('parked', 'Parked', 'Parked on the board. No work is planned now.');
   if (open > 0 && onList === open) return is('parked', 'Parked to 2027', 'Every open lane of this goal waits for 2027. No forecast is made.');
   if (mapParked) return is('parked', 'Parked to 2027', 'The map parks this program to 2027. No forecast is made.');
   if (replaced) return is('replaced', 'Finish line replaced', `The map replaced its finish lane with ${gates} gates. The project config still names the old lane, so it is not met.`);
