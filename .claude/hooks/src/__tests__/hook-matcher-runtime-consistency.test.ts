@@ -139,6 +139,18 @@ describe('hook matcher / runtime tool-check consistency', () => {
   });
 });
 
+/** Card tracker-hook-mcp-matcher: the matcher and the runtime gate must select the same tools. */
+describe('mcp-activity-tracker matcher and runtime gate agree', () => {
+  it('starts on MCP tools only, the set its runtime gate acts on', () => {
+    const matchers = collectRegistrations().filter((r) => r.hookName === 'mcp-activity-tracker').map((r) => r.matcher);
+    expect(matchers).toEqual(['mcp__.*']);
+    for (const tool of ['mcp__notion__notion-fetch', 'mcp__plugin_exa_exa__web_search_exa', 'Bash', 'PowerShell', 'Read', 'Agent']) {
+      expect(new RegExp(`^(?:${matchers[0]})$`).test(tool), tool).toBe(tool.startsWith('mcp__'));
+    }
+    expect(readFileSync(join(SRC_DIR, 'mcp-activity-tracker.ts'), 'utf-8')).toMatch(/!toolName\.startsWith\('mcp__'\)/);
+  });
+});
+
 /**
  * F07 (2026-11-03): both shell guards gated only Bash and PowerShell, so a shell-running MCP tool
  * (desktop-commander start_process) ran with no guard. SHELL_TOOLS is the runtime gate. Every name
