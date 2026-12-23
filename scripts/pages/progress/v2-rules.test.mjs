@@ -300,6 +300,22 @@ test('ties:the best day is the latest of the tied days and says how many tie, th
   assert.deepEqual(rules.longestStreak([0, 0]), { length: 0, end: -1 });
 });
 
+test('a closed goal says the day it was closed, before every other state', () => {
+  const s = rules.goalStatus({ closedDay: '2026-12-01', parkedProject: true, mapParked: false, replaced: 0, gates: 0, fDone: 0, fTotal: 0, open: 0, onList: 0 });
+  assert.deepEqual([s.code, s.status], ['closed', 'Closed 1 Dec']);
+});
+
+test('next goal: the sentence shows with its day while its card is open, and goes when the card is done or parked', () => {
+  const p = { next_goal: 'Build the board page.', next_goal_card: 'c', next_goal_day: '2026-12-23' };
+  const lane = (o) => new Map([['c', { state: 'ready', on_list: false, ...o }]]);
+  assert.equal(rules.nextGoal(p, lane()), 'Build the board page. (typed 23 Dec)');
+  assert.equal(rules.nextGoal(p, lane({ state: 'done' })), '');
+  assert.equal(rules.nextGoal(p, lane({ on_list: true })), '');
+  assert.equal(rules.nextGoal(p, new Map()), '', 'a card that is not on the board is not a next step');
+  assert.equal(rules.nextGoal({ next_goal: 'Untied sentence.' }, lane()), '', 'a sentence with no card cannot be checked');
+  assert.equal(rules.nextGoal(undefined, lane()), '');
+});
+
 test('streak: a zero on the data day does not end a streak, a zero before it does', () => {
   assert.equal(rules.currentStreak([0, 2, 3, 0]), 2, 'today is not over: count back from yesterday');
   assert.equal(rules.currentStreak([0, 2, 3, 1]), 3, 'a day with work counts today');

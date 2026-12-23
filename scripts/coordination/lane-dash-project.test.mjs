@@ -127,7 +127,19 @@ describe('the committed lane-projects.json', () => {
       for (const id of p.ids) assert.equal(projectOf({ id, track: 'unsorted' }, rules), p.key, `ids ${id} -> ${p.key}`);
     }
     for (const id of ['prepr-coord', 'prepr-coord-x']) assert.equal(projectOf({ id, track: 'unsorted' }, rules), 'pr-flow', id);
-    assert.equal(projectOf({ id: 'prepr-stamp', track: 'unsorted' }, rules), 'review-engine');
+    assert.equal(projectOf({ id: 'prepr-stamp', track: 'unsorted' }, rules), 'pr-flow');
+  });
+
+  it('the pre-pr cards belong to PR flow, and the open cards that no rule matched have a goal', () => {
+    // Breaks if a rule edit leaves real cards unassigned again (card pages-v2-data-run-export, step 7).
+    const map = {
+      'prepr-worker-caps': 'pr-flow', 'pre-pr-run-lock': 'pr-flow', 'stamp-check-in-decision-gate': 'pr-flow', 'tap-spend-after-create': 'pr-flow',
+      'pages-v2-data-run-export': 'agentic-os-bridge', 'pages-update-mode': 'agentic-os-bridge',
+      'tla-ts-model-check-pilot': 'toolchain-gates', 'temp-reaper-apply-prep': 'toolchain-gates', 'tracker-hook-mcp-matcher': 'toolchain-gates', 'small-fixes-1223': 'toolchain-gates',
+      'prompts-opus-5-6-update': 'memory-and-skills', 'fourth-design-removal': 'memory-and-skills', 'unhobble-w0-baseline': 'memory-and-skills',
+      're-ready-enforce-flip': 'review-engine',
+    };
+    for (const [id, want] of Object.entries(map)) assert.equal(projectOf({ id, track: 'unsorted' }, rules), want, id);
   });
 
   it('guard ids still map after the idRe was anchored', () => {
