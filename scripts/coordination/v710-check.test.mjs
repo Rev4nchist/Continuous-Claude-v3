@@ -716,6 +716,9 @@ test('M5: an older merge brings a side branch that is not on fork/main: the chec
 //     a union rule in .git/info/attributes joins a real conflict in silence                                                  -> T13
 //     merge.default=union in the repo config does the same with no driver and no attributes file                             -> T14
 //     a grafts file, a merge driver or an attributes file in the repo config is not refused                                  -> T15
+//     attr.tree in the repo config names a tree with a union rule                                                            -> T19
+//     a .gitattributes file in the work tree, not committed, holds a union rule                                              -> T20
+//     GIT_REPLACE_REF_BASE moves the replace refs to a place where the refusal does not look                                 -> T21
 //   the FAIL line calls a silent edit beside a conflict a fixed conflict                                                     -> T16
 //   a dist file of a hook that the card does not own counts as a rebuild                                                     -> T17
 //   nobody knows that check 1 still judges a rebuilt dist file when the GO row lists it                                      -> T18
@@ -937,10 +940,7 @@ test('T14: merge.default=union in the repo config joins a real conflict in silen
   const r = makeRepo();
   try {
     const { go, head } = silentJoin(r, () => { r.git('config', 'merge.default', 'union'); });
-    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
-    assert.match(res.lines.join('\n'), /PASS check 1/, 'check 1 does not see it');
-    assert.equal(res.exitCode, 1, res.lines.join('\n'));
-    assert.match(treeLine(res), /^FAIL check 3 .*conflict.*new GO: a\.mjs$/);
+    seesTheConflict(r, { go, head });
   } finally { r.done(); }
 });
 
@@ -995,4 +995,53 @@ test('T18: with the full list of a GO row (source and dist files) a rebuild pass
     assert.match(res.lines.join('\n'), /FAIL check 1/);
     assert.equal(res.exitCode, 1, 'check 1 did not change with check 3');
   } finally { r.done(); }
+});
+
+/** What T14, T19 and T20 have in common: git joined a real conflict with no word, check 1 passes, and check 3 must still name the conflict. */
+function seesTheConflict(r, { go, head }) {
+  const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+  assert.match(res.lines.join('\n'), /PASS check 1/, 'check 1 does not see it');
+  assert.equal(res.exitCode, 1, res.lines.join('\n'));
+  assert.match(treeLine(res), /^FAIL check 3 .*conflict.*new GO: a\.mjs$/);
+}
+
+test('T19: attr.tree in the repo config names a tree with a union rule: check 3 still sees the conflict', () => {
+  const r = makeRepo();
+  try {
+    seesTheConflict(r, silentJoin(r, () => {
+      r.put('.git/rule', ['a.mjs merge=union']);
+      const blob = r.git('hash-object', '-w', '.git/rule');
+      r.git('update-index', '--add', '--cacheinfo', `100644,${blob},.gitattributes`);
+      const tree = r.git('write-tree');
+      r.git('update-index', '--force-remove', '.gitattributes');
+      r.git('config', 'attr.tree', tree);
+    }));
+  } finally { r.done(); }
+});
+
+test('T20: a .gitattributes file in the work tree that is not committed holds a union rule: check 3 still sees the conflict', () => {
+  const r = makeRepo();
+  try {
+    seesTheConflict(r, silentJoin(r, () => { r.put('.gitattributes', ['a.mjs merge=union']); }));
+  } finally { r.done(); }
+});
+
+test('T21: GIT_REPLACE_REF_BASE hides a replace ref from the refusal: check 3 still reads the edited merge', () => {
+  const r = makeRepo();
+  const was = process.env.GIT_REPLACE_REF_BASE;
+  try {
+    const go = cardAndMain(r);
+    const edited = mergeWith(r, 'merge that moves the own line', () => { r.put('a.mjs', withOwn(10)); r.git('add', '-A'); });
+    r.git('checkout', '-q', '-b', 'clean', go);
+    const clean = mergeWith(r, 'clean merge', () => {});
+    r.git('update-ref', `refs/other/${edited}`, clean);
+    process.env.GIT_REPLACE_REF_BASE = 'refs/other/';
+    assert.equal(r.git('rev-parse', `${edited}^{tree}`), r.git('rev-parse', `${clean}^{tree}`), 'control: plain git shows the clean merge');
+    const res = v710Check({ cwd: r.dir, go, head: edited, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 1, res.lines.join('\n'));
+    assert.match(treeLine(res), new RegExp(`^FAIL check 3 .*${edited.slice(0, 8)}.*a\\.mjs`));
+  } finally {
+    if (was === undefined) delete process.env.GIT_REPLACE_REF_BASE; else process.env.GIT_REPLACE_REF_BASE = was;
+    r.done();
+  }
 });
