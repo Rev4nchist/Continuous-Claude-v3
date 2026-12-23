@@ -5,6 +5,15 @@ window.LB = {
   dn: (d) => Math.round(Date.parse(d + 'T00:00:00Z') / 864e5),
   dd: (n) => new Date(n * 864e5).toISOString().slice(0, 10),
   HISTORY_FROM: '2026-01-09',
+  /* The windows end on the last full day. Data from before that cell ends them on the data day. */
+  windowEnd: (fresh) => fresh.window_end || fresh.today,
+  /* Why the data is old for this reader: 'day' (the reader's Chicago day is after the data day), 'hours' (the export is over 3 hours old) or ''. */
+  oldNote: (nowMs, dataDay, exportedAt) => {
+    const at = Date.parse(exportedAt);
+    if (!dataDay || !Number.isFinite(at)) return '';
+    const readerDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(nowMs));
+    return readerDay > dataDay ? 'day' : nowMs - at > 3 * 36e5 ? 'hours' : '';
+  },
 };
 /* Burn-up per goal: draws the two lines only (the labels print goal cells). */
 dash.calc('burnup', {
@@ -88,6 +97,8 @@ dash.calc('burnup', {
   const SERIES = { prs: 'PRs landed', commits: 'commits', closed: 'lanes closed' };
   const series = () => (SERIES[P().p_series] ? P().p_series : 'prs');
   const fresh = () => (R('freshness') || [])[0] || {};
+  /* Is day `d` inside the `w` days that end on the window end? */
+  const inDays = (d, w) => { if (!d) return false; const n = LB.dn(LB.windowEnd(fresh())) - LB.dn(d); return n >= 0 && n < w; };
   const resolve = (id) => id.replace('{w}', win()).replace('{s}', series());
 
   /* A drawing that waits for its sources, says in place when one failed, and otherwise draws. */
@@ -207,6 +218,7 @@ dash.calc('burnup', {
     replaced: () => !!replacedGoal(),
     's-prs': () => series() === 'prs', 's-commits': () => series() === 'commits', 's-closed': () => series() === 'closed',
     'left-replaced': () => goal(P().p_goal)?.code === 'replaced',
+    sofar: () => rv('today.closed') !== null,
     'left-weeks': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.weeks_left !== ''; },
     'left-none': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.weeks_left === '' && N(g.open) > 0; },
     'left-nothing': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.weeks_left === '' && !(N(g.open) > 0); },
@@ -287,6 +299,14 @@ dash.calc('burnup', {
   /* one or many: the word that agrees with a count cell */
   draw('pl', ['rollup'], (el) => { el.textContent = rv(el.getAttribute('data-id')) === 1 ? el.getAttribute('data-one') : el.getAttribute('data-many'); }, { inline: true });
   dash.draw('ww', (el) => { el.textContent = win() === '1' ? 'day' : `${win()} days`; });
+  /* The dates of the chosen window, and the day the windows end on. Empty on data with no range cell. */
+  draw('winr', ['rollup'], (el) => { const id = `w${win()}.range`, s = rt(id); fill(el, s ? mark(h('span', null, TXF.range(s)), 'rollup', 'text', W('id', id)) : t('')); }, { inline: true });
+  draw('wend', ['freshness'], (el) => { const f = fresh(); fill(el, mark(h('span', null, day(LB.windowEnd(f))), 'freshness', f.window_end ? 'window_end' : 'today')); }, { inline: true });
+  draw('old', ['freshness'], (el) => {
+    const f = fresh(), why = LB.oldNote(Date.now(), f.today, f.exported_at);
+    hide(el, !why);
+    el.textContent = why === 'day' ? `Old data: this page shows the board of ${day(f.today)}, not of today.` : why === 'hours' ? `Old data: it is more than 3 hours old, from ${f.export_shown}.` : '';
+  }, { inline: true });
   dash.draw('sw', (el) => { const s = SERIES[series()]; el.textContent = el.getAttribute('data-cap') ? s[0].toUpperCase() + s.slice(1) : s; });
   /* better: 1 when a higher value is better, -1 when lower is better; better by 10% or more, worse by 25% or more. */
   const BETTER = { closed: 1, net: -1, prs: 1, blocked: -1, cycle: -1 };
@@ -498,14 +518,14 @@ dash.calc('burnup', {
   });
   const TABS = { blocked: 1, work: 1, ready: 1, backlog: 1, asks: 1, done7: 1 };
   const tab = () => (TABS[P().p_tab] ? P().p_tab : 'blocked');
-  const tabRows = (g, tb) => goalLanes(g).filter((l) => (tb === 'work' ? l.state === 'held' || l.state === 'active' : tb === 'asks' ? l.state !== 'done' && l.ask_day : tb === 'done7' ? l.state === 'done' && LB.dn(fresh().today) - LB.dn(l.done_day) < (lim('done_tab_days') ?? 7) : l.state === tb));
+  const tabRows = (g, tb) => goalLanes(g).filter((l) => (tb === 'work' ? l.state === 'held' || l.state === 'active' : tb === 'asks' ? l.state !== 'done' && l.ask_day : tb === 'done7' ? l.state === 'done' && inDays(l.done_day, lim('done_tab_days') ?? 7) : l.state === tb));
   draw('gd-lanes', LANES, (el) => {
     const g = P().p_goal; if (!g) { fill(el); return; }
     laneList(el, tabRows(g, tab()).sort((a, b) => (a.band || 'P9').localeCompare(b.band || 'P9') || N(a.rank) - N(b.rank)), { ask: tab() === 'asks', empty: 'No lanes in this tab.' });
   }, { what: 'the lanes' });
   draw('wp-lanes', LANES, (el) => {
-    const m = P().p_metric, w = N(win()), T = LB.dn(fresh().today);
-    const inW = (d) => d && T - LB.dn(d) < w && T - LB.dn(d) >= 0;
+    const m = P().p_metric, w = N(win());
+    const inW = (d) => inDays(d, w);
     const ks = new Set((R('claims') || []).filter((c) => c.by === 'session' && inW(c.day)).map((c) => c.k));
     laneList(el, (R('lanes') || []).filter((l) => (m === 'created' ? inW(l.created_day) : m === 'closed' ? l.state === 'done' && inW(l.done_day) : m === 'claimed' ? ks.has(l.k) : inW(l.created_day) || (l.state === 'done' && inW(l.done_day)))).reverse(), { empty: 'No lanes in this window.' });
   }, { what: 'the lanes' });

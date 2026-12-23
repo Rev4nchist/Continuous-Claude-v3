@@ -289,7 +289,7 @@ for (const w of [1, 7, 14]) {
     put(`w${w}.pct.${m}`, pct !== null && Math.abs(pct) < 100 ? pct : '');
   }
   const { from, to } = dayWindow(T, w);
-  put(`w${w}.from`, '', dayOf(from)); put(`w${w}.to`, '', dayOf(to));
+  put(`w${w}.from`, '', dayOf(from)); put(`w${w}.to`, '', dayOf(to)); put(`w${w}.range`, '', `${dayOf(from)} ${dayOf(to)}`);
 }
 // Today so far: the data day up to the export. No percent: the day is not over.
 const todayRow = history[history.length - 1];

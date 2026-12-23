@@ -220,6 +220,7 @@ details.lb-more,details.lb-table{border-top:1px solid var(--color-border-line);p
 .lb-mt{margin-top:16px}.lb-grow{flex:1;min-width:4rem}.lb-dash{width:18px;height:0;border-top:2px dashed var(--lb-mu);flex:none}.lb-ml{margin-left:10px}.lb-mark{color:var(--lb-warn-ink)}
 .lb-chart--spark{min-height:56px}.lb-chart--md{min-height:13.75rem}.lb-chart--lg{min-height:16.25rem}
 .lb-alert--static{margin:0;text-decoration:none}
+.lb-old{margin:0 0 12px;padding:10px 14px;border-radius:var(--lb-r-sm);border:1px solid var(--color-warn);color:var(--lb-warn-ink);font-weight:600}
 @container lb (max-width:960px){
 .lb-frame{grid-template-columns:minmax(0,1fr);gap:20px}
 .lb-side{gap:8px}

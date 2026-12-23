@@ -17,13 +17,14 @@
 
 <main class="lb-main" id="lb-main" tabindex="-1">
 <p class="lb-sr" role="status" aria-live="polite" data-draw="status"></p>
+<p class="lb-old" role="status" data-draw="old" hidden></p>
 
 <!-- ============================== OVERVIEW ============================== -->
 <section id="overview" class="lb-view" aria-labelledby="h-overview">
   <header class="lb-head">
     <div>
       <h1 class="lb-h1" id="h-overview" tabindex="-1">Where the lane board stands</h1>
-      <p class="lb-lede" data-read lang="en"><b class="dash-skeleton" data-draw="n" data-id="board.share" data-fmt="pct">—</b> of lanes are done (<b class="dash-skeleton" data-draw="n" data-id="board.done">—</b> of <b class="dash-skeleton" data-draw="n" data-id="board.lanes">—</b>), and <b class="dash-skeleton" data-draw="n" data-id="w7.now.closed">—</b> closed in the last 7 days. <b class="dash-skeleton" data-draw="n" data-id="board.asks">—</b> wait on you, the oldest for <b class="dash-skeleton" data-draw="n" data-id="board.ask_oldest_d">—</b> days. <span data-show="notmet">No goal is met yet by the finish-lane rule: <b class="dash-skeleton" data-draw="n" data-id="goals.working">—</b> are in work and <b class="dash-skeleton" data-draw="n" data-id="goals.no_end">—</b> have no finish line.</span><span data-show="met" hidden><b class="dash-skeleton" data-draw="n" data-id="goals.met">—</b> goals are met.</span> As of <span data-draw="fresh" data-f="export_shown">—</span>.</p>
+      <p class="lb-lede" data-read lang="en"><b class="dash-skeleton" data-draw="n" data-id="board.share" data-fmt="pct">—</b> of lanes are done (<b class="dash-skeleton" data-draw="n" data-id="board.done">—</b> of <b class="dash-skeleton" data-draw="n" data-id="board.lanes">—</b>), and <b class="dash-skeleton" data-draw="n" data-id="w7.now.closed">—</b> closed in the 7 days to <span data-draw="wend">—</span>. <b class="dash-skeleton" data-draw="n" data-id="board.asks">—</b> wait on you, the oldest for <b class="dash-skeleton" data-draw="n" data-id="board.ask_oldest_d">—</b> days. <span data-show="notmet">No goal is met yet by the finish-lane rule: <b class="dash-skeleton" data-draw="n" data-id="goals.working">—</b> are in work and <b class="dash-skeleton" data-draw="n" data-id="goals.no_end">—</b> have no finish line.</span><span data-show="met" hidden><b class="dash-skeleton" data-draw="n" data-id="goals.met">—</b> goals are met.</span> As of <span data-draw="fresh" data-f="export_shown">—</span>.</p>
     </div>
   </header>
 
@@ -36,7 +37,7 @@
 
   <div class="lb-section">
     <div class="lb-section-head">
-      <h2 class="lb-h2">This window</h2>
+      <h2 class="lb-h2">This window <span class="lb-meta" data-draw="winr"></span></h2>
       <div class="lb-seg" role="group" aria-label="Window length">
         <button class="lb-seg-btn" data-act="win" data-val="1" data-pgroup="p_win" aria-pressed="false">1 day</button>
         <button class="lb-seg-btn" data-act="win" data-val="7" data-pgroup="p_win" aria-pressed="true">7 days</button>
@@ -51,6 +52,7 @@
       <div class="lb-metric"><span class="lb-metric-label">Median claim to done</span><span class="lb-metric-value dash-skeleton" data-draw="n" data-id="w{w}.now.cycle" data-fmt="h"></span><span class="lb-delta"><span data-draw="dw" data-m="cycle">—</span> vs the earlier <span data-draw="ww">—</span>: <span data-draw="n" data-id="w{w}.prior.cycle" data-fmt="h">—</span><span data-draw="n" data-id="w{w}.pct.cycle" data-fmt="pctp"></span></span><span class="lb-metric-sub">median of <span data-draw="n" data-id="w{w}.now.cycle_n">—</span> lanes closed after a claim</span></div>
     </div>
     <p class="lb-note">Each figure compares the window with the window of the same length before it: better by <span data-draw="k" data-k="better_pct">—</span>% or more, or worse by <span data-draw="k" data-k="worse_pct">—</span>% or more, gets a word when both values are <span data-draw="k" data-k="min_compare">—</span> or more. Net open change is lanes created minus lanes closed, so a negative number means the open pile shrank. A count the publishing check holds back reads "not shown".</p>
+    <p class="lb-note" data-show="sofar" hidden>Today so far, to <span data-draw="fresh" data-f="export_shown">—</span>: <span data-draw="n" data-id="today.closed">—</span> lanes closed, <span data-draw="n" data-id="today.created">—</span> created, <span data-draw="n" data-id="today.claimed">—</span> claimed by a session, <span data-draw="n" data-id="today.prs">—</span> pull requests landed and <span data-draw="n" data-id="today.commits">—</span> commits.</p>
   </div>
 
   <div class="lb-two">
@@ -165,7 +167,7 @@
   <header class="lb-head">
     <div>
       <h1 class="lb-h1" id="h-goals" tabindex="-1">Goals</h1>
-      <p class="lb-lede" data-read lang="en"><span data-show="notmet">No goal is met by the finish-lane rule. <b class="dash-skeleton" data-draw="n" data-id="goals.finish_open">—</b> goals have every finish lane done but lanes still open.</span><span data-show="met" hidden><b class="dash-skeleton" data-draw="n" data-id="goals.met">—</b> goals are met by the finish-lane rule.</span> <span data-show="replaced"><b data-draw="gx" data-f="name">—</b> is not met: the map replaced its finish lane with <b data-draw="gx" data-f="gates_total">—</b> gates, and <b data-draw="gx" data-f="gates_done">—</b> of them are done.</span></p>
+      <p class="lb-lede" data-read lang="en"><span data-show="notmet">No goal is met by the finish-lane rule. <b class="dash-skeleton" data-draw="n" data-id="goals.finish_open">—</b> goals have every finish lane done but lanes still open.</span><span data-show="met" hidden><b class="dash-skeleton" data-draw="n" data-id="goals.met">—</b> goals are met by the finish-lane rule.</span> <span data-show="replaced"><b data-draw="gx" data-f="name">—</b> is not met: the map replaced its finish lane with <b data-draw="gx" data-f="gates_total">—</b> gates, and <b data-draw="gx" data-f="gates_done">—</b> of them are done.</span> Data to <span data-draw="fresh" data-f="export_shown">—</span>.</p>
     </div>
     <button class="lb-btn" data-act="allgoals">All goals</button><p class="lb-note">These are board goals. A done finish lane is not a finish-line check, and a lane count is not readiness. The finish-line review of 30 Nov 2026 marks review engine, PR flow and three more goals that show their finish lanes done as not done by observable checks. See the CCv3 Finish Line page.</p>
   </header>
@@ -216,7 +218,7 @@
 
   <section class="lb-section" aria-labelledby="h-diff">
     <div class="lb-section-head">
-      <h2 class="lb-h2" id="h-diff">What changed</h2>
+      <h2 class="lb-h2" id="h-diff">What changed <span class="lb-meta" data-draw="winr"></span></h2>
       <div class="lb-seg" role="group" aria-label="Window length">
         <button class="lb-seg-btn" data-act="win" data-val="1" data-pgroup="p_win" aria-pressed="false">1 day</button>
         <button class="lb-seg-btn" data-act="win" data-val="7" data-pgroup="p_win" aria-pressed="true">7 days</button>
@@ -247,7 +249,7 @@
   </section>
 
   <section class="lb-card lb-section" aria-labelledby="h-weekly">
-    <div><h2 class="lb-h2" id="h-weekly">Lanes closed each week</h2><p class="lb-note">The <span data-draw="k" data-k="top_goals">—</span> goals that closed the most, and the rest as Other. With a goal open, its share has an orange line on top. The orange tick marks the current week.</p></div>
+    <div><h2 class="lb-h2" id="h-weekly">Lanes closed each week</h2><p class="lb-note">The <span data-draw="k" data-k="top_goals">—</span> goals that closed the most, and the rest as Other. With a goal open, its share has an orange line on top. The orange tick marks the last 7 full days.</p></div>
     <div class="lb-chart dash-skeleton lb-chart--lg" data-draw="weekly"></div>
   </section>
 </section>
@@ -257,7 +259,7 @@
   <header class="lb-head">
     <div>
       <h1 class="lb-h1" id="h-asg" tabindex="-1">Assignments</h1>
-      <p class="lb-lede" data-read lang="en"><b class="dash-skeleton" data-draw="n" data-id="board.claims_week">—</b> session claims in the last 7 days, and <b class="dash-skeleton" data-draw="n" data-id="board.churn">—</b> open lanes show churn.</p>
+      <p class="lb-lede" data-read lang="en"><b class="dash-skeleton" data-draw="n" data-id="board.claims_week">—</b> session claims in the 7 days to <span data-draw="wend">—</span>, and <b class="dash-skeleton" data-draw="n" data-id="board.churn">—</b> open lanes show churn. Data to <span data-draw="fresh" data-f="export_shown">—</span>.</p>
     </div>
   </header>
   <p class="lb-note">Who took and finished what needs an export change: each claim row says only "session" or "owner", so this view shows claims and churn, not names. Sessions and asks are on Today.</p>
