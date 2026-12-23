@@ -18,7 +18,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 const STUCK_TEXT = {
   'asks-over-limit': (n) => `${plural(n, 'ask is', 'asks are')} older than 21 days`,
-  'blocked-no-ask': (n) => `${plural(n, 'blocked lane has', 'blocked lanes have')} no ask to you`,
+  'blocked-no-ask': (n) => `${plural(n, 'blocked lane waits', 'blocked lanes wait')} with no ask to you`,
   'lapsed-lease': (n) => `${plural(n, 'lane has', 'lanes have')} a lapsed lease`,
   'idle-live-lease': (n) => `${plural(n, 'lane is', 'lanes are')} idle with a live lease`,
   'fail-rate': (n) => `pre-pr FAIL rate is ${n} percent`,
@@ -30,6 +30,16 @@ const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
 const BAND_RANK = { P0: 0, P1: 1, P2: 2 };
 /** A session holds a live lease unless its lease time is known and past. collect-facts sets lapsed false when the lease time is missing. */
 export const liveSessions = (board) => (board ? board.sessions.filter((s) => !s.lapsed) : []);
+/** The lanes held: the live sessions without the master card and the reminders (collect-facts marks them `apart`). */
+const heldLanes = (board) => liveSessions(board).filter((s) => !s.apart).length;
+/** The age past which an ask is stuck. The same limit collect-facts counts with. */
+const ASK_LIMIT_DAYS = 21;
+
+/** The Stuck entries of the facts. An old ask that the notes mark "none" is answered, so it is not stuck. */
+function stuckEntries(facts, notes) {
+  const answered = facts.board ? facts.board.asks.rows.filter((r) => r.age_days > ASK_LIMIT_DAYS && notes.decisions?.[r.id]?.action === 'none').length : 0;
+  return (facts.stuck || []).map((s) => (s.kind === 'asks-over-limit' ? { ...s, n: s.n - answered } : s)).filter((s) => s.n !== 0);
+}
 
 /**
  * The decide list of the page, or null when the notes carry no `decisions` map (the old asks-map page then renders as before).
@@ -64,7 +74,7 @@ function heldCounts(facts, notes, v1) {
   add((facts.lands || []).length, 'lands');
   if (facts.board) {
     add(facts.board.asks.count, 'lane asks');
-    add(liveSessions(facts.board).length, 'lanes held');
+    add(heldLanes(facts.board), 'lanes held');
     add(facts.board.new_cards, 'new cards');
   }
   add(facts.taps?.count, 'PR taps');
@@ -128,7 +138,7 @@ function tiles(f) {
   const waits = f.board.asks.count + ((f.notes.open_taps || []).length);
   const taps = (f.notes.open_taps || []).length;
   const oldest = f.board.asks.count ? `oldest ${f.board.asks.oldest_days} d` : taps ? `${taps} open tap${taps === 1 ? '' : 's'}, no lane ask` : 'none waiting';
-  const running = liveSessions(f.board).length;
+  const running = heldLanes(f.board);
   const model = decideModel(f, f.notes);
   // With a decisions map the tile counts the decide rows and prints the raw flagged count beside them.
   const waitTile = model
@@ -214,8 +224,10 @@ function v1Lines(facts, v1) {
  */
 export function renderToday(facts, notes = {}, v1 = null) {
   const f = { ...facts, notes };
-  const stuck = (facts.stuck || []).map((s) => (STUCK_TEXT[s.kind] || (() => s.kind))(s.n));
+  const stuck = stuckEntries(facts, notes).map((s) => (STUCK_TEXT[s.kind] || (() => s.kind))(s.n));
   const stuckBox = stuck.length ? `<div class="stuck"><b>Stuck:</b> ${esc(stuck.join('; '))}.${notes.stuck_cause ? ` ${esc(notes.stuck_cause)}` : ''}</div>` : '';
+  // Parked lanes are put aside on purpose: a plain line, never part of the red box.
+  const parkedLine = facts.board?.parked ? `<p class="sub">On the 2027 list: ${esc(facts.board.parked)}, parked on purpose.</p>` : '';
   const notToday = (notes.not_today || []).slice(0, 5).map((t) => `<li>${esc(t)}</li>`).join('');
   // A day with no land reads no gh data: that is "nothing to read", not a failed source.
   const nothingToRead = (s) => s.name === 'gh' && !s.ok && !facts.lands.length;
@@ -237,7 +249,7 @@ export function renderToday(facts, notes = {}, v1 = null) {
 ${exportBanner}
 <h1>${PAGE_TITLE}</h1><div class="sub">${esc(facts.day.date)}${facts.day.why !== 'today' && facts.day.why !== 'given' ? ` (${esc(facts.day.why)})` : ''}</div>
 <p class="headline">${esc(notes.headline || (f.board ? `${facts.lands.length} lands on ${facts.day.date}. ${f.board.asks.count} lane asks wait on you.` : `${facts.lands.length} lands on ${facts.day.date}. Lane facts are not checked.`))}</p>
-${v1Lines(facts, v1)}<div class="tiles">${tiles(f)}</div>${stuckBox}
+${v1Lines(facts, v1)}<div class="tiles">${tiles(f)}</div>${stuckBox}${parkedLine}
 <h2>Waits on you</h2>${waits(f, notes)}
 <h2>Lands</h2>${landsTable(f)}<p class="sub">PR taps today: ${facts.taps ? facts.taps.count : 'not checked'}. Pre-pr: ${facts.runs ? `${facts.runs.starts} starts, ${facts.runs.fail} FAIL of ${facts.runs.ends} ended` : 'not checked'}.</p>
 <h2>Sessions</h2>${f.board ? sessionsTable(f, notes) : `<p>${NO_BOARD}</p>`}

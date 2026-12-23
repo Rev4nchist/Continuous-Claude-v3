@@ -18,6 +18,7 @@ import * as path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseDecisions, parseRuns, tapCounts, runCounts } from '../coordination/friction-counts.mjs';
+import { blockedSplit, isBoardLane, mapParkedIds, onLaterList, MAP_SPEC, MASTER_CARDS } from './lane-base.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO = path.join(HERE, '..', '..');
@@ -82,26 +83,32 @@ export function landRows(text, start, end) {
 }
 
 /** Board facts from the lane export rows: open pile, asks with the oldest age, blocked lanes with no ask. */
-export function boardFacts(rows, nowMs) {
-  const open = rows.filter((r) => r.state !== 'done');
-  const asks = open.filter((r) => r.dave_ask_at);
+export function boardFacts(rows, nowMs, parkIds = new Set()) {
+  // One base with Lane Progress (lane-base.mjs): reminder lanes are out of the counts, the master card is apart, parked is not waiting.
+  const board = rows.filter(isBoardLane);
+  const open = board.filter((r) => r.state !== 'done');
+  // The ask list keeps every lane, a reminder too: Dave answers all of them.
+  const asks = rows.filter((r) => r.state !== 'done' && r.dave_ask_at);
   const oldest = asks.reduce((m, r) => Math.min(m, Date.parse(r.dave_ask_at)), Infinity);
   const age = (r) => Math.floor((nowMs - Date.parse(r.dave_ask_at)) / DAY);
   const held = rows.filter((r) => r.held && r.state !== 'done');
   const when = (v) => (v ? Date.parse(v) : NaN);
   const lastSign = (r) => { const t = [when(r.last_work_at), when(r.last_note_at)].filter(Number.isFinite); return t.length ? Math.max(...t) : NaN; };
   return {
-    lanes: rows.length,
+    lanes: board.length,
     open: open.length,
-    done: rows.length - open.length,
+    done: board.length - open.length,
     asks: {
       count: asks.length,
       oldest_days: asks.length ? Math.floor((nowMs - oldest) / DAY) : 0,
       over_limit: asks.filter((r) => age(r) > ASK_LIMIT_DAYS).length,
       rows: asks.map((r) => ({ id: r.id, title: r.title, band: r.band || null, age_days: age(r) })).sort((a, b) => b.age_days - a.age_days),
     },
-    blocked_no_ask: open.filter((r) => r.state === 'blocked' && !r.dave_ask_at).length,
+    blocked_no_ask: blockedSplit(rows, parkIds, nowMs).waiting_no_ask,
+    parked: open.filter((r) => onLaterList(r, parkIds, nowMs)).length,
     sessions: held.map((r) => ({
+      // The master card and a reminder stay in the session list and out of the held count. A park note says the holder put it aside.
+      ...(isBoardLane(r) && !MASTER_CARDS.has(r.id) ? {} : { apart: true }), ...(r.parked === true ? { parked_note: true } : {}),
       // holder is the session's chosen name (the export's `holder`); the label with its handle is the fallback. goal is the GOAL sentence of the note.
       lane: r.id, holder: r.holder || r.holder_label || null, goal: r.goal || null, title: r.title, band: r.band || null,
       last_work_at: r.last_work_at || null, last_note_at: r.last_note_at || null, lease_expires_at: r.lease_expires_at || null,
@@ -120,7 +127,7 @@ export function stuckFrom(board, runs) {
   if (board.blocked_no_ask) out.push({ kind: 'blocked-no-ask', n: board.blocked_no_ask });
   const lapsed = board.sessions.filter((s) => s.lapsed).length;
   if (lapsed) out.push({ kind: 'lapsed-lease', n: lapsed });
-  const idle = board.sessions.filter((s) => !s.lapsed && s.idle_hours !== null && s.idle_hours >= IDLE_HOURS).length;
+  const idle = board.sessions.filter((s) => !s.lapsed && !s.apart && !s.parked_note && s.idle_hours !== null && s.idle_hours >= IDLE_HOURS).length;
   if (idle) out.push({ kind: 'idle-live-lease', n: idle });
   // The threshold compares the exact rate; only the printed number rounds (7 of 23 is 30.4 percent, over the limit, and prints 30).
   if (runs && runs.ends > 0 && (100 * runs.fail) / runs.ends > FAIL_PCT_LIMIT) out.push({ kind: 'fail-rate', n: Math.round((100 * runs.fail) / runs.ends) });
@@ -297,8 +304,11 @@ export function collect(argv, env = process.env) {
   try { board = exp && JSON.parse(exp); } catch { /* ok:false below */ }
   let age = null;
   if (board && Array.isArray(board.rows)) {
-    facts.board = boardFacts(board.rows, nowMs);
-    facts.board.new_cards = board.rows.filter((r) => r.created_day === day).length;
+    // The same park list that the export and the build read. Unreadable: the export's own `later` flags still park their lanes.
+    let parkIds = new Set();
+    try { parkIds = mapParkedIds(sh('git', ['-C', repo, 'show', MAP_SPEC], repo)); } catch { /* no map on this repo */ }
+    facts.board = boardFacts(board.rows, nowMs, parkIds);
+    facts.board.new_cards = board.rows.filter((r) => isBoardLane(r) && r.created_day === day).length;
     age = exportAge(board.exportedAt, nowMs);
     note('lane-export', age.ok, board.exportedAt || null);
     if (age.stale) sources[sources.length - 1].stale = true;
