@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { makeTempDir } from '../lib/temp-tracker.mjs';
 import { dayBounds, pickDay, boardFacts, landRows, collect, stuckFrom, landsFromGit, pairRuns } from './collect-facts.mjs';
 
 test('a Chicago day in standard time starts at 06:00 UTC', () => {
@@ -71,7 +72,7 @@ test('a lease is judged at the export time, the time Lane Progress uses', () => 
 
 // Card pages-v2-data-run-export, step 8: a squash land is a land.
 test('landsFromGit counts a merge and a squash land of the first parent, and no other commit', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lands-'));
+  const dir = makeTempDir('lands-');
   const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' });
   const commit = (text) => git('commit', '-q', '--allow-empty', '-m', text);
   execFileSync('git', ['init', '-q', '-b', 'main', dir]);
@@ -89,7 +90,7 @@ test('landsFromGit counts a merge and a squash land of the first parent, and no 
 });
 
 test('landsFromGit: a merge from another owner, or of a branch, is not a land, as on Lane Progress', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lands-owner-'));
+  const dir = makeTempDir('lands-owner-');
   const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' });
   execFileSync('git', ['init', '-q', '-b', 'main', dir]);
   git('config', 'core.hooksPath', 'no-hooks');

@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { makeTempDir } from '../../lib/temp-tracker.mjs';
 import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, dayNo } from './v2-rules.mjs';
 import * as rules from './v2-rules.mjs'; // the card progress-one-clock functions: a missing one fails its own test, not the whole file
 
@@ -340,7 +340,7 @@ test('streak: a zero on the data day does not end a streak, a zero before it doe
 
 /** Runs the real build with a temp home, so the "live" lane-dash folder of the refusal is a temp folder. The checks run before any library load. */
 function buildRun(t, args, { exportedAt, refSha = 'a'.repeat(40) } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'v2-run-'));
+  const dir = makeTempDir('v2-run-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const live = join(dir, '.claude', 'state', 'lane-dash');
   const scratch = join(dir, 'run', 'lane-dash');

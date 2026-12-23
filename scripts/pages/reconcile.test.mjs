@@ -4,12 +4,12 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { makeTempDir } from '../lib/temp-tracker.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'reconcile.mjs');
-const ROOT = mkdtempSync(join(tmpdir(), 'reconcile-'));
+const ROOT = makeTempDir('reconcile-');
 const REPO = join(ROOT, 'repo');
 let TIP = '';
 
