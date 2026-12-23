@@ -254,7 +254,7 @@ function checkPages({ facts, history, rollup, held }, { fail }) {
     ['lands', (facts.lands ?? []).filter((l) => l.pr !== null).length, day?.prs, `history.prs[${facts.day?.date}]`],
   ];
   for (const [label, todayCount, cell, name] of pairs) {
-    if (held.has(name)) continue;
+    if (held.has(name)) { if ((cell ?? '') !== '') fail(`R4 FAIL ${name}: named as held back, but the cell shows a value`); continue; }
     if (cell === undefined || cell === '' || Number(cell) !== todayCount) fail(`R4 FAIL ${label}: Today ${todayCount}, Lane Progress ${cell === undefined || cell === '' ? 'no value' : cell}`);
   }
 }
@@ -272,7 +272,12 @@ function parkedBlocked(lanes, mapIds, atMs) {
  */
 function checkSplit({ rollup, held }, own, { fail, note }) {
   const ids = ['board.blocked', 'board.blocked_2027', 'board.waiting'];
-  if (ids.some((id) => held.has(`rollup.value[${id}]`))) { note('R5 a part of the parked split is held back, not compared'); return; }
+  const named = ids.filter((id) => held.has(`rollup.value[${id}]`));
+  if (named.length) {
+    for (const id of named) if ((rollup.get(id)?.value ?? '') !== '') fail(`R5 FAIL rollup.value[${id}]: named as held back, but the cell shows a value`);
+    note('R5 a part of the parked split is held back, not compared');
+    return;
+  }
   const [blocked, parked, waiting] = ids.map((id) => rollup.get(id)?.value);
   if ([blocked, parked, waiting].some((v) => v === undefined || v === '')) { fail('R5 FAIL blocked: the parked split is missing'); return; }
   if (Number(parked) !== own) fail(`R5 FAIL parked and blocked: page ${parked}, the board has ${own}`);
