@@ -290,14 +290,16 @@ export function capLines(cwd, head) {
 /** { exitCode, lines }: 0 keeps the GO, 1 needs a seat read, 2 is a usage or git error. */
 export function v710Check({ cwd, go, head, files, forkMain }) {
   if (!Array.isArray(files) || files.length === 0) return { exitCode: 2, lines: ['v710-check: --files is required: pass the card files (a,b)'] };
-  const git = makeGit(cwd);
   // forkMain (optional, 40 hex): the main a caller already proved. The merge is judged against that sha, not against the ref, which a session can move.
   // A pin that is not a full lowercase sha is a caller bug: exit 2, never a silent fall back to the ref (that would drop the pin). Empty or absent means no pin.
   if (forkMain !== undefined && forkMain !== '' && !/^[0-9a-f]{40}$/.test(forkMain)) return { exitCode: 2, lines: ['v710-check: forkMain must be a full 40-character lowercase sha'] };
   let isolated;
   try {
-    refuseHiddenEdits(cwd);
-    isolated = isolatedGit(cwd);
+    // Git reads the card paths from the folder it runs in: from a subfolder check 1 would compare nothing and pass. So every check runs in the top folder.
+    const top = makeGit(cwd)(['rev-parse', '--show-toplevel']).stdout.trim();
+    const git = makeGit(top);
+    refuseHiddenEdits(top);
+    isolated = isolatedGit(top);
     const goSha = commitOf(git, isolated.git, go);
     const headSha = commitOf(git, isolated.git, head);
     const base = commitOf(git, isolated.git, forkMain ? forkMain : FORK_MAIN);
