@@ -128,6 +128,7 @@ const QUIET: Array<[string, string]> = [
   ['a read of the pull list, stderr to $null', `gh api repos/${R}/pulls --jq '.[].number' 2>$null`],
   ['a read of the pull list, stdout to $null', `gh api repos/${R}/pulls >$null`],
   ['a read of the pull list, all streams to $null', `gh api repos/${R}/pulls *>$null`],
+  ['a literal GraphQL query, stderr to $null', "gh api graphql -f query='query { viewer { login } }' 2>$null"],
   ['a read of the pull list into a variable path', `gh api repos/${R}/pulls > "$OUT"`],
   ['a read of the pull list, appended below a variable folder', `gh api repos/${R}/pulls >> $env:TEMP/p.json`],
 ];
