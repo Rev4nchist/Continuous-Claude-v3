@@ -16,7 +16,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -719,6 +719,8 @@ test('M5: an older merge brings a side branch that is not on fork/main: the chec
 //     attr.tree in the repo config names a tree with a union rule                                                            -> T19
 //     a .gitattributes file in the work tree, not committed, holds a union rule                                              -> T20
 //     GIT_REPLACE_REF_BASE moves the replace refs to a place where the refusal does not look                                 -> T21
+//     the same variable hides a second parent that is not on fork/main                                                       -> T22
+//     a forged commit-graph file says that a side commit is a parent of main                                                 -> T23
 //   the FAIL line calls a silent edit beside a conflict a fixed conflict                                                     -> T16
 //   a dist file of a hook that the card does not own counts as a rebuild                                                     -> T17
 //   nobody knows that check 1 still judges a rebuilt dist file when the GO row lists it                                      -> T18
@@ -795,34 +797,41 @@ test('T4: a merge that changes only a submodule fails and is named, also with di
 });
 
 test('T5: what git merge-tree says: a tree with exit 0 is clean, a tree with exit 1 is a conflict, exit 1 with no tree is a git error', async () => {
-  const { gitsOwnMerge } = await import('./v710-check.mjs');
-  assert.equal(typeof gitsOwnMerge, 'function', 'v710-check.mjs exports gitsOwnMerge');
+  const { gitsOwnMerge, isolatedGit } = await import('./v710-check.mjs');
   const r = makeRepo();
+  let iso;
   try {
     const go = cardAndMain(r);
+    const main = r.git('rev-parse', 'fork/main'); // the isolated repository knows objects and no ref
+    iso = isolatedGit(r.dir);
     const head = mergeWith(r, 'clean merge', () => {});
-    assert.deepEqual(gitsOwnMerge(r.dir, go, 'fork/main'), { tree: r.git('rev-parse', `${head}^{tree}`), conflict: false, names: [] });
+    assert.deepEqual(gitsOwnMerge(iso.git, go, main), { tree: r.git('rev-parse', `${head}^{tree}`), conflict: false, names: [] });
     r.git('checkout', '-q', '-b', 'other', r.m0);
     r.edit('a.mjs', 18, 'another change at line 18');
-    const other = gitsOwnMerge(r.dir, r.commit('conflicting change'), 'fork/main');
+    const other = gitsOwnMerge(iso.git, r.commit('conflicting change'), main);
     assert.match(other.tree, /^[0-9a-f]{40}$/);
     assert.deepEqual([other.conflict, other.names], [true, ['a.mjs']]);
     const gone = 'deadbeef'.repeat(5);
     assert.equal(spawnSync(GIT, ['merge-tree', '--write-tree', gone, 'fork/main'], { cwd: r.dir, encoding: 'utf8', windowsHide: true }).stdout, '', 'git prints no tree for a commit that does not exist');
-    assert.throws(() => gitsOwnMerge(r.dir, gone, 'fork/main'), /merge-tree/);
-  } finally { r.done(); }
+    assert.throws(() => gitsOwnMerge(iso.git, gone, main), /merge-tree/);
+  } finally { iso?.close(); r.done(); }
 });
 
-test('T6: a git error in check 3 is exit 2, never 0 or 1', () => {
+test('T6: when check 3 cannot make its repository the exit is 2, never 0 or 1, and nothing is judged', () => {
   const r = makeRepo();
+  const names = ['TEMP', 'TMP', 'TMPDIR']; // the folder of temporary files: Windows reads the first two, Linux the last
+  const was = names.map((n) => process.env[n]);
   try {
     const go = cardAndMain(r);
     const head = mergeWith(r, 'clean merge', () => {});
-    r.git('config', 'merge.renameLimit', 'not-a-number'); // only the merge commands read it, so checks 1 and 2 still run
+    for (const n of names) process.env[n] = path.join(r.dir, 'no-such-folder');
     const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
     assert.equal(res.exitCode, 2, res.lines.join('\n'));
-    assert.match(res.lines.join('\n'), /merge-tree/);
-  } finally { r.done(); }
+    assert.doesNotMatch(res.lines.join('\n'), /PASS|FAIL|the GO stays/);
+  } finally {
+    names.forEach((n, i) => { if (was[i] === undefined) delete process.env[n]; else process.env[n] = was[i]; });
+    r.done();
+  }
 });
 
 /** A hook card: source, dist and build list changed on the branch. `onMain` is main's change. { go }. */
@@ -1026,22 +1035,84 @@ test('T20: a .gitattributes file in the work tree that is not committed holds a 
   } finally { r.done(); }
 });
 
+/** Plain git reads commit `shown` at the sha of `real` while `run` runs, and the refusal does not see it: it lists refs/replace/ only. */
+function withHiddenReplace(r, real, shown, run) {
+  const was = process.env.GIT_REPLACE_REF_BASE;
+  r.git('update-ref', `refs/other/${real}`, shown);
+  process.env.GIT_REPLACE_REF_BASE = 'refs/other/';
+  try {
+    assert.equal(r.git('rev-parse', `${real}^{tree}`), r.git('rev-parse', `${shown}^{tree}`), 'control: plain git shows the other commit');
+    run();
+  } finally { if (was === undefined) delete process.env.GIT_REPLACE_REF_BASE; else process.env.GIT_REPLACE_REF_BASE = was; }
+}
+
 test('T21: GIT_REPLACE_REF_BASE hides a replace ref from the refusal: check 3 still reads the edited merge', () => {
   const r = makeRepo();
-  const was = process.env.GIT_REPLACE_REF_BASE;
   try {
     const go = cardAndMain(r);
     const edited = mergeWith(r, 'merge that moves the own line', () => { r.put('a.mjs', withOwn(10)); r.git('add', '-A'); });
     r.git('checkout', '-q', '-b', 'clean', go);
     const clean = mergeWith(r, 'clean merge', () => {});
-    r.git('update-ref', `refs/other/${edited}`, clean);
-    process.env.GIT_REPLACE_REF_BASE = 'refs/other/';
-    assert.equal(r.git('rev-parse', `${edited}^{tree}`), r.git('rev-parse', `${clean}^{tree}`), 'control: plain git shows the clean merge');
-    const res = v710Check({ cwd: r.dir, go, head: edited, files: ['a.mjs'] });
+    withHiddenReplace(r, edited, clean, () => {
+      const res = v710Check({ cwd: r.dir, go, head: edited, files: ['a.mjs'] });
+      assert.equal(res.exitCode, 1, res.lines.join('\n'));
+      assert.match(treeLine(res), new RegExp(`^FAIL check 3 .*${edited.slice(0, 8)}.*a\\.mjs`));
+    });
+  } finally { r.done(); }
+});
+
+/** A card commit, and a side commit from M0 that is not on main and changes b.mjs. The side commit is older than main's next commit. { go, side }. */
+function cardAndSide(r) {
+  r.git('checkout', '-q', '-b', 'side', r.m0);
+  r.edit('b.mjs', 9, 'a side change that main does not have');
+  const side = r.commit('side');
+  r.git('checkout', '-q', 'card');
+  r.edit('a.mjs', 2, 'own change at line 2');
+  return { go: r.commit('card change'), side };
+}
+
+test('T22: GIT_REPLACE_REF_BASE hides a second parent that is not on fork/main: the shape check still names it', () => {
+  const r = makeRepo();
+  try {
+    const { go, side } = cardAndSide(r);
+    r.moveMain(() => { r.edit('b.mjs', 5, 'main change in b'); });
+    r.git('merge', '-q', '--no-edit', 'side');
+    const bad = r.git('rev-parse', 'HEAD');
+    r.git('checkout', '-q', '-b', 'clean', go);
+    const clean = mergeWith(r, 'clean merge of main', () => {});
+    withHiddenReplace(r, bad, clean, () => {
+      const res = v710Check({ cwd: r.dir, go, head: bad, files: ['a.mjs'] });
+      assert.equal(res.exitCode, 1, res.lines.join('\n'));
+      assert.match(res.lines.join('\n'), new RegExp(`FAIL shape: the second parent ${side.slice(0, 8)}`));
+    });
+  } finally { r.done(); }
+});
+
+/** Write `parent` into the commit-graph file as the second parent of `child`. Git reads parents from that file and does not compare them with the commit. */
+function forgeParent(dir, child, parent) {
+  const file = path.join(dir, '.git', 'objects', 'info', 'commit-graph');
+  const buf = readFileSync(file);
+  const chunk = (id) => { for (let at = 8; at < 8 + buf[6] * 12; at += 12) if (buf.toString('latin1', at, at + 4) === id) return Number(buf.readBigUInt64BE(at + 4)); throw new Error(`no ${id} chunk`); };
+  const [ids, data] = [chunk('OIDL'), chunk('CDAT')];
+  const count = buf.readUInt32BE(chunk('OIDF') + 255 * 4);
+  const place = (sha) => { for (let i = 0; i < count; i += 1) if (buf.toString('hex', ids + i * 20, ids + i * 20 + 20) === sha) return i; throw new Error(`${sha} is not in the graph`); };
+  buf.writeUInt32BE(place(parent), data + place(child) * 36 + 24); // a row: tree 20 bytes, parent 1, parent 2, generation and date 8 bytes
+  chmodSync(file, 0o644);
+  writeFileSync(file, buf);
+}
+
+test('T23: a forged commit-graph says that a side commit is a parent of main: the shape check still names it', () => {
+  const r = makeRepo();
+  try {
+    const { go, side } = cardAndSide(r);
+    const m1 = r.moveMain(() => { r.edit('b.mjs', 5, 'main change in b'); });
+    r.git('merge', '-q', '--no-edit', 'side');
+    const head = r.git('rev-parse', 'HEAD');
+    r.git('commit-graph', 'write', '--reachable');
+    forgeParent(r.dir, m1, side);
+    r.git('merge-base', '--is-ancestor', side, m1); // control: plain git believes the file (it throws on "no")
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'], forkMain: m1 });
     assert.equal(res.exitCode, 1, res.lines.join('\n'));
-    assert.match(treeLine(res), new RegExp(`^FAIL check 3 .*${edited.slice(0, 8)}.*a\\.mjs`));
-  } finally {
-    if (was === undefined) delete process.env.GIT_REPLACE_REF_BASE; else process.env.GIT_REPLACE_REF_BASE = was;
-    r.done();
-  }
+    assert.match(res.lines.join('\n'), new RegExp(`FAIL shape: the second parent ${side.slice(0, 8)}`));
+  } finally { r.done(); }
 });
