@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { decide, type Deps as DgDeps } from '../decision-gate.js';
+import { decide, withParsed, type Deps as DgDeps } from '../decision-gate.js';
 import { handle, type Deps as PgDeps } from '../pre-pr-gate.js';
 import * as store from '../shared/decisions-store.js';
 
@@ -42,9 +42,11 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function dg(command: string, tool = 'Bash'): string {
+const dgInput = (command: string, tool: string) => ({ session_id: 'cs', tool_name: tool, tool_input: { command }, cwd: ROOT });
+
+function dgDeps(): DgDeps {
   const files: Record<string, string> = { '/repo/review-router.config.json': CONFIG };
-  const deps = {
+  return {
     env: { ...process.env },
     home: '/home/nobody',
     now: () => NOW,
@@ -58,7 +60,18 @@ function dg(command: string, tool = 'Bash'): string {
       return { status: 1, stdout: '' };
     },
   } as unknown as DgDeps;
-  return (decide({ session_id: 'cs', tool_name: tool, tool_input: { command }, cwd: ROOT }, deps) as { action: string }).action;
+}
+
+function dg(command: string, tool = 'Bash'): string {
+  return (decide(dgInput(command, tool), dgDeps()) as { action: string }).action;
+}
+
+/** decision-gate as its main() runs it: with the parser's read of the command. */
+async function dgParsed(command: string, tool = 'Bash'): Promise<string> {
+  const input = dgInput(command, tool);
+  const deps = await withParsed(JSON.stringify(input), dgDeps());
+  expect(deps.parsed, 'the parser read the command').toBeDefined();
+  return (decide(input, deps) as { action: string }).action;
 }
 
 function pg(command: string, opts: { gitBroken?: boolean; tool?: string } = {}): string {
@@ -164,11 +177,40 @@ describe('round 3: the aegis payloads are refused by both hooks', () => {
   });
 });
 
+// Review of 79f86beb2, critic 1: the parser's own create check took an issue comment with a variable number for a create.
+describe('decision-gate with the parsed command, as its main() runs it', () => {
+  it('controls: the accepted create is allowed and a create of another branch is refused', async () => {
+    // Breaks when: the rows below are vacuous because the parsed path allows or refuses everything.
+    expect(await dgParsed(OK)).toBe('allow');
+    expect(await dgParsed(`${API} ${F('feat/other')}`)).toBe('deny');
+  }, 60_000);
+
+  it.each([
+    ['an issue comment with a variable number', `gh api repos/${REPO}/issues/$N/comments -f body=hi`],
+    ['a reply below one pull request with variables', `gh api repos/${REPO}/pulls/$PR/comments/$ID/replies -f body=hi`],
+    ['an issue write with a variable number', `gh api repos/${REPO}/issues/$N -X PATCH -f state=closed`],
+  ])('is not a create: %s', async (_n, command) => {
+    // Breaks when: any variable in an api path beside a field counts as a create.
+    expect(await dgParsed(command)).toBe('allow');
+  }, 60_000);
+
+  it.each([
+    ['the whole path from a variable', `gh api "$E" -X POST ${F('feat/other')}`],
+    ['a variable owner before pulls', `gh api "repos/$O/Continuous-Claude-v3/pulls" -X POST ${F('feat/other')}`],
+    ['a dot-dot that leaves the named call', `gh api "repos/${REPO}/issues/$N/../../pulls#x" -X POST ${F('feat/other')}`],
+  ])('stays refused: %s', async (_n, command) => {
+    // Breaks when: the false-deny guard lets a path through that can still reach the pull list.
+    expect(await dgParsed(command)).toBe('deny');
+  }, 60_000);
+});
+
 describe('ordinary commands are left alone by both hooks', () => {
   it.each([
     'git status',
     'gh pr view 1135 --json title',
     `gh api repos/${REPO}/pulls --jq length`,
+    `gh api repos/${REPO}/pulls --jq length 2>$null`,
+    `gh api repos/${REPO}/pulls > "$OUT"`,
     `gh api repos/${REPO}/pulls/12/comments -f body=hi`,
     'rg createPullRequest src && gh pr view 1135',
     'ls `\n -l `\n -a',

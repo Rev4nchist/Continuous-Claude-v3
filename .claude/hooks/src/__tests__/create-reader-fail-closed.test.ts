@@ -3,8 +3,10 @@
  * The payloads come from the aegis probes of the round (trig.mjs and extra.mjs). Each row is a way to open a PR for another branch that an earlier
  * trigger missed, or a call the trigger must still leave alone. Failure list:
  *   - a create the trigger misses passes both hooks with no check (the RED rows),
- *   - an ordinary gh call is refused because it holds an expansion (the guard rows).
- * Every `fires` row must be may-open AND read as `unread` or `read` (never `none`) in Bash and PowerShell, so the hooks see an entry to judge.
+ *   - an ordinary gh call is refused because it holds an expansion (the guard rows),
+ *   - a spelling is accepted that the narrow reader used to refuse (the READS lists).
+ * Every `fires` row must be may-open AND give one entry in Bash and PowerShell, so the hooks see an entry to judge. The entry is `unread`
+ * unless the row is in a READS list, and then it names the head of the command.
  */
 import { describe, expect, it } from 'vitest';
 import { mayOpenPr, readCreates } from '../shared/create-reader.js';
@@ -90,7 +92,21 @@ const FIRES: Array<[string, string]> = [
   ['round 2: a brace list of every flag', `gh api repos/${R}/pulls {-X,POST} {-f,head=feat/y} {-f,base=main} {-f,title=t} {-F,draft=true} {-F,body=@b.md}`],
   ['round 2: an ANSI-C repos word', `gh api $'repos'/${R}/pulls -X POST ${T}`],
   ['round 2: an ANSI-C word before the path', `gh api $'re\\x70os/${R}/pulls' -X POST ${T}`],
+  // Review of 79f86beb2 (critic 2, aegis 3): a query or a fragment behind `pulls` on a variable repo is still the pull list.
+  ['a query on a variable repo', `gh api "repos/$R/pulls?x=1" -X POST ${T}`],
+  ['a slash and a query on a variable repo', `gh api "repos/$R/pulls/?x=1" -X POST ${T}`],
+  ['a fragment on a variable repo', `gh api "repos/$O/pulls#x" -X POST ${T}`],
+  ['a dot-dot after a variable', `gh api "repos/${R}/issues/$N/../../pulls#x" -X POST ${T}`],
+  // A redirect is skipped with its target only: the flags and words after it still count (critic 3).
+  ['a field after a redirect', `gh api repos/${R}/pulls 2>$null -f head=feat/y`],
+  ['a method after a redirect to a variable', `gh api repos/${R}/pulls > "$OUT" -X POST -f head=feat/y`],
+  ['an expanded word after a redirect target', `gh api repos/${R}/pulls > out.txt $F`],
 ];
+
+/** The rows the narrow reader accepts. Every other FIRES row is unread. */
+const READS = new Set(['control, the accepted form', '-X GET inside a title', 'a lower-case method']);
+/** Accepted in Bash only: PowerShell splits a word where a quote is glued to it. */
+const READS_BASH_ONLY = new Set(['round 2: a quote split in pulls', 'round 2: a glued quoted path']);
 
 // Calls the rule must leave alone (the false-deny guard), and two aegis rows that are not a create at all.
 const QUIET: Array<[string, string]> = [
@@ -108,13 +124,24 @@ const QUIET: Array<[string, string]> = [
   ['an echo that holds a variable', 'echo $HOME'],
   ['a config set (not a create here)', `gh config set aliases.x "api repos/${R}/pulls"`],
   ['a repeated word', 'gh api api'],
+  // Review of 79f86beb2, critic 3: a redirect is no flag, so a read of the pull list stays a read.
+  ['a read of the pull list, stderr to $null', `gh api repos/${R}/pulls --jq '.[].number' 2>$null`],
+  ['a read of the pull list, stdout to $null', `gh api repos/${R}/pulls >$null`],
+  ['a read of the pull list, all streams to $null', `gh api repos/${R}/pulls *>$null`],
+  ['a read of the pull list into a variable path', `gh api repos/${R}/pulls > "$OUT"`],
+  ['a read of the pull list, appended below a variable folder', `gh api repos/${R}/pulls >> $env:TEMP/p.json`],
 ];
 
 describe('the fail-closed trigger fires', () => {
-  it.each(FIRES)('%s', (_name, command) => {
-    // Breaks when: the trigger reads the squashed text only, so an expansion, a glob, a brace list, a splat or a percent code hides the create.
+  it.each(FIRES)('%s', (name, command) => {
+    // Breaks when: the trigger reads the squashed text only, so an expansion, a glob, a brace list, a splat or a percent code hides the create;
+    // or accept() starts to read a spelling it refused, or names another head than the command does.
     expect(mayOpenPr(command)).toBe(true);
-    for (const tool of ['Bash', 'PowerShell']) expect(readCreates(command, tool).length, `${tool} entries`).toBeGreaterThan(0);
+    for (const tool of ['Bash', 'PowerShell']) {
+      const reads = READS.has(name) || (tool === 'Bash' && READS_BASH_ONLY.has(name));
+      const seen = readCreates(command, tool).map((e) => (e.verdict === 'read' ? `read ${e.head}` : e.verdict));
+      expect(seen, `${tool} entries`).toEqual([reads ? 'read feat/y' : 'unread']);
+    }
   });
 });
 
