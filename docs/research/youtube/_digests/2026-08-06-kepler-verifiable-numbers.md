@@ -80,7 +80,7 @@ passes all three, because all three ask a model.
 
 Not applied. The card is written out ready to insert in
 `thoughts/shared/handoffs/fourthos-session-prep/2026-08-06_06-46_pillar1-kepler-provenance.yaml`,
-because another session holds the briefing. Knowing it worked: D-13 appears in the C&CB Pillar 1
+because another session holds the briefing. Knowing it worked: D-13 appears in the VP & CTO Pillar 1
 docket with a named connector field set, and its `Wrong if` gets answered — either connectors
 already pass figures through untouched, or they do not.
 

@@ -506,7 +506,7 @@ jobs:
           scripts/work-tracker/test/apply-rows.test.mjs
           .claude/skills/session-review/scripts/test/extract.test.mjs
           .claude/skills/session-review/scripts/test/render-html.test.mjs
-      # Step 2c of card coord-test-gate-coverage: 33 test files with mocked transports. About 4 s together.
+      # Step 2c of card coord-test-gate-coverage: 19 test files with mocked transports. About 4 s together.
       - name: project-cards and report-registry tests
         if: ${{ !cancelled() }}
         timeout-minutes: 5

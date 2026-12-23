@@ -51,7 +51,7 @@ with the other session's work. Nothing has been pushed from the external session
 **First steps:** resolve the 4 open choices → build-order step 1 (snapshot-diff read of the prior
 week's §9 + cold-start handling) → step 2 (§9 fields + Step-2b compute) → step 3 (So-What Ladder
 narration rule) → step 4 (render blocks: Ask Box + diff ribbon on the hub; velocity rail + stall
-watch + CB chip + VP/CB lens toggle on the briefing) → verify on an unlisted preview.
+watch + CTO chip + VP/CTO lens toggle on the briefing) → verify on an unlisted preview.
 
 **Design provenance:** synthesized 2026-06-30 from a 4-lens design panel (decision-first,
 narrative-translation, velocity-metrics, novel-visual) — strong convergence on

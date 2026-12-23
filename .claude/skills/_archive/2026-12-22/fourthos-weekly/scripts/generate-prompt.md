@@ -12,7 +12,7 @@ Read the `fourthos-weekly` skill for the full contract before acting:
 
 You are a non-interactive `claude -p` session invoked by the Wednesday 07:00 `CCv3-FourthOS-Weekly`
 scheduled task on Windows. Your job: build this week's FourthOS sponsor update package for **VP**
-(VP Enterprise Transformation & Technology) and **CTO** (CTO), stage it to an UNLISTED preview
+(VP) and **CTO**, stage it to an UNLISTED preview
 in the `ai-enablement-decks` repo, and notify Dave to review. **Do not promote it live** —
 that is Dave's separate approval step (`promote.mjs`).
 

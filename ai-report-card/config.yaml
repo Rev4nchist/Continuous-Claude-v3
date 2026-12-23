@@ -39,7 +39,7 @@ output:
   github_pages_url: https://rev4nchist.github.io/ai-enablement-status/
 
 recipients:
-  primary: "VP Enterprise Transformation & Technology"
+  primary: "VP"
   author: "David Hayes"
   author_email: "user1@example.com"
   author_title: "AI Enablement Lead"

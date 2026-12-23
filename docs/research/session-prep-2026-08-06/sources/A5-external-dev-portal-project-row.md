@@ -66,7 +66,7 @@ would forfeit the pillar's whole point, and is the standing Portal-decay risk ch
 
 the CTO — assigned the portal, owns the scope decision that currently blocks it. Toma
 Busarov (Principal Architect) — described the MCP server architecture and auth model. Michael — user
-provisioning; joint session with CTO pending. VP (Enterprise Transformation & Technology) —
+provisioning; joint session with CTO pending. VP —
 mandate sponsor. Vance, Cisco and others — building out the migrated POC in Fourth360 / PerformanceOS. Nisha
 (verify spelling) — prepared test queries and scenarios; outreach pending. Mark, Balaji — named for a dedicated
 MCP server architecture discussion.

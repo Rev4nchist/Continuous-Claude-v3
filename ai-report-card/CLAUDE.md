@@ -79,7 +79,7 @@ If empty/absent, AI-generated defaults are used.
 
 ## Style Guidelines
 
-- **Audience:** VP Enterprise Transformation & Technology
+- **Audience:** VP
 - **Tone:** Professional, impressive, outcome-driven. Show business impact and momentum.
 - **Brand:** Fourth colors (teal, amber, purple on dark backgrounds)
 - **Quality bar:** Every metric should answer: "What business outcome does this enable?" If a slide requires David to explain a technical term, revise it.

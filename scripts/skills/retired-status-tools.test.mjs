@@ -31,7 +31,7 @@ test('no live rule, skill or script names the retired tools', () => {
   let lines = [];
   try {
     lines = git('grep', '-n', '-i', '-I', '-E', NAMES, '--', '.claude/skills', '.claude/rules-ondemand', 'scripts', '.github',
-      ':!.claude/skills/_archive', `:!${SELF}`, ...HISTORY.map((f) => `:!${f}`), ':!scripts/project-cards/lib');
+      ':!.claude/skills/_archive', `:!${SELF}`, ':!scripts/project-cards/lib/config.mjs', ...HISTORY.map((f) => `:!${f}`));
   } catch (err) {
     if (err.status !== 1) throw err;
   }

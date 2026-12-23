@@ -17,7 +17,7 @@ call → governed operation.
 | Person | Role / affiliation as stated | Why they matter to Pillar 3 |
 |---|---|---|
 | Toma Busarov | Principal Architect, Architecture | Source of everything on this page; owns the MCP server side |
-| CTO | CTO | Assigned the portal mandate; must rule on portal vs Fourth360 vs PerformanceOS vs landing zone; requested the market API |
+| Sponsor (name removed) | CTO | Assigned the portal mandate; must rule on portal vs Fourth360 vs PerformanceOS vs landing zone; requested the market API |
 | Michael | Role not stated | Must be in the meeting on how individual users get provisioned MCP access — named next step for the token-acquisition gap |
 | Vance | Role not stated | Building out the migrated POC inside the Fourth360 codebase |
 | Cisco | Role not stated | Same as Vance |

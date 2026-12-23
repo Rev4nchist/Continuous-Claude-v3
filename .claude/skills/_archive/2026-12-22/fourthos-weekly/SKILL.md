@@ -7,8 +7,7 @@ disable-model-invocation: true
 # FourthOS Weekly Sponsor Update Pipeline
 
 Operationalizes the existing Notion "Update Package Generator" intent into a scheduled,
-multi-tier, **draft-and-notify** artifact pipeline for sponsors **VP** (Enterprise
-Transformation & Technology) and **CTO** (CTO, dotted line).
+multi-tier, **draft-and-notify** artifact pipeline for sponsors **VP** and **CTO** (dotted line).
 
 **Mental model:** Dave stays editor-in-chief. The pipeline auto-builds everything to an
 *unlisted* preview each Wednesday morning and pings Dave (Dave's VP/CTO meetings
@@ -390,7 +389,7 @@ Everything else reads existing cockpit data.
    "Clarity Contract" section above; they apply every week regardless of the rest of v4.** Climb
    every technical item 4 rungs: **Raw** (version/test/bug — never shown) → **Capability** (plain
    verb) → **Value** (pick ONE axis: Trust/Usefulness/Risk-retired/Readiness) → **Sponsor
-   sentence** (≤25 words, one evidence anchor, honesty badge). **VP reads rung 4; CB reads rung
+   sentence** (≤25 words, one evidence anchor, honesty badge). **VP reads rung 4; CTO reads rung
    3 + a soundness number** — same ladder, different stop, so this ONE engine powers both the
    dual-audience split and the translation. Honesty rubric (all must pass): evidence-trace (no
    D&O row → no claim), jargon-zero (banlist: ACA, SOQL, revision, OBO, serializer…),
@@ -399,9 +398,9 @@ Everything else reads existing cockpit data.
    VP: *"We pressure-tested the connector's security — 16 deliberate attempts to leak one
    user's data to another, all blocked — and fixed the empty/wrong answers, so it's safer and more
    useful ahead of widening the pilot."*
-5. **CB confidence chip + Decision Latency.** One CTO-lens soundness signal (e.g. "isolation
+5. **CTO confidence chip + Decision Latency.** One CTO-lens soundness signal (e.g. "isolation
    16/16 · 1055 tests green"). **Decision Latency** = days an Ask has waited ON the sponsor
-   (symmetric — holds VP/CB accountable, not just Dave). Other honest indicators to consider:
+   (symmetric — holds VP/CTO accountable, not just Dave). Other honest indicators to consider:
    blocked-days ledger, weeks-in-red, proof-point countdown, first-time-right/rework.
 
 **Build order when green-lit:** snapshot persistence → add `whatMoved[] / stallWatch[] /

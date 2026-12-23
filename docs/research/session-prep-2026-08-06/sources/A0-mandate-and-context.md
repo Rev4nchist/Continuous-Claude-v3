@@ -2,7 +2,7 @@
 
 > Extracted 2026-08-05 from the FourthOS - Principal AI Mandate Notion page (`34076fd7…`). This is the
 > orienting context every synthesis agent reads first. The session goal: prep Dave's Thursday-morning
-> (2026-08-06) session with sponsors VP (Enterprise Transformation & Technology) and CTO,
+> (2026-08-06) session with sponsors VP and CTO,
 > covering Pillar 1 (Research) and Pillar 3 (External Dev Portal), and a proposal for the weekly sponsor
 > update. Pillar 2 is handled by Dave separately.
 
