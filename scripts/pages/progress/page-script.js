@@ -220,6 +220,10 @@ dash.calc('burnup', {
   const SHOW = {
     met: () => rv('goals.met') !== null && rv('goals.met') > 0, notmet: () => rv('goals.met') === 0,
     'al-go': () => N(rv('alert.go_idle')) > 0, 'al-unb': () => N(rv('alert.unbanded')) > 0, parked: () => N(rv('prog.parked')) > 0,
+    'al-idle': () => N(rv('alert.idle')) > 0,
+    /* A blank alert count is unknown, never 0. */
+    'al-unknown': () => ['alert.go_idle', 'alert.unbanded', 'alert.idle'].some((id) => !!RU(id) && rv(id) === null),
+    claimlanes: () => !!RU('board.claim_lanes'), ties: () => N(rv(`lens.${series()}.best_ties`)) > 0, heat: () => !!RU(`lens.${series()}.q3`), mapday: () => !!RU('area.map_day') && RU('area.map_day').text !== '',
     p0over: () => rv('board.p0_open') !== null && rv('limit.p0_cap') !== null && rv('board.p0_open') > rv('limit.p0_cap'),
     replaced: () => !!replacedGoal(),
     's-prs': () => series() === 'prs', 's-commits': () => series() === 'commits', 's-closed': () => series() === 'closed',
@@ -241,7 +245,7 @@ dash.calc('burnup', {
     document.querySelectorAll('[data-act="close"]').forEach((b) => { const id = b.getAttribute('data-close'); document.querySelectorAll('#' + id).forEach((x) => hide(x, !p[b.getAttribute('data-param')])); });
     if (!ok) return;
     document.querySelectorAll('[data-show]').forEach((x) => { const f = SHOW[x.getAttribute('data-show')]; if (f) hide(x, !f()); });
-    document.querySelectorAll('#ov-alerts').forEach((x) => hide(x, !['al-go', 'al-unb'].some((k) => SHOW[k]())));
+    document.querySelectorAll('#ov-alerts').forEach((x) => hide(x, !['al-go', 'al-unb', 'al-idle', 'al-unknown'].some((k) => SHOW[k]())));
   }
   function show(v, focus) {
     view = VIEWS[v] ? v : 'overview';
@@ -313,6 +317,8 @@ dash.calc('burnup', {
   /* The dates of the chosen window, and the day the windows end on. Empty on data with no range cell. */
   draw('winr', ['rollup'], (el) => { const id = `w${win()}.range`, s = rt(id); fill(el, s ? mark(h('span', null, TXF.range(s)), 'rollup', 'text', W('id', id)) : t('')); }, { inline: true });
   draw('wend', ['freshness'], (el) => { const f = fresh(); fill(el, mark(h('span', null, day(LB.windowEnd(f))), 'freshness', f.window_end ? 'window_end' : 'today')); }, { inline: true });
+  /* Counts that fail to load must not look like counts that still load: the alerts would vanish with no word. */
+  dash.draw('loadfail', (el) => { fill(el, D('rollup').status === 'error' ? h('p', 'lb-old', 'Counts did not load. Numbers and alerts on this page are missing.') : null); });
   /* The box is never [hidden]: the host runs no drawing under hidden, so it could not show itself. */
   draw('old', ['freshness'], (el) => {
     const f = fresh(), why = LB.oldNote(Date.now(), f.today, f.exported_at);
@@ -461,7 +467,8 @@ dash.calc('burnup', {
     const arc = d3.arc().innerRadius(r - sw / 2).outerRadius(r + sw / 2);
     G.append('path').attr('d', arc({ startAngle: 0, endAngle: 2 * Math.PI })).style('fill', 'var(--lb-raised)').style('stroke', 'var(--lb-edge)').style('stroke-width', 0.75);
     if (share > 0) G.append('path').attr('d', arc({ startAngle: 0, endAngle: 2 * Math.PI * share })).style('fill', 'var(--lb-accent)');
-    const label = gates ? `${g.gates_done}/${g.gates_total}` : g.pct === '' ? '' : `${g.pct}%`;
+    /* A goal with no open lane says so when its share is held back: an empty ring reads as nothing done. */
+    const label = gates ? `${g.gates_done}/${g.gates_total}` : g.pct === '' ? (String(g.open) === '0' ? 'all done' : '') : `${g.pct}%`;
     const tx = G.append('text').attr('text-anchor', 'middle').attr('dy', '0.35em').attr('font-size', gates ? 15 : 16).text(label);
     if (label) tx.attr('data-source', 'goals').attr('data-field', gates ? 'gates_done' : 'pct').attr('data-where', W('key', g.key));
     return svg.node();
@@ -521,7 +528,7 @@ dash.calc('burnup', {
     svg.append('path').attr('d', line('scope')).style('fill', 'none').style('stroke', 'var(--lb-mu)').style('stroke-width', 2).style('stroke-dasharray', '4 3');
     svg.append('path').attr('d', line('done')).style('fill', 'none').style('stroke', 'var(--lb-c0)').style('stroke-width', 2.5);
     const last = rows[rows.length - 1];
-    const lab = (f, text, yv, dy) => { const tx = svg.append('text').attr('class', 'lb-lab').attr('x', w - m.r + 6).attr('y', y(yv) + dy).text(g[f] === '' ? `${text} not shown` : `${text} ${g[f]}`); if (g[f] !== '') tx.attr('data-source', 'goals').attr('data-field', f).attr('data-where', W('key', key)); };
+    const lab = (f, text, yv, dy) => { const tx = svg.append('text').attr('class', 'lb-lab').attr('x', w - m.r + 6).attr('y', y(yv) + dy).text(g[f] === '' ? `${text} hidden (id rule)` : `${text} ${g[f]}`); if (g[f] !== '') tx.attr('data-source', 'goals').attr('data-field', f).attr('data-where', W('key', key)); };
     const gapPx = y(last.done) - y(last.scope);
     lab('created', 'created', last.scope, 4); lab('done', 'done', last.done, 4);
     if (gapPx >= 34) lab('open', 'open', (last.scope + last.done) / 2, 4); else lab('open', 'open', last.done, 18);
@@ -618,7 +625,7 @@ dash.calc('burnup', {
         .on('pointermove', function (ev, d) {
           if (ev.pointerType === 'touch') return;
           const wk = d.data.week_end;
-          if (s.key === 'other') showTip(tp, el, ev, h('b', null, 'Other goals'), t(` · week to ${day(wk)} · week total `), cell(wkOf.get(wk)?.closed ?? '', 'weekly', 'closed', W('key', `${wk}~_all`), 'b'));
+          if (s.key === 'other') showTip(tp, el, ev, h('b', null, 'Other goals'), t(` · week to ${day(wk)}`));
           else { const r = rows.find((q) => q.week_end === wk && q.goal === s.key); showTip(tp, el, ev, cell(r ? r.closed : '', 'weekly', 'closed', W('key', `${wk}~${s.key}`), 'b'), t(` closed · ${gname(s.key)} · week to ${day(wk)}`)); }
         })
         .on('pointerleave', () => hideTip(tp));

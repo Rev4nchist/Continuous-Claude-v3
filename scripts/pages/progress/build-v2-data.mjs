@@ -1,10 +1,10 @@
 // build-v2.mjs: builds the data of the lane progress dashboard v2 (CSV datasets, store-doc JSON, index.html). Local files only.
 // Reads (all read only): the lane export folder, `program.mjs status --json`, `lane.mjs board --json`, the committed review engine map,
-// git history of main, and the upgrades-status builder (imported, its own command is never run). Writes only into this folder.
+// git history of main. Writes only into this folder.
 // Every lane text is masked (maskLaneRows, then maskListed on the fields it does not cover) and cleaned (no PR numbers, no hex runs).
 // Prints counts only. Exit 3: the listed-id list is not usable, or a listed id is left in an output file.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -45,7 +45,6 @@ if (process.argv.includes('--areas') && process.env.PAGES_V2_TEST !== '1') { con
 const AREAS_FILE = argOf('--areas') ? resolve(argOf('--areas')) : join(ROOT, '.claudedocs', 'ccv3-done-2026-12-05', 'lane-areas.json');
 let AREAS = null;
 try { AREAS = parseAreaMap(readFileSync(AREAS_FILE, 'utf8')); } catch (e) { if (e?.code !== 'ENOENT') { console.error(`build-v2: ${e.message}; nothing written`); process.exit(3); } }
-const LANE_SHIM = join(homedir(), '.claude', 'scripts', 'lane.mjs');
 const HISTORY_FROM = '2026-01-09';
 const CUT_GOAL = 15 * 16; // longest goal text kept, in characters
 const TZ = 'America/Chicago';
@@ -54,7 +53,6 @@ const LIMITS = { ask_alert_days: 21, idle_alert_days: 3, idle_mark_days: 1, unba
 
 const mod = (p) => import(pathToFileURL(join(ROOT, p)).href);
 const { maskLaneRows, maskListed, countListed, readIdList } = await mod('scripts/coordination/board-mask.mjs');
-const { buildUpgradesPage } = await mod('scripts/reports/upgrades-status.mjs');
 const { parseMap } = await mod('scripts/review-engine/lib/map-parse.mjs');
 // The seat scanner's own set (scan-prefix.mjs): lint-ids forbiddenSet over the eval config, the dataset and the gold rows.
 const lint = await mod('scripts/eval/review-eval/rubrics/lint-ids.mjs');
@@ -101,6 +99,8 @@ const clean = (s, max = 140) => {
   t = t.replace(/\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{5,}\b/gi, '…'); // a sha, also a short one
   return t.length > max ? `${t.slice(0, max - 1).replace(/\s+\S*$/, '')}…` : t;
 };
+// A lane id is a name, not a sentence: the mask applies, the pull-request rule of clean() does not ("page-pr2" stays whole).
+const cleanId = (id) => mask(String(id ?? '')).slice(0, 60);
 const q = (v) => { const s = v === true ? 'y' : v === false ? 'n' : String(v ?? ''); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 const dropped = new Map();
 // All three matchers decide, the same three the final check uses: countListed (the push gate), seatHits (the seat scanner) and scan-listed strict.
@@ -121,7 +121,8 @@ const csv = (id, cols, rows) => [cols.join(','), ...rows.map((r) => cols.map((c)
 // ---- sources --------------------------------------------------------------------------------------------------------------------------------
 const projects = readJson('projects.json').rows;
 // The typed fields the export does not carry: the day a goal was closed, and the card and day of its typed next step.
-const RULE_OF = new Map(JSON.parse(readFileSync(join(ROOT, 'scripts', 'coordination', 'lane-projects.json'), 'utf8')).projects.map((p) => [p.key, p]));
+// Read beside this script, as the export reads it (ROOT is the primary checkout, whose copy can be another one).
+const RULE_OF = new Map(JSON.parse(readFileSync(join(HERE, '..', '..', 'coordination', 'lane-projects.json'), 'utf8')).projects.map((p) => [p.key, p]));
 // lane-export-retention: assignments.json holds the recent days only; assignments-all.json holds every row (local). Fall back to the capped file when the archive is not there yet.
 const assignments = (() => { try { return readJson('assignments-all.json').rows; } catch (e) { if (e?.code !== 'ENOENT') throw e; return readJson('assignments.json').rows; } })();
 const snapshots = readJson('snapshots.json').rows;
@@ -195,7 +196,7 @@ const lanes = raw.map((l) => {
   const ask = open && l.dave_ask_at ? chiDay(l.dave_ask_at) : '';
   const pl = progLane.get(l.id);
   return {
-    k: kOf.get(l.id), lane: clean(l.id, 60), title: clean(l.title, 140), project: l.project, band: l.band ?? '', state: dstate(l),
+    k: kOf.get(l.id), lane: cleanId(l.id), title:clean(l.title, 140), project: l.project, band: l.band ?? '', state: dstate(l),
     rank: l.priority ?? '', created_day: l.created_day, age_d: T - dayNo(l.created_day),
     first_claim_day: chiDay(l.first_claim_at), never_claimed: !l.first_claim_at, last_work_day: chiDay(l.last_work_at),
     idle_d: idleDays(l, NOW).shown, idle_raw: idleDays(l, NOW).raw,
@@ -270,6 +271,7 @@ for (const s of ['prs', 'commits', 'closed']) {
   put(`lens.${s}.longest`, longest, longest ? `${dayOf(dayNo(lEnd) - longest + 1)} ${lEnd}` : '');
   put(`lens.${s}.current`, current);
   put(`lens.${s}.today`, history[history.length - 1][s] === '' ? 0 : history[history.length - 1][s]);
+  put(`lens.${s}.q3`, q3); // the darkest colour of the grid starts above this
 }
 const openPeak = history.filter((h) => h.open_eod !== '').reduce((a, h) => (h.open_eod > a.open_eod ? h : a), { open_eod: -1, day: '' });
 put('board.open_peak', openPeak.open_eod, openPeak.day);
@@ -321,7 +323,8 @@ put('board.asks', asks.length); put('board.asks_blocked', asks.filter((l) => l.s
 put('board.ask_oldest_d', asks.length ? Math.max(...asks.map((l) => l.ask_age_d)) : 0);
 put('board.noask', split.noask);
 put('board.churn', openL.filter((l) => l.claims >= LIMITS.churn_claims || l.reassigned_n > 0).length);
-put('board.claims_week', claimRows.filter((a) => sessionClaim(a) && inWin(a.day, 7, 0)).length);
+const weekClaims = claimRows.filter((a) => sessionClaim(a) && inWin(a.day, 7, 0));
+put('board.claims_week', weekClaims.length); put('board.claim_lanes', new Set(weekClaims.map((a) => a.k)).size);
 for (const [d, n] of tally(asks.map((l) => l.ask_day))) put(`ask.${d}`, n, n * 2 > asks.length ? 'set together' : '');
 // Alerts: the only pink-red marks.
 const bs = program.counts.byState;
@@ -339,7 +342,10 @@ for (const r of areaRows) {
 }
 // Board hygiene totals (the sums of the area rows) and the program cells the page reads.
 for (const k of ['no_done_when', 'no_next', 'next_unchecked']) put(`board.${k}`, areaRows.reduce((s, r) => s + r[k], 0));
-put('area.map_file', AREAS ? 1 : 0); put('area.stale_rows', staleMapRows(AREAS, new Set(raw.map((l) => l.id))));
+// The map is typed by hand, so the page prints how old it is and how much of the open pile it does not hold.
+put('area.map_day', '', AREAS ? chiDay(statSync(AREAS_FILE).mtime.toISOString()) : '');
+put('area.unmapped_share', AREAS ? Math.round((100 * openL.filter((l) => l.area === 'unmapped').length) / Math.max(1, openL.length)) : '');
+put('area.map_file', AREAS ? 1 : 0);put('area.stale_rows', staleMapRows(AREAS, new Set(raw.map((l) => l.id))));
 put('alert.count', [goIdle, idleHeld.length, oldAsks.length, unbandedOld.length].filter(Boolean).length);
 // Never-started grid: open lanes no session claimed, by goal and band.
 let gridMax = 0;
@@ -399,12 +405,12 @@ for (const p of projects) for (const f of String(p.terminal_lanes ?? '').split('
   const ln = laneById.get(f); const rep = REPLACED.has(f);
   // A dropped finish lane still counts as done on the board (a done-when may allow it), so the row says that it was dropped.
   const note = ln?.dropped ? 'dropped, not built' : rep ? 'replaced in the map' : '';
-  finishRows.push({ goal: p.key, kind: 'finish', k: ln ? kOf.get(f) : `x${keyOf(finishRows.length)}`, lane: clean(f, 60), state: ln ? rowState(ln, dstate(ln)) : 'not on board', note, wave: '', deps_done: '', deps_total: '', deps_blocked: '', deps_inwork: '' });
+  finishRows.push({ goal: p.key, kind: 'finish', k: ln ? kOf.get(f) : `x${keyOf(finishRows.length)}`, lane: cleanId(f), state: ln ? rowState(ln, dstate(ln)) : 'not on board', note, wave: '', deps_done: '', deps_total: '', deps_blocked: '', deps_inwork: '' });
 }
 for (const g of gateList) {
   const dp = gateDeps(g.deps, laneById, dstate);
   const ln = laneById.get(g.id);
-  finishRows.push({ goal: goalOfFinish(projects, g.finish), kind: 'gate', k: kOf.get(g.id) ?? '', lane: clean(g.id, 60),
+  finishRows.push({ goal: goalOfFinish(projects, g.finish), kind: 'gate', k: kOf.get(g.id) ?? '', lane: cleanId(g.id),
     state: ln ? rowState(ln, dstate(ln)) : '', note: clean(g.label, 60), wave: g.wave, deps_done: dp.done, deps_total: dp.total,
     deps_blocked: dp.blocked, deps_inwork: dp.inwork });
 }
@@ -427,36 +433,6 @@ for (const { to, from } of weekWindows(T - 1, dayNo(HSTART), 5)) {
   weekly.push({ key: `${dayOf(to)}~_all`, week_end: dayOf(to), week_start: dayOf(from), goal: '_all', closed: doneL.filter(inWk).length });
 }
 
-// Waves.
-const firstOpen = program.waves.find((w) => w.done < w.lanes)?.wave;
-const waves = program.waves.map((w) => {
-  const mine = lanes.filter((l) => l.wave === w.wave);
-  return { wave: w.wave, done: w.done, in_work: w.inWork, blocked: w.blocked, rest: Math.max(0, w.lanes - w.done - w.inWork - w.blocked), size: w.lanes,
-    needs_dave: mine.filter((l) => l.ask_day).length, held: mine.filter((l) => l.state === 'held').length,
-    phase: w.done >= w.lanes ? 'done' : w.wave === firstOpen ? 'now' : 'waiting', gate: gateList.filter((g) => g.wave === w.wave).map((g) => clean(g.label, 40)).join('; ') };
-});
-
-// ---- upgrades (the upgrades-status builder, fed the same read-only inputs its main() reads) -------------------------------------------
-let upgrades = [];
-let upgNotChecked = [];
-let m0 = null;
-try {
-  const board = (() => { try { return JSON.parse(run(process.execPath, [LANE_SHIM, 'board', '--json'])); } catch { return null; } })();
-  const roadmap = (() => { try { return run('git', ['show', `${REF}:ROADMAP.md`]); } catch { return null; } })();
-  const brief = (() => { try { return readFileSync(join(ROOT, '.claudedocs', 'agentic-os-redesign', '10-rethink-brief.md'), 'utf8'); } catch { return null; } })();
-  const built = buildUpgradesPage({ now: new Date(), program, board, roadmap, roadmapDate: null, brief, ids: IDS });
-  const m = built.model; m0 = m; upgNotChecked = built.notChecked;
-  if (m.program) upgrades.push({ section: 'program', ord: 1, item: 'Review engine program', priority: '', planned: (m.program.byState.backlog ?? 0) + (m.program.byState.ready ?? 0), in_work: (m.program.byState.active ?? 0) + (m.program.byState.review ?? 0), blocked: m.program.byState.blocked ?? 0, done: m.program.byState.done ?? 0 });
-  (m.tracks ?? []).filter((t) => t.track !== 'reminders').forEach((t, i) => upgrades.push({ section: 'track', ord: i + 1, item: clean(t.track, 60), priority: '', planned: t.planned, in_work: t.inWork, blocked: t.blocked, done: '' }));
-  (m.roadmap ?? []).filter((r) => !/\bCLOSED\b/.test(r.title)).forEach((r, i) => upgrades.push({ section: 'roadmap', ord: i + 1, item: clean(r.title, 100), priority: r.priority, planned: '', in_work: '', blocked: '', done: '' }));
-  (m.phases ?? []).forEach((r, i) => upgrades.push({ section: 'phase', ord: i + 1, item: clean(r.title, 100), priority: '', planned: '', in_work: '', blocked: '', done: '' }));
-} catch { upgNotChecked = ['review engine program', 'lane board', 'roadmap planned items', 'redesign brief']; }
-put('upg.sources', 4);
-put('upg.not_checked', upgNotChecked.length, upgNotChecked.join(', '));
-put('upg.roadmap_n', upgrades.filter((u) => u.section === 'roadmap').length);
-put('upg.roadmap_closed', (m0?.roadmap ?? []).filter((r) => /\bCLOSED\b/.test(r.title)).length);
-put('upg.phase_n', upgrades.filter((u) => u.section === 'phase').length);
-
 // ---- freshness ------------------------------------------------------------------------------------------------------------------------------
 // Times to the second: a 3-digit millisecond run can collide with a listed number.
 const noMs = (iso) => new Date(iso).toISOString().slice(0, 19) + 'Z';
@@ -472,12 +448,10 @@ const DATASETS = {
   claims: { cols: ['k', 'day', 'how', 'by', 'reassigned'], rows: claimRows, title: 'Claims and placements', description: 'One row per claim, reclaim or placement in Now or Next. "by" is only session or owner: the export holds no session name.' },
   goals: { cols: ['key', 'ord', 'name', 'status', 'code', 'why', 'proposed', 'parked', 'finish_done', 'finish_total', 'gates_done', 'gates_total', 'created', 'done', 'open', 'pct', 'inwork', 'ready', 'backlog', 'blocked', 'asks', 'done7', 'created14', 'done14', 'growing', 'never', 'net7w', 'net14w', 'net28w', 'weeks_left', 'gap_nodw', 'gap_noask', 'gap_noband', 'program_done', 'program_open', 'goal', 'next_goal', 'built', 'dropped', 'held', 'on_list', 'master'], rows: goals, title: 'Project goals', description: 'One row per project goal with the status rule applied (a finish lane the map replaced is not met). Net pace is lanes per week.' },
   finish: { cols: ['goal', 'kind', 'k', 'lane', 'state', 'note', 'wave', 'deps_done', 'deps_total', 'deps_blocked', 'deps_inwork'], rows: finishRows, title: 'Finish lanes and gates', description: 'Finish lanes of each goal, and the gates that replace a finish lane, with their dependency lanes done of total.' },
-  rollup: { cols: ['id', 'value', 'text'], rows: roll, title: 'Counts', description: 'Every count the page prints that is not a row cell: board counts, alerts, the 1, 7 and 14 day windows against the window before each, the never-started grid, lens stats, the review engine program state, the fixed limits and the upgrades source check. A cell the listed-id scan would count is left blank.' },
+  rollup: { cols: ['id', 'value', 'text'], rows: roll, title: 'Counts', description: 'Every count the page prints that is not a row cell: board counts, alerts, the 1, 7 and 14 day windows against the window before each, the never-started grid, lens stats, the review engine program state and the fixed limits. A cell the listed-id scan would count is left blank.' },
   history: { cols: ['day', 'commits', 'prs', 'closed', 'created', 'claims', 'reclaims', 'placements', 'open_eod', 'lv_prs', 'lv_commits', 'lv_closed'], rows: history, title: 'Daily history', description: 'Per Chicago day since 9 Jan: commits on main, pull requests merged on main (first-parent merges of fork pull requests), and lane counts of the lane board (empty before it): lanes closed and created, session claims and reclaims, owner placements, open lanes at the end of the day. lv_ columns are each series heat level (0 to 4, quartiles of active days). A cell the listed-id scan would count is left blank.' },
   weekly: { cols: ['key', 'week_end', 'week_start', 'goal', 'closed'], rows: weekly, title: 'Lanes closed per week', description: 'Lanes closed per goal in each of the last 5 weeks, counted back from the last full day; goal "_all" is the week total.' },
   daily: { cols: ['day', 'goal', 'created', 'closed'], rows: daily, title: 'Lanes per day and goal', description: 'Per day of the lane era and goal: lanes created and lanes closed that day (a reopened lane counts at its last close). Days with neither are left out.' },
-  waves: { cols: ['wave', 'done', 'in_work', 'blocked', 'rest', 'size', 'needs_dave', 'held', 'phase', 'gate'], rows: waves, title: 'Review engine waves', description: 'Per wave of the review engine map: lanes done, in work, blocked and the rest, from program.mjs status.' },
-  upgrades: { cols: ['section', 'ord', 'item', 'priority', 'planned', 'in_work', 'blocked', 'done'], rows: upgrades, title: 'Planned upgrades', description: 'The CCv3 Upgrades page as rows: the review engine program, other tracks (open lanes), roadmap planned items and plan phases.' },
   freshness: { cols: Object.keys(freshness[0]), rows: freshness, title: 'Freshness', description: 'When each source was read, and the counting base.' },
 };
 // The look: purple series, slate ground, orange highlight, pinkish red critical.
@@ -518,4 +492,4 @@ const FIRST_SCREEN = ['board.lanes', 'board.done', 'board.open'];
 const heldFirst = [...dropped.keys()].filter((k) => k.startsWith('rollup.') && FIRST_SCREEN.some((n) => k.includes(`[${n}]`)));
 if (heldFirst.length) console.log(`FIRST SCREEN HELD BACK: ${heldFirst.join(', ')}`);
 for (const w of written) console.log(`${w.id.padEnd(10)} rows ${String(w.rows).padStart(4)}  cols ${String(w.cols).padStart(2)}  bytes ${String(w.bytes).padStart(7)}`);
-console.log(`page bytes ${Buffer.byteLength(page)}; masked ${maskedN}; listed ids left 0; reminders left out ${remindersOut}; export ${stamp(meta.exported_at)}; upgrades not checked ${upgNotChecked.length}`);
+console.log(`page bytes ${Buffer.byteLength(page)}; masked ${maskedN}; listed ids left 0; reminders left out ${remindersOut}; export ${stamp(meta.exported_at)}`);
