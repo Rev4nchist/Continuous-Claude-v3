@@ -27,6 +27,8 @@ type Opts = {
   env?: Record<string, string>
   guard?: 'clear' | 'deferred' | 'exit1' | 'junk' | 'throw' | 'timeout'
   answer?: string | 'dismiss'
+  // Another copy writes the record once, right after it was read.
+  raceOnce?: boolean
   drop?: boolean
   // Card ctx-cycle-repo-root: the session folder after a Set-Location, what `git rev-parse --show-toplevel` answers ('' = it fails) and the session root.
   cwd?: string
@@ -125,7 +127,7 @@ const world = (on: On, o: Opts = {}) => {
     return { value: (status === 'absent' ? {} : { state: { status } }) as never }
   })
   // The /compact the mod runs raises session.compact with trigger manual: the test hands in the call that raises it.
-  const host: { manual: (() => Promise<unknown>) | null; release: (() => void) | null } = { manual: null, release: null }
+  const host: { manual: (() => Promise<unknown>) | null; release: (() => void) | null; answer: (() => void) | null } = { manual: null, release: null, answer: null }
   ;(on as unknown as (name: string, h: (_$: unknown, e: { command: string }) => unknown) => void)('command.run', async (_$, e) => {
     seen.events.push(`command:${e.command}`)
     if (o.command !== 'silent') await host.manual?.()
@@ -151,6 +153,10 @@ const world = (on: On, o: Opts = {}) => {
   on('store.get', (_$, e) => {
     if (o.storeFail === true) throw new Error('store down')
     const row = kv.get(e.key)
+    if (o.raceOnce === true && row !== undefined && e.key === `ctx-cycle:${SID}`) {
+      o.raceOnce = false
+      kv.set(e.key, { value: row.value, version: row.version + 1 })
+    }
     return ((e as { isVersioned?: boolean; options?: { isVersioned?: boolean } }).isVersioned === true || (e as { options?: { isVersioned?: boolean } }).options?.isVersioned === true
       ? { value: row?.value, version: row?.version ?? 0 }
       : { value: row?.value }) as never
@@ -231,6 +237,11 @@ const world = (on: On, o: Opts = {}) => {
     // Card ctx-cycle-failed-unmute: a question Dave never answers.
     if (o.answer === 'hang') await new Promise(() => undefined)
     if (o.answer === 'dismiss') return { deny: 'dismissed' }
+    // A Yes that comes when the test calls host.answer().
+    if (o.answer === 'late') {
+      await new Promise<void>(done => { host.answer = done })
+      return { result: { questions: [], answers: { [question]: YES } } }
+    }
     return { result: { questions: [], answers: { [question]: o.answer ?? YES } } }
   })
   on('prompt.submit', (_$, e) => {
@@ -654,9 +665,12 @@ describe('ctx-cycle compact and resume (engine)', () => {
   })
 
   test('C7 C9 a later answer turn and a second poll cause no second compact and no second resume', async ($, on) => {
-    const w = world(on)
+    const o: Opts = {}
+    const w = world(on, o)
     await toReady($, w)
     await pollOnce(w)
+    // The compact made the session small: over 40 percent the turn after the cycle asks again (RC3).
+    o.tokens = 100_000
     await turn($)
     await pollOnce(w)
     await turn($)
@@ -666,9 +680,11 @@ describe('ctx-cycle compact and resume (engine)', () => {
   })
 
   test('C9 the first answer turn after the resume closes the cycle (done); the next one returns it to idle', async ($, on) => {
-    const w = world(on)
+    const o: Opts = {}
+    const w = world(on, o)
     await toReady($, w)
     await pollOnce(w)
+    o.tokens = 100_000
     await turn($)
     expect(phaseOf(w)).toBe('done')
     await turn($)
@@ -1897,7 +1913,7 @@ describe('ctx-cycle desktop compact through the command (engine)', () => {
   })
 })
 
-// Card ctx-cycle-rearm-after-compact (12-23): session eb7d141f rested at 31 percent after a cycle at level 60. The level went back to 0 only under
+// Card ctx-cycle-rearm-after-compact (12-23): a session rested at 31 percent after a cycle at level 60. The level went back to 0 only under
 // 30 percent, so no question came at 50, 69 and 93 percent, and the session stopped at 97.7 with "Prompt is too long".
 describe('ctx-cycle asks again after a compact (engine)', () => {
   const asksAt = async ($: Engine, w: ReturnType<typeof world>, o: Opts, tokens: number): Promise<number> => {
@@ -1949,7 +1965,7 @@ describe('ctx-cycle asks again after a compact (engine)', () => {
     expect(await asksAt($, w, o, 590_000)).toBe(2)
   })
 
-  for (const trigger of ['manual', 'auto']) {
+  for (const trigger of ['manual', 'auto', 'plugin']) {
     test(`RC4 a ${trigger} compact of an idle session at level 60: silent on the old count, silent at 31, a question at 50 percent`, async ($, on) => {
       const { o, w } = await idle60($, on)
       await compactBy($, { trigger })
@@ -1980,13 +1996,21 @@ describe('ctx-cycle asks again after a compact (engine)', () => {
     expect(await asksAt($, w, o, 700_000)).toBe(0)
   })
 
-  test('RC8 a compact by hand while a cycle runs moves nothing of the record', async ($, on) => {
-    const w = world(on, { tokens: 634_000, status: 'busy' })
-    await toReady($, w)
-    const before = JSON.stringify(w.kv.get(`ctx-cycle:${SID}`))
-    await compactBy($)
-    expect(JSON.stringify(w.kv.get(`ctx-cycle:${SID}`))).toBe(before)
+  test('RC7b a precomputed compact installs nothing, so it keeps the level', async ($, on) => {
+    const { o, w } = await idle60($, on)
+    await compactBy($, { trigger: 'precompute' })
+    expect(await asksAt($, w, o, 700_000)).toBe(0)
   })
+
+  for (const phase of ['handoff', 'ready', 'compacting', 'resuming']) {
+    test(`RC8 a compact by hand in phase ${phase} moves nothing of the record`, async ($, on) => {
+      const { w } = await idle60($, on)
+      w.kv.set(`ctx-cycle:${SID}`, { value: { ...(w.kv.get(`ctx-cycle:${SID}`)?.value as object), phase, tapAt: NOW }, version: 9 })
+      const before = JSON.stringify(w.kv.get(`ctx-cycle:${SID}`))
+      await compactBy($)
+      expect(JSON.stringify(w.kv.get(`ctx-cycle:${SID}`))).toBe(before)
+    })
+  }
 
   test('RC9 a store that is down when the compact ends: the compact runs once and stands', async ($, on) => {
     const { o, w } = await idle60($, on)
@@ -1996,18 +2020,67 @@ describe('ctx-cycle asks again after a compact (engine)', () => {
     expect(w.seen.events).toEqual(['compact:manual'])
   })
 
-  test('RC10 a compact while a question is open: nobody answers, and the next question comes at the 40 line', async ($, on) => {
+  test('RC10 a compact closes an open question: the next one comes at the 40 line', async ($, on) => {
     const { o, w } = await idle60($, on, { answer: 'hang', store: { [`ctx-cycle:${SID}`]: { ...IDLE_60, level: 40 } } })
     expect(await asksAt($, w, o, 634_000)).toBe(1)
     expect(phaseOf(w)).toBe('asking')
     await compactBy($)
-    expect(phaseOf(w)).toBe('asking')
-    await w.clock.advance(10 * 60_000 + 1000)
     expect(phaseOf(w)).toBe('idle')
     o.answer = 'Not now'
     expect(await asksAt($, w, o, 450_000)).toBe(2)
   })
+
+  test('RC11 a late Yes on a question that a compact closed starts no handoff, and Dave is told', async ($, on) => {
+    const { o, w } = await idle60($, on, { answer: 'late', store: { [`ctx-cycle:${SID}`]: { ...IDLE_60, level: 40 } } })
+    expect(await asksAt($, w, o, 634_000)).toBe(1)
+    await compactBy($)
+    w.host.answer?.()
+    await settle(w)
+    expect(phaseOf(w)).toBe('idle')
+    expect(handoffs(w)).toEqual([])
+    expect(w.seen.toasts.filter(t => t.includes('already closed')).length).toBe(1)
+  })
+
+  test('RC11b a late Yes on a closed question while a newer one is open: Dave is told, and the newer one stays open', async ($, on) => {
+    const { o, w } = await idle60($, on, { answer: 'late', store: { [`ctx-cycle:${SID}`]: { ...IDLE_60, level: 40 } } })
+    expect(await asksAt($, w, o, 634_000)).toBe(1)
+    await compactBy($)
+    o.answer = 'hang'
+    expect(await asksAt($, w, o, 450_000)).toBe(2)
+    w.host.answer?.()
+    await settle(w)
+    expect(phaseOf(w)).toBe('asking')
+    expect(handoffs(w)).toEqual([])
+    expect(w.seen.toasts.filter(t => t.includes('already closed')).length).toBe(1)
+  })
+
+  test('RC12 a session with no record yet: the old count draws no question after a compact', async ($, on) => {
+    const { o, w } = await idle60($, on, { store: {} })
+    await compactBy($)
+    expect(await asksAt($, w, o, 634_000)).toBe(0)
+    expect(await asksAt($, w, o, 450_000)).toBe(1)
+  })
+
+  test('RC13 a cycle whose resume was refused after the compact: the old count draws no question', async ($, on) => {
+    const o: Opts = { tokens: 634_000, dropResume: true }
+    const w = world(on, o)
+    await toReady($, w)
+    await pollOnce(w)
+    expect(phaseOf(w)).toBe('failed')
+    o.answer = 'Not now'
+    expect(await asksAt($, w, o, 634_000)).toBe(1)
+    expect(await asksAt($, w, o, 450_000)).toBe(2)
+  })
+
+  test('RC14 another write at the moment the compact ends: the level still resets', async ($, on) => {
+    const { o, w } = await idle60($, on)
+    o.raceOnce = true
+    await compactBy($)
+    expect(o.raceOnce).toBe(false)
+    expect(levelOf(w)).toBe(0)
+  })
 })
+
 
 describe('compactReason', () => {
   test('DC8 the probe message keeps its words and loses the call prefix', () => {
