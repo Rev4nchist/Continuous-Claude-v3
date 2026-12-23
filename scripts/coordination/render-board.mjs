@@ -41,7 +41,7 @@ import { boardStamp, defaultOut, parseRenderArgs, templateHash, writeAtomic } fr
 import { processMatchSummary } from './process-match.mjs';
 import { compareLanes, laneOrderSql } from './lane-sort.mjs';
 import { BAND_CAP, BAND_GROUPS, bandChipHtml, bandKey, capState, groupByBand } from './board-band-view.mjs';
-import { tickMarker } from './tick-marker.mjs';
+import { PARK_ABOVE_MINUTES, tickMarker } from './tick-marker.mjs';
 import { DONE_DAYS, DONE_SQL, clockText, cutNote, dayLabel, pickDone } from './board-done-view.mjs';
 import { dueChip, splitScheduled } from './board-scheduled-view.mjs';
 import { waitsOnSql } from './lane-dep.mjs';
@@ -335,8 +335,9 @@ let kbSeq = 0;
 // The holder line: who holds the card and how long the lease has left. A parked card shows when its park ends.
 // ro: the read-only page has no script to refresh a countdown, so it shows the lease end as a clock time.
 const kbLeaseEnd = (iso) => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-/** `park` sets state review and makes the lease the park. A review lane whose lease runs is parked, whatever the word says. */
-const parkedNow = (l) => l.state === 'review' && Boolean(l.owner_session_id) && new Date(l.lease_expires_at) > GENERATED_AT;
+/** `park` makes the lease the park, so a lease longer than one lease length is a park. The same test as laneLine in lane.mjs. */
+const parkedNow = (l) => l.state === 'review' && Boolean(l.owner_session_id)
+  && Math.round((new Date(l.lease_expires_at) - GENERATED_AT) / 60000) > PARK_ABOVE_MINUTES;
 const kbHolder = (l, ro = false) => {
   const owner = l.owner_session_id;
   const leaseMin = l.lease_expires_at
@@ -472,7 +473,7 @@ const kbDoneColumn = (ro = false) => {
 const ORDER_LINE = orderLine(ORDER, GENERATED_AT.getTime(), ORDER?.by ? label(ORDER.by) : 'a session');
 const KB_SUB = {
   next: `<p class="kb-sub${ORDER_LINE.stale ? ' is-old' : ''}">${esc(ORDER_LINE.text)}</p>`,
-  later: `<p class="kb-sub">${PLACED.columns.later.length - PLACED.deferred} can start, ${PLACED.deferred} deferred</p>`,
+  later: `<p class="kb-sub">${PLACED.columns.later.filter((id) => claimIds.has(id)).length} can start, ${PLACED.deferred} deferred</p>`,
 };
 
 const kbColumn = (key, name, ids, ro = false) => `<div class="kcol" data-col="${key}" data-n="${ids.length}">
