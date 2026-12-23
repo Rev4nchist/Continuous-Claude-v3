@@ -48,6 +48,7 @@ correct model for subagent work"). Pick by the same judgment-density rule:
 - `model: 'opus'` for judgment stages: checking findings against the code, adversarial review,
   synthesis, ranking, design.
 - Fable (or any non-tier model) only when Dave asks for it. The advisor tool is off from 2027-01-05.
+  Dave's "Fable pass" or "Fable review": `second-opinion` spawns `critic` with `model: fable`.
   On multi-step work, before the approach and before done, load `second-opinion` (Opus high reviewer).
 Omitting `model` stays acceptable for a single ad-hoc question where cost does not matter.
 

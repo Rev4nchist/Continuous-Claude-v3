@@ -1618,11 +1618,6 @@
         {
           "event": "PostToolUse",
           "matcher": "",
-          "file": "mcp-activity-tracker.mjs"
-        },
-        {
-          "event": "PostToolUse",
-          "matcher": "",
           "file": "periodic-extract.mjs"
         },
         {
@@ -1739,6 +1734,11 @@
           "event": "PostToolUse",
           "matcher": "Write|Edit",
           "file": "tree-invalidate.mjs"
+        },
+        {
+          "event": "PostToolUse",
+          "matcher": "mcp__.*",
+          "file": "mcp-activity-tracker.mjs"
         },
         {
           "event": "PostToolUseFailure",
@@ -2316,7 +2316,7 @@
       },
       {
         "name": "second-opinion",
-        "description": "Gets an Opus-high reviewer's check at a decision point. Use when the user says 'second opinion' or 'advisor pass', or on multi-step work before an approach, after a repeated error, or before a done claim."
+        "description": "Gets a reviewer's check at a decision point (Opus high; Fable only on 'Fable pass' or 'Fable review'). Use when the user says 'second opinion', 'advisor pass', 'Fable pass' or 'Fable review', or on multi-step work before an approach, after a repeated error, or before a done claim."
       },
       {
         "name": "security",

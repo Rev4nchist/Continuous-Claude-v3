@@ -461,7 +461,6 @@ var init_trace_boot = __esm({
       "lane-agent-tag",
       "lane-board-republish-reminder",
       "lane-context",
-      "mcp-activity-tracker",
       "msys-crash-capture",
       "package-install-guard",
       "periodic-extract",
@@ -1089,7 +1088,11 @@ var accountHome = () => {
     return os.homedir();
   }
 };
-var decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path2.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
+var decisionsPath = (env = process.env) => {
+  if (env[DECISIONS_ENV]) return env[DECISIONS_ENV];
+  if (env.VITEST) throw new Error(`decisions store: ${DECISIONS_ENV} is not set in a vitest run. Refusing to use the live store file.`);
+  return path2.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
+};
 var PLAIN_OWNER_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 var repoSpelling = (repo) => {
   if (repo === null || repo === "") return REPO;

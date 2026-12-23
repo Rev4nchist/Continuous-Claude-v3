@@ -79,7 +79,7 @@ Current registrations live in `~/.claude/settings.json`. For totals and per-even
 | import-validator | Edit\|Write | Validate import paths after code edits |
 | periodic-extract | * | Periodic learning extraction (L0 timer) |
 | telemetry-tracker | Skill\|Task | Track skill and task usage telemetry |
-| mcp-activity-tracker | * | Track MCP server tool usage |
+| mcp-activity-tracker | mcp__.* | Track MCP server tool usage |
 | vercel-deploy-context | Bash | Inject Vercel deployment context after deploy commands |
 | post-edit-diagnostics | Edit\|Write | Run type check and lint after code edits |
 | web-lookup-advisor | WebFetch\|WebSearch | After a failed web lookup, point to web-research.md |
