@@ -126,7 +126,7 @@ export function stuckFrom(board, runs) {
   const out = [];
   if (board.asks.over_limit) out.push({ kind: 'asks-over-limit', n: board.asks.over_limit });
   if (board.blocked_no_ask) out.push({ kind: 'blocked-no-ask', n: board.blocked_no_ask });
-  const lapsed = board.sessions.filter((s) => s.lapsed).length;
+  const lapsed = board.sessions.filter((s) => s.lapsed && !s.apart).length;
   if (lapsed) out.push({ kind: 'lapsed-lease', n: lapsed });
   const idle = board.sessions.filter((s) => !s.lapsed && !s.apart && !s.parked_note && s.idle_hours !== null && s.idle_hours >= IDLE_HOURS).length;
   if (idle) out.push({ kind: 'idle-live-lease', n: idle });
@@ -142,11 +142,11 @@ const sh = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', 
 
 function readText(file) { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } }
 
-/** The lands on the ref in the window (first parent): every merge, and a squash land, which is one commit whose subject ends in "(#N)". */
+/** The lands on the ref in the window (first parent): a pull request merge of the fork owner, or a squash land, which is one commit whose subject ends in "(#N)". */
 export function landsFromGit(repo, ref, start, end) {
   const iso = (t) => new Date(t).toISOString();
   const raw = sh('git', ['-C', repo, 'log', ref, '--first-parent', `--since=${iso(start)}`, `--until=${iso(end - 1)}`, '--format=%H|%cI|%P|%s'], repo);
-  // Lane Progress counts the pull request merges of the fork owner only. A merge from another owner stays listed, with no number.
+  // The same rule as Lane Progress and the recount. GitHub owner names have no letter case.
   let owner = '';
   try { owner = /github\.com[:/]([^/]+)\//.exec(sh('git', ['-C', repo, 'remote', 'get-url', 'fork'], repo))?.[1] ?? ''; } catch { owner = ''; }
   return raw.split('\n').filter(Boolean).flatMap((l) => {
@@ -154,8 +154,8 @@ export function landsFromGit(repo, ref, start, end) {
     const subject = rest.join('|');
     const merge = parents.includes(' ');
     const m = (merge ? /^Merge pull request #(\d+)(?: from ([^/\s]+)\/)?/ : /\(#(\d+)\)\s*$/).exec(subject);
-    const pr = m && (!merge || !owner || m[2] === owner) ? Number(m[1]) : null;
-    return merge || pr !== null ? [{ sha, merged_at: at, pr }] : [];
+    const pr = m && (!merge || !owner || m[2]?.toLowerCase() === owner.toLowerCase()) ? Number(m[1]) : null;
+    return pr !== null ? [{ sha, merged_at: at, pr }] : [];
   });
 }
 

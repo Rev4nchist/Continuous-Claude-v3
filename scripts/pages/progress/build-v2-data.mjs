@@ -148,8 +148,6 @@ for (const l of raw) l.on_list = onLaterList(l, PARK_IDS, NOW);
 // A split that reads nobody as put aside while the map still parks the program is a broken split, not a cleared list.
 if (splitLost(allRows, mapText)) { console.error('build-v2: no lane of the export is flagged as later while the map is parked; nothing written'); process.exit(2); }
 console.log(`parked to 2027: ${raw.filter((l) => l.on_list).length} open lanes`);
-// Taken before the mask: a next step's card is looked up by its real id, which is never printed.
-const cardById = new Map(raw.map((l) => [l.id, l]));
 maskedN += maskLaneRows({ lanes: raw }, IDS);
 raw.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1));
 // The lane key holds no digit: a 3-digit key would collide with listed numbers (the seat scan counts every 3+ digit run).
@@ -395,7 +393,7 @@ const goals = ORDER.map((k) => projects.find((p) => p.key === k)).filter(Boolean
     gap_nodw: activeL.filter((l) => ['ready', 'held', 'active'].includes(l.state) && !l.has_done_when).length,
     gap_noask: activeL.filter((l) => l.state === 'blocked' && !l.ask_day).length, gap_noband: activeL.filter((l) => !l.band).length,
     program_done: p.key === 'review-engine' ? (bs.done ?? 0) : '', program_open: p.key === 'review-engine' ? program.counts.lanes - (bs.done ?? 0) : '',
-    goal: clean(p.goal, CUT_GOAL), next_goal: clean(nextGoal(RULE_OF.get(p.key), cardById), CUT_GOAL),
+    goal: clean(p.goal, CUT_GOAL), next_goal: clean(nextGoal(RULE_OF.get(p.key), laneById), CUT_GOAL),
   };
 });
 const tallies = goalTallies(goals);
@@ -451,7 +449,7 @@ const DATASETS = {
   goals: { cols: ['key', 'ord', 'name', 'status', 'code', 'why', 'proposed', 'parked', 'finish_done', 'finish_total', 'gates_done', 'gates_total', 'created', 'done', 'open', 'pct', 'inwork', 'ready', 'backlog', 'blocked', 'asks', 'done7', 'created14', 'done14', 'growing', 'never', 'net7w', 'net14w', 'net28w', 'weeks_left', 'gap_nodw', 'gap_noask', 'gap_noband', 'program_done', 'program_open', 'goal', 'next_goal', 'built', 'dropped', 'held', 'on_list', 'master'], rows: goals, title: 'Project goals', description: 'One row per project goal with the status rule applied (a finish lane the map replaced is not met). Net pace is lanes per week.' },
   finish: { cols: ['goal', 'kind', 'k', 'lane', 'state', 'note', 'wave', 'deps_done', 'deps_total', 'deps_blocked', 'deps_inwork'], rows: finishRows, title: 'Finish lanes and gates', description: 'Finish lanes of each goal, and the gates that replace a finish lane, with their dependency lanes done of total.' },
   rollup: { cols: ['id', 'value', 'text'], rows: roll, title: 'Counts', description: 'Every count the page prints that is not a row cell: board counts, alerts, the 1, 7 and 14 day windows against the window before each, the never-started grid, lens stats, the review engine program state and the fixed limits. A cell the listed-id scan would count is left blank.' },
-  history: { cols: ['day', 'commits', 'prs', 'closed', 'created', 'claims', 'reclaims', 'placements', 'open_eod', 'lv_prs', 'lv_commits', 'lv_closed'], rows: history, title: 'Daily history', description: 'Per Chicago day since 9 Jan: commits on main, pull requests merged on main (first-parent merges of fork pull requests), and lane counts of the lane board (empty before it): lanes closed and created, session claims and reclaims, owner placements, open lanes at the end of the day. lv_ columns are each series heat level (0 to 4, quartiles of active days). A cell the listed-id scan would count is left blank.' },
+  history: { cols: ['day', 'commits', 'prs', 'closed', 'created', 'claims', 'reclaims', 'placements', 'open_eod', 'lv_prs', 'lv_commits', 'lv_closed'], rows: history, title: 'Daily history', description: 'Per Chicago day since 9 Jan: commits on main, pull requests merged on main (first-parent merges of fork pull requests, and squash lands), and lane counts of the lane board (empty before it): lanes closed and created, session claims and reclaims, owner placements, open lanes at the end of the day. lv_ columns are each series heat level (0 to 4, quartiles of active days). A cell the listed-id scan would count is left blank.' },
   weekly: { cols: ['key', 'week_end', 'week_start', 'goal', 'closed'], rows: weekly, title: 'Lanes closed per week', description: 'Lanes closed per goal in each of the last 5 weeks, counted back from the last full day; goal "_all" is the week total.' },
   daily: { cols: ['day', 'goal', 'created', 'closed'], rows: daily, title: 'Lanes per day and goal', description: 'Per day of the lane era and goal: lanes created and lanes closed that day (a reopened lane counts at its last close). Days with neither are left out.' },
   freshness: { cols: Object.keys(freshness[0]), rows: freshness, title: 'Freshness', description: 'When each source was read, and the counting base.' },

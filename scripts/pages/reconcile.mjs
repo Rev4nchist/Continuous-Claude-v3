@@ -97,7 +97,7 @@ function readGit(repo, sha) {
     return { at: Date.parse(at), from: two ? /^Merge pull request #\d+ from ([^/\s]+)\//.exec(subject)?.[1] : undefined, squash: !two && /\(#\d+\)\s*$/.test(subject) };
   }).filter((m) => m.from || m.squash);
   const tally = (days) => days.reduce((m, d) => m.set(d, (m.get(d) ?? 0) + 1), new Map());
-  const ours = (m) => !!m.from && (!owner || m.from === owner);
+  const ours = (m) => !!m.from && (!owner || m.from.toLowerCase() === owner.toLowerCase());
   // A squash commit from before our first merge is the history of the project that was forked, not a land of ours.
   const firstOwn = Math.min(...merges.filter(ours).map((m) => m.at));
   return {

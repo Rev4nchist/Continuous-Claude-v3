@@ -14,7 +14,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * merges of main are the pull requests landed, so any owner counts then.
  */
 export function prDaysOf(lines, owner, chiDay) {
-  const prRe = new RegExp(`^Merge pull request #\\d+ from ${owner ? `${escapeRe(owner)}/` : '[^/\\s]+/'}`);
+  const prRe = new RegExp(`^Merge pull request #\\d+ from ${owner ? `${escapeRe(owner)}/` : '[^/\\s]+/'}`, 'i');
   const rows = lines.map((x) => { const [t, parents, ...s] = x.split('\t'); return [t, s.join('\t'), parents.includes(' ')]; });
   const first = Math.min(...rows.filter(([, s, merge]) => merge && prRe.test(s)).map(([t]) => Date.parse(t)));
   const landed = ([t, s, merge]) => (merge ? prRe.test(s) : /\(#\d+\)\s*$/.test(s) && Date.parse(t) > first);

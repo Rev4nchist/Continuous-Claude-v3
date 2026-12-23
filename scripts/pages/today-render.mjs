@@ -261,7 +261,7 @@ export function renderToday(facts, notes = {}, v1 = null) {
   // The lane export is refreshed by a /pages-update run (collect --export) or the nightly snapshot, so its own read time prints: one clock stamp would hide an old export.
   const src = (facts.sources || []).map((s) => (nothingToRead(s) ? 'gh: nothing to read' : `${s.name} ${s.ok ? `${s.stale ? 'stale' : 'ok'}${s.name === 'lane-export' && s.read_at ? ` (exported ${stamp(s.read_at, facts.day.date)})` : ''}` : 'not checked'}`)).concat(v1 ? [`v1 ${v1.broken ? 'not checked' : 'ok'}`] : []).join(', ');
   // The time of the read stands beside the date: the numbers below are of that minute, not of now.
-  const readAt = String(facts.asof?.chicago || '').slice(11, 16);
+  const readAt = facts.asof?.iso ? stamp(facts.asof.iso, facts.day.date) : String(facts.asof?.chicago || '').slice(11, 16);
   // The T0 banner keys on the age of the lane export, not only on the build age: it shows at build time when the source is stale, and the page
   // script raises it when an open page passes the export limit.
   const laneSrc = (facts.sources || []).find((s) => s.name === 'lane-export' && s.ok && Number.isFinite(Date.parse(s.read_at)));
