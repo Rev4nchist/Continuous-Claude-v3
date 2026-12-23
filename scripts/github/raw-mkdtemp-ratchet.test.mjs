@@ -15,17 +15,26 @@
 //   R9l  an async mkdtemp call is not counted
 //   R9m  a space or a line break before the opening parenthesis hides a raw call (TIGER 5)
 //   R9n  an edit of the ratchet alone does not run its regression tests (TIGER 8)
-//   R9j  the gate is not selected by a test file change, or does not get the base ref
+//   R9j  the gate is not selected by a test file change, or does not get the base commit
+//   R9t  a .mjs helper does not select the gate, a file the ratchet never reads selects it (and voids stamps), or an unowned NOTE is hidden
+//   R9u  the gate gets the local base name, so a stale local main hides a grown baseline
+//   R9v  the ratchet starts to read a folder or an extension that does not select the gate (drift)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
-import { BASE_TOKEN, gatesFor, withBase } from './pre-pr.mjs';
+import { BASE_COMMIT_TOKEN, gatesFor, runPrePr, runPreflight, unownedNotes, withBase } from './pre-pr.mjs';
 
 registerTempCleanup();
+// R9u runs the real runPrePr. Its gate log, decision store, run lock and review records go to temp paths, never to the live ~/.claude.
+const LIVE_NET = makeTempDir('raw-mkdtemp-live-net-');
+process.env.PRE_PR_GATE_LOG = join(LIVE_NET, 'pre-pr-gates.jsonl');
+process.env.CCV3_DECISIONS_FILE = join(LIVE_NET, 'decisions.json');
+process.env.RUN_LOCK_DIR = join(LIVE_NET, 'run-locks');
+process.env.LOCAL_REVIEW_STATE_DIR = join(LIVE_NET, 'records');
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const RATCHET = join(REPO, 'scripts', 'ratchets', 'raw-mkdtemp.mjs');
@@ -135,11 +144,11 @@ test('R9i: a base with no baseline file passes with one NOTE (the PR that adds t
   assert.match(r.stdout, /NOTE: the base main has no baseline file/);
 });
 
-test('R9j: every file the ratchet can count selects the gate, with the base ref; a doc does not', () => {
+test('R9j: every file the ratchet can count selects the gate, with the base commit; a doc does not', () => {
   const gate = gatesFor(['scripts/github/x.test.mjs']).find((g) => g.id === 'raw-mkdtemp');
   assert.ok(gate, 'a test file change selects raw-mkdtemp');
-  assert.deepEqual(withBase(gate, 'fork/main').args, ['scripts/ratchets/raw-mkdtemp.mjs', '--base-ref', 'fork/main']);
-  assert.ok(gate.args.includes(BASE_TOKEN));
+  assert.deepEqual(withBase(gate, 'fork/main', 'abc1234').args, ['scripts/ratchets/raw-mkdtemp.mjs', '--base-ref', 'abc1234']);
+  assert.ok(gate.args.includes(BASE_COMMIT_TOKEN));
   for (const p of ['scripts/github/x.mjs', 'scripts/lib/helper.mjs', '.claude/scripts/a.test.mjs', 'scripts/ratchets/raw-mkdtemp-baseline.json']) {
     assert.equal(gatesFor([p]).some((g) => g.id === 'raw-mkdtemp'), true, `${p} selects the gate`);
   }
@@ -226,4 +235,65 @@ test('R9s: a long call does not hide its tmpdir (CLI minor)', () => {
   const r = check(fixture({ 'scripts/a.test.mjs': A_IMPORTS_FX, 'scripts/fx.cases.mjs': long }, {}));
   assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
   assert.match(r.stderr, /GREW: scripts\/fx\.cases\.mjs/);
+});
+
+test('R9t: a .mjs helper under scripts, .claude/scripts or .claude/skills selects the gate; hook dist, apps and other extensions do not', () => {
+  for (const p of ['scripts/lib/helper.mjs', '.claude/scripts/zz-helper.mjs', '.claude/skills/zz/helper.mjs']) {
+    assert.equal(gatesFor([p]).some((g) => g.id === 'raw-mkdtemp'), true, `${p} selects the gate`);
+  }
+  for (const p of ['.claude/hooks/dist/a.mjs', 'apps/x/a.mjs', 'apps/x/a.js', '.claude/hooks/src/a.ts', 'scripts/zz/x.cjs', 'scripts/zz/x.ts']) {
+    assert.equal(gatesFor([p]).some((g) => g.id === 'raw-mkdtemp'), false, `${p} does not select the gate`);
+  }
+  // Each folder that selects the gate already has a surface. A path outside them keeps its NOTE: the selection owns nothing.
+  assert.deepEqual(unownedNotes(['apps/x/a.mjs'], {}).map((n) => n.step), ['unowned:apps/x/a.mjs']);
+});
+
+test('R9v: every code file the ratchet reads in this repo selects the gate', () => {
+  // The real ratchet runs; a preload records each file it reads. A new folder or extension in that list must join the selection in pre-pr.mjs.
+  const dir = makeTempDir('raw-mkdtemp-reads-');
+  const preload = join(dir, 'record.mjs');
+  const out = join(dir, 'reads.txt');
+  writeFileSync(preload, [
+    "import fs from 'node:fs';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    'const read = fs.readFileSync;',
+    'const seen = new Set();',
+    'fs.readFileSync = (p, ...rest) => { seen.add(String(p)); return read(p, ...rest); };',
+    'syncBuiltinESMExports();',
+    `process.on('exit', () => fs.writeFileSync(${JSON.stringify(out)}, [...seen].join('\\n')));`,
+    '',
+  ].join('\n'));
+  const r = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, RATCHET, '--root', REPO], { encoding: 'utf8', windowsHide: true, timeout: 60_000 });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  const files = readFileSync(out, 'utf8').split('\n').map((p) => relative(REPO, p).replace(/\\/g, '/'))
+    .filter((p) => /\.(mjs|cjs|js|ts)$/.test(p) && !p.startsWith('..') && !p.includes('node_modules'));
+  assert.ok(files.length > 300, `the record holds the files of the real run (${files.length})`);
+  const missed = files.filter((p) => !gatesFor([p]).some((g) => g.id === 'raw-mkdtemp'));
+  assert.deepEqual(missed, [], 'the ratchet reads these files and a change to them does not select it');
+});
+
+for (const [name, entry] of [['preflight', runPreflight], ['run', runPrePr]]) test(`R9u: the gate gets the pinned base commit, not the local base name (${name})`, async () => {
+  const HEAD = 'a'.repeat(40);
+  const BASE = 'b'.repeat(40);
+  const git = (args) => {
+    const [cmd] = args;
+    let stdout = '';
+    if (cmd === 'rev-parse') stdout = `${HEAD}\n`;
+    else if (cmd === 'branch') stdout = 'feat/x\n';
+    else if (cmd === 'merge-base') stdout = `${BASE}\n`;
+    else if (cmd === 'rev-list' && args.includes('--count')) stdout = '0\n';
+    else if (cmd === 'diff' && args.includes('--no-renames')) stdout = 'scripts/x.mjs\n';
+    return { status: 0, stdout, stderr: '' };
+  };
+  const seen = [];
+  const exec = (spec) => { seen.push(spec); return { status: 0, stdout: '', stderr: '', timedOut: false }; };
+  const gate = gatesFor(['scripts/x.mjs']).find((g) => g.id === 'raw-mkdtemp');
+  const r = await entry({
+    root: makeTempDir('raw-mkdtemp-pf-'), git, exec, config: {}, skipCr: true, peek: () => ({ needed: false }),
+    bodyText: ['- **Proof type:** harness', `- **RED:** \`node --test x.test.mjs\` failed @ ${BASE.slice(0, 7)}`, '```', 'fail 1', '```', `- **GREEN:** \`node --test x.test.mjs\` passed @ ${HEAD.slice(0, 7)}`, '```', 'pass 1', '```', ''].join('\n'),
+    fetch: () => ({ state: 'ok' }), summaryCheck: () => ({ result: { step: 'summary', status: 'PASS', detail: '', notes: [] } }),
+    envCheck: () => ({ gates: [gate], blocked: new Set() }),
+  });
+  assert.equal(seen.length, 1, `the gate ran: ${r.lines.join('\n')}`);
+  assert.equal(seen[0].args.at(-1), BASE);
 });
