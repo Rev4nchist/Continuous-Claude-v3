@@ -308,6 +308,31 @@ test('P23: the old-data note: another Chicago day for the reader, or an export o
   assert.equal(note('2026-12-23T16:00:00Z', '2026-12-23', undefined), '', 'no export time: no note');
 });
 
+test('P25: the "Today so far" line stays when its closed count is held back', () => {
+  const LB = pageHelpers();
+  assert.equal(LB.soFarShown({ id: 'today.closed', value: '' }), true, 'a held-back count is still a row');
+  assert.equal(LB.soFarShown({ id: 'today.closed', value: '3' }), true);
+  assert.equal(LB.soFarShown(undefined), false, 'data from before the cell');
+});
+
+test('P26: a load failure is said when the counts or the goals fail to load', () => {
+  const LB = pageHelpers();
+  const failed = (status) => LB.countsFailed((id) => status[id] ?? 'ok');
+  assert.equal(failed({ goals: 'error' }), true);
+  assert.equal(failed({ rollup: 'error' }), true);
+  assert.equal(failed({ rollup: 'loading' }), false);
+});
+
+test('P27: the ask of a parked lane is never flagged', () => {
+  const LB = pageHelpers();
+  const flag = (row, age) => LB.askFlag(row, age, 30, 14);
+  assert.equal(flag({ state: 'blocked' }, 50), 'alert');
+  assert.equal(flag({ state: 'blocked' }, 20), 'mark');
+  assert.equal(flag({ state: 'blocked' }, 3), '');
+  assert.equal(flag({ state: 'blocked', on_2027_list: 'y' }, 50), '');
+  assert.equal(flag({ state: 'done', on_2027_list: 'y' }, 50), 'alert', 'a done lane is not parked');
+});
+
 test('P24: the windows end on window_end, and on the data day for data from before that cell', () => {
   const LB = pageHelpers();
   assert.equal(LB.windowEnd({ today: '2026-12-23', window_end: '2026-12-22' }), '2026-12-22');

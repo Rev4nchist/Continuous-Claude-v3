@@ -231,6 +231,18 @@ test('blocked comparison: the parked split of the earlier snapshot, else a text 
   assert.deepEqual(rules.blockedPrior(undefined, '2026-12-08'), { value: '', text: 'no snapshot for 8 Dec' });
 });
 
+test('goal status: the map parks the program only while no open lane of the goal is open for work', () => {
+  const goal = (working) => rules.goalStatus({ parkedProject: false, mapParked: true, replaced: 1, gates: 2, fDone: 0, fTotal: 2, open: 3, onList: 2, working }).status;
+  assert.equal(goal(0), 'Parked to 2027');
+  assert.equal(goal(1), 'Finish line replaced', 'a lane of the program is open for work again');
+});
+
+test('open for work: not the master card, not blocked, not parked', () => {
+  const lanes = [{ state: 'blocked' }, { state: 'master' }, { state: 'ready', on_2027_list: 'y' }, { state: 'ready' }, { state: 'held' }, { state: 'backlog' }, { state: 'active' }];
+  assert.equal(rules.openForWork(lanes), 4);
+  assert.equal(rules.openForWork(lanes.slice(0, 3)), 0);
+});
+
 test('goal status: only parked open lanes read Parked to 2027, the map parks the program, and a parked project stays Parked', () => {
   const goal = (o) => rules.goalStatus({ parkedProject: false, mapParked: false, replaced: 0, gates: 0, fDone: 0, fTotal: 2, open: 3, onList: 0, ...o }).status;
   assert.equal(goal({ onList: 3 }), 'Parked to 2027');

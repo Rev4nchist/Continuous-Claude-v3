@@ -28,6 +28,10 @@ before(() => {
   mkdirSync(REPO);
   execFileSync('git', ['init', '-q', '-b', 'main', REPO]);
   git(['config', 'core.hooksPath', 'no-hooks']);
+  // The park list of the map is read from `main`. It goes into the first commit, so no count moves.
+  mkdirSync(join(REPO, 'docs', 'review-engine'), { recursive: true });
+  writeFileSync(join(REPO, 'docs', 'review-engine', 'map.md'), '## Parked to 2027\n');
+  git(['add', 'docs']);
   commit('start', '2026-12-21T10:00:00-06:00'); // 21 Dec: 1 commit
   land(1, 'b1', '2026-12-22T09:00:00-06:00', '2026-12-22T11:00:00-06:00'); // 22 Dec: 2 commits, 1 land
   land(2, 'b2', '2026-12-23T01:00:00-06:00', '2026-12-23T07:00:00-06:00'); // 23 Dec: 2 commits, 1 land
@@ -292,6 +296,15 @@ test('RC19: R3 also counts the closes of today so far', () => {
   assert.equal(bad.status, 1, out(bad));
   const good = check(runFolder((run) => { closedToday(run); row(run, '2026-12-23').closed = 1; }));
   assert.equal(good.status, 0, out(good));
+});
+
+test('RC20: a park map that cannot be read exits 2, never an empty park list', () => {
+  git(['branch', '-m', 'main', 'gone']); // a checkout with no local main
+  try {
+    const r = check(runFolder(blockedToday));
+    assert.match(out(r), /cannot read the park list of the map/);
+    assert.equal(r.status, 2, out(r));
+  } finally { git(['branch', '-m', 'gone', 'main']); }
 });
 
 test('RC17: R3 a lane closed after the export was open on the page; only a lane with no signal at all was never open', () => {
