@@ -1,0 +1,147 @@
+// Card pages-v2-data-run-export, step 3: reconcile.mjs recounts from git and stops a wrong page.
+// The fixture is a real temp repo. Its counts are set by hand here, so the test does not repeat the checker's rule.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'reconcile.mjs');
+const ROOT = mkdtempSync(join(tmpdir(), 'reconcile-'));
+const REPO = join(ROOT, 'repo');
+let TIP = '';
+
+const git = (args, when) => execFileSync('git', ['-C', REPO, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+  encoding: 'utf8', env: when ? { ...process.env, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when } : process.env,
+}).trim();
+const commit = (text, when) => git(['commit', '--allow-empty', '-m', text], when);
+const land = (n, branch, workAt, landAt) => {
+  git(['checkout', '-q', '-b', branch]);
+  commit(`work of ${branch}`, workAt);
+  git(['checkout', '-q', 'main']);
+  git(['merge', '--no-ff', '-m', `Merge pull request #${n} from Rev4nchist/${branch}`, branch], landAt);
+};
+
+before(() => {
+  mkdirSync(REPO);
+  execFileSync('git', ['init', '-q', '-b', 'main', REPO]);
+  git(['config', 'core.hooksPath', 'no-hooks']);
+  commit('start', '2026-12-21T10:00:00-06:00'); // 21 Dec: 1 commit
+  land(1, 'b1', '2026-12-22T09:00:00-06:00', '2026-12-22T11:00:00-06:00'); // 22 Dec: 2 commits, 1 land
+  land(2, 'b2', '2026-12-23T01:00:00-06:00', '2026-12-23T07:00:00-06:00'); // 23 Dec: 2 commits, 1 land
+  TIP = git(['rev-parse', 'HEAD']);
+});
+after(() => rmSync(ROOT, { recursive: true, force: true }));
+
+const COUNTS = { '2026-12-21': [1, 0], '2026-12-22': [2, 1], '2026-12-23': [2, 1] };
+
+/** A correct run folder. `change` edits the plain objects before they are written. */
+function runFolder(change = () => {}) {
+  const dir = mkdtempSync(join(ROOT, 'run-'));
+  const history = [];
+  for (let t = Date.parse('2026-01-09T00:00:00Z'); t <= Date.parse('2026-12-23T00:00:00Z'); t += 864e5) {
+    const day = new Date(t).toISOString().slice(0, 10);
+    const [commits, prs] = COUNTS[day] ?? [0, 0];
+    history.push({ day, commits, prs: day >= '2026-12-22' ? prs : '' });
+  }
+  const run = {
+    facts: {
+      asof: { iso: '2026-12-23T14:15:16.000Z' },
+      day: { date: '2026-12-23', start: '2026-12-23T06:00:00.000Z', end: '2026-12-24T06:00:00.000Z' },
+      ref: 'fork/main', ref_sha: TIP, lands: [{ pr: 2 }],
+    },
+    history,
+    rollup: {
+      'lens.commits.total': [5, ''], 'lens.prs.total': [2, ''], 'today.commits': [2, ''], 'today.prs': [1, ''],
+      'w1.now.commits': [2, ''], 'w1.now.prs': [1, ''], 'w1.from': ['', '2026-12-22'], 'w1.to': ['', '2026-12-22'],
+      'w7.now.commits': [3, ''], 'w7.now.prs': [1, ''], 'w7.from': ['', '2026-12-16'], 'w7.to': ['', '2026-12-22'],
+      'w14.now.commits': [3, ''], 'w14.now.prs': [1, ''], 'w14.from': ['', '2026-12-09'], 'w14.to': ['', '2026-12-22'],
+    },
+    exportedAt: '2026-12-23T14:15:17Z',
+    held: [],
+  };
+  change(run);
+  const data = join(dir, 'progress', 'data');
+  mkdirSync(data, { recursive: true });
+  writeFileSync(join(dir, 'facts.json'), JSON.stringify(run.facts));
+  writeFileSync(join(data, 'history.csv'), ['day,commits,prs', ...run.history.map((h) => `${h.day},${h.commits},${h.prs}`)].join('\n') + '\n');
+  writeFileSync(join(data, 'rollup.csv'), ['id,value,text', ...Object.entries(run.rollup).map(([id, [v, text]]) => `${id},${v},${text}`)].join('\n') + '\n');
+  writeFileSync(join(data, 'freshness.csv'), `exported_at,export_shown,ref\n${run.exportedAt},"23 Dec, 08:15",fork/main\n`);
+  writeFileSync(join(dir, 'progress', 'held.json'), JSON.stringify(run.held));
+  return dir;
+}
+const check = (dir, ...extra) => spawnSync(process.execPath, [SCRIPT, '--facts', join(dir, 'facts.json'), '--progress', join(dir, 'progress'), '--repo', REPO, ...extra], { encoding: 'utf8' });
+const row = (run, day) => run.history.find((h) => h.day === day);
+const out = (r) => `${r.stdout}${r.stderr}`;
+
+test('RC1: a page that agrees with git exits 0 and prints the age of the typed sources', () => {
+  const r = check(runFolder());
+  assert.equal(r.status, 0, out(r));
+  assert.match(r.stdout, /R1 ok/);
+  assert.match(r.stdout, /R2 ok/);
+  assert.match(r.stdout, /R6 .*lane-projects\.json/);
+});
+
+test('RC2: the page of 23 Dec built from the nightly export fails R1 and R2 names the missing day and its lands', () => {
+  const r = check(runFolder((run) => {
+    run.exportedAt = '2026-12-23T05:56:24Z';
+    run.history.pop();
+  }));
+  assert.equal(r.status, 1, out(r));
+  assert.match(r.stdout, /R1 FAIL .*2026-12-23T05:56:24Z/);
+  assert.match(r.stdout, /R2 FAIL history\.csv 2026-12-23: no row, git has 1 lands and 2 commits/);
+});
+
+test('RC3: one cell changed by hand fails with the cell and both values', () => {
+  const r = check(runFolder((run) => { row(run, '2026-12-22').commits = 7; }));
+  assert.equal(r.status, 1, out(r));
+  assert.match(r.stdout, /R2 FAIL history\.csv 2026-12-22 commits: page 7, git 2/);
+});
+
+test('RC4: a blank cell fails unless the build named it as held back, and a held value is never printed', () => {
+  const blank = (held) => check(runFolder((run) => { row(run, '2026-12-22').commits = ''; run.held = held; }));
+  const unnamed = blank([]);
+  assert.equal(unnamed.status, 1, out(unnamed));
+  assert.match(unnamed.stdout, /R2 FAIL history\.csv 2026-12-22 commits: blank/);
+  const named = blank(['history.commits[2026-12-22]']);
+  assert.equal(named.status, 0, out(named));
+  assert.match(named.stdout, /history\.commits\[2026-12-22\]: held back, not compared/);
+  assert.doesNotMatch(named.stdout, /2026-12-22[^\n]*git/);
+});
+
+test('RC5: a wrong total over a held day fails and prints no number of either side', () => {
+  const r = check(runFolder((run) => {
+    row(run, '2026-12-22').commits = '';
+    run.held = ['history.commits[2026-12-22]'];
+    run.rollup['lens.commits.total'] = [41, ''];
+  }));
+  assert.equal(r.status, 1, out(r));
+  const line = r.stdout.split('\n').find((l) => l.includes('lens.commits.total'));
+  assert.match(line, /differs from git/);
+  assert.doesNotMatch(line, /41|\b5\b/);
+});
+
+test('RC6: a window that does not end on the last full day fails', () => {
+  const r = check(runFolder((run) => { run.rollup['w7.to'] = ['', '2026-12-23']; }));
+  assert.equal(r.status, 1, out(r));
+  assert.match(r.stdout, /R2 FAIL rollup w7\.to: page 2026-12-23, git 2026-12-22/);
+});
+
+test('RC7: Today lands that differ from git fail', () => {
+  const r = check(runFolder((run) => { run.facts.lands = []; }));
+  assert.equal(r.status, 1, out(r));
+  assert.match(r.stdout, /R2 FAIL facts\.lands: Today has 0, git has 1/);
+});
+
+test('RC8: what cannot be checked exits 2, never 0', () => {
+  const noCommit = check(runFolder((run) => { delete run.facts.ref_sha; }));
+  assert.equal(noCommit.status, 2, out(noCommit));
+  assert.match(noCommit.stderr, /ref_sha/);
+  assert.equal(check(runFolder((run) => { delete run.facts.ref_sha; }), '--ref', TIP).status, 0, 'an explicit ref is allowed for old facts');
+  const noData = runFolder();
+  rmSync(join(noData, 'progress', 'data', 'history.csv'));
+  assert.equal(check(noData).status, 2);
+  assert.equal(check(runFolder((run) => { run.facts.ref_sha = 'f'.repeat(40); })).status, 2, 'a commit that git does not hold');
+});
