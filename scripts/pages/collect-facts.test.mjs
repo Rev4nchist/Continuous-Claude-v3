@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { dayBounds, pickDay, boardFacts, landRows, collect, stuckFrom } from './collect-facts.mjs';
+import { dayBounds, pickDay, boardFacts, landRows, collect, stuckFrom, landsFromGit, pairRuns } from './collect-facts.mjs';
 
 test('a Chicago day in standard time starts at 06:00 UTC', () => {
   const b = dayBounds('2026-11-30');
@@ -67,6 +67,38 @@ test('a lease is judged at the export time, the time Lane Progress uses', () => 
   const clock = Date.parse('2026-12-01T12:00:00Z');
   assert.equal(boardFacts(rows, clock).sessions[0].lapsed, false);
   assert.equal(boardFacts(rows, clock, new Set(), Date.parse('2026-12-01T12:00:30Z')).sessions[0].lapsed, true);
+});
+
+// Card pages-v2-data-run-export, step 8: a squash land is a land.
+test('landsFromGit counts a merge and a squash land of the first parent, and no other commit', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lands-'));
+  const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' });
+  const commit = (text) => git('commit', '-q', '--allow-empty', '-m', text);
+  execFileSync('git', ['init', '-q', '-b', 'main', dir]);
+  git('config', 'core.hooksPath', 'no-hooks');
+  commit('start');
+  git('checkout', '-q', '-b', 'side');
+  commit('work (#99)');
+  git('checkout', '-q', 'main');
+  git('merge', '-q', '--no-ff', '-m', 'Merge pull request #5 from o/side', 'side');
+  commit('feat: a squash land (#7)');
+  commit('chore: a direct commit, see #8');
+  const lands = landsFromGit(dir, 'main', Date.now() - 3_600_000, Date.now() + 3_600_000);
+  assert.deepEqual(lands.map((l) => l.pr).sort((a, b) => a - b), [5, 7]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('pre-pr runs are paired by process: a run still on is not lost, and an end from before the day stands apart', () => {
+  const day = Date.parse('2026-12-23T06:00:00Z'), now = day + 8 * 3_600_000;
+  const start = (pid, at) => ({ ts: at, event: 'start', kind: 'pre-pr', pid });
+  const end = (pid, at, fail = false) => ({ ts: at, event: 'end', kind: 'pre-pr', pid, error: false, fail });
+  const rows = [
+    start(1, day - 3_600_000), end(1, day + 100), // began the day before
+    start(2, day + 200), end(2, day + 300), start(3, day + 400), end(3, day + 500, true),
+    start(4, day + 600), start(5, day + 700), // 4 still has its process, 5 has none
+    { ts: day + 800, event: 'start', kind: 'hook-build', pid: 6 },
+  ];
+  assert.deepEqual(pairRuns(rows, day, now, new Set(['pre-pr:4'])), { starts: 4, pass: 1, fail: 1, error: 0, running: 1, lost: 1, carried: 1 });
 });
 
 test('landRows joins a land tap to its card by the lane field and ignores other steps and days', () => {

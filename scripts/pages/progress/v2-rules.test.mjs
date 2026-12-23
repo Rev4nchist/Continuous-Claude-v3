@@ -285,6 +285,19 @@ test('area of a lane: the 2027 row holds the parked lanes and no other', () => {
   assert.equal(rules.areaFor('new', null, false), 'unmapped');
 });
 
+// Card pages-v2-data-run-export, step 8: the remaining counts.
+test('pr days: a squash land counts, and a subject that only names a number does not', () => {
+  const lines = ['2026-11-30T10:00:00-06:00\tMerge pull request #11 from Rev4nchist/a', '2026-12-01T10:00:00-06:00\tfix: a squash land (#12)', '2026-12-02T10:00:00-06:00\tfix: see #13 for why', '2026-12-03T10:00:00-06:00\tMerge pull request #14 from other/b'];
+  assert.deepEqual(prDaysOf(lines, 'Rev4nchist', chiDay), ['2026-11-30', '2026-12-01']);
+});
+
+test('ties: the best day is the latest of the tied days and says how many tie, the longest streak is the later one', () => {
+  assert.deepEqual(rules.bestDay([{ day: 'd1', n: 42 }, { day: 'd2', n: 3 }, { day: 'd3', n: 42 }], 'n'), { value: 42, day: 'd3', tied: 2 });
+  assert.deepEqual(rules.longestStreak([1, 1, 0, 1, 1]), { length: 2, end: 4 });
+  assert.deepEqual(rules.longestStreak([1, 1, 1, 0, 1]), { length: 3, end: 2 });
+  assert.deepEqual(rules.longestStreak([0, 0]), { length: 0, end: -1 });
+});
+
 test('streak: a zero on the data day does not end a streak, a zero before it does', () => {
   assert.equal(rules.currentStreak([0, 2, 3, 0]), 2, 'today is not over: count back from yesterday');
   assert.equal(rules.currentStreak([0, 2, 3, 1]), 3, 'a day with work counts today');
