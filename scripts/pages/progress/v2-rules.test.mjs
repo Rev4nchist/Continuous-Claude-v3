@@ -244,9 +244,25 @@ test('goal status: only parked open lanes read Parked to 2027, the map parks the
   assert.equal(goal({ fDone: 2 }), 'Finish lanes done, done-when not checked');
 });
 
-test('goal tallies: in work counts the goals with a held lane, not the status codes', () => {
-  const g = (code, held) => ({ code, held });
-  assert.deepEqual(rules.goalTallies([g('progress', 1), g('progress', 0), g('replaced', 0), g('finish_open', 2), g('met', 0), g('no_end', 1), g('parked', 0)]), { met: 1, working: 3, finish_open: 1, no_end: 1 });
+test('goal tallies: in work counts the goals with a held lane, not the status codes, and Unassigned is no goal', () => {
+  const g = (code, held, key = 'g') => ({ key, code, held });
+  assert.deepEqual(rules.goalTallies([g('progress', 1), g('progress', 0), g('replaced', 0), g('finish_open', 2), g('met', 0), g('no_end', 1), g('parked', 0), g('no_end', 9, 'unassigned')]), { met: 1, working: 3, finish_open: 1, no_end: 1 });
+});
+
+test('forecast: only the lanes that are not parked are left to do, and a parked or replaced goal has none', () => {
+  assert.equal(rules.weeksLeft({ code: 'progress', left: 2, net14w: 2 }), 1);
+  assert.equal(rules.weeksLeft({ code: 'progress', left: 0, net14w: 2 }), '');
+  assert.equal(rules.weeksLeft({ code: 'progress', left: 2, net14w: -1 }), '');
+  assert.equal(rules.weeksLeft({ code: 'parked', left: 2, net14w: 2 }), '');
+  assert.equal(rules.weeksLeft({ code: 'replaced', left: 2, net14w: 2 }), '');
+});
+
+test('area of a lane: the 2027 row holds the parked lanes and no other', () => {
+  const map = new Map([['mapped', 'guards'], ['seat-says-later', '2027']]);
+  assert.equal(rules.areaFor('mapped', map, false), 'guards');
+  assert.equal(rules.areaFor('mapped', map, true), '2027');
+  assert.equal(rules.areaFor('seat-says-later', map, false), 'unmapped', 'not parked, so not in the parked row');
+  assert.equal(rules.areaFor('new', null, false), 'unmapped');
 });
 
 test('streak: a zero on the data day does not end a streak, a zero before it does', () => {
