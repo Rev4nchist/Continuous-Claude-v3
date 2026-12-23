@@ -2079,6 +2079,9 @@ function savedReviewFor(e2e, short) {
 /** A run that starts no CLI review: the skip flag, or an app whose contract does not ask for one. */
 const crSkipOf = ({ mode, app, skipCr }) => skipCr || (mode === 'app' && app?.contract?.cli_review !== true);
 
+/** The hosts that a run of this kind needs (card small-fixes-1223): the review host only when the CLI review runs. */
+export const netHosts = (run) => ['https://github.com/', 'https://api.github.com/', ...(crSkipOf(run) ? [] : ['https://app.coderabbit.ai/'])];
+
 /**
  * Will this run ask for Dave's run-2 tap (card prepr-run2-peek)? It reads and writes nothing, and it never uses the tap. { needed, reason, tapped }.
  * Needed is true only when every exit before the claim that it can read cheaply is ruled out; a read that throws gives 'unknown', and the claim in
@@ -3371,7 +3374,8 @@ async function main() {
     process.exit(1);
   }
   // Card small-fixes-1223: a dead network stops the run here, in seconds, before it takes a place. Exit 75: nothing ran, try again later.
-  const net = await netCheck({ hosts: ['https://github.com/', 'https://api.github.com/', ...(args.includes('--skip-cr') ? [] : ['https://app.coderabbit.ai/'])], limitMs: 5000 });
+  const app = mode === 'app' ? appRunOf(makeGit(root)) : null;
+  const net = await netCheck({ hosts: netHosts({ mode, app, skipCr: args.includes('--skip-cr') }), limitMs: 5000 });
   if (!net.ok) { console.error(`pre-pr: ${net.line}. Nothing ran and no place was taken.`); process.exit(EXIT_LOCK_WAIT); }
   const held = await takeRunLock({ bodyPath, wait, factsOf: () => {
     const git = makeGit(root);
