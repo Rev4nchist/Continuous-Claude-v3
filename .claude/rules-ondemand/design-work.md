@@ -1,8 +1,6 @@
 # Design Work
 
-Which design skill to load, and the guard rails for the one that spends money. Fourth brand rules
-win over any skill's own taste: for Fourth work, load `fourth-brand-guidelines` first and obey its
-hard rules.
+Which design skill to load, and the guard rails for the one that spends money.
 
 ## Which skill
 
@@ -12,12 +10,12 @@ row that matches:
 | The ask | Primary skill | Supporting tools |
 |---|---|---|
 | New UI, components or an app screen with strong visual direction (the default) | `frontend-design` (plugin) | `ui-ux-pro-max` for palette and type; shadcn MCPs (`shadcn`, `shadcnspace`) for real components; `shadcn-create` for theming |
-| A distinctive scroll-driven marketing page: cinematic or layered hero, scrollytelling, video that scrubs with scroll, "a site that feels like an experience" | `scroll-craft` | its `references/fourth.md` for Fourth; kie.ai only with Dave's yes |
+| A distinctive scroll-driven marketing page: cinematic or layered hero, scrollytelling, video that scrubs with scroll, "a site that feels like an experience" | `scroll-craft` | kie.ai only with Dave's yes |
 | A conversion landing page, lead capture or sales page from a brief | `landing-page-builder` | `landing-page-score` to grade it |
 | Polish, critique or harden an existing interface | `impeccable` | `ui-audit`; the `ui-compliance-reviewer` agent |
 | A chart, graph, KPI row or dashboard | `dataviz` | none |
 | A published claude.ai page (Artifact) | `artifact-design` | `anthropic-skills:web-artifacts-builder` for multi-component React artifacts |
-| Slides or a deck | `fourth-presentation-suite` (Fourth EBR/QBR/sales), `frontend-slides` (other HTML decks) | none |
+| Slides or a deck | `frontend-slides` (HTML decks) | none |
 | An architecture, sequence or data-flow diagram | `archify` | `excalidraw-mcp` for an editable canvas |
 | React or Next.js performance on the built UI | `react-perf`, `next-best-practices` | the `react-perf-reviewer` agent |
 | Study a reference (URL, screenshot, video) before a build | Dave types `/extract-taste` (public web hosts only) | ffmpeg for video |
@@ -25,9 +23,9 @@ row that matches:
 Pick one primary skill. Do not stack `scroll-craft` and `landing-page-builder` on the same page.
 
 **One copy per skill in Claude Code.** `frontend-design` comes from the official plugin;
-`scroll-craft`, `frontend-slides` and `fourth-presentation-suite` come from this repo. Their
+`scroll-craft` and `frontend-slides` come from this repo. Their
 claude.ai account copies (`anthropic-skills:<name>`) exist for claude.ai on the web and are switched
-off here with `skillOverrides`. Never load an `anthropic-skills:` copy of one of these four in Claude
+off here with `skillOverrides`. Never load an `anthropic-skills:` copy of one of these three in Claude
 Code. Refresh the web copy from the repo when the repo skill changes.
 
 ## Before the first delivery (P06, P07)
@@ -63,7 +61,7 @@ Before calling a design done, look at it in a browser. A green build is not a wo
   `kie.mjs probe` is free. A brief written under "creative delegation" never authorizes spend.
   Each paid job is logged to `<workspace>/kie-spend.jsonl`; report the build's total from
   `spend.mjs --build <name>`.
-- **Never upload confidential or client assets** (Fourth customer material, unreleased product
+- **Never upload confidential or client assets** (customer material, unreleased product
   shots) without asking. Treat anything uploaded as public.
 - **The API key.** `KIE_AI_API_KEY` comes from the environment. Never write it to a `.env` inside a
   build folder or repo: `kie.mjs` searches up to 7 parent folders for one. Absent key = build from

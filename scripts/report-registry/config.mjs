@@ -108,6 +108,7 @@ export const HTTP_URL_RE = /^https?:\/\//i;
 export const LOG_HINT_BY_TYPE = {
   // Retired 2026-07-25; kept so a lookup for a historical VP Weekly row still resolves.
   'VP Weekly': 'ai-report-card/logs/scheduled-run.log (out-of-repo)',
+  // Retired 2026-12-22; kept for the same reason.
   'FourthOS Sponsor': '~/.claude/logs/fourthos-weekly/',
   'System Health': '~/.claude/logs/health-check/',
   'Team Dashboard': '.claude/logs/dashboard-sync/',

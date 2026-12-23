@@ -200,7 +200,6 @@ $script:NAME_MAP = @{
     'Blocklist-Update'          = 'CCv3-Blocklist-Update'
     'Health-Check'              = 'CCv3-Health-Check'
     'AIWeeklyReport'            = 'AIWeeklyReport'
-    'FourthOS-Weekly'           = 'CCv3-FourthOS-Weekly'
     'Outcome-Tagger'            = 'CCv3-Outcome-Tagger'
     'UW-Daily-Snapshot'         = 'CCv3-UW-Daily-Snapshot'
     'Finance-Eval-Weekly'       = 'CCv3-Finance-Eval-Weekly'
@@ -228,8 +227,6 @@ $script:REPORT_TASK_MAP = [ordered]@{
     'Braintrust session scores'       = 'CCv3-Judge-Batch'
     'AI Enablement Exec Presentation' = 'AIWeeklyReport'
     'AI Enablement Weekly Report'     = 'AIWeeklyReport'
-    'FourthOS Sponsor Decks'          = 'CCv3-FourthOS-Weekly'
-    'FourthOS Update Package'         = 'CCv3-FourthOS-Weekly'
     'Self-Improvement Proposals'      = 'CCv3-Self-Improvement-Research'
 }
 

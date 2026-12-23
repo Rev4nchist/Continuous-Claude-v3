@@ -308,7 +308,7 @@ builder.add_mutual_commitments_slide(
     client_name="Torchy's Tacos",
     next_review_date='September 18, 2025',
     contact_name='Sarah Mitchell',
-    contact_email='sarah.mitchell@fourth.com',
+    contact_email='user1@example.com',
 )
 ```
 

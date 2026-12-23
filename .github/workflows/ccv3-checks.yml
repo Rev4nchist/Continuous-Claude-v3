@@ -114,7 +114,7 @@ jobs:
         timeout-minutes: 5
         run: node --test scripts/ratchets/opc-lint-ratchet.test.mjs scripts/ratchets/ccv3-checks-guards-wire.test.mjs scripts/github/pre-pr-config-surface.test.mjs
       - name: tdd skill tidy unit tests
-        run: node --test scripts/skills/tdd-tidy.test.mjs scripts/skills/hooks-skill-template.test.mjs
+        run: node --test scripts/skills/tdd-tidy.test.mjs scripts/skills/hooks-skill-template.test.mjs scripts/skills/retired-design-skills.test.mjs
       - name: fleetops-refresh upload unit tests
         run: node --test .claude/skills/fleetops-refresh/upload-html.test.mjs
       - name: review-status unit tests
@@ -411,6 +411,10 @@ jobs:
         working-directory: .claude/hooks
         timeout-minutes: 5
         run: npm ci --ignore-scripts --no-audit --no-fund
+      # scripts/coordination/board-mcp.mjs imports its MCP package by name, from node_modules at the root. Lockfile install, no scripts.
+      - name: Install the root packages (board MCP, no scripts)
+        timeout-minutes: 5
+        run: npm ci --ignore-scripts --no-audit --no-fund
       # Explicit file names, not a glob: a missing file fails the step, so this gate cannot pass by finding nothing.
       - name: lane board DB tests (render-board, lane-project, lane-dep-claim, lane-dep-done, lane-dep-seed, scratch-db, lane-inbox-id, lane-holder-flags, lane-parked-scope, learning-counts-db)
         timeout-minutes: 5
@@ -503,7 +507,6 @@ jobs:
           scripts/tools/test/safe-replace.test.mjs
           scripts/usage/token-report.test.mjs
           scripts/tri-model/sync-current-state.test.mjs
-          scripts/fourthos-weekly/test/publish-local.test.mjs
           scripts/work-tracker/test/apply-rows.test.mjs
           .claude/skills/session-review/scripts/test/extract.test.mjs
           .claude/skills/session-review/scripts/test/render-html.test.mjs
@@ -552,7 +555,7 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 8
         run: node scripts/github/lane-context-db-gate.mjs
-      # The six coordination probes (scripts/coordination/run-probes.mjs, lane coord-test-suite). Steps of this job, not a job of their
+      # The six coordination probes and the board MCP probe (scripts/coordination/run-probes.mjs). Steps of this job, not a job of their
       # own: review-status.mjs lists the required check runs by job name (test NC8), and a new job would be a new required check.
       # lease, degradation and session-lifecycle run `docker exec continuous-claude-postgres psql`, and a service container has a
       # generated name, so a second Postgres starts here by that name, on host port 5433 (the service holds 5432). The runner makes one
@@ -572,7 +575,7 @@ jobs:
           done
           docker logs continuous-claude-postgres
           exit 1
-      - name: coordination probes (refusal check, then lane-race, lease, claim-sql, degradation, session-lifecycle and dm-delivery on scratch databases)
+      - name: coordination probes (refusal check, then lane-race, lease, claim-sql, degradation, session-lifecycle, dm-delivery and board-mcp on scratch databases)
         if: ${{ !cancelled() }}
         timeout-minutes: 8
         env:
