@@ -68,6 +68,8 @@ export function checkPage(name, pin, text, baseMs, storeTitle) {
     let title = m ? m[1].trim() : '';
     // Both must hold: the saved read is a Dashboard-type page, and the store title is a pinned one. Any other saved title is judged as it is.
     if (pin.store && title === STORE_TYPE_TITLE && storeTitle !== undefined) title = storeTitle.trim();
+    // Page and store text is written by people and this output is read by a model: a title never starts a new output line.
+    title = title.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ');
     if (!title) stop('no title in the saved read');
     else if (!pin.titles.includes(title)) stop(`title "${title.slice(0, 60)}" is not one of: ${pin.titles.join(', ')}`);
     else lines.push(`ok ${name}: title "${title}"`);
