@@ -139,6 +139,7 @@ describe('lane change fires once per batch', () => {
     ['order set --now a b --reason "why"', 'order'],
     ['order clear', 'order'],
     ['band a P1', 'band'],
+    ['band-backfill --apply --p0 none --expect 3', 'band-backfill'],
   ])('%s is a lane change that does not ask', (rest, verb) => {
     const d = decide(bash(`node scripts/coordination/lane.mjs ${rest}`), false);
     expect(d.action).toBe('mark');
@@ -198,6 +199,7 @@ describe('commands that must not fire', () => {
   it('--dry-run on a changing verb', () => {
     expect(decide(bash('node scripts/coordination/lane.mjs apply-kanban --dry-run board.json'), false).action).toBe('none');
     expect(decide(bash('node scripts/coordination/lane.mjs apply-kanban board.json --dry-run'), false).action).toBe('none');
+    expect(decide(bash('node scripts/coordination/lane.mjs band-backfill --dry-run --p0 a,b'), false).action).toBe('none');
   });
 
   it('a real change next to a dry run in another command still fires', () => {

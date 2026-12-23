@@ -16,6 +16,10 @@
  *   D10 the same change is asked again by the next session                         -> stamp nothing
  *   D11 a change that was under 10 minutes old at an ask nobody followed is lost   -> start the range at the last ask, not 10 minutes before it
  *   D12 two sessions that stop during one read both ask                            -> do not read the budget again after the database read
+ *   D13 a change that this session made on another board, or from a folder with no board, never asks -> read only the board of the cwd
+ *   D14 one Stop asks for two boards, or reads a board twice                       -> go on after the first changed board, or keep doubles
+ *   D15 the pending file of another session, or a board with no page, is read      -> list the files of all sessions, or drop the page check
+ *   D16 each more board adds its own time to the Stop                              -> one budget per board
  * The SQL (which kinds count, the board, the time range) is proven end to end on a scratch database with the built hook.
  */
 import * as fs from 'node:fs';
@@ -32,6 +36,7 @@ const TODAY = '2026-12-22';
 const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
 const SID_B = 'bbbbbbbb-0000-4000-8000-000000000002';
 const PAGE = 'TestPageOfTheMainBoard';
+const PAGED = 'TestPageOfASecondBoard';
 
 let tmp = '';
 let dir = '';
@@ -47,6 +52,7 @@ beforeEach(() => {
   fs.writeFileSync(path.join(tmp, 'registry.json'), JSON.stringify({ projects: [
     { name: 'CCv3', key: 'continuous-claude', path: path.join(tmp, 'ccv3'), status: 'active' },
     { name: 'ZZ', key: 'zz-board', path: path.join(tmp, 'zz'), status: 'active' },
+    { name: 'Paged', key: 'paged-board', path: path.join(tmp, 'paged'), status: 'active', laneArtifact: `https://claude.ai/artifact/${PAGED}` },
   ] }));
   fs.writeFileSync(path.join(tmp, 'home', 'continuous-claude', '.claude', 'artifacts.json'), JSON.stringify({ artifacts: [
     { id: 'agentic-os-lane-board', url: `https://claude.ai/artifact/${PAGE}`, publish_from: 'lane-board.html' },
@@ -184,5 +190,59 @@ describe('askFromDatabase', () => {
     };
     expect((await ask(changed)).output).toBeNull();
     expect(asked(SID)).toBeUndefined();
+  });
+
+  describe('the boards that this session changed', () => {
+    // A mark-only verb (band, state, note) leaves a pending file that never asks by itself.
+    const pending = (sid: string, board: string): void => {
+      fs.mkdirSync(dir, { recursive: true });
+      const name = board === 'continuous-claude' ? sid : `${sid}@${board}`;
+      fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({ since: 'x', verbs: ['band'], board, v: 2 }));
+    };
+    const boardsRead = (changed: ReturnType<typeof reader>): string[] => changed.mock.calls.map((c) => c[0]);
+
+    it.each([['a folder with no board', 'nowhere'], ['a folder of another board', 'ccv3']])('D13 from %s: the changed board is read, asked and stamped', async (_name, folder) => {
+      pending(SID, 'paged-board');
+      const changed = vi.fn<Changed>(async (board) => board === 'paged-board');
+      const r = await ask(changed, { payload: { cwd: path.join(tmp, folder) } });
+      expect(reasonOf(r)).toContain('board paged-board does not show');
+      expect(reasonOf(r)).toContain(`https://claude.ai/artifact/${PAGED}`);
+      expect(JSON.parse(fs.readFileSync(budgetFile(SID), 'utf8')).asked).toEqual({ [PAGED]: NOW });
+    });
+
+    it('D14 one Stop asks for one board: the board of the cwd first, each board read one time', async () => {
+      pending(SID, 'continuous-claude');
+      pending(SID, 'paged-board');
+      const both = reader();
+      expect(reasonOf(await ask(both))).toContain('board continuous-claude does not show');
+      expect(boardsRead(both)).toEqual(['continuous-claude']);
+      // The first page is closed now: the next Stop reaches the second board.
+      const next = reader();
+      expect(reasonOf(await ask(next, { now: NOW + MIN }))).toContain('board paged-board does not show');
+      expect(boardsRead(next)).toEqual(['paged-board']);
+    });
+
+    it('D15 a board that only another session changed, or one with no page, is not read', async () => {
+      pending(SID_B, 'paged-board');
+      pending(SID, 'zz-board');
+      const changed = reader();
+      expect((await ask(changed, { payload: { cwd: path.join(tmp, 'nowhere') } })).output).toBeNull();
+      expect(changed).not.toHaveBeenCalled();
+    });
+
+    it('D16 all boards share one time budget', async () => {
+      pending(SID, 'paged-board');
+      vi.useFakeTimers();
+      try {
+        const changed = vi.fn<Changed>(() => new Promise((resolve) => { setTimeout(() => resolve(false), 70); }));
+        let output: object | null | undefined;
+        void ask(changed, { budgetMs: 100 }).then((r) => { output = r.output; });
+        await vi.advanceTimersByTimeAsync(99);
+        expect(boardsRead(changed)).toEqual(['continuous-claude', 'paged-board']);
+        expect(output).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(output).toBeNull();
+      } finally { vi.useRealTimers(); }
+    });
   });
 });
