@@ -704,9 +704,9 @@ export async function askFromDatabase(payload: unknown, env: Env, deps: ChangeDe
     if (closed(readBudgets(env, now))) return none;
     // The stamp comes before the block: a block with no stamp would repeat at the next Stop of every session.
     if (!updateBudget(payload.session_id, env, now, (b) => { b.asked[page.id] = now; })) return none;
-    const reason = blockReason(board, env, 'database');
+    const text = blockReason(board, env, 'database');
     const line = fleetopsLine(env, now);
-    return { output: { decision: 'block', reason: line ? `${reason}\n${line}` : reason } };
+    return { output: { decision: 'block', reason: line ? `${text}\n${line}` : text } };
   } catch {
     return none;
   }

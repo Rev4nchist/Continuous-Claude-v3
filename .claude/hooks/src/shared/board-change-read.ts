@@ -43,7 +43,7 @@ export function realChangeDeps(): ChangeDeps {
           const here = Date.now();
           return (await client.query(CHANGE_SQL, [board, VISIBLE_KINDS, here - sinceMs, here - untilMs])).rows[0]?.changed === true;
         },
-        false,'boardChanged', { quiet: true, totalMs: CHANGE_BUDGET_MS },
+        false, 'boardChanged', { quiet: true, totalMs: CHANGE_BUDGET_MS },
       );
       if (degraded) throw new Error('lane event read degraded');
       return value;

@@ -6912,10 +6912,10 @@ async function askFromDatabase(payload, env, deps, now = Date.now()) {
     if (!updateBudget(payload.session_id, env, now, (b) => {
       b.asked[page.id] = now;
     })) return none;
-    const reason = blockReason(board, env, "database");
+    const text = blockReason(board, env, "database");
     const line = fleetopsLine(env, now);
-    return { output: { decision: "block", reason: line ? `${reason}
-${line}` : reason } };
+    return { output: { decision: "block", reason: line ? `${text}
+${line}` : text } };
   } catch {
     return none;
   }
