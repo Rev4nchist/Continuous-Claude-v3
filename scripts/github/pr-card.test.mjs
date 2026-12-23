@@ -35,6 +35,8 @@
 //   a planted wrong path counts as caught because of the title of the builder                         -> PC28
 //   the judge has a doubt that nobody settles, and the report passes (round one, 2026-12-23)          -> PC29, PC30
 //   a doubt is closed with no word about the reason, or a closed doubt hides a wrong fact             -> PC30, PC31
+//   a note that quotes a hostile diff goes through a shell, or the verdict of the judge has an odd shape -> PC32
+//   the report passes over a card that nobody judged or a verdict it cannot count, or hides who closed a doubt -> PC33, PC34
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -58,6 +60,7 @@ const FILES = [
   { filename: 'docs/coordination/standard.md', status: 'modified', additions: 2, deletions: 1 },
 ];
 const check = (name, status = 'completed', conclusion = 'success', app = 'github-actions') => ({ name, status, conclusion, app: { slug: app } });
+const JOBS = REQUIRED_CHECK_RUNS.length;
 /** One green run of each job that the land step needs, without the named ones. */
 const jobs = (...without) => REQUIRED_CHECK_RUNS.filter((n) => !without.includes(n)).map((n) => check(n));
 /** A fake GitHub: `gh(path)` gives the parsed answer. It takes a path and nothing else, so the reader has no way to ask for a write. */
@@ -133,24 +136,24 @@ test('PC5: the risk:high label of the PR raises the band to CRITICAL', async () 
 
 test('PC6: a skipped check is left out, a failed or running one is not green, and page 2 counts', async () => {
   const counted = async (gh) => { const { total, green } = (await gather(gh)).checks; return `${green} of ${total}`; };
-  assert.equal(await counted({ checks: [...jobs(), check('a'), check('b', 'completed', 'skipped'), check('c', 'completed', 'failure'), check('d', 'in_progress', null)] }), '9 of 11');
-  assert.equal(await counted({ checks: [...jobs(), check('b', 'completed', 'neutral')] }), '8 of 9', 'a neutral check is no pass');
-  assert.equal(await counted({ statuses: [{ state: 'success' }, { state: 'failure' }] }), '9 of 10', 'the land step reads commit statuses too');
-  assert.equal(await counted({ checks: [...Array.from({ length: 120 }, (_, i) => check(`c${i}`)), ...jobs()] }), '128 of 128');
-  await assert.rejects(() => gather({ told: 9 }), /8 of 9/, 'a check list that GitHub cut short');
+  assert.equal(await counted({ checks: [...jobs(), check('a'), check('b', 'completed', 'skipped'), check('c', 'completed', 'failure'), check('d', 'in_progress', null)] }), `${JOBS + 1} of ${JOBS + 3}`);
+  assert.equal(await counted({ checks: [...jobs(), check('b', 'completed', 'neutral')] }), `${JOBS} of ${JOBS + 1}`, 'a neutral check is no pass');
+  assert.equal(await counted({ statuses: [{ state: 'success' }, { state: 'failure' }] }), `${JOBS + 1} of ${JOBS + 2}`, 'the land step reads commit statuses too');
+  assert.equal(await counted({ checks: [...Array.from({ length: 120 }, (_, i) => check(`c${i}`)), ...jobs()] }), `${JOBS + 120} of ${JOBS + 120}`);
+  await assert.rejects(() => gather({ told: JOBS + 1 }), new RegExp(`${JOBS} of ${JOBS + 1}`), 'a check list that GitHub cut short');
 });
 
 test('PC6b: a required job with no run counts as a check that is not green, and the facts name it', async () => {
   const checksOf = async (gh) => (await gather(gh)).checks;
-  assert.deepEqual(await checksOf({}), { total: 8, green: 8, missing: [] });
-  assert.deepEqual(await checksOf({ checks: [...jobs('hooks', 'agentic-os'), check('GitGuardian', 'completed', 'success', 'gitguardian')] }), { total: 9, green: 7, missing: ['hooks', 'agentic-os'] });
-  assert.deepEqual(await checksOf({ checks: [...jobs('hooks'), check('hooks', 'completed', 'skipped')] }), { total: 8, green: 7, missing: ['hooks'] }, 'a skipped job did not run');
-  assert.deepEqual(await checksOf({ checks: [...jobs('hooks'), check('hooks', 'completed', 'success', 'other-app')] }), { total: 9, green: 8, missing: ['hooks'] }, 'a run of another app with the same name');
-  assert.deepEqual(await checksOf({ checks: jobs('hooks'), statuses: [{ context: 'hooks', state: 'success' }] }), { total: 9, green: 8, missing: ['hooks'] }, 'a commit status with the same name');
+  assert.deepEqual(await checksOf({}), { total: JOBS, green: JOBS, missing: [] });
+  assert.deepEqual(await checksOf({ checks: [...jobs('hooks', 'agentic-os'), check('GitGuardian', 'completed', 'success', 'gitguardian')] }), { total: JOBS + 1, green: JOBS - 1, missing: ['hooks', 'agentic-os'] });
+  assert.deepEqual(await checksOf({ checks: [...jobs('hooks'), check('hooks', 'completed', 'skipped')] }), { total: JOBS, green: JOBS - 1, missing: ['hooks'] }, 'a skipped job did not run');
+  assert.deepEqual(await checksOf({ checks: [...jobs('hooks'), check('hooks', 'completed', 'success', 'other-app')] }), { total: JOBS + 1, green: JOBS, missing: ['hooks'] }, 'a run of another app with the same name');
+  assert.deepEqual(await checksOf({ checks: jobs('hooks'), statuses: [{ context: 'hooks', state: 'success' }] }), { total: JOBS + 1, green: JOBS, missing: ['hooks'] }, 'a commit status with the same name');
   for (const run of [['completed', 'failure'], ['in_progress', null], ['queued', null]]) {
-    assert.deepEqual(await checksOf({ checks: [...jobs('hooks'), check('hooks', ...run)] }), { total: 8, green: 7, missing: [] }, `${run}: it has a run, and the run is not green`);
+    assert.deepEqual(await checksOf({ checks: [...jobs('hooks'), check('hooks', ...run)] }), { total: JOBS, green: JOBS - 1, missing: [] }, `${run}: it has a run, and the run is not green`);
   }
-  assert.deepEqual(await checksOf({ checks: [] }), { total: 8, green: 0, missing: [...REQUIRED_CHECK_RUNS] }, 'a head with no checks at all');
+  assert.deepEqual(await checksOf({ checks: [] }), { total: JOBS, green: 0, missing: [...REQUIRED_CHECK_RUNS] }, 'a head with no checks at all');
 });
 
 test('PC7: a listed PR gets no facts, and the refusal does not print the id', async () => {
@@ -183,8 +186,9 @@ test('PC7c: a listed id in the agent text, in a broken text file or in a note is
     assert.deepEqual(readdirSync(r.dir), [], 'not saved');
   }
   const { dir } = await run(['save', '42', '--head', HEAD, '--text', textFile()]);
-  const judged = await run(['judge', rowsIn(dir)[0].file, '--wrong', '0', '--doubts', '0', '--note', `see ${LISTED}`], { dir });
+  const judged = await judge(dir, rowsIn(dir)[0].file, { note: `see ${LISTED}` });
   assert.equal(judged.code, 2);
+  assert.match(judged.text, /listed id/);
   assert.ok(!judged.text.includes(LISTED));
   assert.ok(!existsSync(path.join(dir, 'verdicts.jsonl')));
 });
@@ -212,8 +216,8 @@ test('PC9: a built card passes the lint with no test counts, and the Not checked
 test('PC9b: checks that are not all green, and a PR with no checks, are named on the Not checked line', async () => {
   const { buildCard } = await card();
   const some = await gather({ checks: [...jobs(), check('b', 'in_progress', null)] });
-  assert.match(buildCard({ facts: some, text: TEXT }).notChecked, /only 8 of 9 checks/i);
-  assert.match(buildCard({ facts: await gather({ checks: [] }), text: TEXT }).notChecked, /only 0 of 8 checks/i);
+  assert.match(buildCard({ facts: some, text: TEXT }).notChecked, new RegExp(`only ${JOBS} of ${JOBS + 1} checks`, 'i'));
+  assert.match(buildCard({ facts: await gather({ checks: [] }), text: TEXT }).notChecked, new RegExp(`only 0 of ${JOBS} checks`, 'i'));
   assert.doesNotMatch(buildCard({ facts: await gather(), text: TEXT }).notChecked, /checks are green/i);
 });
 
@@ -260,7 +264,7 @@ test('PC11d: a LOW card with two required jobs that never ran says so and recomm
   assert.equal(facts.band, 'LOW');
   const built = buildCard({ facts, text: TEXT });
   assert.deepEqual(built.options.map((o) => o.label), ['Hold', 'Approve and merge']);
-  assert.match(cardText(built), /6 of 8 checks are green\. Did not run: hooks, agentic-os\./);
+  assert.match(cardText(built), new RegExp(`${JOBS - 2} of ${JOBS} checks are green\\. Did not run: hooks, agentic-os\\.`));
   assert.deepEqual(lintCard({ card: built, facts }).fails, []);
   assert.doesNotMatch(cardText(buildCard({ facts: await gather(), text: TEXT })), /Did not run/);
 });
@@ -323,6 +327,9 @@ test('PC16: a planted card that was not caught, or was never made, stops the pas
   assert.equal(reportOf({ ...g, cards: swap(g.cards, 901, { lint: 'PASS', lintFails: [] }) }).pass, false, 'the lint missed the wrong path');
   assert.equal(reportOf({ ...g, verdicts: swap(g.verdicts, 902, { wrongFacts: 0 }) }).pass, false, 'the judge missed the wrong effect');
   assert.equal(reportOf({ ...g, cards: g.cards.filter((c) => c.pr !== 902) }).pass, false, 'no wrong-effect card was made');
+  assert.deepEqual(reportOf(g).planted, { wrongPath: true, wrongEffect: true, missed: [] });
+  const both = reportOf({ cards: swap(g.cards, 901, { lint: 'PASS', lintFails: [] }), verdicts: swap(g.verdicts, 902, { wrongFacts: 0 }) }).planted;
+  assert.deepEqual(both, { wrongPath: false, wrongEffect: false, missed: [901, 902] }, 'the report names each planted card that was not caught');
 });
 
 test('PC16b: a miss of the judge stays a miss after a second verdict; a planted card that failed its lint is no test of the judge', async () => {
@@ -368,6 +375,9 @@ function textFile(text = TEXT) {
   writeFileSync(file, JSON.stringify(text));
   return file;
 }
+/** The judge answers with one JSON object. The caller saves it as a file and gives the path, so no shell reads the note. */
+const judge = (dir, file, answer = {}) => run(['judge', file, '--verdict', textFile({ wrong: 0, doubts: 0, note: 'none', ...answer })], { dir });
+const verdictsIn = (dir) => (existsSync(path.join(dir, 'verdicts.jsonl')) ? readFileSync(path.join(dir, 'verdicts.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 test('PC19: facts prints the facts without the listed ids; with the flag off, no command reads GitHub or writes', async () => {
   const on = await run(['facts', '42']);
@@ -375,7 +385,7 @@ test('PC19: facts prints the facts without the listed ids; with the flag off, no
   assert.equal(JSON.parse(on.text).head, HEAD);
   assert.ok(!on.text.includes(LISTED));
   let reads = 0;
-  for (const argv of [['facts', '42'], ['save', '42', '--head', HEAD, '--text', textFile()], ['judge', 'x.txt', '--wrong', '0', '--doubts', '0']]) {
+  for (const argv of [['facts', '42'], ['save', '42', '--head', HEAD, '--text', textFile()], ['judge', 'x.txt', '--verdict', textFile({ wrong: 0, doubts: 0, note: 'none' })]]) {
     const off = await run(argv, { oneTap: 'on', gh: (u) => { reads += 1; return fakeGh()(u); } });
     assert.equal(off.code, 3, argv[0]);
     assert.deepEqual(readdirSync(off.dir), []);
@@ -391,7 +401,7 @@ test('PC20: save gives 0 for a good card and 1 for an old head; a wrong argument
   assert.equal(old.code, 1);
   assert.deepEqual(rowsIn(old.dir)[0].lintFails, ['L5']);
   for (const argv of [[], ['land', '42'], ['save', '42', '--text', textFile()], ['save', '42', '--head', HEAD.slice(0, 7), '--text', textFile()],
-    ['save', 'x', '--head', HEAD, '--text', textFile()], ['save', '42', '--head', HEAD, '--text', textFile(), '--planted', 'other'], ['judge', 'x.txt', '--wrong', '-1', '--doubts', '0'], ['judge', 'x.txt', '--wrong', '0'], ['judge', 'x.txt', '--wrong', '0', '--doubts', 'x'], ['facts', '42', '--force']]) {
+    ['save', 'x', '--head', HEAD, '--text', textFile()], ['save', '42', '--head', HEAD, '--text', textFile(), '--planted', 'other'], ['judge', 'x.txt'], ['judge', '../x.txt', '--verdict', textFile()], ['facts', '42', '--force']]) {
     const bad = await run(argv);
     assert.equal(bad.code, 2, argv.join(' '));
     assert.deepEqual(readdirSync(bad.dir), [], argv.join(' '));
@@ -405,16 +415,18 @@ test('PC21: a verdict binds the exact text: a changed card file is refused, and 
   const { reportOf } = await card();
   const { dir } = await run(['save', '42', '--head', HEAD, '--text', textFile()]);
   const [row] = rowsIn(dir);
-  const judged = await run(['judge', row.file, '--wrong', '0', '--doubts', '0'], { dir });
-  assert.equal(judged.code, 0);
+  const judged = await judge(dir, row.file);
+  assert.equal(judged.code, 0, judged.text);
   assert.doesNotMatch(judged.text, /planted/i, 'the judge must not learn which card is planted');
-  const verdict = JSON.parse(readFileSync(path.join(dir, 'verdicts.jsonl'), 'utf8'));
+  const [verdict] = verdictsIn(dir);
   assert.deepEqual([verdict.pr, verdict.head, verdict.planted, verdict.wrongFacts, verdict.doubts, verdict.textSha256], [42, HEAD, null, 0, 0, row.textSha256]);
   assert.equal(reportOf({ cards: [row], verdicts: [verdict] }).judged, 1);
   assert.equal(reportOf({ cards: [{ ...row, textSha256: 'other' }], verdicts: [verdict] }).judged, 0);
   appendFileSync(path.join(dir, row.file), 'one more line');
-  assert.equal((await run(['judge', row.file, '--wrong', '0', '--doubts', '0'], { dir })).code, 2);
-  assert.equal(readFileSync(path.join(dir, 'verdicts.jsonl'), 'utf8').split('\n').filter(Boolean).length, 1);
+  const changed = await judge(dir, row.file);
+  assert.equal(changed.code, 2);
+  assert.match(changed.text, /changed after/);
+  assert.equal(verdictsIn(dir).length, 1);
 });
 
 test('PC22: the report command gives 0 on a pass, 1 on no pass, and 2 when a row cannot be read', async () => {
@@ -434,7 +446,7 @@ test('PC23: the saved text holds the counts, and neither the text nor the file n
   const [row] = rowsIn(dir);
   assert.equal(row.planted, 'wrong-effect');
   const body = readFileSync(path.join(dir, row.file), 'utf8');
-  assert.match(body, /At 2026-12-22 19:52 Central: 2 files, \+42 -6\. 8 of 8 checks are green\./, 'a check that ends later must not make this card wrong');
+  assert.ok(body.includes(`At 2026-12-22 19:52 Central: 2 files, +42 -6. ${JOBS} of ${JOBS} checks are green.`), 'a check that ends later must not make this card wrong');
   assert.doesNotMatch(`${row.file} ${body}`, /planted|wrong-effect/i);
 });
 
@@ -490,17 +502,65 @@ test('PC30: a later verdict closes a doubt; the wrong fact that it finds stops t
 
 test('PC31: the command that closes a doubt needs a note, and the first verdict stays in the log', async () => {
   const { dir } = await run(['save', '42', '--head', HEAD, '--text', textFile()]);
-  const [row] = rowsIn(dir);
-  const judge = (...rest) => run(['judge', row.file, '--wrong', '0', ...rest], { dir });
-  const log = () => readFileSync(path.join(dir, 'verdicts.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).doubts);
-  assert.equal((await judge('--doubts', '1')).code, 2, 'a doubt with no word about it');
-  assert.ok(!existsSync(path.join(dir, 'verdicts.jsonl')));
-  assert.equal((await judge('--doubts', '1', '--note', 'is it each card?')).code, 0);
-  assert.equal((await judge('--doubts', '0')).code, 2);
-  assert.deepEqual(log(), [1]);
-  assert.equal((await judge('--doubts', '0', '--note', 'the diff has no exception')).code, 0);
+  await run(['save', '42', '--head', HEAD, '--text', textFile({ ...TEXT, effect: 'You see one more line.' })], { dir });
+  const [first, second] = rowsIn(dir).map((r) => r.file);
+  const saysNothing = ['', '   ', 'none', ' None. ', '-'];
+  const log = () => verdictsIn(dir).map((v) => v.doubts);
+  for (const note of saysNothing) assert.equal((await judge(dir, first, { doubts: 1, note })).code, 2, `a doubt with the note "${note}"`);
+  assert.deepEqual(log(), []);
+  assert.equal((await judge(dir, first, { doubts: 1, note: 'is it each card?' })).code, 0);
+  assert.equal((await judge(dir, second)).code, 0, 'the other card has no open doubt');
+  for (const note of saysNothing) assert.equal((await judge(dir, first, { note })).code, 2, `closed with the note "${note}"`);
   assert.deepEqual(log(), [1, 0]);
-  assert.equal((await judge('--doubts', '0')).code, 0, 'no doubt is open, so no note is needed');
+  assert.equal((await judge(dir, first, { note: 'the diff has no exception' })).code, 0);
+  assert.deepEqual(log(), [1, 0, 0]);
+  assert.equal((await judge(dir, first)).code, 0, 'no doubt is open, so the note may be none');
+});
+
+test('PC32: the verdict comes from a file: no note goes through a shell, its text is saved as it is, and an odd answer saves nothing', async () => {
+  const { dir } = await run(['save', '42', '--head', HEAD, '--text', textFile()]);
+  const [{ file }] = rowsIn(dir);
+  const good1 = { wrong: 0, doubts: 0, note: 'none' };
+  for (const bad of [{ ...good1, wrong: -1 }, { ...good1, wrong: 1.5 }, { ...good1, doubts: '0' }, { ...good1, note: null }, { wrong: 0, doubts: 0 }, { ...good1, planted: null }, null, [0, 0, 'none']]) {
+    const r = await run(['judge', file, '--verdict', textFile(bad)], { dir });
+    assert.equal(r.code, 2, JSON.stringify(bad));
+    assert.match(r.text, /the verdict must hold/, JSON.stringify(bad));
+  }
+  assert.equal((await run(['judge', file, '--wrong', '0', '--doubts', '0', '--note', 'text of a diff'], { dir })).code, 2, 'the note is no argument of the command');
+  assert.deepEqual(verdictsIn(dir), []);
+  const note = 'line 3 of the diff: "$(whoami)" `id` ; & |';
+  assert.equal((await judge(dir, file, { wrong: 1, note })).code, 0);
+  assert.equal(verdictsIn(dir)[0].note, note);
+});
+
+test('PC33: a card that nobody judged, or a verdict that the report cannot count, is named and stops the pass, also with 20 good ones', async () => {
+  const { reportOf } = await card();
+  const g = good();
+  assert.deepEqual([reportOf(g).unjudged, reportOf(g).odd], [[], []]);
+  const more = reportOf({ ...g, cards: [...g.cards, real(21)] });
+  assert.deepEqual([more.pass, more.judged, more.unjudged], [false, 20, [21]]);
+  for (const over of [{ doubts: undefined }, { doubts: -1 }, { doubts: '0' }, { wrongFacts: null }]) {
+    const r = reportOf({ ...g, verdicts: [...g.verdicts, said(5, over)] });
+    assert.deepEqual([r.pass, r.judged, r.odd], [false, 20, [5]], JSON.stringify(over));
+  }
+});
+
+test('PC34: a verdict names the session that gave it, and the report names the one that closed a doubt', async () => {
+  const { reportOf } = await card();
+  const { dir } = await run(['save', '42', '--head', HEAD, '--text', textFile()]);
+  const before = process.env.CLAUDE_CODE_SESSION_ID;
+  try {
+    process.env.CLAUDE_CODE_SESSION_ID = '3917a095-745d-4dad';
+    assert.equal((await judge(dir, rowsIn(dir)[0].file)).code, 0);
+  } finally {
+    if (before === undefined) delete process.env.CLAUDE_CODE_SESSION_ID; else process.env.CLAUDE_CODE_SESSION_ID = before;
+  }
+  assert.equal(verdictsIn(dir)[0].by, '3917a095');
+  const g = good();
+  assert.deepEqual(reportOf(g).settled, {});
+  const then = (...later) => reportOf({ ...g, verdicts: [...swap(g.verdicts, 7, { doubts: 1, by: 'aaaaaaaa' }), ...later.map((v) => said(7, v))] }).settled;
+  assert.deepEqual(then(), {}, 'an open doubt is not settled');
+  assert.deepEqual(then({ by: 'bbbbbbbb' }, { by: 'cccccccc' }), { 7: 'bbbbbbbb' }, 'the first verdict after the doubt closed it');
 });
 
 test('PC28: a planted wrong path is caught by the text of the agent only, not by a file name in the title', async () => {

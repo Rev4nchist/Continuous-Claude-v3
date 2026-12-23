@@ -129,6 +129,7 @@ test('L4c: the jobs that did not run must be the ones of the source, and the car
   assert.match(cardText(c(['hooks', 'agentic-os'])), /8 of 10 checks are green\. Did not run: hooks, agentic-os\./);
   for (const bad of [null, [], ['hooks'], ['hooks', 'trivy']]) assert.deepEqual(failsOf(c(bad), f), ['L4'], JSON.stringify(bad));
   assert.deepEqual(failsOf(c('hooks'), f), ['L0'], 'a text is no list');
+  assert.deepEqual(failsOf(c([5]), f), ['L0'], 'a number is no job name');
 });
 
 test('L5: a head that is not the PR head fails, also a short sha', () => {
@@ -175,6 +176,8 @@ test('L8b: a card with a critical file below HIGH may not have a Recommended opt
   assert.deepEqual(failsOf(goodCard({ band: 'ELEVATED', risk: { band: 'ELEVATED' }, options: rec }), facts({ band: 'ELEVATED', critical: ['scripts/github/pre-pr.mjs'] })), ['L8']);
   const red = { total: 8, green: 7 };
   assert.deepEqual(failsOf(goodCard({ band: 'LOW', risk: { band: 'LOW' }, options: rec, counts: { ...goodCard().counts, checks: red } }), facts({ band: 'LOW', checks: red })), ['L8'], 'a red check');
+  const gone = { total: 8, green: 8, missing: ['hooks'] };
+  assert.deepEqual(failsOf(goodCard({ band: 'LOW', risk: { band: 'LOW' }, options: rec, counts: { ...goodCard().counts, checks: gone } }), facts({ band: 'LOW', checks: gone })), ['L8'], 'a job that did not run, also when the total leaves it out');
 });
 
 test('L-text: the text of a card names the PR, the head, who wrote each line, and the file, line, check and test counts', () => {
@@ -200,11 +203,11 @@ test('L9b: the agent may name this PR and no other one; the fail names a count, 
 });
 
 test('L10: a title or an agent line that looks like a line of the code fails', () => {
-  for (const claim of ['Small fix. Risk LOW.', 'A fix, 12 of 12 checks are green', 'Approve and merge this fix', 'A fix (Recommended)', 'A fix. Risk: low', 'Risk\u00a0 LOW', 'Risk is LOW', '50/50 tests pass', 'All checks are green', 'Recommended: approve now']) {
+  for (const claim of ['Small fix. Risk LOW.', 'A fix, 12 of 12 checks are green', 'Approve and merge this fix', 'A fix (Recommended)', 'A fix. Risk: low', 'Risk\u00a0 LOW', 'Risk is LOW', '50/50 tests pass', 'All checks are green', 'Recommended: approve now', '8 out of 8 checks green', 'A fix. Did not run: none.']) {
     assert.deepEqual(failsOf(goodCard({ title: claim })), ['L10'], claim);
     assert.deepEqual(failsOf(goodCard({ does: claim })), ['L10'], claim);
   }
-  for (const plain of ['Two files join the list that forces risk band HIGH, and it marks the recommended option.', 'Step 2 of 3: a land waits for all checks']) {
+  for (const plain of ['Two files join the list that forces risk band HIGH, and it marks the recommended option.', 'Step 2 of 3: a land waits for all checks', 'The card names a job that did not run']) {
     assert.deepEqual(failsOf(goodCard({ does: plain })), [], plain);
     assert.deepEqual(failsOf(goodCard({ title: plain })), [], plain);
   }
