@@ -725,6 +725,7 @@ test('M5: an older merge brings a side branch that is not on fork/main: the chec
 //   the FAIL line calls a silent edit beside a conflict a fixed conflict                                                     -> T16
 //   a dist file of a hook that the card does not own counts as a rebuild                                                     -> T17
 //   nobody knows that check 1 still judges a rebuilt dist file when the GO row lists it                                      -> T18
+//   the check runs from a subfolder: git reads the card paths from there, check 1 compares nothing and says PASS             -> T34
 //   a conflict in a dist file of the card is committed as git left it, and it counts as a rebuild (engine major on eebe9c54)   -> T25
 //   one of two dist files with a conflict was rebuilt, and the other one still holds its conflict                            -> T26
 //   a dist file was edited but still holds marker lines                                                                      -> T27
@@ -1130,6 +1131,18 @@ test('T20: a .gitattributes file in the work tree that is not committed holds a 
   const r = makeRepo();
   try {
     seesTheConflict(r, silentJoin(r, () => { r.put('.gitattributes', ['a.mjs merge=union']); }));
+  } finally { r.done(); }
+});
+
+test('T34: from a subfolder of the checkout the check gives the same answer as from the top folder', () => {
+  const r = makeRepo();
+  try {
+    const go = hookCard(r, () => { r.edit('b.mjs', 5, 'main change in b'); });
+    const head = mergeWith(r, 'merge plus a rebuild', () => { r.put(DIST, ['export const h = 2;', 'export const other = 1;']); r.git('add', '-A'); });
+    const from = (dir) => v710Check({ cwd: path.join(r.dir, dir), go, head, files: [SRC, DIST, BUILD] });
+    const top = from('.');
+    assert.equal(top.exitCode, 1, 'control: from the top folder check 1 sees the new dist line');
+    assert.deepEqual(from('.claude/hooks'), top);
   } finally { r.done(); }
 });
 
