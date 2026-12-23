@@ -12,12 +12,12 @@ const chiDay = (iso) => iso.slice(0, 10);
 const BUILD = join(dirname(fileURLToPath(import.meta.url)), 'build-v2-data.mjs');
 
 test('pr days: an unreadable fork owner still counts the pull request merges', () => {
-  const lines = ['2026-11-30T10:00:00-06:00\tMerge pull request #11 from someone/branch-a', '2026-12-01T10:00:00-06:00\tMerge pull request #12 from someone/branch-b', '2026-12-01T11:00:00-06:00\tMerge branch main into x'];
+  const lines = ['2026-11-30T10:00:00-06:00\ta b\tMerge pull request #11 from someone/branch-a', '2026-12-01T10:00:00-06:00\ta b\tMerge pull request #12 from someone/branch-b', '2026-12-01T11:00:00-06:00\ta b\tMerge branch main into x'];
   assert.deepEqual(prDaysOf(lines, '', chiDay), ['2026-11-30', '2026-12-01']);
 });
 
 test('pr days: a named owner counts only its own pull requests', () => {
-  const lines = ['2026-11-30T10:00:00-06:00\tMerge pull request #11 from Rev4nchist/a', '2026-12-01T10:00:00-06:00\tMerge pull request #12 from other/b'];
+  const lines = ['2026-11-30T10:00:00-06:00\ta b\tMerge pull request #11 from Rev4nchist/a', '2026-12-01T10:00:00-06:00\ta b\tMerge pull request #12 from other/b'];
   assert.deepEqual(prDaysOf(lines, 'Rev4nchist', chiDay), ['2026-11-30']);
 });
 
@@ -287,10 +287,15 @@ test('area of a lane: the 2027 row holds the parked lanes and no other', () => {
 
 // Card pages-v2-data-run-export, step 8: the remaining counts.
 test('pr days: a squash land counts, and a subject that only names a number does not', () => {
-  const lines = ['2026-11-30T10:00:00-06:00\tMerge pull request #11 from Rev4nchist/a', '2026-12-01T10:00:00-06:00\tfix: a squash land (#12)', '2026-12-02T10:00:00-06:00\tfix: see #13 for why', '2026-12-03T10:00:00-06:00\tMerge pull request #14 from other/b'];
+  const lines = ['2026-11-30T10:00:00-06:00\ta b\tMerge pull request #11 from Rev4nchist/a', '2026-12-01T10:00:00-06:00\ta\tfix: a squash land (#12)', '2026-12-02T10:00:00-06:00\ta\tfix: see #13 for why', '2026-12-03T10:00:00-06:00\ta b\tMerge pull request #14 from other/b'];
   assert.deepEqual(prDaysOf(lines, 'Rev4nchist', chiDay), ['2026-11-30', '2026-12-01']);
-  const upstream = '2026-11-01T10:00:00-06:00\tdocs: from the project this one was forked from (#9)';
+  const upstream = '2026-11-01T10:00:00-06:00\ta\tdocs: from the project this one was forked from (#9)';
   assert.deepEqual(prDaysOf([upstream, ...lines], 'Rev4nchist', chiDay), ['2026-11-30', '2026-12-01'], 'before the first pull request of the fork it is not our land');
+});
+
+test('pr days: parents tell a merge from a squash land, not the first word of the title', () => {
+  const lines = ['2026-11-30T10:00:00-06:00\ta b\tMerge pull request #11 from Rev4nchist/a', '2026-12-01T10:00:00-06:00\ta\tMerge the two lane readers (#15)', '2026-12-02T10:00:00-06:00\ta b\tMerge branch main into x (#99)'];
+  assert.deepEqual(prDaysOf(lines, 'Rev4nchist', chiDay), ['2026-11-30', '2026-12-01']);
 });
 
 test('ties:the best day is the latest of the tied days and says how many tie, the longest streak is the later one', () => {

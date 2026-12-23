@@ -154,6 +154,22 @@ test('RC7: Today lands that differ from git fail', () => {
   assert.match(r.stdout, /R2 FAIL facts\.lands: Today has 0, git has 1/);
 });
 
+test('RC14: the recount of the Today lands leaves out a merge of another owner', () => {
+  const repo = join(ROOT, 'two-owners');
+  execFileSync('git', ['clone', '-q', REPO, repo]);
+  const run = (args, when) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+    encoding: 'utf8', env: when ? { ...process.env, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when } : process.env,
+  }).trim();
+  run(['remote', 'add', 'fork', 'https://github.com/Rev4nchist/x.git']);
+  run(['checkout', '-q', '-b', 'theirs']);
+  run(['commit', '--allow-empty', '-m', 'their work'], '2026-12-23T08:00:00-06:00');
+  run(['checkout', '-q', 'main']);
+  run(['merge', '--no-ff', '-m', 'Merge pull request #9 from other/theirs', 'theirs'], '2026-12-23T08:30:00-06:00');
+  const dir = runFolder((r) => { r.facts.ref_sha = run(['rev-parse', 'HEAD']); r.facts.lands = [{ pr: 2 }, { pr: null }]; });
+  const r = spawnSync(process.execPath, [SCRIPT, '--facts', join(dir, 'facts.json'), '--repo', repo, '--today-only'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, out(r));
+});
+
 test('RC10: a held name excuses a blank cell only; a value shown under it fails and prints no number', () => {
   const r = check(runFolder((run) => {
     row(run, '2026-12-22').commits = 7;
