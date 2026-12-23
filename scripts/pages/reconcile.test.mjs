@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +32,11 @@ before(() => {
   land(1, 'b1', '2026-12-22T09:00:00-06:00', '2026-12-22T11:00:00-06:00'); // 22 Dec: 2 commits, 1 land
   land(2, 'b2', '2026-12-23T01:00:00-06:00', '2026-12-23T07:00:00-06:00'); // 23 Dec: 2 commits, 1 land
   TIP = git(['rev-parse', 'HEAD']);
+  // One typed source that git does not track: its age comes from the file time.
+  const typed = join(REPO, 'scripts', 'coordination', 'lane-projects.json');
+  mkdirSync(dirname(typed), { recursive: true });
+  writeFileSync(typed, '{}\n');
+  utimesSync(typed, new Date('2026-12-21T10:00:00-06:00'), new Date('2026-12-21T10:00:00-06:00'));
 });
 after(() => rmSync(ROOT, { recursive: true, force: true }));
 
@@ -81,7 +86,7 @@ test('RC1: a page that agrees with git exits 0 and prints the age of the typed s
   assert.equal(r.status, 0, out(r));
   assert.match(r.stdout, /R1 ok/);
   assert.match(r.stdout, /R2 ok/);
-  assert.match(r.stdout, /R6 .*lane-projects\.json/);
+  assert.match(r.stdout, /R6 scripts\/coordination\/lane-projects\.json: changed 2026-12-21, 2 days old/);
 });
 
 test('RC2: the page of 23 Dec built from the nightly export fails R1 and R2 names the missing day and its lands', () => {
@@ -141,6 +146,47 @@ test('RC7: Today lands that differ from git fail', () => {
   const r = check(runFolder((run) => { run.facts.lands = []; }));
   assert.equal(r.status, 1, out(r));
   assert.match(r.stdout, /R2 FAIL facts\.lands: Today has 0, git has 1/);
+});
+
+test('RC10: a held name excuses a blank cell only; a value shown under it fails and prints no number', () => {
+  const r = check(runFolder((run) => {
+    row(run, '2026-12-22').commits = 7;
+    row(run, '2026-03-01').commits = 8;
+    run.rollup['w1.now.prs'] = [9, ''];
+    run.held = ['history.commits[2026-12-22]', 'history.commits[2026-03-01]', 'rollup.value[w1.now.prs]'];
+  }));
+  assert.equal(r.status, 1, out(r));
+  const fails = r.stdout.split('\n').filter((l) => l.startsWith('R2 FAIL'));
+  for (const name of ['history.commits[2026-12-22]', 'rollup.value[w1.now.prs]']) {
+    assert.ok(fails.some((l) => l === `R2 FAIL ${name}: named as held back, but the cell shows a value`), out(r));
+  }
+  assert.ok(fails.includes('R2 FAIL history.csv commits: 1 older cells are named as held back but show a value, the first is 2026-03-01'), out(r));
+});
+
+test('RC11: a window date that the build held back is not compared and does not fail', () => {
+  const r = check(runFolder((run) => { run.rollup['w7.from'] = ['', '2026-12-…']; run.held = ['rollup.text[w7.from]']; }));
+  assert.equal(r.status, 0, out(r));
+  assert.match(r.stdout, /rollup\.text\[w7\.from\]: held back, not compared/);
+});
+
+test('RC12: an export time cut to whole seconds does not fail at the lower bound of R1', () => {
+  // The build allows 60 s before the facts clock on the full time. The cell that it writes has no milliseconds.
+  const at = (exportedAt) => check(runFolder((run) => { run.facts.asof.iso = '2026-12-23T14:15:16.900Z'; run.exportedAt = exportedAt; }));
+  const edge = at('2026-12-23T14:14:16Z');
+  assert.equal(edge.status, 0, out(edge));
+  assert.equal(at('2026-12-23T14:14:15Z').status, 1);
+});
+
+test('RC13: --today-only recounts the Today lands with no progress folder, and needs the flag', () => {
+  const alone = (change, ...flags) => spawnSync(process.execPath, [SCRIPT, '--facts', join(runFolder(change), 'facts.json'), '--repo', REPO, ...flags], { encoding: 'utf8' });
+  const good = alone(undefined, '--today-only');
+  assert.equal(good.status, 0, out(good));
+  assert.match(good.stdout, /Lane Progress not checked/);
+  const bad = alone((run) => { run.facts.lands = []; }, '--today-only');
+  assert.equal(bad.status, 1, out(bad));
+  assert.match(bad.stdout, /R2 FAIL facts\.lands: Today has 0, git has 1/);
+  assert.equal(alone(undefined).status, 2, 'no progress folder and no flag');
+  assert.equal(check(runFolder(), '--today-only').status, 2, 'a progress folder and the flag together');
 });
 
 test('RC8: what cannot be checked exits 2, never 0', () => {
