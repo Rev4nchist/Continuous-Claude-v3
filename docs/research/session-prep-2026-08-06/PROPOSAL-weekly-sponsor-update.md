@@ -10,7 +10,7 @@ Every Thursday morning, before the meeting, a reviewed three-tier package is liv
 - **Tier 2 — Deep dive.** A teaching walkthrough of the flagship project, for the weeks you want the detail.
 - **Tier 3 — Archive.** The structured Notion record behind both.
 
-The one-pass promise: Carly can get the ask, what changed, and what it makes possible in a single phone read. If a week needs a second pass, the week failed. Christian gets the evidence grades and soundness numbers one click down. Nothing reaches you that Dave has not reviewed the day before.
+The one-pass promise: VP can get the ask, what changed, and what it makes possible in a single phone read. If a week needs a second pass, the week failed. CTO gets the evidence grades and soundness numbers one click down. Nothing reaches you that Dave has not reviewed the day before.
 
 ## 2. The weekly rhythm
 
@@ -52,9 +52,9 @@ The mechanical requirement is already fixed: cockpit decision/output rows and ea
 
 ### Pillar 3 — External Developer Portal
 
-A standing section assembled from two sources: the FourthOS project row (the boundary-decision status — currently "awaiting Christian's answer in writing") and a carried-forward ledger seeded once from the portal brief (the four outstanding access items, the D-2 catalog security gate, the displaced developer-access spike). The ledger itself is DESIGNED·NEXT; it is one Notion list, no new database, no sync job.
+A standing section assembled from two sources: the FourthOS project row (the boundary-decision status — currently "awaiting CTO's answer in writing") and a carried-forward ledger seeded once from the portal brief (the four outstanding access items, the D-2 catalog security gate, the displaced developer-access spike). The ledger itself is DESIGNED·NEXT; it is one Notion list, no new database, no sync job.
 
-Each week the section renders **delta only**: what changed, what is still open and for how many days. The boundary question shows its age ("asked 07-30, open N days"), not re-presented as new. Contradictions on record stay quoted as contradictions, not averaged. Every portal surface carries its honesty badge — most are DESIGNED·NEXT and say so. Once Christian's written answer lands, the same section shows what it unblocked.
+Each week the section renders **delta only**: what changed, what is still open and for how many days. The boundary question shows its age ("asked 07-30, open N days"), not re-presented as new. Contradictions on record stay quoted as contradictions, not averaged. Every portal surface carries its honesty badge — most are DESIGNED·NEXT and say so. Once CTO's written answer lands, the same section shows what it unblocked.
 
 **Cost:** Dave ticks and dates ledger items inside the Tuesday 15-minute close. No weekly re-narration.
 
@@ -66,7 +66,7 @@ The rules that already govern the pipeline continue to govern this: the Clarity 
 
 1. **Hold the Thursday slot** and read Tier 1 before or in the meeting — one phone pass.
 2. **Turn decisions around in-meeting or by Friday.** An unanswered ask reappears each week with its age and cost of waiting, tracked by hand until the decision-latency line ships (DESIGNED·NEXT, v4) — it carries forward until answered.
-3. **Christian: the portal boundary answer, in writing.** It has been open since 07-30 and gates Pillar 3 scoping.
+3. **CTO: the portal boundary answer, in writing.** It has been open since 07-30 and gates Pillar 3 scoping.
 
 ## 6. Failure modes and how they are handled
 

@@ -84,7 +84,7 @@ Two correct writers can produce one wrong outcome in a customer's records; order
 
 `Weakest link:` one speaker, nothing measured; the chassis link is my inference.
 `Wrong if:` NetSuite and Zendesk stay read-only.
-`Cost:` hours · owner Program lead · decision owner Carly · before NetSuite kickoff.
+`Cost:` hours · owner Program lead · decision owner VP · before NetSuite kickoff.
 
 **D-2 · Portal → the tool catalog · ESCALATE · NEXT · new**
 
@@ -97,7 +97,7 @@ The portal cannot publish installable tools without a security gate, which is no
 
 `Weakest link:` self-reported scale, no cost figure.
 `Wrong if:` the portal ships read-only docs, no installable tools.
-`Cost:` about a sprint · owner unassigned · decision owner Christian · before scope freezes.
+`Cost:` about a sprint · owner unassigned · decision owner CTO · before scope freezes.
 
 **D-3 · Salesforce → the 13-role test's pass criteria · ADOPT · NEXT · extends**
 
@@ -163,7 +163,7 @@ We can upgrade models without quietly losing skills we shipped: each carries a c
 
 ### Set aside, shelved, confirmed
 
-- **Set aside — publishing our harness practice as funded work.** A resourcing decision, not a research finding. Trigger: the first external request. Watcher: Program lead, with Carly outside this docket.
+- **Set aside — publishing our harness practice as funded work.** A resourcing decision, not a research finding. Trigger: the first external request. Watcher: Program lead, with VP outside this docket.
 - **Shelf — re-resolving every figure an answer prints against the source record, the model emitting a reference, not the value** [vid:Tt2kX2sgQio @11:15]. Vendor-only mechanism rows. Trigger: NetSuite kickoff. Watcher: Program lead.
 - **Held at the cap.** Four drafted, not carded: PILOT a redundant-call check on connector logs [vid:q2JrUKBMf0w @3:14], last because no source showed a trajectory check beating an answer check; PILOT a one-open-PR ceiling per loop [vid:xIt_mTQp6mY @15:53]; ADOPT one reasoner owning the whole answer [vid:u6jJcIFDLE4 @9:03]; PILOT a knowledge graph as a traversal boundary [vid:u6jJcIFDLE4 @10:54]. Carded next week or dropped.
 

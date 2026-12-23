@@ -6,7 +6,7 @@
 // inject markup — the client renders the pre-sanitized HTML via innerHTML safely.
 //
 // The assembler does NO I/O. build.mjs reads + parses the proposal files and passes
-// the normalized array IN. Mirrors scripts/project-cards/assembler.mjs conventions:
+// the normalized array IN. Mirrors the archived status card assembler:
 // template loaded once, single-pass {{TOKEN}} substitution that fails loud, plus the
 // skill-forge /*__EMBEDDED_DATA__*/ JSON-injection pattern for the proposal payload.
 import { readFileSync } from 'node:fs';

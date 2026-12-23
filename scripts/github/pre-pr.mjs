@@ -289,7 +289,7 @@ const COORD_DRILL_TESTS = [
   'scenarios',
 ].map((n) => `scripts/coordination/coord-drill-2/${n}.test.mjs`);
 // Step 2c of card coord-test-gate-coverage: every test file of two folders, by name (a missing file fails the gate). Each ran alone in under 0.2 s; their transports are mocked.
-const PROJECT_CARDS_TESTS = ['aliases', 'assemble', 'bind', 'cockpit-pair', 'cockpit', 'digest', 'history', 'mobile-brief', 'notion-create', 'notion-query', 'notion-section', 'page-lock', 'pm-notes-queue', 'queue', 'refresh-batch', 'state', 'sweep', 'triage', 'util'].map((n) => `scripts/project-cards/test/${n}.test.mjs`);
+const PROJECT_CARDS_TESTS = ['notion-create', 'notion-query', 'notion-section', 'page-lock', 'util'].map((n) => `scripts/project-cards/test/${n}.test.mjs`);
 const REPORT_REGISTRY_TESTS = ['artifact-url', 'backfill', 'check-drift', 'conventions', 'detector-coverage-matrix', 'emit-run', 'health-mirror', 'make-run', 'reconcile', 'refresh-pages', 'trust-metrics', 'upsert', 'watchdog', 'weekend-plan'].map((n) => `scripts/report-registry/test/${n}.test.mjs`);
 // Step 2b: small test files of folders that had no gate. Each ran alone in under 4 s (1.5 s for most).
 const SCRIPTS_MISC_TESTS = ['scripts/check-agent-model-drift.test.mjs', 'scripts/hooks/hook-trace-report.test.mjs', 'scripts/hooks/trace-marker-check.test.mjs', 'scripts/tools/test/safe-replace.test.mjs', 'scripts/usage/token-report.test.mjs', 'scripts/tri-model/sync-current-state.test.mjs', 'scripts/work-tracker/test/apply-rows.test.mjs', '.claude/skills/session-review/scripts/test/extract.test.mjs', '.claude/skills/session-review/scripts/test/render-html.test.mjs'];
