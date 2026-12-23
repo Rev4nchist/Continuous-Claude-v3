@@ -123,6 +123,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { netCheck } from './lib/net-check.mjs';
 import { findOsv as defaultFindOsv, osvAdvisory } from './lib/osv-advisory.mjs';
 import { findPssa as defaultFindPssa, pssaAdvisory } from './lib/pssa-advisory.mjs';
 import { findZizmor as defaultFindZizmor, zizmorAdvisory } from './lib/zizmor-advisory.mjs';
@@ -3011,7 +3012,7 @@ function repoRoot() {
   return r.status === 0 && r.stdout.trim() ? path.resolve(r.stdout.trim()) : null;
 }
 
-const EXIT_HELP = 'exit codes: exit 0 pass; exit 1 fail, no stamp; exit 2 usage error, an unreadable body file, or not inside a git repository (nothing ran); exit 3 stopped by an error; exit 75 the run lock said wait';
+const EXIT_HELP = 'exit codes: exit 0 pass; exit 1 fail, no stamp; exit 2 usage error, an unreadable body file, or not inside a git repository (nothing ran); exit 3 stopped by an error; exit 75 the run lock said wait, or a host did not answer (nothing ran)';
 
 const EXIT_LOCK_WAIT = 75; // "the run lock said wait". Same code as the run-lock CLI (EXIT_WAIT in run-lock.mjs).
 
@@ -3369,6 +3370,9 @@ async function main() {
     }
     process.exit(1);
   }
+  // Card small-fixes-1223: a dead network stops the run here, in seconds, before it takes a place. Exit 75: nothing ran, try again later.
+  const net = await netCheck({ hosts: ['https://github.com/', 'https://api.github.com/', ...(args.includes('--skip-cr') ? [] : ['https://app.coderabbit.ai/'])], limitMs: 5000 });
+  if (!net.ok) { console.error(`pre-pr: ${net.line}. Nothing ran and no place was taken.`); process.exit(EXIT_LOCK_WAIT); }
   const held = await takeRunLock({ bodyPath, wait, factsOf: () => {
     const git = makeGit(root);
     const remote = mode === 'app' ? appRunOf(git).contract?.remote : null;
