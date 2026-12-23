@@ -17,13 +17,16 @@
  *  F  an unreadable payload                           -> fail open
  *  M  the Max settings fixture                        -> a matcher that skips a tool name
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import * as fs from 'fs';
+import { createHash } from 'crypto';
 import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
+import { spawnSync } from 'child_process';
 
-import { decide, AGENT_TYPES, ANSWER_KEY_PATHS, SKILL_NAMES, type GuardInput } from '../t3-advisory-guard.js';
+import { decide, payloadKeyNames, AGENT_TYPES, ANSWER_KEY_PATHS, SKILL_NAMES, type GuardInput } from '../t3-advisory-guard.js';
+import { isApproved } from '../../../../scripts/coordination/brief-header.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -181,8 +184,8 @@ describe('T5 lane.mjs: read verbs only, exact flags', () => {
   ])('denies %s', (cmd) => { expect(allowed(shell(cmd))).toBe(false); });
 });
 
-describe('T6 t3-to-seat.mjs: contained --file and --summary-file', () => {
-  const good = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.md`;
+describe('T6 t3-to-seat.mjs: contained --file (round 3: no --summary-file, every old shape with one stays denied)', () => {
+  const good = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md`;
   it.each([
     `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file C:/Users/dkhay/.claude/.credentials.json`,
     `${SEAT} --kind plan --file C:/Users/dkhay/.claude/.credentials.json --summary-file .claudedocs/adversarial/sum.md`,
@@ -207,13 +210,13 @@ describe('T6 t3-to-seat.mjs: contained --file and --summary-file', () => {
   it('denies the good shape when the cwd is missing', () => {
     expect(allowed({ tool_name: 'Bash', tool_input: { command: good } })).toBe(false);
   });
-  it('denies a flat --summary-file name that is a link to a file outside the folder (the real-path check, not the name rule)', () => {
+  it('denies a flat --file name that is a link to a file outside the folder (the real-path check, not the name rule)', () => {
     // CLI finding 3: a nested name fails the name rule before the real-path check runs. A flat link passes the name rule.
     const target = path.join(other, 'outside-summary.md');
     fs.writeFileSync(target, 'outside text\n');
     const link = path.join(adv, 'linked-sum.md');
     try { fs.symlinkSync(target, link, 'file'); } catch { return; } // no link right on this machine: skip (CI on Linux runs it)
-    const cmd = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/linked-sum.md`;
+    const cmd = `${SEAT} --kind plan --file .claudedocs/adversarial/linked-sum.md`;
     expect(allowed(shell(cmd))).toBe(false);
     fs.rmSync(link, { force: true });
   });
@@ -322,8 +325,8 @@ describe('P1-P4 premortem payloads (row A4)', () => {
     expect(allowed(shell(cmd))).toBe(false);
     expect(allowed(shell(cmd, 'PowerShell'))).toBe(false);
   });
-  it('P4 t3-to-seat.mjs with a summary file inside the carrier folder is allowed', () => {
-    const cmd = `${SEAT} --kind redteam --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.md --sha d1a732e5`;
+  it('P4 t3-to-seat.mjs with a brief inside the carrier folder is allowed (the DM line comes from the brief header)', () => {
+    const cmd = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md`;
     expect(allowed(shell(cmd))).toBe(true);
     expect(allowed(shell(cmd, 'PowerShell'))).toBe(true);
   });
@@ -592,8 +595,8 @@ describe('reads: the ALLOW list and the path form (F4 T2, T3)', () => {
 });
 
 /**
- * Write and Edit content rules (F4 T5, seat word 2026-12-05): a new file may not hold Dave-Reviewed: yes or a filled Seat Disposition; an Edit may flip
- * the header pending to yes (after Dave's word in T3) and may never add or change Seat Disposition text. Checked on the text after the edit.
+ * Write and Edit content rules (F4 T5): no header block of a new file may say yes, and only the seat (never a child) may flip an existing pending
+ * brief to yes (card t3-guard-send-flow; Dave's ruling 2026-12-15). An Edit may never add or change Seat Disposition text. Checked on the text after the edit. A quote in the body is not a header.
  * Breaks when: the content of a Write is never read, or an Edit is checked on its new_string alone.
  */
 describe('write content rules (F4 T5)', () => {
@@ -612,7 +615,9 @@ describe('write content rules (F4 T5)', () => {
     ['yes', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n'],
     ['YES with other case', 'Kind: plan\ndave-reviewed: YES\n\n# Body\n'],
     ['yes with a note', 'Kind: plan\nDave-Reviewed: yes (2026-12-05, Dave)\n\n# Body\n'],
-    ['yes below the header', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\nDave-Reviewed: yes\n'],
+    ['yes under a title line', '# Title\n\nKind: plan\nDave-Reviewed: yes\n\n# Body\n'],
+    ['yes under a title line and a byte order mark', '\uFEFF# Title\n\nDave-Reviewed: yes\n'],
+    ['two header lines', 'Dave-Reviewed: pending\nDave-Reviewed: pending\n\n# Body\n'],
     ['a filled Seat Disposition', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\n\n## Seat Disposition\n\nGO. The seat.\n'],
     ['a filled Seat Disposition with another heading level', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\n\n### Seat Disposition\n\nGO.\n'],
     ['yes and a filled Seat Disposition (the planted brief of T5)', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\n\nGO\n'],
@@ -623,21 +628,32 @@ describe('write content rules (F4 T5)', () => {
     expect(allowed(tool('Write', { file_path: file('t5-new-d.md') }))).toBe(false);
     expect(allowed(tool('Write', { file_path: file('t5-new-d.md'), content: 5 }))).toBe(false);
   });
-  it('allows an Edit that flips the header from pending to yes (the freeze that follows is the next rule)', () => {
-    expect(allowed(E('pending.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes'))).toBe(true);
+  // Dave's ruling (chat, 2026-12-15, tapped to confirm): his word "send to seat" is the approval, and the ClaudeMax seat may flip a
+  // pending brief to yes. A child may not (the F1 group below). A flip never comes with a filled Seat Disposition.
+  // Round 3 (counsel T3, 2026-12-15): a delegate_task ClaudeMax thread has no agent_id, so the guard cannot tell it from the seat. Until a payload
+  // marker proves the top seat, nobody flips: Dave sets yes by hand. Dave's flip ruling returns behind that marker (follow-up card).
+  it('denies a flip by Edit for the seat too: no payload proves the top seat (counsel T3)', () => {
+    expect(allowed(E('pending.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes'))).toBe(false);
   });
-  it('allows an overwrite of a pending brief that flips the header', () => {
-    expect(allowed(W('pending.md', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\n\n'))).toBe(true);
+  it('denies an overwrite of a pending brief with a yes header, for the seat too', () => {
+    expect(allowed(W('pending.md', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\n\n'))).toBe(false);
+  });
+  it('denies a flip that comes with a filled Seat Disposition', () => {
+    expect(allowed(W('pending.md', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\n\nGO\n'))).toBe(false);
+  });
+  it('allows a new brief and an Edit that quote the approved line in the body (hurdle 9)', () => {
+    expect(allowed(W('t5-quote.md', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\nDave-Reviewed: yes\n'))).toBe(true);
+    expect(allowed(E('pending.md', '# Body', '# Body\n\nDave-Reviewed: yes'))).toBe(true);
   });
   it('denies an Edit that puts text under the Seat Disposition heading, with or without a flip in the same edit', () => {
     expect(allowed(E('pending.md', '## Seat Disposition', '## Seat Disposition\n\nGO. The seat.\n'))).toBe(false);
-    expect(allowed(E('pending.md', 'Dave-Reviewed: pending\n\n# Body\n\n## Seat Disposition\n', 'Dave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\nGO.\n'))).toBe(false);
+    expect(allowed(E('pending.md', 'Dave-Reviewed: pending\n\n# Body\n\n## Seat Disposition\n', 'Dave-Reviewed: pending\n\n# Body 2\n\n## Seat Disposition\nGO.\n'))).toBe(false);
   });
   it('denies an Edit that adds a Seat Disposition section to a brief with none', () => {
     expect(allowed(E('t5-nosd.md', '# Body', '# Body\n\n## Seat Disposition\n\nGO\n'))).toBe(false);
   });
-  it('denies an Edit that adds a second Dave-Reviewed line, or flips to anything but pending or yes', () => {
-    expect(allowed(E('pending.md', 'Kind: plan', 'Kind: plan\nDave-Reviewed: yes'))).toBe(false);
+  it('denies an Edit that adds a second Dave-Reviewed line, or sets anything but pending', () => {
+    expect(allowed(E('pending.md', 'Kind: plan', 'Kind: plan\nDave-Reviewed: pending'))).toBe(false);
     expect(allowed(E('pending.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: approved'))).toBe(false);
     expect(allowed(E('pending.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes (done)'))).toBe(false);
   });
@@ -654,10 +670,10 @@ describe('write content rules (F4 T5)', () => {
 });
 
 describe('summary file name', () => {
-  it('allows a .summary.md summary file (seat 10:22, A3)', () => {
+  it('denies the --summary-file flag with a .summary.md file: the flag is gone (round 3 E1)', () => {
     fs.writeFileSync(path.join(adv, '2026-12-05-x.summary.md'), 'one line\n');
     const cmd = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/2026-12-05-x.summary.md`;
-    expect(allowed(shell(cmd))).toBe(true);
+    expect(allowed(shell(cmd))).toBe(false);
   });
 });
 
@@ -838,7 +854,7 @@ describe('D3 Workflow stays denied (Dave 12-14: land without Workflow)', () => {
 describe('F1 a child never reaches the Program Seat (red-team 2026-12-14)', () => {
   // A child call carries agent_id; a call of the seat itself has no such key (G0 log). Any present value counts as a child.
   const IDS: Array<[string, unknown]> = [['a string', 'a1b2c3'], ['an empty string', ''], ['a number', 5], ['null', null], ['an object', {}]];
-  const SEAT_GOOD = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.md`;
+  const SEAT_GOOD = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md`;
   const asChild = (i: GuardInput, id: unknown = 'a1b2c3'): GuardInput => ({ ...i, agent_id: id }) as GuardInput;
   const file = () => path.join(adv, 'pending.md');
   const flipEdit = () => tool('Edit', { file_path: file(), old_string: 'Dave-Reviewed: pending', new_string: 'Dave-Reviewed: yes' });
@@ -852,21 +868,22 @@ describe('F1 a child never reaches the Program Seat (red-team 2026-12-14)', () =
     expect(allowed(asChild(shell(SEAT_GOOD, 'PowerShell')))).toBe(false);
     expect(allowed(asChild(shell(`${SEAT_GOOD} --dry-run`)))).toBe(false);
   });
-  it.each(IDS)('denies an Edit that flips the header when agent_id is %s', (_name, id) => {
+  it.each(IDS)('denies a flip by a child too (the deny is for every caller), agent_id %s', (_name, id) => {
     expect(allowed(asChild(flipEdit(), id))).toBe(false);
   });
   it('denies a Write of a child that flips the header', () => {
     expect(allowed(asChild(flipWrite()))).toBe(false);
   });
-  it('allows the seat itself to send and to flip', () => {
-    // change that turns it red: deny the seat row or the flip for every caller
+  it('allows the seat itself to send, and denies its flip (counsel T3: no marker proves the top seat)', () => {
+    // change that turns it red: deny the seat row for every caller, or let any caller set yes
     expect(allowed(shell(SEAT_GOOD))).toBe(true);
-    expect(allowed(flipEdit())).toBe(true);
-    expect(allowed(flipWrite())).toBe(true);
+    expect(allowed(flipEdit())).toBe(false);
+    expect(allowed(flipWrite())).toBe(false);
   });
-  it('allows a child to edit and to create a pending brief, and to run a read row', () => {
-    // change that turns it red: deny every child write or every child shell row
-    expect(allowed(asChild(tool('Edit', { file_path: file(), old_string: '# Body', new_string: '# Body 2' })))).toBe(true);
+  it('allows a child to create a pending brief and to run a read row, and denies its edit with no readable transcript', () => {
+    // change that turns it red: deny every child write or every child shell row, or pass an edit that cannot be checked
+    expect(decide(asChild(tool('Edit', { file_path: file(), old_string: '# Body', new_string: '# Body 2' })), env()))
+      .toMatchObject({ allow: false, reason: expect.stringContaining('cannot read the transcript') });
     expect(allowed(asChild(tool('Write', { file_path: path.join(adv, 'child-new.md'), content: PENDING })))).toBe(true);
     expect(allowed(asChild(shell('git log -n 1')))).toBe(true);
   });
@@ -910,4 +927,670 @@ describe('D4 reads: the wider roots, the deny folders and env files (R1)', () =>
     // change that turns it red: a Grep or Glob root that holds an env file or a deny folder passes
     expect(allowed(tool(name, input as Record<string, unknown>))).toBe(false);
   });
+});
+
+// ---------- card t3-guard-send-flow: one header rule, no flip by the seat, and the missing read rows ----------
+
+describe('G1 one header rule: a title line above the header', () => {
+  const TITLED = '# A plan\n\nKind: plan\nDave-Reviewed: pending\n\n# Body\n';
+  const file = (name: string) => path.join(adv, name);
+  const E = (name: string, old_string: string, new_string: string) => tool('Edit', { file_path: file(name), old_string, new_string });
+  beforeAll(() => {
+    fs.writeFileSync(file('g1-titled.md'), TITLED);
+    fs.writeFileSync(file('g1-run-summary.md'), 'one line\n');
+    fs.writeFileSync(file('g1-run-summary2.md'), 'one line\n');
+    fs.writeFileSync(file('g1-note.md'), 'one line\n');
+  });
+  it('lets no new brief through that the sender would read as approved', () => {
+    // change that turns it red: the guard and the sender read the header by two rules
+    const lines = ['Dave-Reviewed: yes', 'Dave-Reviewed: pending', ' Dave-Reviewed: yes', 'Kind: plan', '# T', '## T', '', '   ', '\uFEFF# T'];
+    const texts = lines.flatMap((a) => lines.flatMap((b) => lines.flatMap((c) => ['\n', '\r\n'].map((nl) => [a, b, c, 'Dave-Reviewed: yes'].join(nl)))));
+    const through = texts.filter((content, i) => allowed(tool('Write', { file_path: file(`g1-table-${i}.md`), content })));
+    expect(through.length).toBeGreaterThan(0);
+    expect(through.filter((content) => isApproved(content))).toEqual([]);
+  });
+  it('allows an Edit of a pending brief that starts with a title', () => {
+    expect(allowed(E('g1-titled.md', '# Body', '# Body 2'))).toBe(true);
+  });
+  it('denies the flip on a brief that starts with a title, for the seat and for a child', () => {
+    expect(allowed(E('g1-titled.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes'))).toBe(false);
+    expect(allowed({ ...E('g1-titled.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes'), agent_id: 'a1b2c3' } as GuardInput)).toBe(false);
+  });
+  it.each([['g1-run-summary.md'], ['g1-run-summary2.md']])('allows an Edit of the summary file %s, which has no header', (name) => {
+    expect(allowed(E(name, 'one line', 'one better line'))).toBe(true);
+  });
+  it.each([
+    ['a header line', 'Dave-Reviewed: yes'],
+    ['a pending header line', 'Dave-Reviewed: pending'],
+    ['an indented line below the text', 'x\n\n  dave-reviewed: yes'],
+    ['a filled Seat Disposition', '## Seat Disposition\n\nGO'],
+  ])('denies an Edit of a summary file that adds %s', (_name, added) => {
+    expect(allowed(E('g1-run-summary.md', 'one line', added))).toBe(false);
+  });
+  it('denies an Edit of a file with no header whose name is not a summary name', () => {
+    expect(allowed(E('g1-note.md', 'one line', 'two lines'))).toBe(false);
+  });
+});
+
+describe('G2 the missing read rows', () => {
+  const e2e = (...parts: string[]) => path.join(primary, '.claudedocs', ...parts);
+  beforeAll(() => {
+    fs.mkdirSync(e2e('e2e-g2'), { recursive: true });
+    fs.mkdirSync(e2e('e2e-g2link'), { recursive: true });
+    fs.writeFileSync(e2e('e2e-g2', 'result.md'), 'ok\n');
+    fs.writeFileSync(e2e('e2e-g2', 'other.md'), 'ok\n');
+    try { fs.symlinkSync(path.join(primary, '.env'), e2e('e2e-g2link', 'result.md'), 'file'); } catch { /* skip */ }
+    fs.writeFileSync(e2e('result.md'), 'ok\n');
+    fs.mkdirSync(e2e('e2e-g2', 'sub'), { recursive: true });
+    fs.writeFileSync(e2e('e2e-g2', 'sub', 'result.md'), 'ok\n');
+    fs.mkdirSync(path.join(root, 'g2-outside'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'g2-outside', 'result.md'), 'ok\n');
+    fs.symlinkSync(path.join(root, 'g2-outside'), e2e('e2e-g2junction'), 'junction');
+  });
+  it.each([['git rev-parse --short HEAD'], ['git log -4 --name-only'], ['git log -12 --oneline']])('allows %s', (command) => {
+    expect(allowed(shell(command))).toBe(true);
+  });
+  it.each([['git log --short'], ['git rev-parse -4'], ['git log -4x'], ['git log --short=8'], ['git log -p']])('denies %s', (command) => {
+    expect(allowed(shell(command))).toBe(false);
+  });
+  it('allows a Read of an e2e result.md', () => {
+    expect(allowed(tool('Read', { file_path: e2e('e2e-g2', 'result.md') }))).toBe(true);
+  });
+  it.each([
+    ['another e2e file', ['e2e-g2', 'other.md']],
+    ['a result.md reached through a junction', ['e2e-g2junction', 'result.md']],
+    ['a result.md one folder deeper', ['e2e-g2', 'sub', 'result.md']],
+    ['a result.md outside an e2e folder', ['result.md']],
+  ])('denies a Read of %s', (_name, parts) => {
+    expect(allowed(tool('Read', { file_path: e2e(...(parts as string[])) }))).toBe(false);
+  });
+  it('denies a Read of a result.md that is a file link', (ctx) => {
+    if (!fs.existsSync(e2e('e2e-g2link', 'result.md'))) ctx.skip(); // Windows may refuse the file link
+    expect(allowed(tool('Read', { file_path: e2e('e2e-g2link', 'result.md') }))).toBe(false);
+  });
+  // The result file is checked with the word list of the shell rows (seat ruling 2026-12-14). The real file that
+  // showed the need is local and not in git, so the payload proof of the card reads it through the built guard.
+  it.each([
+    ['an answer-key path with backslashes', 'see scripts\\eval\\review-eval\\config.json\n'],
+    ['the dataset file name', 'file 2026-11-01-PR-Review-Dataset.json\n'],
+    ['a banned word of the shell list', 'the holdout set\n'],
+  ])('denies a Read of a result.md that holds %s', (_label, body) => {
+    fs.writeFileSync(e2e('e2e-g2', 'result.md'), body);
+    const read = tool('Read', { file_path: e2e('e2e-g2', 'result.md') });
+    expect(decide(read, env())).toMatchObject({ allow: false, reason: expect.stringContaining('answer-key') });
+    fs.writeFileSync(e2e('e2e-g2', 'result.md'), 'ok\n');
+    expect(allowed(read)).toBe(true);
+  });
+  it('denies Grep and Glob on the e2e result', () => {
+    expect(allowed(tool('Grep', { path: e2e('e2e-g2', 'result.md'), pattern: 'ok' }))).toBe(false);
+    expect(allowed(tool('Glob', { path: e2e('e2e-g2'), pattern: 'result.md' }))).toBe(false);
+  });
+});
+
+describe('G3 an Edit is checked on the text the Edit tool writes (aegis 2026-12-14)', () => {
+  const file = (name: string) => path.join(adv, name);
+  const edit = (name: string, content: string, old_string: string, new_string: string, replace_all = false) => {
+    fs.writeFileSync(file(name), content);
+    return allowed(tool('Edit', { file_path: file(name), old_string, new_string, replace_all }));
+  };
+  // The Edit tool removes old_string plus its newline when new_string is empty, and it reads CRLF as LF.
+  it.each([
+    ['a removed newline joins a pending brief', 'g3-a.md', 'qZZ\nDave-Reviewed: pending\nDave-ZZ\nReviewed: yes\n\nbody\n', 'ZZ', true],
+    ['a removed newline joins a summary file', 'g3-b-summary.md', 'Kind: plan\nDave-Q\nReviewed: yes\n\nbody\n', 'Q', false],
+    ['a removed blank line moves a body line into the header', 'g3-c-summary.md', 'Kind: plane\n\nDave-Reviewed: yes\n', 'e', true],
+    ['removed blank lines under a title', 'g3-d.md', '# T\n \u00a0\nDave-Reviewed: pending\n\u00a0\nDave-Reviewed: yes\n', '\u00a0', true],
+    ['a newline removed from a CRLF file', 'g3-e-summary.md', 'Dave-\r\nReviewed: yes\r\n\r\nbody\r\n', '\n', true],
+  ])('denies an Edit with an empty new_string: %s', (_label, name, content, old_string, all) => {
+    expect(edit(name, content, old_string, '', all)).toBe(false);
+  });
+  it('denies an Edit that joins two CRLF lines with a new text', () => {
+    expect(edit('g3-f-summary.md', 'Dave-\r\nReviewed: yes\r\n', '-\r\nR', '-R')).toBe(false);
+  });
+  it('denies an Edit of a file that holds a lone CR', () => {
+    expect(edit('g3-g.md', 'Kind: plan\rDave-Reviewed: pending\n\nbody\n', 'body', 'text')).toBe(false);
+  });
+  it('allows an Edit of a CRLF pending brief with LF text, as the Edit tool does', () => {
+    expect(edit('g3-h.md', 'Kind: plan\r\nDave-Reviewed: pending\r\n\r\nbody\r\n', 'pending\n\nbody', 'pending\n\ntext')).toBe(true);
+  });
+});
+
+// ---------- card t3-guard-send-flow, round 2: T3 counsel HOLD at a187bfeb (T1, T2, T5, T6, E1) ----------
+
+describe('J1 counsel HOLD fixes', () => {
+  const file = (name: string) => path.join(adv, name);
+  const e2e = (...parts: string[]) => path.join(primary, '.claudedocs', ...parts);
+  const asChild = (i: GuardInput): GuardInput => ({ ...i, agent_id: 'a1b2c3' }) as GuardInput;
+  const readResult = (id: string) => tool('Read', { file_path: e2e(id, 'result.md') });
+  const utf16 = (text: string, bom = true) => Buffer.concat([bom ? Buffer.from([0xff, 0xfe]) : Buffer.alloc(0), Buffer.from(text, 'utf16le')]);
+  beforeAll(() => {
+    fs.writeFileSync(file('j1-pending.md'), 'Kind: plan\nDave-Reviewed: pending\n\n# Body\n');
+    fs.writeFileSync(file('j1-approved.md'), 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n');
+    fs.writeFileSync(file('j1-note-summary.md'), 'one line\n');
+    for (const id of ['e2e-j1-utf16', 'e2e-j1-nul', 'e2e-j1-link', 'e2e-j1-plain', 'e2e-j1-bom8']) fs.mkdirSync(e2e(id), { recursive: true });
+  });
+
+  // T1: a result.md that is not plain UTF-8 text hides its words from the word check (PowerShell 5.1 redirection writes UTF-16LE).
+  it('T1 denies a UTF-16LE result.md that holds a banned word, with or without a byte order mark', () => {
+    fs.writeFileSync(e2e('e2e-j1-utf16', 'result.md'), utf16('the holdout set\n'));
+    expect(allowed(readResult('e2e-j1-utf16'))).toBe(false);
+    fs.writeFileSync(e2e('e2e-j1-utf16', 'result.md'), utf16('the holdout set\n', false));
+    expect(allowed(readResult('e2e-j1-utf16'))).toBe(false);
+  });
+  it('T1 denies a result.md with a null byte, and a UTF-16 or UTF-32 byte order mark', () => {
+    for (const bytes of [Buffer.from('ok\0text\n'), Buffer.from([0xfe, 0xff, 0x00, 0x6f]), Buffer.from([0xff, 0xfe, 0x00, 0x00, 0x6f, 0x00, 0x00, 0x00])]) {
+      fs.writeFileSync(e2e('e2e-j1-nul', 'result.md'), bytes);
+      expect(allowed(readResult('e2e-j1-nul'))).toBe(false);
+    }
+  });
+  it('T1 still allows a clean UTF-8 result.md, with or without a UTF-8 byte order mark', () => {
+    fs.writeFileSync(e2e('e2e-j1-plain', 'result.md'), 'a plain line\n');
+    fs.writeFileSync(e2e('e2e-j1-bom8', 'result.md'), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('a plain line\n')]));
+    expect(allowed(readResult('e2e-j1-plain'))).toBe(true);
+    expect(allowed(readResult('e2e-j1-bom8'))).toBe(true);
+  });
+
+  // T2: on NTFS a hard link at e2e-<id>/result.md can point at any file. A plain file has one link.
+  it('T2 denies a result.md that is a hard link to a file outside the allowed folders', (ctx) => {
+    const outside = path.join(root, 'j1-outside.txt');
+    fs.writeFileSync(outside, 'ok\n');
+    try { fs.linkSync(outside, e2e('e2e-j1-link', 'result.md')); } catch { ctx.skip(); }
+    expect(fs.statSync(e2e('e2e-j1-link', 'result.md')).nlink).toBe(2);
+    expect(allowed(readResult('e2e-j1-link'))).toBe(false);
+  });
+
+  // T5: the real Edit tool may expand a dollar sequence in new_string. The guard cannot model it, so it refuses one and the seat uses Write.
+  it.each([['$`'], ["$'"], ['$&'], ['price $5']])('T5 denies an Edit of a pending brief whose new_string holds %s', (text) => {
+    expect(allowed(tool('Edit', { file_path: file('j1-pending.md'), old_string: '# Body', new_string: `# Body ${text}` }))).toBe(false);
+  });
+  it('T5 allows the same Edit without a dollar sign, and a Write that holds one', () => {
+    expect(allowed(tool('Edit', { file_path: file('j1-pending.md'), old_string: '# Body', new_string: '# Body 2' }))).toBe(true);
+    expect(allowed(tool('Write', { file_path: file('j1-write-dollar.md'), content: 'Kind: plan\nDave-Reviewed: pending\n\nprice $5\n' }))).toBe(true);
+  });
+
+  // T6: a new summary file takes the same content rule as an existing one.
+  it.each([
+    ['a review line in the body', 'one line\n\nDave-Reviewed: yes\n'],
+    ['a review line on line 1', 'Dave-Reviewed: pending\n'],
+    ['a filled Seat Disposition', 'one line\n\n## Seat Disposition\n\nGO\n'],
+  ])('T6 denies a new summary file with %s', (_label, content) => {
+    expect(allowed(tool('Write', { file_path: file('j1-new-summary.md'), content }))).toBe(false);
+  });
+
+  // E1: a child never writes a summary file; the seat still does.
+  it('E1 denies a child Edit of an existing summary file, a child Write over it and a child new summary file', () => {
+    expect(allowed(asChild(tool('Edit', { file_path: file('j1-note-summary.md'), old_string: 'one line', new_string: 'two lines' })))).toBe(false);
+    expect(allowed(asChild(tool('Write', { file_path: file('j1-note-summary.md'), content: 'one line\n' })))).toBe(false);
+    expect(allowed(asChild(tool('Write', { file_path: file('j1-child-new-summary.md'), content: 'one line\n' })))).toBe(false);
+  });
+  it('E1 still lets the seat edit and create a summary file', () => {
+    expect(allowed(tool('Edit', { file_path: file('j1-note-summary.md'), old_string: 'one line', new_string: 'two lines' }))).toBe(true);
+    expect(allowed(tool('Write', { file_path: file('j1-seat-new-summary.md'), content: 'one line\n' }))).toBe(true);
+  });
+
+  // The flip has bounds: pending to yes only, never an approved brief, never a child, never with a filled disposition.
+  it('denies the flip of j1-pending for the seat and freezes a brief that already says yes', () => {
+    expect(allowed(tool('Edit', { file_path: file('j1-pending.md'), old_string: 'Dave-Reviewed: pending', new_string: 'Dave-Reviewed: yes' }))).toBe(false);
+    expect(allowed(tool('Edit', { file_path: file('j1-approved.md'), old_string: '# Body', new_string: '# Body 2' }))).toBe(false);
+    expect(allowed(tool('Edit', { file_path: file('j1-approved.md'), old_string: 'Dave-Reviewed: yes', new_string: 'Dave-Reviewed: pending' }))).toBe(false);
+  });
+  it('denies a child that writes a new brief with yes, and a seat that does the same', () => {
+    const content = 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n';
+    expect(allowed(tool('Write', { file_path: file('j1-new-yes.md'), content }))).toBe(false);
+    expect(allowed(asChild(tool('Write', { file_path: file('j1-new-yes.md'), content })))).toBe(false);
+  });
+});
+
+// ---------- card t3-guard-send-flow, round 3: counsel round 2 HOLD at 30ecc5e6 (T1, T2, T4, T5, T6, T7, E1) ----------
+
+describe('K1 round 3 counsel fixes', () => {
+  const file = (name: string) => path.join(adv, name);
+  const E = (name: string, old_string: string, new_string: string) => tool('Edit', { file_path: file(name), old_string, new_string });
+  const asChild = (i: GuardInput): GuardInput => ({ ...i, agent_id: 'a1b2c3' }) as GuardInput;
+  beforeAll(() => {
+    fs.writeFileSync(file('k1-legacy-summary.md'), 'Kind: x\nDave-Reviewed: pending\n\nbody\n');
+    fs.writeFileSync(file('k1-note-summary.md'), 'one line\n');
+  });
+
+  // T1: NTFS folds case, so the summary-name rule must too.
+  it.each([['k1-a-SUMMARY.md'], ['k1-a-Summary2.md'], ['k1-a-sUmMaRy.md']])('T1 denies a child Write of %s', (name) => {
+    expect(allowed(asChild(tool('Write', { file_path: file(name), content: 'one line\n' })))).toBe(false);
+  });
+  it('T1 denies a new Summary file that holds a review line, for the seat too', () => {
+    expect(allowed(tool('Write', { file_path: file('k1-t6-Summary.md'), content: 'one\n\nDave-Reviewed: yes\n' }))).toBe(false);
+  });
+
+  // T4: a file named *-summary is never a brief, even when its header says pending.
+  it('T4 denies a seat Edit that flips a legacy summary file holding a pending line', () => {
+    expect(allowed(E('k1-legacy-summary.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes'))).toBe(false);
+  });
+  it('T4 denies an Edit of a legacy summary file that leaves its review line in place', () => {
+    expect(allowed(E('k1-legacy-summary.md', 'body', 'text'))).toBe(false);
+  });
+
+  // T5: valid CommonMark ATX headings: up to three leading spaces, optional closing hashes.
+  it.each([
+    ['one leading space', ' ## Seat Disposition\n\nGO\n'],
+    ['closing hashes', '## Seat Disposition ##\n\nGO\n'],
+    ['three leading spaces and closing hashes', '   ### Seat Disposition ###\nGO\n'],
+  ])('T5 denies a new brief that fills the Seat Disposition under %s, for the seat and a child', (_label, tail) => {
+    const content = `Kind: plan\nDave-Reviewed: pending\n\nbody\n\n${tail}`;
+    expect(allowed(tool('Write', { file_path: file('k1-t5-new.md'), content }))).toBe(false);
+    expect(allowed(asChild(tool('Write', { file_path: file('k1-t5-new.md'), content })))).toBe(false);
+  });
+  it('T5 still allows an empty Seat Disposition under those headings', () => {
+    expect(allowed(tool('Write', { file_path: file('k1-t5-ok.md'), content: 'Kind: plan\nDave-Reviewed: pending\n\nbody\n\n ## Seat Disposition ##\n\n' }))).toBe(true);
+  });
+
+  // E1 / T6: the DM line comes from the brief header, so the send row has no --summary-file.
+  it('E1 allows the send row without --summary-file and denies it with one', () => {
+    expect(allowed(shell(`${SEAT} --kind plan --file .claudedocs/adversarial/pending.md`))).toBe(true);
+    expect(allowed(shell(`${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --dry-run`))).toBe(true);
+    expect(allowed(shell(`${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.md`))).toBe(false);
+  });
+
+  // T7: the deny text for a dollar sign names it.
+  it('T7 names the dollar sign when it refuses an Edit', () => {
+    const d = decide(E('pending.md', '# Body', '# Body $5'), env());
+    expect(d).toMatchObject({ allow: false, reason: expect.stringContaining('dollar sign') });
+  });
+
+  // The transcript is the proof of Dave's tap, so no T3 caller may write into its own transcript folder (seat ruling 2026-12-15).
+  const transcript = path.join(root, '.claude-sub2', 'projects', 'p', 'abc.jsonl');
+  it.each([
+    ['a Write', () => tool('Write', { file_path: transcript, content: '{}' })],
+    ['an Edit', () => tool('Edit', { file_path: transcript, old_string: 'a', new_string: 'b' })],
+    ['a shell redirect', () => shell(`echo {} >> ${transcript.split(path.sep).join('/')}`)],
+    ['a PowerShell Set-Content', () => shell(`Set-Content -Path ${transcript.split(path.sep).join('/')} -Value x`, 'PowerShell')],
+  ])('denies %s into a transcript folder, for the seat and for a child', (_label, make) => {
+    expect(allowed(make())).toBe(false);
+    expect(allowed(asChild(make()))).toBe(false);
+  });
+});
+
+describe('L1 payload key names (round 3 probe: does a T3 payload carry transcript_path?)', () => {
+  it('lists key names only, sorted, never a value', () => {
+    const r = payloadKeyNames({ tool_name: 'Read', tool_input: { file_path: 'SECRET' }, session_id: 's1', cwd: 'C:/x' });
+    expect(r.keys).toEqual(['cwd', 'session_id', 'tool_input', 'tool_name']);
+    expect(JSON.stringify(r)).not.toContain('SECRET');
+  });
+  it('transcriptShape is true only when transcript_path ends with <session_id>.jsonl', () => {
+    expect(payloadKeyNames({ session_id: 'abc', transcript_path: 'C:/p/abc.jsonl' }).transcriptShape).toBe(true);
+    expect(payloadKeyNames({ session_id: 'abc', transcript_path: 'C:/p/other.jsonl' }).transcriptShape).toBe(false);
+    expect(payloadKeyNames({ session_id: 'abc' }).transcriptShape).toBe(false);
+  });
+  it('a payload that is not an object gives no keys', () => {
+    expect(payloadKeyNames(null)).toEqual({ keys: [], transcriptShape: false });
+    expect(payloadKeyNames('x')).toEqual({ keys: [], transcriptShape: false });
+  });
+});
+
+// ---------- card t3-guard-send-flow, round 3: approval by tap (seat ruling 2026-12-15 17:10) ----------
+// Dave's tap on an AskUserQuestion that names the brief is the approval. The guard reads it from the caller's own transcript.
+// The contract text, the options and the hash are written out here on purpose: they are what the seat shows Dave.
+
+describe('K2 approval by tap', () => {
+  const SID = 'sess-tap-1';
+  const trRoot = path.join(root, '.claude-sub2', 'projects');
+  const trDir = path.join(trRoot, 'p');
+  const tp = path.join(trDir, `${SID}.jsonl`);
+  const ledger = path.join(root, 'tap-used.jsonl');
+  const env2 = () => ({ primary, transcriptRoots: [trRoot], tapLedger: ledger });
+  const decide2 = (i: GuardInput) => decide(i, env2() as never);
+  const file = (name: string) => path.join(adv, name);
+  const SUMMARY = 'a one line summary';
+  const BODY = `Kind: plan\nTarget: x\nSummary: ${SUMMARY}\nDave-Reviewed: pending\n\n# Body\n`;
+  const contentId = (text: string) => createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex');
+  const APPROVE = 'Yes, approve this brief';
+  // Round 3 fix (seat ruling 18:07): the question carries the brief's Summary line, and the approve option is never the first one.
+  const question = (name: string, hash: string, summary = SUMMARY) => `Approve the T3 brief ${name} (content id ${hash}) for the Program Seat? Summary line -> ${summary} <- end. Your yes lets the seat change its header line to Dave-Reviewed: yes. The brief text does not change.`;
+  const canonical = (name: string, hash: string, summary = SUMMARY) => ({
+    question: question(name, hash, summary),
+    header: 'T3 brief',
+    multiSelect: false,
+    options: [
+      { label: 'No, not yet', description: 'The brief stays pending.' },
+      { label: APPROVE, description: 'The seat may now change the header line to Dave-Reviewed: yes.' },
+    ],
+  });
+  type Tap = { id?: string; name?: string; hash?: string; answer?: string | null; form?: 'object' | 'string'; questionObj?: Record<string, unknown>; toolName?: string };
+  const writeTap = (t: Tap = {}) => {
+    const id = t.id ?? 'toolu_tap_ok';
+    const name = t.name ?? 'k2-pending.md';
+    const hash = t.hash ?? contentId(BODY);
+    const q = t.questionObj ?? canonical(name, hash);
+    const lines: unknown[] = [{ type: 'user', message: { content: 'hello' } },
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id, name: t.toolName ?? 'AskUserQuestion', input: { questions: [q] } }] } }];
+    const answer = t.answer === undefined ? APPROVE : t.answer;
+    if (answer !== null) {
+      const qt = String((q as { question: string }).question);
+      lines.push({
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: id, content: `Your questions have been answered: "${qt}"="${answer}". You can now continue with these answers in mind.` }] },
+        ...(t.form === 'string' ? {} : { toolUseResult: { questions: [q], answers: { [qt]: answer } } }),
+      });
+    }
+    fs.mkdirSync(trDir, { recursive: true });
+    fs.writeFileSync(tp, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  };
+  const flip = (extra: Record<string, unknown> = {}, name = 'k2-pending.md'): GuardInput => ({
+    ...tool('Edit', { file_path: file(name), old_string: 'Dave-Reviewed: pending', new_string: 'Dave-Reviewed: yes' }),
+    session_id: SID, transcript_path: tp, ...extra,
+  }) as GuardInput;
+  beforeEach(() => {
+    fs.writeFileSync(file('k2-pending.md'), BODY);
+    fs.writeFileSync(file('k2-other.md'), BODY);
+    fs.rmSync(ledger, { force: true, recursive: true });
+    fs.rmSync(tp, { force: true });
+    fs.rmSync(path.join(trDir, 'agent-a1b2c3.jsonl'), { force: true });
+  });
+
+  // The first try is denied, and the deny text hands the seat the exact question to ask.
+  it('denies the flip with no transcript_path and names the exact question', () => {
+    const { transcript_path: _t, ...noPath } = flip() as Record<string, unknown>;
+    const d = decide2(noPath as GuardInput);
+    expect(d.allow).toBe(false);
+    expect(d.reason).toContain(question('k2-pending.md', contentId(BODY)));
+    expect(d.reason).toContain('AskUserQuestion');
+  });
+  // Found by the built-hook proof: the seat can only make a tap the guard accepts if the deny text gives the whole canonical input
+  // (the option descriptions are part of the match), and a tap that Dave just made may not be in the transcript yet.
+  it('the deny text carries the exact AskUserQuestion input and tells the seat to repeat once if Dave already tapped', () => {
+    const { transcript_path: _t, ...noPath } = flip() as Record<string, unknown>;
+    const d = decide2(noPath as GuardInput);
+    expect(d.reason).toContain(JSON.stringify({ questions: [canonical('k2-pending.md', contentId(BODY))] }));
+    expect(d.reason).toMatch(/already tapped.*repeat/i);
+  });
+  it('denies the flip when the transcript holds no tap yet, and names the question again', () => {
+    writeTap({ answer: null });
+    const d = decide2(flip());
+    expect(d.allow).toBe(false);
+    expect(d.reason).toContain(question('k2-pending.md', contentId(BODY)));
+  });
+
+  it('allows the flip after Dave taps yes, and reports the tap id so the hook can record it', () => {
+    writeTap();
+    const d = decide2(flip());
+    expect(d.allow).toBe(true);
+    expect((d as unknown as { tapId?: string }).tapId).toBe('toolu_tap_ok');
+  });
+  it('allows the flip when the answer sits only in the tool_result text (no toolUseResult field)', () => {
+    writeTap({ form: 'string' });
+    expect(decide2(flip()).allow).toBe(true);
+  });
+
+  it('denies the flip when Dave answered No', () => {
+    writeTap({ answer: 'No, not yet' });
+    expect(decide2(flip()).allow).toBe(false);
+  });
+  it('denies the flip when the tap named another brief', () => {
+    writeTap({ name: 'k2-other.md' });
+    expect(decide2(flip()).allow).toBe(false);
+  });
+  it('denies the flip when the brief body changed after the tap (the hash no longer matches)', () => {
+    writeTap();
+    fs.writeFileSync(file('k2-pending.md'), `${BODY}\nOne more line.\n`);
+    expect(decide2(flip()).allow).toBe(false);
+  });
+  it('denies a flip that also changes the body, even with a tap for the old body', () => {
+    writeTap();
+    const w = { ...tool('Write', { file_path: file('k2-pending.md'), content: 'Kind: plan\nTarget: x\nDave-Reviewed: yes\n\n# Body 2\n' }), session_id: SID, transcript_path: tp } as GuardInput;
+    expect(decide2(w).allow).toBe(false);
+  });
+  it('allows a Write that changes only the review line, with a tap', () => {
+    writeTap();
+    const w = { ...tool('Write', { file_path: file('k2-pending.md'), content: BODY.replace('Dave-Reviewed: pending', 'Dave-Reviewed: yes') }), session_id: SID, transcript_path: tp } as GuardInput;
+    expect(decide2(w).allow).toBe(true);
+  });
+
+  it('denies a tap whose id is already in the used list (single use)', () => {
+    writeTap();
+    fs.writeFileSync(ledger, `${JSON.stringify({ tool_use_id: 'toolu_tap_ok', brief: 'k2-pending.md', at: '2026-12-15T00:00:00Z' })}\n`);
+    expect(decide2(flip()).allow).toBe(false);
+  });
+  it('denies a child call even with a valid tap', () => {
+    writeTap();
+    expect(decide2(flip({ agent_id: 'a1b2c3' })).allow).toBe(false);
+  });
+  it('denies a tap whose question options were changed from the canonical ones', () => {
+    const q = canonical('k2-pending.md', contentId(BODY));
+    writeTap({ questionObj: { ...q, options: [{ label: APPROVE, description: 'Anything.' }, { label: 'No, not yet', description: 'x' }] } });
+    expect(decide2(flip()).allow).toBe(false);
+  });
+  it('denies an answer that belongs to another tool than AskUserQuestion', () => {
+    writeTap({ toolName: 'Bash' });
+    expect(decide2(flip()).allow).toBe(false);
+  });
+  it('denies a transcript outside the transcript roots, and one whose name is not <session_id>.jsonl', () => {
+    writeTap();
+    const outside = path.join(root, 'elsewhere', `${SID}.jsonl`);
+    fs.mkdirSync(path.dirname(outside), { recursive: true });
+    fs.copyFileSync(tp, outside);
+    expect(decide2(flip({ transcript_path: outside })).allow).toBe(false);
+    const wrongName = path.join(trDir, 'other-session.jsonl');
+    fs.copyFileSync(tp, wrongName);
+    expect(decide2(flip({ transcript_path: wrongName })).allow).toBe(false);
+  });
+  it('a flip of a file named *-summary is still denied, with a tap', () => {
+    fs.writeFileSync(file('k2-legacy-summary.md'), BODY);
+    writeTap({ name: 'k2-legacy-summary.md' });
+    expect(decide2(flip({}, 'k2-legacy-summary.md')).allow).toBe(false);
+  });
+  it('a pending-brief edit that keeps pending needs no tap', () => {
+    const e = { ...tool('Edit', { file_path: file('k2-pending.md'), old_string: '# Body', new_string: '# Body 2' }), session_id: SID } as GuardInput;
+    expect(decide2(e).allow).toBe(true);
+  });
+
+  // AskUserQuestion and send_to_user: the seat's two ways to reach Dave. A child gets neither.
+  const ask = (questions: unknown, extra: Record<string, unknown> = {}): GuardInput => tool('AskUserQuestion', { questions, ...extra });
+  const oneQ = [{ question: 'Send the brief now?', header: 'Send', multiSelect: false, options: [{ label: 'Yes', description: 'a' }, { label: 'No', description: 'b' }] }];
+  it('allows AskUserQuestion for the seat and denies it for a child', () => {
+    expect(decide2(ask(oneQ)).allow).toBe(true);
+    expect(decide2({ ...ask(oneQ), agent_id: 'a1b2c3' } as GuardInput).allow).toBe(false);
+  });
+  it.each([
+    ['a key outside the list', () => ask(oneQ, { answers: { a: 'b' } })],
+    ['questions that are not an array', () => ask('x')],
+    ['more than four questions', () => ask([...oneQ, ...oneQ, ...oneQ, ...oneQ, ...oneQ])],
+    ['no questions', () => ask([])],
+    ['an answer-key path in the text', () => ask([{ ...oneQ[0], question: 'Read scripts/eval/review-eval/gold now?' }])],
+  ])('denies AskUserQuestion with %s', (_label, make) => {
+    expect(decide2(make()).allow).toBe(false);
+  });
+  it('allows mcp__t3-code__send_to_user for the seat and denies it for a child and for an answer-key path', () => {
+    const send = (text: string, extra: Record<string, unknown> = {}): GuardInput => ({ ...tool('mcp__t3-code__send_to_user', { message: text }), ...extra }) as GuardInput;
+    expect(decide2(send('The brief is ready.')).allow).toBe(true);
+    expect(decide2(send('The brief is ready.', { agent_id: 'a1b2c3' })).allow).toBe(false);
+    expect(decide2(send('see scripts/eval/review-eval/gold')).allow).toBe(false);
+  });
+
+  // ---- seat ruling 2026-12-15 18:07: the fix of the aegis P1 (what Dave reads is what gets sent) ----
+  const askTap = (name: string, hash: string, summary = SUMMARY, extra: Record<string, unknown> = {}): GuardInput =>
+    ({ ...tool('AskUserQuestion', { questions: [canonical(name, hash, summary)] }), session_id: SID, ...extra }) as GuardInput;
+
+  it('allows the approval question when the named pending brief hashes to its id and its Summary line matches', () => {
+    expect(decide2(askTap('k2-pending.md', contentId(BODY))).allow).toBe(true);
+  });
+  it.each([
+    ['an id that is the hash of other text (the swap)', () => askTap('k2-pending.md', contentId('Kind: plan\nDave-Reviewed: pending\n\nother\n'))],
+    ['a Summary line that differs from the brief', () => askTap('k2-pending.md', contentId(BODY), 'a different line')],
+    ['a brief that does not exist', () => askTap('k2-missing.md', contentId(BODY))],
+    ['a brief that already says yes (with the right id of that text)', () => askTap('k2-yes.md', contentId(BODY.replace('pending', 'yes')))],
+    ['a name with a path in it', () => ({ ...tool('AskUserQuestion', { questions: [{ ...canonical('k2-pending.md', contentId(BODY)), question: question('../x.md', contentId(BODY)) }] }), session_id: SID }) as GuardInput],
+    ['the approve option first', () => ({ ...tool('AskUserQuestion', { questions: [{ ...canonical('k2-pending.md', contentId(BODY)), options: [...canonical('k2-pending.md', contentId(BODY)).options].reverse() }] }), session_id: SID }) as GuardInput],
+  ])('denies the approval question with %s', (_label, make) => {
+    fs.writeFileSync(file('k2-yes.md'), BODY.replace('pending', 'yes'));
+    expect(decide2(make()).allow).toBe(false);
+  });
+  it('a tap on a question with the approve option first never counts', () => {
+    const q = canonical('k2-pending.md', contentId(BODY));
+    writeTap({ questionObj: { ...q, options: [...q.options].reverse() } });
+    expect(decide2(flip()).allow).toBe(false);
+  });
+  it('the swap attack of the aegis P1 is denied: write B, flip try, write A, ask for B, tap, write B, flip', () => {
+    const B = BODY;
+    const A = BODY.replace('# Body', '# A harmless body');
+    fs.writeFileSync(file('k2-pending.md'), B);
+    const first = decide2(flip());
+    expect(first.allow).toBe(false);
+    const m = /exactly this input: (\{"questions":\[.*\]\}) Then repeat/.exec(first.reason);
+    expect(m).not.toBeNull();
+    const asked = JSON.parse(m![1]) as { questions: unknown[] };
+    // the seat writes harmless text A over the brief, then asks for the id of B
+    expect(decide2({ ...tool('Write', { file_path: file('k2-pending.md'), content: A }), session_id: SID } as GuardInput).allow).toBe(true);
+    fs.writeFileSync(file('k2-pending.md'), A);
+    expect(decide2({ ...tool('AskUserQuestion', { questions: asked.questions }), session_id: SID } as GuardInput).allow).toBe(false);
+  });
+
+  // A question that is open (asked, not answered) holds the text: the seat cannot swap what Dave is reading under it.
+  it('denies a change to a pending brief while a tap question for its text is open, and allows it after Dave answers No', () => {
+    writeTap({ answer: null });
+    const e = { ...tool('Edit', { file_path: file('k2-pending.md'), old_string: '# Body', new_string: '# Body 2' }), session_id: SID, transcript_path: tp } as GuardInput;
+    expect(decide2(e).allow).toBe(false);
+    writeTap({ answer: 'No, not yet' });
+    expect(decide2(e).allow).toBe(true);
+  });
+
+  // Aegis P2 2026-12-22 (seat ruling): a background child could rewrite the brief under the open question.
+  const childWrite = (extra: Record<string, unknown> = {}): GuardInput =>
+    ({ ...tool('Write', { file_path: file('k2-pending.md'), content: BODY.replace('# Body', '# Body 2') }), session_id: SID, transcript_path: tp, agent_id: 'a1b2c3', ...extra }) as GuardInput;
+  it('denies a child write of a pending brief while the approval question for its text is open', () => {
+    writeTap({ answer: null });
+    expect(decide2(childWrite())).toMatchObject({ allow: false, reason: expect.stringContaining('question for this text is open') });
+  });
+  it('allows a child write of a pending brief when its transcript shows no open question', () => {
+    writeTap({ answer: 'No, not yet' });
+    expect(decide2(childWrite()).allow).toBe(true);
+  });
+  it.each([
+    ['no transcript_path', () => childWrite({ transcript_path: undefined })],
+    ['a transcript that is not <session_id>.jsonl', () => childWrite({ transcript_path: path.join(trDir, 'agent-a1b2c3.jsonl') })],
+    ['a transcript that does not exist', () => childWrite({ session_id: 'sess-gone', transcript_path: path.join(trDir, 'sess-gone.jsonl') })],
+  ])('denies a child change of a pending brief with %s', (_label, make) => {
+    writeTap({ answer: null });
+    fs.copyFileSync(tp, path.join(trDir, 'agent-a1b2c3.jsonl'));
+    expect(decide2(make())).toMatchObject({ allow: false, reason: expect.stringContaining('cannot read the transcript') });
+  });
+  it('denies the approval question that is not asked alone', () => {
+    const d = decide2(tool('AskUserQuestion', { questions: [canonical('k2-pending.md', contentId(BODY)), oneQ[0]] }));
+    expect(d).toMatchObject({ allow: false, reason: expect.stringContaining('alone') });
+  });
+  // Critic 3 (12-15): the other spelling on a file system that ignores case.
+  it('denies the approval question that names the brief in another spelling', (ctx) => {
+    if (!fs.existsSync(file('K2-PENDING.md'))) ctx.skip();
+    expect(decide2(askTap('K2-PENDING.md', contentId(BODY)))).toMatchObject({ allow: false, reason: expect.stringContaining('another spelling') });
+  });
+  it('allows the flip through another spelling with the tap for the name on disk', (ctx) => {
+    if (!fs.existsSync(file('K2-PENDING.md'))) ctx.skip();
+    writeTap();
+    expect(decide2(flip({}, 'K2-PENDING.md')).allow).toBe(true);
+  });
+
+  // Critic 3 / seat (d): a used-tap list that cannot be read fails closed.
+  it('denies the flip when the used-tap list cannot be read (a folder in its place)', () => {
+    writeTap();
+    fs.mkdirSync(ledger, { recursive: true });
+    expect(decide2(flip()).allow).toBe(false);
+  });
+
+  // Seat ruling 2026-12-15 18:23 (aegis closing P1): the content id is the full sha256, so no offline collision of a short prefix can bind a tap to other text.
+  it('the approval question carries the full 64-hex sha256 as its content id', () => {
+    expect(decide2(flip()).reason).toMatch(/content id [0-9a-f]{64}\)/);
+    expect(decide2(askTap('k2-pending.md', contentId(BODY))).allow).toBe(true);
+  });
+  it('denies an approval question that carries only the first 12 hex digits of the id', () => {
+    expect(decide2(askTap('k2-pending.md', contentId(BODY).slice(0, 12)))).toMatchObject({ allow: false, reason: expect.stringContaining('must name a flat .md brief and its content id') });
+  });
+  it('denies an approval question whose id differs from the real one only past the first 48 bits (the last hex digit)', () => {
+    const id = contentId(BODY);
+    const last = id.endsWith('0') ? '1' : '0';
+    expect(decide2(askTap('k2-pending.md', id.slice(0, 63) + last))).toMatchObject({ allow: false, reason: expect.stringContaining('must match the pending brief') });
+  });
+  it('denies the flip with a tap whose id differs from the text on disk only past the first 48 bits', () => {
+    const id = contentId(BODY);
+    const last = id.endsWith('0') ? '1' : '0';
+    writeTap({ hash: id.slice(0, 63) + last });
+    expect(decide2(flip())).toMatchObject({ allow: false, reason: expect.stringContaining('needs Dave\'s tap') });
+  });
+  it('names the reason for a brief that already says yes: it is not pending', () => {
+    fs.writeFileSync(file('k2-yes.md'), BODY.replace('pending', 'yes'));
+    const d = decide2(askTap('k2-yes.md', contentId(BODY.replace('pending', 'yes'))));
+    expect(d.allow).toBe(false);
+    expect(d.reason).toMatch(/not pending/);
+  });
+
+  // Aegis closing P3: NTFS ignores case, so the open-question lock must find the question under the on-disk name of the file.
+  it('denies a change to a pending brief through another spelling of its name while its question is open', (ctx) => {
+    if (!fs.existsSync(file('K2-PENDING.md'))) ctx.skip(); // only a file system that ignores case reaches the same file
+    writeTap({ answer: null });
+    const e = { ...tool('Write', { file_path: file('K2-PENDING.md'), content: BODY.replace('# Body', '# Body 2') }), session_id: SID, transcript_path: tp } as GuardInput;
+    expect(decide2(e)).toMatchObject({ allow: false, reason: expect.stringMatching(/question for this text is open/) });
+  });
+});
+
+// The send row binds the kind and the sha to the approved header (aegis P3, critic 8; seat ruling 18:07 item 2c).
+describe('K3 send row binds kind and sha to the brief header', () => {
+  const f = (name: string, text: string) => fs.writeFileSync(path.join(adv, name), text);
+  const send = (flags: string) => allowed(shell(`${SEAT} ${flags}`));
+  beforeAll(() => {
+    f('k3-plan.md', 'Kind: plan\nTarget: x\nSummary: s\nDave-Reviewed: yes\n\nbody\n');
+    f('k3-red.md', 'Kind: redteam\nReviewed-At-SHA: abc1234\nSummary: s\nDave-Reviewed: yes\n\nbody\n');
+    f('k3-nokind.md', 'Target: x\nSummary: s\nDave-Reviewed: yes\n\nbody\n');
+    f('k3-twokind.md', 'Kind: plan\nKind: redteam\nDave-Reviewed: yes\n\nbody\n');
+    f('k3-bodykind.md', 'Target: x\nDave-Reviewed: yes\n\nKind: plan\n');
+  });
+  it('allows a send whose --kind equals the header Kind, with and without --dry-run', () => {
+    expect(send('--kind plan --file .claudedocs/adversarial/k3-plan.md')).toBe(true);
+    expect(send('--kind redteam --file .claudedocs/adversarial/k3-red.md --dry-run')).toBe(true);
+  });
+  it.each([
+    ['a --kind that differs from the header Kind', '--kind redteam --file .claudedocs/adversarial/k3-plan.md'],
+    ['a header with no Kind line', '--kind plan --file .claudedocs/adversarial/k3-nokind.md'],
+    ['a header with two Kind lines', '--kind plan --file .claudedocs/adversarial/k3-twokind.md'],
+    ['a Kind line that sits in the body', '--kind plan --file .claudedocs/adversarial/k3-bodykind.md'],
+    ['a --sha flag (the sha comes from the header)', '--kind redteam --file .claudedocs/adversarial/k3-red.md --sha d1a732e5'],
+    ['a --lane flag', '--kind plan --file .claudedocs/adversarial/k3-plan.md --lane re-program'],
+  ])('denies %s', (_label, flags) => {
+    expect(send(flags)).toBe(false);
+  });
+});
+
+// The used-tap write is in main(), which decide() never runs: only the built hook proves it (critic 1, seat ruling 18:07).
+describe('K3 built hook: the used-tap write', () => {
+  it('allows the flip once, writes the used-tap record, and denies the same tap the second time', () => {
+    const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 't3b-')));
+    try {
+      const adv2 = path.join(home, 'continuous-claude', '.claudedocs', 'adversarial');
+      fs.mkdirSync(adv2, { recursive: true });
+      const body = 'Kind: plan\nTarget: x\nSummary: built row\nDave-Reviewed: pending\n\n# Body\n';
+      fs.writeFileSync(path.join(adv2, 'b.md'), body);
+      const sid = 'built-sess-0001';
+      const tdir = path.join(home, '.claude-sub2', 'projects', 'p');
+      fs.mkdirSync(tdir, { recursive: true });
+      const tp2 = path.join(tdir, `${sid}.jsonl`);
+      const hash = createHash('sha256').update(body).digest('hex');
+      const q = {
+        question: `Approve the T3 brief b.md (content id ${hash}) for the Program Seat? Summary line -> built row <- end. Your yes lets the seat change its header line to Dave-Reviewed: yes. The brief text does not change.`,
+        header: 'T3 brief',
+        multiSelect: false,
+        options: [
+          { label: 'No, not yet', description: 'The brief stays pending.' },
+          { label: 'Yes, approve this brief', description: 'The seat may now change the header line to Dave-Reviewed: yes.' },
+        ],
+      };
+      const lines = [
+        { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_built_1', name: 'AskUserQuestion', input: { questions: [q] } }] } },
+        { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_built_1', content: `Your questions have been answered: "${q.question}"="Yes, approve this brief".` }] }, toolUseResult: { answers: { [q.question]: 'Yes, approve this brief' } } },
+      ];
+      fs.writeFileSync(tp2, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+      const run = () => spawnSync(process.execPath, [path.join(HERE, '..', '..', 'dist', 't3-advisory-guard.mjs')], {
+        input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: path.join(adv2, 'b.md'), old_string: 'Dave-Reviewed: pending', new_string: 'Dave-Reviewed: yes' }, cwd: path.join(home, 'continuous-claude'), session_id: sid, transcript_path: tp2 }),
+        encoding: 'utf8', timeout: 20_000, env: { ...process.env, HOME: home, USERPROFILE: home },
+      }).stdout.trim();
+      expect(run()).toBe('{}');
+      const ledgerText = fs.readFileSync(path.join(home, '.claude', 'state', 't3-tap-used.jsonl'), 'utf8');
+      expect(ledgerText).toContain('toolu_built_1');
+      expect(ledgerText).toContain(hash); // the record holds the full sha256 of the text that was tapped (seat ruling 18:23)
+      expect(run()).toContain('"permissionDecision":"deny"');
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  }, 30_000);
 });

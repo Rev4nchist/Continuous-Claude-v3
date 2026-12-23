@@ -33,13 +33,19 @@
  *       a kept commit). One next-commit keep per go row: when a next-commit row of the same anchor is already an ancestor, the next plain commit
  *       is NO GO ("the go row allows one next commit"); a merge of main on top is still kept by V7.10. A new go row starts a new allowance.
  *       A go-kept row counts only with its anchor: the anchor go row must exist, pass its digest and match the lane.
+ *       Before it writes a go-kept row for a merge it asks the real remote for main (remoteMainTruth: the GitHub API for CCv3, git ls-remote with the
+ *       config isolated for another repo): refs/remotes/fork/main, a local ref any session can move, must equal it, else NO GO ("run git fetch fork"),
+ *       and v710Check judges the merge against that proven sha. GO HELD, a head that already has its row and a next commit need no network.
+ *       Offline, a new merge is NO GO. Only that one request runs outside the checkout; every other git call here runs in the checkout.
  *       It reads and writes rows only: it never calls a lane verb, writes a note or sends a message.
  *   read [--kind K] [--lane L] [--head H] [--json]     verify     (exit 1 on any row that fails its digest or cannot be parsed)
  * Exits: 0 ok, 1 NO GO or a failed check, 2 usage or git error, 3 control-plane refusal, 4 not the holder.
  *
  * Test seams, read ONLY when SEAT_FACTS_ALLOW_ENV is exactly "1" (the send-word.mjs pattern; a stray variable in a real shell does nothing):
  *   SEAT_FACTS_DIR (the row store), SEAT_FACTS_LANE_CLI (a script that stands in for lane.mjs), SEAT_FACTS_SESSION_ID (the writer's session id).
- *   SEAT_FACTS_LANE_CLI and SEAT_FACTS_SESSION_ID count only when SEAT_FACTS_DIR is set outside ~/.claude/state/seat-facts: a stand-in never
+ *   SEAT_FACTS_LSREMOTE (MATCH, ERROR or a 40-hex sha): stands in for git ls-remote on the remote main, which check-go compares with
+ *   refs/remotes/fork/main before it writes a go-kept row (a session can move the local ref). Without the seam it asks the network and fails closed.
+ *   SEAT_FACTS_LSREMOTE, SEAT_FACTS_LANE_CLI and SEAT_FACTS_SESSION_ID count only when SEAT_FACTS_DIR is set outside ~/.claude/state/seat-facts: a stand-in never
  *   decides who writes into the real store. A UNC folder (\\host\share, //host/share) is never scratch, and writeRow checks the folder again
  *   just before it writes (a stand-in lane CLI that links the folder to the real store after the first check writes nothing).
  *   Not stopped: code that imports writeRow, the seat's CLAUDE_CODE_SESSION_ID set on the real go verb, a program that writes the folder
@@ -49,12 +55,12 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { v710Check } from './v710-check.mjs';
-import { matchGlob } from '../github/review-router.mjs';
+import { DEFAULT_REPO, matchGlob } from '../github/review-router.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT_NAME = 'seat-facts.mjs';
@@ -113,6 +119,8 @@ function scratchStore(env) {
   // A UNC path (\\host\share or //host/share) can name the real store through an admin share, and path.relative cannot compare it with a drive path.
   if (/^[\\/]{2}/.test(dir)) return false;
   const target = realOf(dir);
+  // A drive letter that maps to an admin share resolves to a UNC path: the text test above saw only the letter.
+  if (/^[\\/]{2}/.test(target)) return false;
   return homes().every((home) => !isInside(realOf(path.join(home, '.claude', 'state', 'seat-facts')), target));
 }
 
@@ -343,7 +351,7 @@ function goVerb(opts, ctx) {
 /** The anchor go row of a chain row: the row itself for kind go, else the go row that its facts.anchor names (it must verify and match the lane). */
 function anchorOf(entry, all) {
   if (entry.row.kind === 'go') return entry;
-  return all.find((e) => e.row.kind === 'go' && e.name === entry.row.facts.anchor && e.row.lane === entry.row.lane) ?? null;
+  return all.find((e) => e.row.kind === 'go' && e.row.result === 'PASS' && e.name === entry.row.facts.anchor && e.row.lane === entry.row.lane) ?? null;
 }
 
 /** One next-commit step: the causes it fails with (empty: kept) and its changed line count. Renames are not detected: a moved file counts as a delete and an add. */
@@ -370,20 +378,90 @@ function nextCommitProblems(git, step, goRow) {
 
 const newestFirst = (a, b) => b.name.localeCompare(a.name);
 
+// ---------- the remote main: refs/remotes/fork/main is a local ref, so any session can move it (card prflow-one-tap, seat ruling 12-17) ----------
+
+const OWN_ROOT = path.resolve(HERE, '..', '..');
+const gitLine = (cwd, args) => {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 30_000 });
+  return r.status === 0 ? String(r.stdout).trim() : '';
+};
+const commonDirOf = (cwd) => {
+  const d = gitLine(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  try { return d ? realpathSync(d).toLowerCase() : null; } catch { return null; }
+};
+const oneLineText = (s, n) => String(s ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, n);
+
+/**
+ * The sha of main on the real remote: { ok, sha } or { ok: false, why }. A CCv3 checkout or worktree (the same git common dir as this script)
+ * always asks the fixed CCv3 URL: the fork remote URL is a setting a session can change. Another repo (a factory app repo) asks its fork
+ * remote, which must be an https github.com URL. A local path, a missing remote, a failed ls-remote or an unreadable answer is not a proof.
+ * Seam SEAT_FACTS_LSREMOTE (counts only with SEAT_FACTS_ALLOW_ENV=1 and a scratch SEAT_FACTS_DIR, as the lane CLI seam does): MATCH (equal to the local ref),
+ * ERROR, or a 40-hex sha. `run` and `ownRoot` are for tests. A CCv3 head is proved through the GitHub API (a node child, a bare environment, a fresh folder):
+ * no git runs, so no git config can change the answer. Another repo asks `git ls-remote` of its fork remote with git config out of reach.
+ */
+export function remoteMainTruth(top, env = process.env, run = spawnSync, ownRoot = OWN_ROOT) {
+  // standIn, not seam: the stand-in counts only with a scratch store dir, so it never skips the proof for a write into the real store.
+  const s = standIn(env, 'SEAT_FACTS_LSREMOTE');
+  if (s === 'MATCH') return { ok: true, sha: 'MATCH' };
+  if (s === 'ERROR') return { ok: false, why: 'the test seam says the remote is unreachable' };
+  if (HEAD40.test(s)) return { ok: true, sha: s };
+  // A CCv3 checkout is the same repo as this script's: the same git common dir (a worktree) or the same root commit (a clone). A clone of CCv3 is CCv3
+  // whatever its fork URL says, because that URL is a setting a session can change. Only an unrelated repo (a factory app repo) asks its own fork remote.
+  const topDir = commonDirOf(top);
+  const topRoots = rootsOf(top);
+  const own = (topDir !== null && topDir === commonDirOf(ownRoot)) || (topRoots !== '' && topRoots === rootsOf(ownRoot));
+  // A fresh empty folder as cwd, made just before the one spawn and removed after it.
+  const inFresh = (fn) => {
+    const fresh = mkdtempSync(path.join(os.tmpdir(), 'seat-remote-'));
+    try { return fn(fresh); } finally { try { rmSync(fresh, { recursive: true, force: true }); } catch { /* an empty folder left in TEMP is harmless */ } }
+  };
+  // CCv3: the GitHub API of the fixed repo (public), asked by this same node by absolute path, in a fresh folder with a bare environment.
+  // No git runs, so no repo config (url.insteadOf), no git.exe in the cwd, no NODE_OPTIONS, proxy or CA variable can change the answer.
+  if (own) {
+    const bare = Object.fromEntries(Object.entries(env).filter(([k]) => /^(SystemRoot|windir)$/i.test(k)));
+    return inFresh((fresh) => {
+      const r = run(process.execPath, ['-e', FETCH_MAIN_JS, `https://api.github.com/repos/${DEFAULT_REPO}/git/ref/heads/main`], { cwd: fresh, encoding: 'utf8', windowsHide: true, timeout: 30_000, env: bare });
+      if (r.status !== 0) return { ok: false, why: `the GitHub API did not answer: ${oneLineText(r.stderr, 60) || (r.error?.code ? String(r.error.code) : 'no reply')}` };
+      const m = /^([0-9a-f]{40})\s*$/m.exec(String(r.stdout));
+      return m ? { ok: true, sha: m[1] } : { ok: false, why: 'the GitHub API gave no main sha' };
+    });
+  }
+  // Another repo: its fork remote, an https github.com URL, asked by git with the config out of reach of the session: the cwd is a fresh folder and
+  // git may not look above it (GIT_CEILING_DIRECTORIES), no system or global config, no GIT_*, proxy or CA variable, no credential prompt.
+  const url = httpsOf(gitLine(top, ['remote', 'get-url', 'fork']));
+  if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(url)) return { ok: false, why: `the fork remote is not a github.com URL${url ? '' : ' (there is no fork remote)'}` };
+  const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(GIT_|ALL_PROXY$|HTTPS?_PROXY$|NO_PROXY$|SSL_CERT_|CURL_CA_BUNDLE$)/i.test(k)));
+  return inFresh((fresh) => {
+    const r = run('git', ['ls-remote', url, 'refs/heads/main'], {
+      cwd: fresh, encoding: 'utf8', windowsHide: true, timeout: 30_000,
+      env: { ...clean, GIT_CEILING_DIRECTORIES: path.dirname(fresh), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: os.devNull, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+    });
+    if (r.status !== 0) return { ok: false, why: `git ls-remote failed: ${oneLineText(r.stderr, 120) || (r.error?.code ? String(r.error.code) : 'no answer')}` };
+    const m = /^([0-9a-f]{40})\trefs\/heads\/main$/m.exec(String(r.stdout));
+    return m ? { ok: true, sha: m[1] } : { ok: false, why: 'git ls-remote gave no main' };
+  });
+}
+/** The root commit(s) of a checkout, sorted: the identity of a repo that a clone keeps whatever its remotes say. '' when git cannot say. */
+const rootsOf = (cwd) => gitLine(cwd, ['rev-list', '--max-parents=0', 'HEAD']).split(/\r?\n/).filter(Boolean).sort().join(',');
+/** The child of the CCv3 proof: one GET of the ref API, prints the sha, exit 1 on any error (stderr says "HTTP <status>" for a status but 200). One line: it goes to node -e. */
+export const FETCH_MAIN_JS = "const https=require('node:https');const q=https.get(process.argv[1],{headers:{'User-Agent':'seat-facts','Accept':'application/vnd.github+json'},timeout:20000},(s)=>{let b='';s.on('data',(d)=>{b+=d});s.on('end',()=>{if(s.statusCode!==200){console.error('HTTP '+s.statusCode);process.exit(1)}try{console.log(JSON.parse(b).object.sha)}catch{process.exit(1)}})});q.on('timeout',()=>{q.destroy();process.exit(1)});q.on('error',()=>process.exit(1));";
+/** An scp-like ssh URL (git@github.com:o/r.git) as https, and a slash at the end cut. Any other text stays as it is. */
+const httpsOf = (u) => String(u).replace(/^git@github\.com:/, 'https://github.com/').replace(/\/+$/, '');
+
 /**
  * The check of one head. Returns { exitCode, lines }. Reads and writes rows only (env: the store seam). cwd: the checkout with the heads.
  * The walk follows the first-parent line from the head and starts at the first commit that holds a row (a go row over a go-kept row, the newest
  * row of that kind), so a late row at an older head never overrides a re-GO and a row at a lost head or on a side branch is never asked about.
  * A git error inside v710Check throws (exit 2): it is no answer about the head.
  */
-export function checkGo({ lane, head: headIn, cwd = process.cwd(), env = process.env }) {
+export function checkGo({ lane, head: headIn, cwd = process.cwd(), env = process.env, v710 = v710Check }) {
   if (!lane) throw new UsageError('check-go needs --lane');
   if (typeof headIn !== 'string' || !HEAD40.test(headIn)) throw new UsageError('--head must be a full 40-character sha');
   // One working folder for every git call: the top of the checkout, so a diff.relative setting or a subfolder cannot hide a changed path.
   const top = gitRunner(cwd)(['rev-parse', '--show-toplevel']).stdout.trim() || cwd;
   const git = gitRunner(top);
   const store = scanStore(env);
-  const mine = store.good.filter((e) => e.row.lane === lane && (e.row.kind === 'go' || e.row.kind === 'go-kept'));
+  const mine = store.good.filter((e) => e.row.lane === lane && (e.row.kind === 'go' || e.row.kind === 'go-kept') && e.row.result === 'PASS');
   const badText = store.bad.filter((b) => !b.row || b.row.lane === lane).map((b) => `row ${b.name} fails its checks (${b.problems.join('; ')}) and is ignored`);
   const noGo = (...causes) => ({ exitCode: 1, lines: [`NO GO ${lane} ${headIn.slice(0, 8)}`, ...causes.map((c) => `  cause: ${c}`), ...badText.map((c) => `  cause: ${c}`)] });
   const commit = git(['rev-parse', '--verify', '--quiet', `${headIn}^{commit}`], [0, 1]).stdout.trim();
@@ -404,6 +482,18 @@ export function checkGo({ lane, head: headIn, cwd = process.cwd(), env = process
   let used = mine.find((e) => e.row.kind === 'go-kept' && e.row.facts.via === 'next-commit' && e.row.facts.anchor === anchor.name && onLine.has(e.row.head)) ?? null;
   const mergeFiles = [...new Set([...anchor.row.files, ...(anchor.row.facts.nextFiles ?? [])])];
   const forkMain = git(['rev-parse', '--verify', '--quiet', 'refs/remotes/fork/main'], [0, 1]).stdout.trim();
+  // A merge is judged against refs/remotes/fork/main, a local ref any session can move: before the first merge it must be the remote's main
+  // (one remote proof, once: the GitHub API for CCv3). A next commit never reads that ref, so a walk with no merge needs no network. Fail closed.
+  // A missing local ref is a git error (exit 2, test C4b), thrown before v710Check can read a ref that came back meanwhile: it writes no row either.
+  let remoteChecked = false;
+  const remoteProblem = () => {
+    if (remoteChecked) return null;
+    const truth = remoteMainTruth(top, env);
+    if (!truth.ok) return `refs/remotes/fork/main could not be checked against the remote: ${truth.why}`;
+    if (truth.sha !== 'MATCH' && truth.sha !== forkMain) return `refs/remotes/fork/main (${forkMain.slice(0, 8)}) is not the remote main (${truth.sha.slice(0, 8)}): run git fetch fork`;
+    remoteChecked = true;
+    return null;
+  };
   const lines = [];
   let prev = pick.row.head;
   for (const c of line.slice(0, at).reverse()) {
@@ -411,7 +501,11 @@ export function checkGo({ lane, head: headIn, cwd = process.cwd(), env = process
     const step = { commit: c, parents, prev };
     let facts;
     if (parents.length === 2) {
-      const r = v710Check({ cwd: top, go: prev, head: c, files: mergeFiles });
+      if (!forkMain) throw new Error('v710Check could not run: refs/remotes/fork/main is missing: run git fetch fork');
+      const problem = remoteProblem();
+      if (problem) return noGo(problem);
+      // forkMain is the sha the remote proof covered: the merge is judged against it, never against the ref a session can move.
+      const r = v710({ cwd: top, go: prev, head: c, files: mergeFiles, forkMain });
       if (r.exitCode === 2) throw new Error(`v710Check could not run: ${r.lines.join(' ')}`);
       if (r.exitCode !== 0) return noGo(`${c.slice(0, 8)} is a merge that V7.10 does not keep`, ...r.lines);
       facts = { via: 'v7.10', previous: prev, anchor: anchor.name, forkMain };

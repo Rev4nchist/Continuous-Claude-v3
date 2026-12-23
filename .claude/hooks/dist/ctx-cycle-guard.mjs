@@ -68,7 +68,6 @@ var HOT_PROGRAMS = [
   "lane-agent-tag",
   "lane-board-republish-reminder",
   "lane-context",
-  "mcp-activity-tracker",
   "msys-crash-capture",
   "package-install-guard",
   "periodic-extract",
@@ -385,9 +384,32 @@ var PENDING_TAP_MAX_AGE_MS = 2 * 60 * 60 * 1e3;
 var LAND_LOCK_MAX_AGE_MS = 30 * 60 * 1e3;
 var SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
 var MAX_RECORD_BYTES = 16 * 1024 * 1024;
-var START_WORD = /\b(PRE-PR|HOOK BUILD|HEAVY) START\b/i;
 var END_WORD = /\b(PRE-PR|HOOK BUILD|HEAVY) END\b/i;
 var VOID_WORD = /\bVOID\b/;
+var START_AT = String.raw`\b(?:PRE-PR|HOOK BUILD|HEAVY) START\b`;
+var NOT_WORD = String.raw`(?!\s{1,3}word\b)`;
+var CLOCK = String.raw`\b(?:[01]?\d|2[0-3]):[0-5]\d`;
+var START_SHAPES = [
+  // It opens a line, a sentence or a "|" part. A date, a clock time or "PR A" may lead it.
+  String.raw`(?:^[-* ]{0,3}|[.;!|]\s{1,3})(?:(?:\d{1,2}-\d{1,2}|${CLOCK}(?::\d{2})?|C[SD]T|PR [A-Z])[\s,:]{1,3}){0,4}${START_AT}${NOT_WORD}`,
+  // A clock time stands just after it in the same sentence,
+  String.raw`${START_AT}[^\n.;!|]{0,12}?${CLOCK}`,
+  // or before it in the same sentence,
+  String.raw`${CLOCK}[^\n.;!|]{0,45}?${START_AT}`
+].map((shape) => new RegExp(shape, "im"));
+var REPORT_SHAPES = [
+  // A head sha follows the word, at once or after "on", "at" or "head",
+  String.raw`${START_AT}${NOT_WORD}(?:[^\n.;,|]{0,40}?\b(?:on|at|head))?\s{1,3}(?=[a-f]{0,39}\d)[0-9a-f]{7,40}\b`,
+  // or a bracket after it names the head,
+  String.raw`${START_AT}${NOT_WORD}[^\n.;,(|]{0,40}?\([^\n.;)|]{0,60}?\bhead (?=[a-f]{0,39}\d)[0-9a-f]{7,40}\b`,
+  // or the run facts that rule V7.2 puts in a start note: free memory, load, the end time, a pid, the wait for the lock.
+  String.raw`${START_AT}${NOT_WORD}[^\n.;|]{0,60}?\b(?:(?:free|load)[ :=~]{1,3}\d|\d{1,3}(?:\.\d{1,2})? ?GB free|ends? (?:at )?\d{1,2}:\d{2}|pid \d|waiting for the lock)`
+].map((shape) => new RegExp(shape, "im"));
+var AWAITED = /((?:WAITS ON|NEXT):[^\n.;!|,]{0,60}?)\b(?:PRE-PR|HOOK BUILD|HEAVY) START\b/gi;
+function saysStart(note) {
+  const report = note.replace(AWAITED, "$1");
+  return START_SHAPES.some((shape) => shape.test(note)) || REPORT_SHAPES.some((shape) => shape.test(report));
+}
 function startWithoutEnd(board, sessionId) {
   const lanes = board?.lanes;
   if (!Array.isArray(lanes)) return null;
@@ -395,7 +417,7 @@ function startWithoutEnd(board, sessionId) {
     const lane = l;
     if (!lane || lane.owner_session_id !== sessionId || lane.state === "done") continue;
     const note = typeof lane.note === "string" ? lane.note : "";
-    if (START_WORD.test(note) && !END_WORD.test(note) && !VOID_WORD.test(note)) return true;
+    if (saysStart(note) && !END_WORD.test(note) && !VOID_WORD.test(note)) return true;
   }
   return false;
 }
@@ -533,22 +555,22 @@ function realGuardDeps(home, env = process.env, laneTimeoutMs = LANE_BOARD_TIMEO
       }
     },
     startWithoutEnd: (sessionId) => new Promise((resolve2, reject) => {
-      execFile("node", [laneCli, "board", "--json"], { timeout: laneTimeoutMs, windowsHide: true, maxBuffer: laneMaxBuffer, env: { ...process.env, CLAUDE_CODE_SESSION_ID: sessionId } }, (err, stdout) => {
+      execFile("node", [laneCli, "mine", "--json"], { timeout: laneTimeoutMs, windowsHide: true, maxBuffer: laneMaxBuffer, env: { ...env, CLAUDE_CODE_SESSION_ID: sessionId } }, (err, stdout) => {
         if (err) {
           const e = err;
           const reason = e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "lane-board output too large" : e.killed === true ? "lane-board read timed out" : "lane-board read failed";
           reject(new GuardReasonError(reason));
           return;
         }
-        let board;
+        let lanes;
         try {
-          board = JSON.parse(stdout);
+          lanes = JSON.parse(stdout);
         } catch {
           reject(new GuardReasonError("lane-board output unparsable"));
           return;
         }
         try {
-          resolve2(startWithoutEnd(board, sessionId));
+          resolve2(startWithoutEnd({ lanes }, sessionId));
         } catch (e) {
           reject(e);
         }
