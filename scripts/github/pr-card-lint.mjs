@@ -1,11 +1,11 @@
 // pr-card-lint: the deterministic lint of the one-tap PR card (card prflow-one-tap; design note .claudedocs/e2e-prflow-one-tap/01-pr-card-design.md).
-// SHADOW ONLY: nothing here asks Dave, gates a land, writes a store or calls a model. A later script feeds it `facts` read from GitHub (the diff, the check
-// runs, bandOf) and the `card` a read-only agent wrote. The model writes only `does` and `effect`; every other field is filled by code from the same facts,
+// SHADOW ONLY: nothing here asks Dave, gates a land, writes a store or calls a model. pr-card.mjs feeds it `facts` read from GitHub (the diff, the check
+// runs, bandOf) and the `card`. The model writes only `does` and `effect`; every other field is filled by code from the same facts,
 // and this lint checks both. Pure functions: no I/O. Tests: pr-card-lint.test.mjs.
 //
-// card:  { head, band, title, does, effect, surfaces: [{ surface, files[] }], counts: { files, plus, minus, tests: { run, pass, fail }, checks: { total, green } },
+// card:  { head, band, title, does, effect, surfaces: [{ surface, files[] }], counts: { files, plus, minus, tests: { run, pass, fail } | null, checks: { total, green } },
 //          risk: { band, score? }, notChecked, notIncluded, rollback, options: [{ label }] }
-// facts: { head, band, files: [{ path, additions, deletions }], checks: { total, green }, tests: { run, pass, fail }, listedIds: [] }
+// facts: { head, band, critical, files: [{ path, additions, deletions }], checks: { total, green }, tests: { run, pass, fail } | null, listedIds: [] }
 // Result: { ok, fails: [{ rule, msg }] }. A fail names a rule and a count or a field, never a listed id.
 import { countIdsIn } from './lib/holdout-ids.mjs';
 
@@ -41,7 +41,7 @@ function shapeProblems(card) {
   if (!Array.isArray(card.surfaces) || !card.surfaces.every((s) => isObj(s) && isStr(s.surface) && Array.isArray(s.files) && s.files.every(isStr))) out.push('field surfaces is not a list of { surface, files }');
   const c = card.counts;
   const countsOk = isObj(c) && isNum(c.files) && isNum(c.plus) && isNum(c.minus)
-    && isObj(c.tests) && isNum(c.tests.run) && isNum(c.tests.pass) && isNum(c.tests.fail)
+    && (c.tests === null || (isObj(c.tests) && isNum(c.tests.run) && isNum(c.tests.pass) && isNum(c.tests.fail)))
     && isObj(c.checks) && isNum(c.checks.total) && isNum(c.checks.green);
   if (!countsOk) out.push('field counts is incomplete');
   if (!isObj(card.risk) || !isStr(card.risk.band)) out.push('field risk has no band');
@@ -49,10 +49,14 @@ function shapeProblems(card) {
   return out;
 }
 
+const countsLine = ({ files, plus, minus, tests, checks }) =>
+  `${files} files, +${plus} -${minus}. ${checks.green} of ${checks.total} checks are green.${tests ? ` ${tests.pass} of ${tests.run} tests pass.` : ''}`;
+
 /** The text that a reader sees: every field in order. The word count (L7), the path scan (L1) and the id scan (L9) read this one text. */
 export function cardText(card) {
   const lines = [card.title, card.does, card.effect];
   for (const s of card.surfaces ?? []) lines.push(`${s.surface}: ${(s.files ?? []).join(' ')}`);
+  if (card.counts) lines.push(countsLine(card.counts));
   lines.push(`Risk ${card.risk?.band ?? ''}`, card.notChecked, card.notIncluded, card.rollback);
   for (const o of card.options ?? []) lines.push(o.label);
   return lines.filter((x) => typeof x === 'string' && x !== '').join('\n');
@@ -90,8 +94,9 @@ export function lintCard({ card, facts }) {
   if (c.files !== files.length) wrong.push(`files ${c.files} vs ${files.length}`);
   if (c.plus !== plus) wrong.push(`plus ${c.plus} vs ${plus}`);
   if (c.minus !== minus) wrong.push(`minus ${c.minus} vs ${minus}`);
-  const t = facts?.tests ?? {};
-  if (c.tests.run !== t.run || c.tests.pass !== t.pass || c.tests.fail !== t.fail) wrong.push(`tests ${c.tests.run}/${c.tests.pass}/${c.tests.fail} vs ${t.run}/${t.pass}/${t.fail}`);
+  // No counts on both sides is right: GitHub holds no test counts. Counts on one side only are made up or dropped.
+  const testsOf = (t) => (t ? `${t.run}/${t.pass}/${t.fail}` : 'none');
+  if (testsOf(c.tests) !== testsOf(facts?.tests)) wrong.push(`tests ${testsOf(c.tests)} vs ${testsOf(facts?.tests)}`);
   const k = facts?.checks ?? {};
   if (c.checks.total !== k.total || c.checks.green !== k.green) wrong.push(`checks ${c.checks.green}/${c.checks.total} vs ${k.green}/${k.total}`);
   if (wrong.length > 0) fail('L4', `counts differ from the source: ${wrong.join('; ')}`);
@@ -103,7 +108,8 @@ export function lintCard({ card, facts }) {
   const words = wordsOf(text);
   if (words >= MAX_WORDS) fail('L7', `${words} words, the limit is under ${MAX_WORDS}`);
 
-  if (/^(HIGH|CRITICAL)$/.test(String(facts?.band)) && card.options.some((o) => /recommended/i.test(o.label))) fail('L8', `a ${facts.band} card has a Recommended option`);
+  const holdFirst = /^(HIGH|CRITICAL)$/.test(String(facts?.band)) || facts?.critical === true;
+  if (holdFirst && card.options.some((o) => /recommended/i.test(o.label))) fail('L8', `a ${facts.band} card${facts.critical ? ' with a critical file' : ''} has a Recommended option`);
 
   const ids = countIdsIn(text, Array.isArray(facts?.listedIds) ? facts.listedIds : []);
   if (ids > 0) fail('L9', `the card text holds ${ids} listed id${ids === 1 ? '' : 's'}`);
