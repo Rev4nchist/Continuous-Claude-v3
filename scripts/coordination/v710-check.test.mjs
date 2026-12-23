@@ -698,3 +698,195 @@ test('M5: an older merge brings a side branch that is not on fork/main: the chec
     assert.match(res.lines.join('\n'), /fork\/main/);
   } finally { r.done(); }
 });
+
+// ---- check 3 (card coord-v710-merge-tree-proof): each merge of main must be the merge that git itself makes of its two parents.
+//   the merge moves the branch's own lines to another place in the file: checks 1 and 2 compare no place                     -> T1
+//   a real conflict was fixed by hand, and no line says so                                                                  -> T2
+//   an older merge is edited, and only the newest is compared                                                               -> T3
+//   a submodule-only change is hidden by diff.ignoreSubmodules                                                              -> T4
+//   exit 1 of git merge-tree is read as a conflict when it is a git error (it prints no tree id then)                        -> T5
+//   a git error in check 3 keeps the GO or asks for a seat read                                                             -> T6
+//   a permitted dist rebuild loses the GO, or passes with no word about it                                                  -> T7
+//   a conflict only in the dist file of the card's hook loses the GO                                                        -> T8
+//   a dist rebuild hides a changed source line                                                                              -> T9
+//   a clean merge prints nothing about check 3                                                                              -> T10
+//   a dist file changes its mode, its type or goes away in the merge, and it counts as a rebuild                             -> T11
+const treeLine = (res) => res.lines.find((l) => /check 3/.test(l)) ?? `no line of check 3 in:\n${res.lines.join('\n')}`;
+/** Merge fork/main into the card, let `edit` change the tree before the commit, and commit exactly what is in the index after `edit`. */
+function mergeWith(r, msg, edit) {
+  try { r.git('merge', '-q', '--no-commit', '--no-edit', 'fork/main'); } catch { /* a conflict: `edit` fixes it */ }
+  edit();
+  r.git('commit', '-q', '-m', msg);
+  return r.git('rev-parse', 'HEAD');
+}
+/** a.mjs with one line of the branch after line `after`, and with main's change at line 18 when `main` is true. */
+const withOwn = (after, main = true) => { const l = [...TWENTY]; if (main) l[17] = 'main change at line 18'; l.splice(after, 0, 'own new line'); return l; };
+/** The card adds a line after line 3; main changes line 18 of the same file. { go }. */
+function cardAndMain(r) {
+  r.put('a.mjs', withOwn(3, false));
+  const go = r.commit('card change');
+  r.moveMain(() => { r.edit('a.mjs', 18, 'main change at line 18'); });
+  return go;
+}
+
+test('T1: the merge moves the own line to another place in the file: check 1 passes, check 3 fails and names merge and file', () => {
+  const r = makeRepo();
+  try {
+    const go = cardAndMain(r);
+    const head = mergeWith(r, 'merge that moves the own line', () => { r.put('a.mjs', withOwn(10)); r.git('add', '-A'); });
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+    assert.match(res.lines.join('\n'), /PASS check 1/, 'check 1 does not see it: that is the gap');
+    assert.equal(res.exitCode, 1, res.lines.join('\n'));
+    assert.match(treeLine(res), new RegExp(`^FAIL check 3 .*${head.slice(0, 8)}.*a\\.mjs`));
+    assert.doesNotMatch(treeLine(res), /conflict/);
+  } finally { r.done(); }
+});
+
+test('T2: a real conflict that was fixed by hand says so, names the file and asks for a new GO, also when the fix keeps both edits', () => {
+  const r = makeRepo();
+  try {
+    r.edit('a.mjs', 5, 'card at line 5');
+    const go = r.commit('card change');
+    r.moveMain(() => { r.edit('a.mjs', 6, 'main at line 6'); });
+    const head = mergeWith(r, 'merge with a fixed conflict', () => { const l = [...TWENTY]; l[4] = 'card at line 5'; l[5] = 'main at line 6'; r.put('a.mjs', l); r.git('add', '-A'); });
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 1, res.lines.join('\n'));
+    assert.match(treeLine(res), /^FAIL check 3 .*conflict.*new GO.*a\.mjs/);
+  } finally { r.done(); }
+});
+
+test('T3: the older of two merges is edited and the newest is clean: check 3 fails and names the older merge only', () => {
+  const r = makeRepo();
+  try {
+    const go = cardAndMain(r);
+    const older = mergeWith(r, 'merge 1 moves the own line', () => { r.put('a.mjs', withOwn(10)); r.git('add', '-A'); });
+    r.moveMain(() => { r.put('c.mjs', ['second main change']); });
+    r.git('merge', '-q', '--no-edit', 'fork/main');
+    const head = r.git('rev-parse', 'HEAD');
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 1, res.lines.join('\n'));
+    const fails = res.lines.filter((l) => /^FAIL check 3/.test(l));
+    assert.equal(fails.length, 1, res.lines.join('\n'));
+    assert.match(fails[0], new RegExp(`${older.slice(0, 8)}.*a\\.mjs`));
+  } finally { r.done(); }
+});
+
+test('T4: a merge that changes only a submodule fails and is named, also with diff.ignoreSubmodules=all', () => {
+  const r = makeRepo();
+  try {
+    const go = cardAndMain(r);
+    const head = mergeWith(r, 'merge plus a submodule', () => { r.git('update-index', '--add', '--cacheinfo', `160000,${r.m0},sub`); });
+    r.git('config', 'diff.ignoreSubmodules', 'all');
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 1, res.lines.join('\n'));
+    assert.match(treeLine(res), /^FAIL check 3 .*\bsub\b/);
+  } finally { r.done(); }
+});
+
+test('T5: what git merge-tree says: a tree with exit 0 is clean, a tree with exit 1 is a conflict, exit 1 with no tree is a git error', async () => {
+  const { gitsOwnMerge } = await import('./v710-check.mjs');
+  assert.equal(typeof gitsOwnMerge, 'function', 'v710-check.mjs exports gitsOwnMerge');
+  const r = makeRepo();
+  try {
+    const go = cardAndMain(r);
+    const head = mergeWith(r, 'clean merge', () => {});
+    assert.deepEqual(gitsOwnMerge(r.dir, go, 'fork/main'), { tree: r.git('rev-parse', `${head}^{tree}`), conflict: false, names: [] });
+    r.git('checkout', '-q', '-b', 'other', r.m0);
+    r.edit('a.mjs', 18, 'another change at line 18');
+    const other = gitsOwnMerge(r.dir, r.commit('conflicting change'), 'fork/main');
+    assert.match(other.tree, /^[0-9a-f]{40}$/);
+    assert.deepEqual([other.conflict, other.names], [true, ['a.mjs']]);
+    const gone = 'deadbeef'.repeat(5);
+    assert.equal(spawnSync(GIT, ['merge-tree', '--write-tree', gone, 'fork/main'], { cwd: r.dir, encoding: 'utf8', windowsHide: true }).stdout, '', 'git prints no tree for a commit that does not exist');
+    assert.throws(() => gitsOwnMerge(r.dir, gone, 'fork/main'), /merge-tree/);
+  } finally { r.done(); }
+});
+
+test('T6: a git error in check 3 is exit 2, never 0 or 1', () => {
+  const r = makeRepo();
+  try {
+    const go = cardAndMain(r);
+    const head = mergeWith(r, 'clean merge', () => {});
+    r.git('config', 'merge.renameLimit', 'not-a-number'); // only the merge commands read it, so checks 1 and 2 still run
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 2, res.lines.join('\n'));
+    assert.match(res.lines.join('\n'), /merge-tree/);
+  } finally { r.done(); }
+});
+
+/** A hook card: source, dist and build list changed on the branch. `onMain` is main's change. { go }. */
+function hookCard(r, onMain) {
+  r.put(SRC, ['export const h = 2;']);
+  r.put(DIST, ['export const h = 2;', 'export const other = 0;']);
+  r.put(BUILD, ['{"h":2}']);
+  const go = r.commit('hook change and build');
+  r.moveMain(onMain);
+  return go;
+}
+
+test('T7: a dist rebuild in the merge keeps the GO, and the line names the dist file', () => {
+  const r = makeRepo();
+  try {
+    const go = hookCard(r, () => { r.edit('b.mjs', 5, 'main change in b'); });
+    const head = mergeWith(r, 'merge plus a rebuild', () => { r.put(DIST, ['export const h = 2;', 'export const other = 1;']); r.git('add', '-A'); });
+    const res = v710Check({ cwd: r.dir, go, head, files: [SRC] });
+    assert.equal(res.exitCode, 0, res.lines.join('\n'));
+    assert.equal(treeLine(res), `PASS check 3 with dist changes: ${DIST} (conflict: no); hooks-build in pre-pr and CI prove them`);
+  } finally { r.done(); }
+});
+
+test('T8: a conflict only in the build list of the card\'s hook keeps the GO, and the line says that there was a conflict', () => {
+  const r = makeRepo();
+  try {
+    const go = hookCard(r, () => { r.put(BUILD, ['{"other":1}']); });
+    const head = mergeWith(r, 'merge with a rebuilt list', () => { r.put(BUILD, ['{"h":2,"other":1}']); r.git('add', '-A'); });
+    const res = v710Check({ cwd: r.dir, go, head, files: [SRC] });
+    assert.equal(res.exitCode, 0, res.lines.join('\n'));
+    assert.equal(treeLine(res), `PASS check 3 with dist changes: ${BUILD} (conflict: yes); hooks-build in pre-pr and CI prove them`);
+  } finally { r.done(); }
+});
+
+test('T9: a dist rebuild plus a moved source line fails and names both files; a dist file of another hook is no rebuild of this card', () => {
+  const r = makeRepo();
+  try {
+    r.put('a.mjs', withOwn(3, false));
+    const go = hookCard(r, () => { r.edit('a.mjs', 18, 'main change at line 18'); });
+    const head = mergeWith(r, 'rebuild and a moved line', () => { r.put('a.mjs', withOwn(10)); r.put(DIST, ['export const h = 2;', 'export const other = 1;']); r.git('add', '-A'); });
+    const res = v710Check({ cwd: r.dir, go, head, files: [SRC, 'a.mjs'] });
+    assert.match(res.lines.join('\n'), /PASS check 1/);
+    assert.equal(res.exitCode, 1, res.lines.join('\n'));
+    assert.match(treeLine(res), /^FAIL check 3/);
+    for (const name of [DIST, 'a.mjs']) assert.ok(treeLine(res).includes(name), `${name} is not named: ${treeLine(res)}`);
+    // The same merge judged for a card that does not own the hook: the dist file is not permitted there.
+    assert.match(treeLine(v710Check({ cwd: r.dir, go, head, files: ['a.mjs', 'b.mjs'] })), /^FAIL check 3/);
+  } finally { r.done(); }
+});
+
+test('T10: a clean merge prints the PASS line of check 3, with the number of merges', () => {
+  const r = makeRepo();
+  try {
+    const { go, head } = twoMerges(r);
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 0, res.lines.join('\n'));
+    assert.equal(treeLine(res), 'PASS check 3 (merge tree): 2 merge(s) equal the merge that git makes');
+  } finally { r.done(); }
+});
+
+for (const [what, change, word] of [
+  ['its mode', (r) => r.git('update-index', '--chmod=+x', DIST), /mode 100644>100755/],
+  ['from a file to a link', (r) => r.git('update-index', '--cacheinfo', `120000,${r.git('rev-parse', `:${DIST}`)},${DIST}`), /mode 100644>120000/],
+  ['to nothing (deleted)', (r) => r.git('update-index', '--force-remove', DIST), /deleted/],
+]) {
+  test(`T11: a dist file of the card changes ${what} in the merge: check 3 fails and says what changed`, () => {
+    const r = makeRepo();
+    try {
+      const go = hookCard(r, () => { r.edit('b.mjs', 5, 'main change in b'); });
+      const head = mergeWith(r, 'merge that is no rebuild', () => { change(r); });
+      const res = v710Check({ cwd: r.dir, go, head, files: [SRC] });
+      assert.equal(res.exitCode, 1, res.lines.join('\n'));
+      assert.match(treeLine(res), /^FAIL check 3/);
+      assert.match(treeLine(res), word);
+      assert.ok(treeLine(res).includes(DIST));
+    } finally { r.done(); }
+  });
+}
