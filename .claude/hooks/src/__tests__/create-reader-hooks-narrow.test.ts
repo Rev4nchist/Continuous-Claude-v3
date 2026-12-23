@@ -229,7 +229,8 @@ describe('the override beside a folder git cannot read', () => {
       return { status: 128, stdout: '', stderr: notRepo ? 'fatal: not a git repository' : 'fatal: detected dubious ownership in repository' };
     };
     const deps = { git, readFile: () => null, now: () => NOW, env: { SKIP_PRE_PR_GATE: '1' }, decisionRead: () => null, decisionUse: () => ({ ok: true }) } as unknown as PgDeps;
-    const command = `cd /norepo && ${API} ${F('feat/other')}`;
+    // A subshell cd does not last, so the create runs in the cwd. It is unread: the override may not lift it in a folder that may be CCv3.
+    const command = '(cd /norepo) && gh pr create --fill';
     const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'cs-pg', tool_input: { command }, cwd: ROOT }), deps) || '{}');
     expect(out.hookSpecificOutput?.permissionDecision ?? 'allow').toBe('deny');
   });
