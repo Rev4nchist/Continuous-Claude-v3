@@ -15,10 +15,14 @@
 // the post-merge name list would drop it. Check 1 compares card paths only; check 2 alone adds their dist files.
 // Check 1 also compares the file-mode changes (git diff --raw): a lost executable bit is in the diff header, not in a hunk.
 // A binary card file gives no text lines: any binary notice in the card paths fails check 1, so the seat reads it.
-// Known limit: it compares lines, not positions. The same +/- pair moved between two places in a file looks equal. The seat read is the backstop.
+// Known limit of check 1: it compares lines, not positions. The same +/- pair moved between two places in a file looks equal. Check 3 sees it.
+// Check 3 (merge tree): each merge of the chain, against its own two parents, has the tree that `git merge-tree --write-tree` makes of them. Any other tree
+//   is an edit made inside the merge: exit 1, with the merge and the files. A real conflict is exit 1 too and says "conflict": a person fixed it, so it needs a new GO.
+//   One exception (seat ruling 2026-12-22): a new content of a dist file that check 2 permits for this card is a rebuild. It keeps the GO and the line names it.
+//   A new mode, a new type, an added or a deleted dist file is no rebuild.
 // When check 1 fails it also prints one cap line: STOP cap when the next pre-pr will skip the CLI at the cap and the Open will be denied (see capLines), or
 //   "cap state not checked: <why>" when the counter or the branch cannot be read. The exit code is not changed by it.
-// Read-only: it changes nothing.
+// Read-only: it changes no file, no index and no ref. git merge-tree writes loose objects that nothing points to; git gc removes them.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -26,6 +30,8 @@ import { fileURLToPath } from 'node:url';
 import { CR_RUN_LIMIT, countedRuns, crPaths, finishedRuns, partialEarnedFor } from '../github/pre-pr.mjs';
 
 const FORK_MAIN = 'refs/remotes/fork/main';
+const DIST_DIR = '.claude/hooks/dist/';
+const TREE_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const SHOW_MAX = 60;
 
 class GitError extends Error {}
@@ -89,7 +95,7 @@ function shapeProblems(git, go, head, base = FORK_MAIN) {
       if (cur === head) return { problems: [`FAIL shape: ${head.slice(0, 8)} is not a merge of two parents (${parents.length} parent(s))`] };
       return { problems: [`FAIL shape: ${cur.slice(0, 8)} sits between the GO head ${go.slice(0, 8)} and the new head and is not a merge of two parents: a commit between them needs a seat read`] };
     }
-    chain.push({ commit: cur, second: parents[1] });
+    chain.push({ commit: cur, first: parents[0], second: parents[1] });
     if (chain.length > MAX_MERGES) return { problems: [`FAIL shape: more than ${MAX_MERGES} merges between the GO head ${go.slice(0, 8)} and the new head: the seat must read it`] };
     cur = parents[0];
   }
@@ -97,14 +103,17 @@ function shapeProblems(git, go, head, base = FORK_MAIN) {
     const onMain = git(['merge-base', '--is-ancestor', second, base], { okStatus: [0, 1] }).status === 0;
     if (!onMain) problems.push(`FAIL shape: the second parent ${second.slice(0, 8)} of merge ${commit.slice(0, 8)} is not an ancestor of fork/main`);
   }
-  return { problems, second: chain[0].second, merges: chain.length };
+  return { problems, second: chain[0].second, merges: chain.length, chain };
 }
+
+/** The paths that check 2 permits for this card: the card files and the dist files of its hook sources. */
+const permittedPaths = (files) => new Set([...files, ...files.flatMap(distOf)]);
 
 /** Check 2: the names the merge brings against fork/main are card files or their dist files. */
 function namesCheck(git, head, files, base = FORK_MAIN) {
   // --no-renames: with rename detection on, a control-plane file renamed into a card file lists only the new name and check 2 passes.
   const names = git(['diff', '--name-only', '--no-renames', '-z', `${base}...${head}`]).stdout.split('\0').filter(Boolean);
-  const allowed = new Set([...files, ...files.flatMap(distOf)]);
+  const allowed = permittedPaths(files);
   const extra = names.filter((n) => !allowed.has(n));
   const line = extra.length ? `FAIL check 2 (names): not card files: ${extra.join(', ')}` : `PASS check 2 (names): ${names.length} file(s), all card files or their dist files`;
   return { ok: extra.length === 0, line };
@@ -123,6 +132,57 @@ function ownLinesCheck(git, go, head, second, paths, merges = 1) {
   if (before.length === after.length && before.every((l, i) => l === after[i])) return { ok: true, lines: [`PASS check 1 (own lines): ${before.length} line(s) equal before and after ${merges > 1 ? `${merges} merges` : 'the merge'}`] };
   const show = (tag, xs) => [`  ${tag} (${xs.length}):`, ...xs.slice(0, SHOW_MAX).map((l) => `    ${l}`), ...(xs.length > SHOW_MAX ? [`    ... ${xs.length - SHOW_MAX} more`] : [])];
   return { ok: false, lines: [`FAIL check 1 (own lines): ${merges > 1 ? 'the merges changed' : 'the merge changed'} the branch's own lines`, ...show('before the merge', before), ...show('after the merge', after)] };
+}
+
+/**
+ * The merge that git itself makes of two commits: { tree, conflict, names }, names = the files with a conflict. The exit code alone does not tell a conflict
+ * from an error: git merge-tree exits 1 for both, and only a conflict prints a tree id first. No tree id is a git error, so it throws.
+ */
+export function gitsOwnMerge(cwd, first, second) {
+  const r = makeGit(cwd)(['merge-tree', '--write-tree', '-z', '--name-only', '--no-messages', first, second], { okStatus: [0, 1] });
+  const [tree, ...names] = r.stdout.split('\0');
+  if (!TREE_ID.test(tree)) throw new GitError(`git merge-tree gave no tree for ${first.slice(0, 8)} and ${second.slice(0, 8)}`);
+  return { tree, conflict: r.status === 1, names: unique(names.filter(Boolean)) };
+}
+
+/** What differs between two trees: [{ path, what }], what = 'content' for a new content of the same plain file, else a word for it. Submodules are listed too. */
+function treeChanges(git, from, to) {
+  const parts = git(['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', from, to]).stdout.split('\0');
+  const out = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const [oldMode, newMode, , , status] = parts[i].slice(1).split(' ');
+    const plain = oldMode === newMode && /^100/.test(newMode);
+    const word = { A: 'added', D: 'deleted' }[status] ?? (oldMode === newMode ? 'not a plain file' : `mode ${oldMode}>${newMode}`);
+    out.push({ path: parts[i + 1], what: status === 'M' && plain ? 'content' : word });
+  }
+  return out;
+}
+
+/** Check 3: each merge of the chain is the merge that git makes of its two parents. Only a rebuilt dist file of this card may differ, and the line names it. */
+function mergeTreeCheck(git, cwd, chain, files) {
+  const allowed = permittedPaths(files);
+  const mayRebuild = (p) => p.startsWith(DIST_DIR) && allowed.has(p);
+  const lines = [];
+  const rebuilt = new Set();
+  let conflicts = false;
+  for (const { commit, first, second } of chain) {
+    const own = gitsOwnMerge(cwd, first, second);
+    const tree = git(['rev-parse', '--verify', '--quiet', `${commit}^{tree}`]).stdout.trim();
+    if (own.tree === tree && !own.conflict) continue;
+    const changes = own.tree === tree ? [] : treeChanges(git, own.tree, tree);
+    const names = unique([...own.names, ...changes.map((c) => c.path)]);
+    if (names.length && names.every(mayRebuild) && changes.every((c) => c.what === 'content')) {
+      for (const n of names) rebuilt.add(n);
+      conflicts ||= own.conflict;
+      continue;
+    }
+    const why = own.conflict ? 'had a real conflict that was fixed by hand, so it needs a new GO' : 'is not the merge that git makes of its two parents';
+    const shown = names.map((n) => { const what = changes.find((c) => c.path === n)?.what; return what && what !== 'content' ? `${n} (${what})` : n; });
+    lines.push(`FAIL check 3 (merge tree): merge ${commit.slice(0, 8)} ${why}: ${shown.join(', ') || 'git names no path'}`);
+  }
+  if (lines.length) return { ok: false, lines };
+  if (rebuilt.size) return { ok: true, lines: [`PASS check 3 with dist changes: ${[...rebuilt].join(', ')} (conflict: ${conflicts ? 'yes' : 'no'}); hooks-build in pre-pr and CI prove them`] };
+  return { ok: true, lines: [`PASS check 3 (merge tree): ${chain.length} merge(s) equal the merge that git makes`] };
 }
 
 /**
@@ -177,9 +237,10 @@ export function v710Check({ cwd, go, head, files, forkMain }) {
     if (shape.problems.length) return { exitCode: 1, lines: [...shape.problems, 'V7.10: the seat must read this head'] };
     const names = namesCheck(git, headSha, files, base);
     const own = ownLinesCheck(git, goSha, headSha, shape.second, files, shape.merges);
-    const ok = names.ok && own.ok;
+    const tree = mergeTreeCheck(git, cwd, shape.chain, files);
+    const ok = names.ok && own.ok && tree.ok;
     const cap = own.ok ? [] : capLines(cwd, headSha);
-    return { exitCode: ok ? 0 : 1, lines: [own.lines, names.line, cap, ok ? 'V7.10: the GO stays' : 'V7.10: the seat must read this head'].flat() };
+    return { exitCode: ok ? 0 : 1, lines: [own.lines, names.line, tree.lines, cap, ok ? 'V7.10: the GO stays' : 'V7.10: the seat must read this head'].flat() };
   } catch (err) {
     return { exitCode: 2, lines: [`v710-check: ${err.message}`] };
   }
