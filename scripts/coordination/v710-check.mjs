@@ -19,7 +19,8 @@
 // Check 3 (merge tree): each merge of the chain, against its own two parents, has the tree that `git merge-tree --write-tree` makes of them. Any other tree
 //   is an edit made inside the merge: exit 1, with the merge and the files. A real conflict is exit 1 too and says "conflict": a person fixed it, so it needs a new GO.
 //   One exception (seat ruling 2026-12-22): a new content of a dist file that check 2 permits for this card is a rebuild. It keeps the GO and the line names it.
-//   A new mode, a new type, an added or a deleted dist file is no rebuild. Nor is a dist file with a conflict that one side deleted, that is still as git left it, or that holds a marker line.
+//   A new mode, a new type, an added or a deleted dist file is no rebuild. Nor is a dist file with a conflict that one side does not have, that is still as git left it, or that holds a marker line.
+//   So a good rebuild after a hook rename fails too when git moves the conflict to the new name: main never had that file. It costs one seat read.
 //   Check 1 still compares a dist file that --files lists, so a rebuild with new lines is exit 1 there.
 //   Git settings of a clone can change the merge and git's own merge in the same way, and then nothing differs. So the merge shape and check 3 read a temporary bare
 //   repository that borrows only the objects of the clone (isolatedGitRunner): no config, attributes, replace ref, graft or shallow list reaches them. Checks 1 and 2 read the
@@ -29,7 +30,7 @@
 //   short --go or --new that is also a branch name, and a session that changes the git program or this temporary repository. A merge rule in a committed .gitattributes is not read: a merge that used one fails and asks for a new GO.
 //   The clone still reaches checks 1 and 2 in three ways: diff.ignoreSubmodules in its config hides a submodule change outside the card from check 2 (this repository has no submodule),
 //   a textconv program in its config hides a line from check 1 (check 3 still sees an edit made inside a merge), and a forged commit-graph file moves their merge base.
-//   A .gitattributes with a conflict-marker-size under 7 makes marker lines that check 3 does not know.
+//   A .gitattributes with a conflict-marker-size under 7 makes marker lines that check 3 does not know. Check 3 does not look if the source of a rebuilt dist file still exists.
 // When check 1 fails it also prints one cap line: STOP cap when the next pre-pr will skip the CLI at the cap and the Open will be denied (see capLines), or
 //   "cap state not checked: <why>" when the counter or the branch cannot be read. The exit code is not changed by it.
 // Read-only: it changes no file, no index and no ref of the clone. git merge-tree writes its objects into the temporary repository, which goes away at the end.
@@ -245,7 +246,7 @@ function mergeTreeCheck(git, chain, files) {
       conflicts ||= own.conflict;
       continue;
     }
-    const problem = open.length ? `still holds the conflict of a dist file, so it is no rebuild: ${open.join(', ')}` : mergeProblem(own, changes);
+    const problem = open.length ? `has a dist conflict that is no rebuild (the conflict is still in the file, or one side has no such file): ${open.join(', ')}` : mergeProblem(own, changes);
     lines.push(`FAIL check 3 (merge tree): merge ${commit.slice(0, 8)} ${problem}`);
   }
   if (lines.length) return { ok: false, lines };
@@ -298,6 +299,7 @@ export function v710Check({ cwd, go, head, files, forkMain }) {
     // Git reads the card paths from the folder it runs in: from a subfolder check 1 would compare nothing and pass. So every check runs in the top folder.
     const top = makeGit(cwd)(['rev-parse', '--show-toplevel']).stdout.trim();
     const git = makeGit(top);
+    if (git(['rev-parse', '--show-prefix']).stdout.trim()) throw new GitError(`core.worktree names a subfolder, so check 1 would compare nothing: ${top}`);
     refuseHiddenEdits(top);
     isolated = isolatedGit(top);
     const goSha = commitOf(git, isolated.git, go);
