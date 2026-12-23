@@ -1040,6 +1040,9 @@ describe('G4 the model writes the store', () => {
     expect(denied(bash(`node -e "const f=(m)=>m.decisionCarry;console.log(f)"`))).toBe(true);
   });
   it('passes a node -e that only READS the store, and still denies node code that can write it', () => {
+    // A fixed path, not the temp folder. The gate reads the whole command text, so a random folder name such as `run-1-rmQz7T` made a read look like a write (pre-pr sets TEMP).
+    storeFile = '/ccv3-fixed/decisions.json';
+    process.env.CCV3_DECISIONS_FILE = storeFile;
     expect(denied(bash(`node -e "const d=require('${storeFile}');console.log(Object.keys(d))"`))).toBe(false);
     expect(denied(bash(`node -e "console.log(require('fs').readFileSync('${storeFile}','utf8').length)"`))).toBe(false);
     expect(denied(bash(`node -e "require('fs').writeFileSync('${storeFile}','{}')"`))).toBe(true);

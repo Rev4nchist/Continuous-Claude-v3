@@ -5,8 +5,10 @@
 // Tests: pr-card-lint.test.mjs.
 //
 // card:  { pr, head, band, title, does, effect, surfaces: [{ surface, files[] }], renames: [{ from, to }], critical: [], readAt,
-//          counts: { files, plus, minus, tests: { run, pass, fail } | null, checks: { total, green } }, risk: { band }, notChecked, rollback, options: [{ label }] }
-// facts: { pr, head, band, critical: [], readAt, files: [{ path, was?, additions, deletions }], checks: { total, green }, tests: { run, pass, fail } | null, listedIds: [] }
+//          counts: { files, plus, minus, tests: { run, pass, fail } | null, checks: { total, green, missing?: [] } }, risk: { band }, notChecked, rollback,
+//          options: [{ label }] }
+// facts: { pr, head, band, critical: [], readAt, files: [{ path, was?, additions, deletions }], checks: { total, green, missing?: [] },
+//          tests: { run, pass, fail } | null, listedIds: [] }. `missing`: the required jobs that did not run. They are in `total` and never in `green`.
 // Result: { ok, fails: [{ rule, msg }] }. A fail names a rule and a count or a field, never a listed id.
 import { countIdsIn } from './lib/holdout-ids.mjs';
 
@@ -36,8 +38,9 @@ export function surfaceOf(file) {
   return 'other';
 }
 
-/** Hold comes first and nothing is Recommended: at HIGH, at CRITICAL, for a critical file (Dave's rule), and while a check is missing or not green. */
-export const mustHold = ({ band, critical, checks }) => band === 'HIGH' || band === 'CRITICAL' || critical?.length > 0 || !(checks?.total > 0 && checks.green === checks.total);
+/** Hold comes first and nothing is Recommended: at HIGH, at CRITICAL, for a critical file (Dave's rule), and while a check is not green or did not run. */
+export const mustHold = ({ band, critical, checks }) => band === 'HIGH' || band === 'CRITICAL' || critical?.length > 0
+  || checks?.missing?.length > 0 || !(checks?.total > 0 && checks.green === checks.total);
 
 // ---------- shape ----------
 
@@ -56,7 +59,7 @@ function shapeProblems(card) {
   if (!isListOf(card.surfaces, (s) => isStr(s.surface) && Array.isArray(s.files) && s.files.every(isStr))) out.push('field surfaces is not a list of { surface, files }');
   if (!isListOf(card.renames, (r) => isStr(r.from) && isStr(r.to))) out.push('field renames is not a list of { from, to }');
   if (!Array.isArray(card.critical) || !card.critical.every(isStr)) out.push('field critical is not a list of files');
-  if (!hasNums(c, ['files', 'plus', 'minus']) || !hasNums(c.checks, ['total', 'green']) || !(c.tests === null || hasNums(c.tests, ['run', 'pass', 'fail']))) out.push('field counts is incomplete');
+  if (!hasNums(c, ['files', 'plus', 'minus']) || !hasNums(c.checks, ['total', 'green']) || !(c.checks.missing ?? []).every?.(isStr) || !(c.tests === null || hasNums(c.tests, ['run', 'pass', 'fail']))) out.push('field counts is incomplete');
   if (!isObj(card.risk) || !isStr(card.risk.band)) out.push('field risk has no band');
   if (!isListOf(card.options, (o) => isStr(o.label)) || card.options.length === 0) out.push('field options is not a list of labels');
   return out;
@@ -67,7 +70,7 @@ function shapeProblems(card) {
 /** Checks end after a card is made, so the line says when they were read. Central time, as every time that Dave reads. */
 const centralOf = (iso) => `${new Date(iso).toLocaleString('sv-SE', { timeZone: 'America/Chicago' }).slice(0, 16)} Central`;
 const countsLine = ({ files, plus, minus, tests, checks }, readAt) =>
-  `At ${centralOf(readAt)}: ${files} files, +${plus} -${minus}. ${checks.green} of ${checks.total} checks are green.${tests ? ` ${tests.pass} of ${tests.run} tests pass.` : ''}`;
+  `At ${centralOf(readAt)}: ${files} files, +${plus} -${minus}. ${checks.green} of ${checks.total} checks are green.${checks.missing?.length > 0 ? ` Did not run: ${checks.missing.join(', ')}.` : ''}${tests ? ` ${tests.pass} of ${tests.run} tests pass.` : ''}`;
 
 /** The text that a reader sees. The word count (L7) and the id scan (L9) read this one text. */
 export function cardText(card) {
@@ -93,7 +96,7 @@ const PATH_TOKEN = /[\w.@-]+(?:\/[\w.@-]+)+\.[A-Za-z0-9]+/g;
 const WORD = /[\w.-]*\w/g;
 const FILE_NAME = /\.(?:mjs|cjs|ts|tsx|ps1|py|sh|bat|json|jsonl|md|ya?ml|sql|toml)(?:\.template)?$/;
 /** What only code may say on a card: the risk, the state of the checks or tests, and an option. The judge reads for other wordings. */
-const CODE_CLAIM = /\brisk(?:\s+is|:)?\s+(?:low|mid|elevated|high|critical)\b|\b\d+\s*(?:of|\/)\s*\d+\s+(?:checks|tests)\b|\ball\s+(?:checks|tests)\s+(?:are|pass|passed)\b|\bapprove\s+and\s+merge\b|\(recommended\)|\brecommended:/i;
+const CODE_CLAIM = /\brisk(?:\s+is|:)?\s+(?:low|mid|elevated|high|critical)\b|\b\d+\s*(?:(?:out\s+)?of|\/)\s*\d+\s+(?:checks|tests)\b|\bdid\s+not\s+run\s*:|\ball\s+(?:checks|tests)\s+(?:are|pass|passed)\b|\bapprove\s+and\s+merge\b|\(recommended\)|\brecommended:/i;
 const PR_REFERENCE = /(?:#|\bPR\s*[:#]?\s*|\bpulls?\/|\bpull\s+request\s*#?)(\d+)/gi;
 
 // ---------- rules: each one gives a message, or '' when the card keeps it ----------
@@ -133,9 +136,11 @@ const wrongBand = ({ card, facts }) => (card.band !== facts.band || card.risk.ba
 /** No test counts on both sides is right: GitHub holds none. Counts on one side only are made up or dropped. */
 function wrongCounts({ card: { counts: c }, facts, files }) {
   const testsOf = (t) => (t ? `${t.run}/${t.pass}/${t.fail}` : 'none');
+  const missingOf = (checks) => (checks?.missing ?? []).join(' ') || 'none';
   const pairs = [
     ['files', c.files, files.length], ['plus', c.plus, sumOf(files, 'additions')], ['minus', c.minus, sumOf(files, 'deletions')],
     ['tests', testsOf(c.tests), testsOf(facts.tests)], ['checks', `${c.checks.green}/${c.checks.total}`, `${facts.checks?.green}/${facts.checks?.total}`],
+    ['jobs that did not run', missingOf(c.checks), missingOf(facts.checks)],
   ].filter(([, onCard, source]) => onCard !== source);
   return pairs.length > 0 ? `counts differ from the source: ${pairs.map(([k, onCard, source]) => `${k} ${onCard} vs ${source}`).join('; ')}` : '';
 }

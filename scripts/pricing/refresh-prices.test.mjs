@@ -47,9 +47,9 @@ test('P3 every id of the page table is present once', () => {
   assert.deepEqual(ids, [
     'claude-fable-5-2', 'claude-mythos-5-2',
     'claude-fable-5-1', 'claude-mythos-5-1', 'claude-fable-5', 'claude-mythos-5',
-    'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-opus-4-5',
+    'claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-opus-4-5',
     'claude-opus-4-1', 'claude-opus-4',
-    'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-sonnet-4-6', 'claude-sonnet-4-5', 'claude-sonnet-4',
+    'claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-sonnet-4-6', 'claude-sonnet-4-5', 'claude-sonnet-4',
     'claude-haiku-5-5', 'claude-haiku-4-5',
   ]);
 });
@@ -74,15 +74,17 @@ test('P5 cache hit comes from the cell: Fable 5.2 0.20, Fable 5.1 0.25, Fable 5 
   assert.equal(models['claude-sonnet-5-5'].cacheHit, 0.1);
 });
 
-test('P6 fast mode: Fable 5.2 and Mythos 5.2 16/80, Opus 5.5 8/40, Opus 5 10/50, nobody else (Opus 4.8 left the fast table on the 2026-12 page)', () => {
+test('P6 fast mode: Fable 5.2 and Mythos 5.2 16/80, Opus 5.6 and 5.5 8/40, Opus 5 10/50, nobody else (Opus 4.8 left the fast table on the 2026-12 page)', () => {
   const { models } = parsePricing(md);
   assert.deepEqual([models['claude-fable-5-2'].fastInput, models['claude-fable-5-2'].fastOutput], [16, 80]);
   assert.deepEqual([models['claude-mythos-5-2'].fastInput, models['claude-mythos-5-2'].fastOutput], [16, 80]);
   assert.deepEqual([models['claude-opus-5-5'].fastInput, models['claude-opus-5-5'].fastOutput], [8, 40]);
+  assert.deepEqual([models['claude-opus-5-6'].fastInput, models['claude-opus-5-6'].fastOutput], [8, 40]);
+  assert.equal(models['claude-sonnet-5-6'].cacheHit, 0.1);
   assert.deepEqual([models['claude-opus-5'].fastInput, models['claude-opus-5'].fastOutput], [10, 50]);
   assert.equal(models['claude-opus-4-8'].fastInput, undefined);
   const withFast = Object.entries(models).filter(([, row]) => row.fastInput !== undefined).map(([id]) => id);
-  assert.deepEqual(withFast, ['claude-fable-5-2', 'claude-mythos-5-2', 'claude-opus-5-5', 'claude-opus-5']);
+  assert.deepEqual(withFast, ['claude-fable-5-2', 'claude-mythos-5-2', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-5']);
 });
 
 test('P7 web search 0.01 per request, US geo 1.1 from 4.6 up, Haiku threshold 100000', () => {

@@ -60,6 +60,8 @@ export type CycleRecord = {
   handoff?: { path: string; notionUrl: string | null; yamlPending: boolean }
   compactTries?: number
   compactAt?: number
+  /** The token count the engine still gave right after a compact. It holds that old count until the next response, so a reading equal to it decides nothing. */
+  compactedFrom?: number
   resumeSentAt?: number
   failReason?: string
   /** The last reason the guard held the compact in ready (run 2). Cleared when the guard clears and at a new tap. The ready deadline names it. */
@@ -121,6 +123,20 @@ export const afterNoAnswer = (rec: CycleRecord, now: number): CycleRecord => ({ 
  * level was already at the first ask line. With level 0 the next reading decides at the current percent.
  */
 export const afterFailed = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: 0, prevLevel: undefined, failReason: undefined })
+
+/** The phases of a running cycle. A compact in one of them leaves the record alone: the end of the cycle resets the level (afterDone, afterFailed). */
+const IN_CYCLE: readonly Phase[] = ['handoff', 'ready', 'compacting', 'resuming']
+
+/**
+ * A compact that no cycle started: the level goes back to 0, so the next line asks again (card ctx-cycle-rearm-after-compact). Before, only a reading
+ * under 30 percent did that: on 12-23 a session rested at 31 percent, kept level 60, got no question and stopped at 97.7 percent. An open question is
+ * closed: its percent is no longer true, so a late Yes starts nothing. A failed record stays failed until a later turn. Null when the record must not move.
+ */
+export const afterCompact = (rec: CycleRecord, now: number, tokens: number | undefined): CycleRecord | null =>
+  IN_CYCLE.includes(rec.phase) ? null : { ...clearDefer(rec), phase: rec.phase === 'failed' ? 'failed' : 'idle', phaseAt: now, level: 0, prevLevel: undefined, compactedFrom: tokens }
+
+/** A finished cycle on a later answer turn: idle, the level reset. Only a completed compact leads to done, and the resume turn has given a new count. */
+export const afterDone = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: 0, prevLevel: undefined })
 
 export const STALE_MS = 30 * 60_000
 

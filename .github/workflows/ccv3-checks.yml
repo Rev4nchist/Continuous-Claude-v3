@@ -187,7 +187,7 @@ jobs:
       # Worktree dependency fallback (PR1): one resolver for pg and friends, the pre-pr env step, and a ratchet against new copies.
       - name: shared lib, dependency resolver and pre-pr env step unit tests
         timeout-minutes: 5
-        run: node --test 'scripts/lib/*.test.mjs' scripts/github/lib/env-step.test.mjs
+        run: node --test 'scripts/lib/*.test.mjs' scripts/github/lib/env-step.test.mjs scripts/github/lib/net-check.test.mjs
       # Worktree dependency fallback (PR2): the shared store link script. Each test builds a fake primary and nested worktrees under the temp folder.
       - name: shared store link unit tests
         timeout-minutes: 5

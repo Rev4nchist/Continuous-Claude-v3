@@ -164,7 +164,8 @@ function checkText(file, text, ctx) {
 function readBoard(a) {
   try {
     const text = a.board ? readFileSync(a.board, 'utf8')
-      : spawnSync(process.execPath, [join(homedir(), '.claude', 'scripts', 'lane.mjs'), 'board', '--all', '--json'],
+      // --as with a neutral id: the weekly task has no session id, and lane.mjs refuses a read with neither. board is a read verb.
+      : spawnSync(process.execPath, [join(homedir(), '.claude', 'scripts', 'lane.mjs'), 'board', '--all', '--json', '--as', '00000000-0000-0000-0000-000000000000'],
         { cwd: a.repo, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true }).stdout;
     const lanes = JSON.parse(text).lanes;
     return lanes.length ? new Map(lanes.map((l) => [l.id, l.state])) : null;

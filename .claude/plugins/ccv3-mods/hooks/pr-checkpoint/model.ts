@@ -551,7 +551,7 @@ export const ledgerAskText = (ledger: LedgerBlock & { ask: LedgerAsk }): string 
     ...(ledger.note ? [`Tell Dave first: ${ledger.note}`] : []),
     'Ask Dave now with AskUserQuestion. Pass this question word for word and change nothing. Keep the options in the order given: the first option never spends money.',
     JSON.stringify(ledger.ask),
-    ...(ledger.reasked > 0 ? [`Dave's last answer matched no option. This is re-ask ${ledger.reasked} of ${MAX_REASKS}.`] : []),
+    ...(ledger.reasked > 0 ? [`No tap was recorded for the last question. This is re-ask ${ledger.reasked} of ${MAX_REASKS}.`] : []),
     'Then call pr_checkpoint again with the same pr and body. Never record, label or mark the PR ready yourself.',
   ].join('\n')
 
