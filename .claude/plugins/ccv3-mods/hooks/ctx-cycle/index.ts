@@ -176,7 +176,8 @@ const slashed = (p: string): string => p.replace(/\\/g, '/').replace(/\/$/, '')
 
 /**
  * The handoff roots to search, in order: the git top level of the session folder (a Set-Location into a subfolder, seat cycle 12-12 23:58),
- * the session root, then the session folder itself. Each holds thoughts/shared/handoffs. No duplicates; a folder that cannot be read is skipped.
+ * the session root, the session folder itself, then the main checkout, the folder that holds the shared `.git` (a worktree session wrote its
+ * file there, 12-20 18:37). Each holds thoughts/shared/handoffs. No duplicates; a folder that cannot be read is skipped.
  */
 const handoffRoots = async ($: EngineInterface): Promise<string[]> => {
   const out: string[] = []
@@ -190,10 +191,17 @@ const handoffRoots = async ($: EngineInterface): Promise<string[]> => {
   } catch {
     // No session folder: the other roots may still answer.
   }
+  let main: string | null = null
   if (cwd !== '') {
     try {
-      const run = await $.process.run(['git', '-C', cwd, 'rev-parse', '--show-toplevel'], { timeoutMs: 5_000 })
-      if (run.exitCode === 0) add(run.stdout.split(/\r?\n/)[0] ?? null)
+      const run = await $.process.run(['git', '-C', cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { timeoutMs: 5_000 })
+      if (run.exitCode === 0) {
+        const [top, common] = run.stdout.split(/\r?\n/)
+        add(top ?? null)
+        // The main checkout holds `.git`. A submodule's common dir has another name, so it adds no folder.
+        const shared = slashed((common ?? '').trim())
+        if (shared.endsWith('/.git')) main = shared.slice(0, -'/.git'.length)
+      }
     } catch {
       // Git cannot answer: the session root and the session folder follow.
     }
@@ -204,6 +212,7 @@ const handoffRoots = async ($: EngineInterface): Promise<string[]> => {
     // No session root.
   }
   add(cwd)
+  add(main)
   return out.map(r => `${r}/thoughts/shared/handoffs`)
 }
 

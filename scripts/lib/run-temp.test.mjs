@@ -24,6 +24,8 @@
 //   RT22 a nested run that must keep the root cannot say so, and the parent removes it (ELEPHANT 1)
 //   RT23 the parent cannot read its root for a keep mark and removes it anyway
 //   RT24 a test that nests a run under node --test marks the real root of the gate run, which then stays in Temp
+//   RT25 a nested keep mark writes over a file at its name
+//   RT26 a nested keep mark that fails to write is lost, and the parent removes the root
 //   RT19 the rename to the tombstone replaces a file that already has that name (a Windows rename replaces a file)
 //   RT20 a run that dies between the rename and the next record write leaves a record that does not name the tombstone
 import { test } from 'node:test';
@@ -431,6 +433,30 @@ test('RT25: a nested keep mark never writes over a file that is already at its n
   openRunTemp({ label: 'nested', base: parent.root, recordsDir: s.rec, env: parent.env }).close({ keep: 'timeout' });
   assert.equal(readFileSync(mark, 'utf8'), 'PLANTED');
   assert.equal(parent.close({ live: 0 }), 'kept: nested', 'the root is kept all the same');
+});
+
+test('RT26: a nested keep mark that fails to write is written at a second name', () => {
+  const s = scratch();
+  const parent = open(s);
+  const real = fs.writeFileSync;
+  let failed = 0;
+  fs.writeFileSync = (path, ...rest) => {
+    if (String(path).endsWith(`.ccv3-keep-${process.pid}`)) {
+      failed += 1;
+      throw Object.assign(new Error('not allowed'), { code: 'EPERM' });
+    }
+    return real(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    openRunTemp({ label: 'nested', base: parent.root, recordsDir: s.rec, env: parent.env }).close({ keep: 'timeout' });
+  } finally {
+    fs.writeFileSync = real;
+    syncBuiltinESMExports();
+  }
+  assert.equal(failed, 1, 'the first name was tried one time');
+  assert.equal(existsSync(join(parent.root, `.ccv3-keep-${process.pid}-2`)), true, 'the mark is at the second name');
+  assert.equal(parent.close({ live: 0 }), 'kept: nested');
 });
 
 test('RT18: seams are for tests only: on the real Temp as base they are ignored (aegis P2 5)', () => {

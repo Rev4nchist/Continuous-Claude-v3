@@ -36,6 +36,8 @@ export default defineConfig({
     'listed-id-mask.spec.ts',
     'listed-id-drift.spec.ts',
     'snapshot-mask.spec.ts',
+    // card board-mcp-p1-read-core: maskDeep and countDeep of board-mask.mjs, with the leak corpus
+    'board-mask-deep.spec.ts',
     // card agentic-os-readers-edge-limits: the five known limits of the readers
     'readers-edge-limits.spec.ts',
     // card fleet-stale-parsed-asks: a parsed closing-line ask does not count while the session works

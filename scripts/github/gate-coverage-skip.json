@@ -10,6 +10,10 @@
       "reason": "archived hook tests of pruned hooks; not live"
     },
     {
+      "path": ".claude/skills/_archive/2026-12-22/**",
+      "reason": "archived code kept for history; not live"
+    },
+    {
       "path": ".claude/skills/systematic-debugging/evals/files/flaky-vitest/hook-state.test.ts",
       "reason": "fixture: a flaky vitest project for a skill eval, flaky on purpose"
     },
@@ -609,6 +613,14 @@
     },
     {
       "path": "scripts/github/migration-gate.test.mjs",
+      "reason": "pre-pr gate only; CI has no step"
+    },
+    {
+      "path": "scripts/github/pr-card-lint.test.mjs",
+      "reason": "pre-pr gate only; CI has no step"
+    },
+    {
+      "path": "scripts/github/pr-card.test.mjs",
       "reason": "pre-pr gate only; CI has no step"
     },
     {
