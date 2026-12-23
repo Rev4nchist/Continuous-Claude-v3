@@ -5,7 +5,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdir
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FILES, SCRIPT_BREAK, buildPage, checkPage, readRecord, recordPage, sha256 } from './build-page.mjs';
+import { runInNewContext } from 'node:vm';
+import { FILES, SCRIPT_BREAK, buildPage, checkPage, readRecord, readText, recordPage, sha256 } from './build-page.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..', '..', '..');
@@ -287,4 +288,29 @@ test('P22: recording the store write clears the pending name', () => {
     assert.equal(checkPage(s.dir).ok, true);
     assert.equal(checkPage(s.dir).pending, false);
   } finally { s.done(); }
+});
+
+/** The day helpers of the page (first script block), run as the page runs them. */
+function pageHelpers() {
+  const box = { window: {}, dash: { calc: () => {} } };
+  runInNewContext(readText(join(HERE, 'page-script.js')).split(SCRIPT_BREAK)[0], box);
+  return box.window.LB;
+}
+const AT = '2026-12-23T14:15:16Z'; // 08:15 in Chicago
+
+test('P23: the old-data note: another Chicago day for the reader, or an export over 3 hours old', () => {
+  const LB = pageHelpers();
+  const note = (now, dataDay, exportedAt) => LB.oldNote(Date.parse(now), dataDay, exportedAt);
+  assert.equal(note('2026-12-23T16:00:00Z', '2026-12-23', AT), '');
+  assert.equal(note('2026-12-23T17:15:17Z', '2026-12-23', AT), 'hours');
+  assert.equal(note('2026-12-24T06:05:00Z', '2026-12-23', '2026-12-24T05:50:00Z'), 'day');
+  assert.equal(note('2026-12-24T05:59:00Z', '2026-12-23', '2026-12-24T05:50:00Z'), '', 'it is still 23 Dec in Chicago');
+  assert.equal(note('2026-12-23T16:00:00Z', '2026-12-23', undefined), '', 'no export time: no note');
+});
+
+test('P24: the windows end on window_end, and on the data day for data from before that cell', () => {
+  const LB = pageHelpers();
+  assert.equal(LB.windowEnd({ today: '2026-12-23', window_end: '2026-12-22' }), '2026-12-22');
+  assert.equal(LB.windowEnd({ today: '2026-12-23' }), '2026-12-23');
+  assert.equal(LB.windowEnd({ today: '2026-12-23', window_end: '' }), '2026-12-23');
 });
