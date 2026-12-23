@@ -203,9 +203,13 @@ export function canonicalFolder(p) {
  * Run the lane export into `dir` (a folder of this run). Returns { ok } or { ok: false, line }, line one line for the error.
  * The export program is the repo's export-dash-data.mjs; a test may name another with --exporter (checked by the caller).
  */
-function runExport(dir, exporter, repo, env) {
+function runExport(dir, exporter, repo, env, liveDir) {
   // A path that is a file, or a parent that cannot be made: the failure line goes the same way as a failed exporter (exit 2), with no stack.
   try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { return { ok: false, line: `cannot make the export folder (${e.code || 'error'}): ${path.basename(dir)}`.slice(0, 160) }; }
+  // The exporter adds today's row to the snapshot rows of its --out folder: give it the live rows first, or the page has nothing to compare with.
+  try { fs.copyFileSync(path.join(liveDir, 'snapshots.json'), path.join(dir, 'snapshots.json')); } catch (e) {
+    if (e.code !== 'ENOENT') return { ok: false, line: `cannot copy the live snapshot rows (${e.code || 'error'})` };
+  }
   const r = spawnSync(process.execPath, [exporter, '--out', dir], { cwd: repo, env, encoding: 'utf8', timeout: EXPORT_RUN_MS, windowsHide: true });
   if (r.status === 0 && !r.error) return { ok: true };
   const text = `${r.stderr || ''}${r.stdout || ''}`.trim().split('\n').filter(Boolean).pop() || r.error?.message || `exit ${r.status}`;
@@ -239,7 +243,7 @@ export function collect(argv, env = process.env) {
     const live = [laneDir, path.join(home, '.claude', 'state', 'lane-dash')].map(canonicalFolder);
     if (live.includes(target)) return { code: 1, err: 'collect-facts: --export names the live lane-dash folder; give a folder of this run (the export would overwrite the live files and mark the FleetOps refresh pending)' };
   }
-  const exportRun = exportDir !== undefined ? runExport(path.resolve(exportDir), exporterArg || path.join(repo, 'scripts', 'coordination', 'export-dash-data.mjs'), repo, env) : null;
+  const exportRun = exportDir !== undefined ? runExport(path.resolve(exportDir), exporterArg || path.join(repo, 'scripts', 'coordination', 'export-dash-data.mjs'), repo, env, laneDir) : null;
   const readDir = exportRun ? path.resolve(exportDir) : laneDir;
   const { day, why } = pickDay(nowMs, given);
   const { start, end } = dayBounds(day);
@@ -252,8 +256,15 @@ export function collect(argv, env = process.env) {
   };
   note('clock', true, facts.asof.iso);
 
+  // The ref is resolved once: the lands here, the progress build and the recount (reconcile.mjs) then read the same commit.
   let lands = [];
-  try { lands = landsFromGit(repo, ref, start, end); note('git', true, facts.asof.iso); } catch { note('git', false, null); }
+  facts.ref = ref;
+  facts.ref_sha = null;
+  try {
+    facts.ref_sha = sh('git', ['-C', repo, 'rev-parse', '--verify', `${ref}^{commit}`], repo).trim();
+    lands = landsFromGit(repo, facts.ref_sha, start, end);
+    note('git', true, facts.asof.iso);
+  } catch { note('git', false, null); }
   const decisionText = readText(path.join(stateDir, 'ccv3-mods', 'decision-log.jsonl'));
   const lane = new Map(landRows(decisionText || '', start, end).filter((r) => r.pr !== null).map((r) => [r.pr, r.lanes]));
   const slug = 'Rev4nchist/Continuous-Claude-v3';

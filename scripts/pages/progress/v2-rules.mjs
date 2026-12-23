@@ -152,4 +152,36 @@ export function areaRollup(lanes) {
   return order.map((a) => rows.get(a));
 }
 
+// ---- the export of this run, and the windows (card pages-v2-data-run-export) -------------------------------------------------------------
+const chiDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' });
+const RUN_SKEW_MS = 10 * 60_000;
+// The export time is the database clock and asof is the Node clock: the two can drift by some seconds on this machine.
+const CLOCK_DRIFT_MS = 60_000;
+
+/**
+ * The lane export must come from this run: the same Chicago day as the facts clock, and not more than 10 minutes after it. The collector reads
+ * the clock before it starts the export, so an export from before the clock is the export of another run. Throws one line.
+ */
+export function requireExportOfRun(exportedAt, asof) {
+  const at = Date.parse(exportedAt), clock = Date.parse(asof);
+  if (!Number.isFinite(at) || !Number.isFinite(clock)) throw new Error(`the export time ${exportedAt} or the facts clock ${asof} is not a time`);
+  const off = chiDate.format(at) !== chiDate.format(clock) ? 'another day' : at - clock > RUN_SKEW_MS ? 'more than 10 minutes after the facts clock' : clock - at > CLOCK_DRIFT_MS ? 'from before this run' : '';
+  if (off) throw new Error(`the lane export is not the export of this run (${off}): exported_at ${exportedAt}, facts asof ${asof}`);
+}
+
+/** The window of `w` days that ends on the last full day, the day before `todayNo`. `off` 1 is the window before it. Day numbers, both ends in. */
+export function dayWindow(todayNo, w, off = 0) {
+  const to = todayNo - 1 - off * w;
+  return { from: to - w + 1, to };
+}
+
+/** The running streak of days over 0. The last value is the data day, which is not over: a zero there does not end a streak. */
+export function currentStreak(values) {
+  let i = values.length - 1;
+  if (values[i] <= 0) i -= 1;
+  let n = 0;
+  for (; i >= 0 && values[i] > 0; i -= 1) n += 1;
+  return n;
+}
+
 export { dayNo, dayOf };

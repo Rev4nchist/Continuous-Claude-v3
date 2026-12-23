@@ -8,24 +8,38 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, clockAndRef, runName, staleAfterHours, isParked, goIdleAlert, parseAreaMap, areaOf, staleMapRows, flagOf, areaRollup } from './v2-rules.mjs';
+import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, clockAndRef, runName, staleAfterHours, isParked, goIdleAlert, parseAreaMap, areaOf, staleMapRows, flagOf, areaRollup, requireExportOfRun, dayWindow, currentStreak } from './v2-rules.mjs';
+import { canonicalFolder } from '../collect-facts.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // Output goes to a per-run folder: --out <dir> (required), so the bytes scanned are the bytes that upload.
-// --facts <facts.json> (required) is the file collect-facts.mjs wrote for this run: its asof is the one clock of the run, the same one Today prints.
-// --ref <git ref> (default fork/main) is the one ref the run reads git history and ROADMAP.md from. The review engine map is main's (see mapText).
+// --facts <facts.json> (required) is the file collect-facts.mjs wrote for this run: its asof is the one clock of the run, the same one Today prints,
+// and its ref_sha is the one commit the run reads git history and ROADMAP.md from. --ref <git ref> overrides it (proof runs on older facts).
+// --export <run folder>/lane-dash (required) is the lane export collect-facts wrote for this run. The live lane-dash folder is refused: the nightly
+// task writes it, so it can be hours behind the facts. The review engine map is main's (see mapText).
 const argOf = (name) => { const i = process.argv.indexOf(name); return i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : undefined; };
-const USAGE = 'usage: node build-v2-data.mjs --out <run folder> --facts <facts.json> [--ref <git ref>]';
-// A flag with no value (or the next flag as its value) is a usage error: a --ref with no value must not fall back to the default ref.
+const USAGE = 'usage: node build-v2-data.mjs --out <run folder> --facts <facts.json> --export <run folder>/lane-dash [--ref <git ref>]';
+const stop = (line) => { console.error(`build-v2: ${line}; nothing written`); process.exit(2); };
+// A flag with no value (or the next flag as its value) is a usage error: a --ref with no value must not fall back to another ref.
 if (!argOf('--out') || !argOf('--facts') || (process.argv.includes('--ref') && !argOf('--ref'))) { console.error(USAGE); process.exit(2); }
+if (!argOf('--export')) stop('--export <run folder>/lane-dash is required (the lane export of this run)');
 const OUT = resolve(argOf('--out'));
-let CLOCK;
-try { CLOCK = clockAndRef(JSON.parse(readFileSync(resolve(argOf('--facts')), 'utf8')), argOf('--ref')); } catch (e) { console.error(`build-v2: ${e.message}; nothing written`); process.exit(2); }
+const EXPORT = resolve(argOf('--export'));
+if (canonicalFolder(EXPORT) === canonicalFolder(join(homedir(), '.claude', 'state', 'lane-dash'))) stop('--export names the live lane-dash folder, not the export of this run');
+let CLOCK, meta, REF_NAME;
+try {
+  const facts = JSON.parse(readFileSync(resolve(argOf('--facts')), 'utf8'));
+  const ref = argOf('--ref') ?? facts.ref_sha;
+  if (!ref) throw new Error('the facts file names no commit (ref_sha): run collect-facts again');
+  CLOCK = clockAndRef(facts, ref);
+  REF_NAME = argOf('--ref') ?? facts.ref ?? 'fork/main';
+  meta = JSON.parse(readFileSync(join(EXPORT, 'meta.json'), 'utf8')).rows[0];
+  requireExportOfRun(meta?.exported_at, CLOCK.asof);
+} catch (e) { stop(e.message.split('\n')[0]); }
 const REF = CLOCK.ref;
 const ROOT = 'C:/Users/dkhay/continuous-claude';
-// --export <dir> and --areas <file> are for tests and proof runs only: they need PAGES_V2_TEST=1, so a real run reads the live export and the seat map.
-for (const flag of ['--export', '--areas']) if (process.argv.includes(flag) && process.env.PAGES_V2_TEST !== '1') { console.error(`build-v2: ${flag} is for tests only (set PAGES_V2_TEST=1)`); process.exit(2); }
-const EXPORT = argOf('--export') ? resolve(argOf('--export')) : join(homedir(), '.claude', 'state', 'lane-dash');
+// --areas <file> is for tests and proof runs only: it needs PAGES_V2_TEST=1, so a real run reads the seat map.
+if (process.argv.includes('--areas') && process.env.PAGES_V2_TEST !== '1') { console.error('build-v2: --areas is for tests only (set PAGES_V2_TEST=1)'); process.exit(2); }
 // The seat-owned lane-to-area map beside the v1 data (git-excluded, in the primary checkout). A missing file leaves every lane unmapped; a bad file stops the build.
 const AREAS_FILE = argOf('--areas') ? resolve(argOf('--areas')) : join(ROOT, '.claudedocs', 'ccv3-done-2026-12-05', 'lane-areas.json');
 let AREAS = null;
@@ -98,13 +112,12 @@ const cleanText = (s) => {
 const safeCell = (id, col, v, row) => {
   const s = v === true ? 'y' : v === false ? 'n' : String(v ?? '');
   if (!cellHits(s)) return s;
-  { const name = `${id}.${col}${id === 'rollup' ? `[${row}]` : ''}`; dropped.set(name, (dropped.get(name) ?? 0) + 1); }
+  { const name = `${id}.${col}${id === 'rollup' || id === 'history' ? `[${row}]` : ''}`; dropped.set(name, (dropped.get(name) ?? 0) + 1); }
   return /^-?[\d.]+$/.test(s) ? '' : cleanText(s);
 };
-const csv = (id, cols, rows) => [cols.join(','), ...rows.map((r) => cols.map((c) => q(safeCell(id, c, r[c], r.id))).join(','))].join('\n') + '\n';
+const csv = (id, cols, rows) => [cols.join(','), ...rows.map((r) => cols.map((c) => q(safeCell(id, c, r[c], id === 'history' ? r.day : r.id))).join(','))].join('\n') + '\n';
 
 // ---- sources --------------------------------------------------------------------------------------------------------------------------------
-const meta = readJson('meta.json').rows[0];
 const projects = readJson('projects.json').rows;
 // lane-export-retention: assignments.json holds the recent days only; assignments-all.json holds every row (local). Fall back to the capped file when the archive is not there yet.
 const assignments = (() => { try { return readJson('assignments-all.json').rows; } catch (e) { if (e?.code !== 'ENOENT') throw e; return readJson('assignments.json').rows; } })();
@@ -193,7 +206,8 @@ const lanes = raw.map((l) => {
 const byK = new Map(lanes.map((l) => [l.k, l]));
 const openL = lanes.filter((l) => l.state !== 'done');
 const doneL = lanes.filter((l) => l.state === 'done');
-const inWin = (day, w, off = 0) => { if (!day) return false; const a = T - dayNo(day); return a >= off * w && a < (off + 1) * w; };
+// A window ends on the last full day (the day before TODAY): the data day is not over, so it is shown apart as "today so far".
+const inWin = (day, w, off = 0) => { if (!day) return false; const n = dayNo(day), { from, to } = dayWindow(T, w, off); return n >= from && n <= to; };
 
 // ---- rollup: every count the page prints that is not a row cell (the page adds nothing up for its words) -----------------------------------
 const roll = [];
@@ -240,7 +254,7 @@ for (const s of ['prs', 'commits', 'closed']) {
   const best = rows.reduce((a, h) => (h[s] > a[s] ? h : a), rows[0]);
   let longest = 0, lEnd = '', cur = 0;
   for (const h of rows) { cur = h[s] > 0 ? cur + 1 : 0; if (cur > longest) { longest = cur; lEnd = h.day; } }
-  let current = 0; for (let i = rows.length - 1; i >= 0 && rows[i][s] > 0; i--) current++;
+  const current = currentStreak(rows.map((h) => h[s]));
   put(`lens.${s}.total`, rows.reduce((a, h) => a + h[s], 0), nice(rows[0].day));
   put(`lens.${s}.best_month`, bm[1], bm[0] ? months[Number(bm[0].slice(5)) - 1] : '');
   put(`lens.${s}.best_day`, best[s], best.day);
@@ -274,7 +288,13 @@ for (const w of [1, 7, 14]) {
     const pct = v.now[m] !== '' && v.prior[m] !== '' && b > 0 ? Math.round((100 * (a - b)) / b) : null;
     put(`w${w}.pct.${m}`, pct !== null && Math.abs(pct) < 100 ? pct : '');
   }
+  const { from, to } = dayWindow(T, w);
+  put(`w${w}.from`, '', dayOf(from)); put(`w${w}.to`, '', dayOf(to));
 }
+// Today so far: the data day up to the export. No percent: the day is not over.
+const todayRow = history[history.length - 1];
+for (const s of ['closed', 'created', 'prs', 'commits']) put(`today.${s}`, todayRow[s] === '' ? 0 : todayRow[s]);
+put('today.claimed', claimRows.filter((a) => sessionClaim(a) && a.day === TODAY).length);
 // Board counts.
 const asks = openL.filter((l) => l.ask_day);
 put('board.lanes', lanes.length); put('board.open', openL.length); put('board.done', doneL.length); put('board.share', Math.round((100 * doneL.length) / Math.max(1, lanes.length)));
@@ -385,9 +405,9 @@ for (let n = dayNo(HSTART); n <= T; n++) {
   }
 }
 
-// Lanes closed per week and goal, 5 weeks back from the export day; goal "_all" holds the week total.
+// Lanes closed per week and goal, 5 weeks back from the last full day; goal "_all" holds the week total.
 const weekly = [];
-for (const { to, from } of weekWindows(T, dayNo(HSTART), 5)) {
+for (const { to, from } of weekWindows(T - 1, dayNo(HSTART), 5)) {
   const inWk = (l) => l.done_day && dayNo(l.done_day) >= from && dayNo(l.done_day) <= to;
   for (const p of projects) weekly.push({ key: `${dayOf(to)}~${p.key}`, week_end: dayOf(to), week_start: dayOf(from), goal: p.key, closed: doneL.filter((l) => l.project === p.key && inWk(l)).length });
   weekly.push({ key: `${dayOf(to)}~_all`, week_end: dayOf(to), week_start: dayOf(from), goal: '_all', closed: doneL.filter(inWk).length });
@@ -428,7 +448,7 @@ put('upg.phase_n', upgrades.filter((u) => u.section === 'phase').length);
 const noMs = (iso) => new Date(iso).toISOString().slice(0, 19) + 'Z';
 const builtAt = noMs(CLOCK.ms); // the run's one clock (facts.asof), not this script's own read of the clock
 const freshness = [{ exported_at: noMs(meta.exported_at), export_shown: stamp(meta.exported_at), program_shown: stamp(programReadAt), built_shown: stamp(builtAt),
-  ref: REF, today: TODAY, lane_era_day: HSTART, lane_era_from: nice(HSTART), history_from: nice(HISTORY_FROM), reminders_out: remindersOut, stale_after_h: meta.stale_after_hours }];
+  ref: REF_NAME, today: TODAY, window_end: dayOf(T - 1), lane_era_day: HSTART, lane_era_from: nice(HSTART), history_from: nice(HISTORY_FROM), reminders_out: remindersOut, stale_after_h: meta.stale_after_hours }];
 
 // ---- write ----------------------------------------------------------------------------------------------------------------------------------
 const LANE_COLS = ['k', 'lane', 'title', 'project', 'band', 'state', 'rank', 'created_day', 'age_d', 'first_claim_day', 'never_claimed', 'last_work_day', 'idle_d', 'lease_live', 'goal', 'ask_day', 'ask_age_d', 'has_done_when', 'terminal', 'claims', 'reassigned_n', 'done_day', 'first_claim_at', 'done_at', 'wave', 'gate_path', 'waits_on', 'waits_on_n', 'area', 'has_next', 'has_waits_on'];
@@ -440,7 +460,7 @@ const DATASETS = {
   finish: { cols: ['goal', 'kind', 'k', 'lane', 'state', 'note', 'wave', 'deps_done', 'deps_total', 'deps_blocked', 'deps_inwork'], rows: finishRows, title: 'Finish lanes and gates', description: 'Finish lanes of each goal, and the gates that replace a finish lane, with their dependency lanes done of total.' },
   rollup: { cols: ['id', 'value', 'text'], rows: roll, title: 'Counts', description: 'Every count the page prints that is not a row cell: board counts, alerts, the 1, 7 and 14 day windows against the window before each, the never-started grid, lens stats, the review engine program state, the fixed limits and the upgrades source check. A cell the listed-id scan would count is left blank.' },
   history: { cols: ['day', 'commits', 'prs', 'closed', 'created', 'claims', 'reclaims', 'placements', 'open_eod', 'lv_prs', 'lv_commits', 'lv_closed'], rows: history, title: 'Daily history', description: 'Per Chicago day since 9 Jan: commits on main, pull requests merged on main (first-parent merges of fork pull requests), and lane counts of the lane board (empty before it): lanes closed and created, session claims and reclaims, owner placements, open lanes at the end of the day. lv_ columns are each series heat level (0 to 4, quartiles of active days). A cell the listed-id scan would count is left blank.' },
-  weekly: { cols: ['key', 'week_end', 'week_start', 'goal', 'closed'], rows: weekly, title: 'Lanes closed per week', description: 'Lanes closed per goal in each of the last 5 weeks, counted back from the export day; goal "_all" is the week total.' },
+  weekly: { cols: ['key', 'week_end', 'week_start', 'goal', 'closed'], rows: weekly, title: 'Lanes closed per week', description: 'Lanes closed per goal in each of the last 5 weeks, counted back from the last full day; goal "_all" is the week total.' },
   daily: { cols: ['day', 'goal', 'created', 'closed'], rows: daily, title: 'Lanes per day and goal', description: 'Per day of the lane era and goal: lanes created and lanes closed that day (a reopened lane counts at its last close). Days with neither are left out.' },
   waves: { cols: ['wave', 'done', 'in_work', 'blocked', 'rest', 'size', 'needs_dave', 'held', 'phase', 'gate'], rows: waves, title: 'Review engine waves', description: 'Per wave of the review engine map: lanes done, in work, blocked and the rest, from program.mjs status.' },
   upgrades: { cols: ['section', 'ord', 'item', 'priority', 'planned', 'in_work', 'blocked', 'done'], rows: upgrades, title: 'Planned upgrades', description: 'The CCv3 Upgrades page as rows: the review engine program, other tracks (open lanes), roadmap planned items and plan phases.' },
@@ -460,9 +480,12 @@ for (const [id, d] of Object.entries(DATASETS)) {
   const text = csv(id, d.cols, d.rows);
   out.set(join('data', `${id}.csv`), text);
   written.push({ id, rows: d.rows.length, bytes: Buffer.byteLength(text), cols: d.cols.length });
-  const doc = { title: d.title, description: d.description, source: { kind: 'file', url: `__BLOB_${id}__`, name: `${id}.csv`, format: 'csv' }, staleAfterHours: STALE_H, updated: { at: builtAt, by: runName(CLOCK) } };
+  // The stamp is the export time, not the build time: the page must show how old the data is.
+  const doc = { title: d.title, description: d.description, source: { kind: 'file', url: `__BLOB_${id}__`, name: `${id}.csv`, format: 'csv' }, staleAfterHours: STALE_H, updated: { at: noMs(meta.exported_at), by: runName(CLOCK) } };
   out.set(`datasets-${id}.json`, `${JSON.stringify(doc, null, 2)}\n`);
 }
+// The names (never the values) of the cells the listed-id scan blanked: reconcile.mjs fails a blank cell that is not on this list.
+out.set('held.json', `${JSON.stringify([...dropped.keys()], null, 2)}\n`);
 out.set('dash-look.json', `${JSON.stringify(look, null, 2)}\n`);
 out.set('dash-meta.json', `${JSON.stringify({ title: 'CCv3 Lane Progress', lang: 'en' }, null, 2)}\n`);
 // The page: page-src.html with page-css.css in its one style block and page-script.js after the markup.

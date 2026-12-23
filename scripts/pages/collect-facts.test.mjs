@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { dayBounds, pickDay, boardFacts, landRows, collect, stuckFrom } from './collect-facts.mjs';
 
 test('a Chicago day in standard time starts at 06:00 UTC', () => {
@@ -365,6 +366,22 @@ test('E15 --export copies the live snapshot rows into the run folder before the 
   assert.equal(r.code, 0, r.err);
   assert.equal(fs.readFileSync(path.join(g.scratch, 'seen.txt'), 'utf8'), rows);
   assert.equal(fs.readFileSync(path.join(g.live, 'snapshots.json'), 'utf8'), rows, 'the live file is only read');
+});
+
+test('E17 the facts name the commit they read, so the build and the recount read the same one', (t) => {
+  const g = exportRig(t);
+  const tip = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const r = collect(g.argv('--ref', 'HEAD'), g.env);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.facts.ref, 'HEAD');
+  assert.equal(r.facts.ref_sha, tip);
+});
+
+test('E18 a ref that does not resolve leaves no sha and marks git as not ok', (t) => {
+  const g = exportRig(t);
+  const r = collect(g.argv('--ref', 'no/such-ref'), g.env);
+  assert.equal(r.facts.ref_sha, null);
+  assert.equal(r.facts.sources.find((s) => s.name === 'git').ok, false);
 });
 
 test('E16 with no live snapshot rows the run folder gets none and the export still runs', (t) => {

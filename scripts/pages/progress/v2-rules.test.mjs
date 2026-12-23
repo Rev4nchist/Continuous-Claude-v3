@@ -169,10 +169,15 @@ test('run export: the export of the same run passes, the nightly export stops wi
   assert.throws(() => rules.requireExportOfRun(NIGHTLY, ASOF), (e) => !/\n/.test(e.message) && e.message.includes(NIGHTLY) && e.message.includes(ASOF));
 });
 
-test('run export: more than 10 minutes from the facts clock stops, 10 minutes passes', () => {
+test('run export: more than 10 minutes after the facts clock stops, 10 minutes passes', () => {
   assert.doesNotThrow(() => rules.requireExportOfRun('2026-12-23T14:25:16Z', ASOF));
   assert.throws(() => rules.requireExportOfRun('2026-12-23T14:25:17Z', ASOF), /10 minutes/);
-  assert.throws(() => rules.requireExportOfRun('2026-12-23T14:05:15Z', ASOF), /10 minutes/);
+});
+
+test('run export: an export from before this run stops; a database clock 60 seconds behind passes', () => {
+  assert.doesNotThrow(() => rules.requireExportOfRun('2026-12-23T14:14:16Z', ASOF));
+  assert.throws(() => rules.requireExportOfRun('2026-12-23T14:14:15Z', ASOF), /before this run/);
+  assert.throws(() => rules.requireExportOfRun('2026-12-23T14:06:16Z', ASOF), /before this run/);
 });
 
 test('run export: another Chicago day stops although the two times are 6 minutes apart; a missing time stops', () => {
@@ -201,7 +206,7 @@ test('streak: a zero on the data day does not end a streak, a zero before it doe
 });
 
 /** Runs the real build with a temp home, so the "live" lane-dash folder of the refusal is a temp folder. The checks run before any library load. */
-function buildRun(t, args, { exportedAt } = {}) {
+function buildRun(t, args, { exportedAt, refSha = 'a'.repeat(40) } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'v2-run-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const live = join(dir, '.claude', 'state', 'lane-dash');
@@ -211,7 +216,7 @@ function buildRun(t, args, { exportedAt } = {}) {
   writeFileSync(join(live, 'meta.json'), meta);
   writeFileSync(join(scratch, 'meta.json'), meta);
   const facts = join(dir, 'run', 'facts.json');
-  writeFileSync(facts, JSON.stringify({ asof: { iso: ASOF }, day: { date: '2026-12-23' } }));
+  writeFileSync(facts, JSON.stringify({ asof: { iso: ASOF }, day: { date: '2026-12-23' }, ...(refSha ? { ref: 'fork/main', ref_sha: refSha } : {}) }));
   const out = join(dir, 'run', 'progress');
   const r = spawnSync(process.execPath, [BUILD, '--out', out, '--facts', facts, ...args({ live, scratch })], { encoding: 'utf8', env: { ...process.env, USERPROFILE: dir, HOME: dir }, timeout: 60_000 });
   return { r, out };
@@ -225,4 +230,5 @@ const refused = ({ r, out }, re) => {
 
 test('build: --export is required', (t) => refused(buildRun(t, () => []), /--export/));
 test('build: --export that names the live lane-dash folder is refused', (t) => refused(buildRun(t, ({ live }) => ['--export', live]), /live/));
-test('build: an export of another run stops the build before anything is written', (t) => refused(buildRun(t, ({ scratch }) => ['--export', scratch], { exportedAt: NIGHTLY }), /nightly|10 minutes|day/));
+test('build: an export of another run stops the build before anything is written', (t) => refused(buildRun(t, ({ scratch }) => ['--export', scratch], { exportedAt: NIGHTLY }), /not the export of this run/));
+test('build: facts that name no commit stop the build, with no fall back to fork/main', (t) => refused(buildRun(t, ({ scratch }) => ['--export', scratch], { refSha: null }), /ref_sha/));
