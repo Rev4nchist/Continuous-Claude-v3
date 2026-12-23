@@ -264,7 +264,7 @@ import {
   coverageOf, ghKey, ghRemote, keyRepo, needsGithubField, oneLine, openPrKey, pushDefaults, pushKey, readRegistry, underLiveRoot, type GitRun, type Registry,
 } from './shared/tap-scope.js';
 import { bodyDiffers, draftCreateOf, hasGoRow, readGoRows, stampProves, type GoRowFile } from './shared/standing-open.js';
-import { createRefusal, onePrCreate, readCreates, type ReadCreate } from './shared/create-reader.js';
+import { createRefusal, namesOtherCall, onePrCreate, readCreates, type ReadCreate } from './shared/create-reader.js';
 // @ts-ignore TS7016: repo-identity.mjs has no declaration file (tap-scope.ts imports it the same way; esbuild bundles it).
 import { stripCredentials } from '../../../scripts/github/lib/repo-identity.mjs';
 
@@ -1232,6 +1232,27 @@ const SAFE_API_KEY = new Set(['title', 'body', 'draft', 'maintainer_can_modify']
 const API_PULLS_PATH = /\/pulls\/?(?:\?.*)?$/i;
 const NOT_LITERAL_WORD = 'a word that is not a literal (a variable or a substitution outside a title or body value)';
 
+/** A field with a plain key other than head and issue (also not as head[] or issue[]), its value plain or in quotes. */
+const FIELD_WORD = /^(?:(?!(?:head|issue)(?:\[\])?=)[a-z_]+(?:\[\])?=(?:[^"'$`{}()*?[\]]*|"[^"]*"|'[^']*')|"(?!(?:head|issue)(?:\[\])?=)[a-z_]+(?:\[\])?=[^"]*"|'(?!(?:head|issue)(?:\[\])?=)[a-z_]+(?:\[\])?=[^']*')$/i;
+/** The value of --jq or -H: nothing the shell turns into another word. */
+const PLAIN_WORD = /^(?:[^"'$`{}()*?[\]]*|"[^"$`]*"|'[^']*')$/;
+
+/**
+ * True when every word beside the endpoint is on this closed list, so the call can send no head (a pull create needs one). A list of the bad
+ * spellings cannot be complete: gh also reads `-f=head=x` and `-ifhead=x`, and the shell can make `head` out of `[h]ead`.
+ */
+function sendsNoHead(args: Call['words'], endpoint: Call['words'][number]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i].raw;
+    if (args[i] === endpoint || /^(?:--silent|--paginate|--include|-i)$/.test(flag)) continue;
+    const shape = /^(?:-f|-F|--field|--raw-field)$/.test(flag) ? FIELD_WORD : /^(?:-X|--method)$/.test(flag) ? /^[A-Za-z]+$/ : /^(?:-q|--jq|-H|--header)$/.test(flag) ? PLAIN_WORD : null;
+    const value = args[i + 1];
+    if (shape === null || value === undefined || !shape.test(value.raw)) return false;
+    i++;
+  }
+  return true;
+}
+
 function createCallOf(call: Call): AstCreate | null {
   const w = call.words;
   if (w.length < 3 || progName(w[0].lit) !== 'gh') return null;
@@ -1260,6 +1281,8 @@ function createCallOf(call: Call): AstCreate | null {
   const field = flags.some((l) => /^(?:-[fF]|--(?:raw-field|field|input))/.test(l));
   // Seat ruling 12-17 (aegis B): the endpoint word itself is not a literal (a variable, a substitution, a splat): the call may be the pull list, so it is unread, not "no create".
   const freeWord = args.find((a, i) => !a.raw.startsWith('-') && !valueFlag(args[i - 1]?.lit));
+  // Review of 79f86beb2, critic 1 (`.../issues/$N/comments`): a call whose endpoint text names another call and which can send no head opens nothing.
+  if (freeWord?.lit === null && namesOtherCall(freeWord.raw) && sendsNoHead(args, freeWord)) return null;
   if ((freeWord === undefined || freeWord.lit === null) && (post || field || args.some((a) => a.lit === null && a !== freeWord && !a.raw.startsWith('"')))) {
     return { read: BAD(NOT_LITERAL_WORD), cwdBefore, text };
   }

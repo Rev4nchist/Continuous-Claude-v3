@@ -230,13 +230,27 @@ const METHOD = /(?:^|\s)(?:-[A-Za-z]*X|--method)[ \t=]*(\S*)/g;
 const FIELD = /(?:^|\s)(?:-[A-Za-z]*[fF]|--field|--raw-field|--input)/;
 // A word the shell expands could carry the flags of a POST.
 const EXPANDS = /(?:^|\s)[$@][A-Za-z_{]/;
+// A redirect and its target are no words of a call: `> $OUT` carries no flag. `<(` is a substitution, not a redirect.
+const REDIRECT_TEXT = /(^|\s)(?:\d|\*|&)?(?:>>?|<{1,3})(?!\()[ \t]*(?:"[^"]*"|'[^']*'|[^\s<>|&;"'])*/g;
+const REDIRECT = /^(?:\d|\*|&)?(?:>>?|<{1,3})(?!\()/;
+/** The operator with its target in the next word. */
+const REDIRECT_ALONE = /^(?:\d|\*|&)?(?:>>?|<{1,3})$/;
 const ALIAS = /(?:^|[^\w.-])gh(?:\.exe)?\s+alias\s+(?:set|import)(?![\w-])/i;
 
-/** A pulls call that can write: a method other than one GET, or, with no method, a field or input flag or an expanded word. */
-function writes(segment: string): boolean {
+/**
+ * The raw segment without its redirects. It is kept whole when a `<` or `>` stands inside quotes, or a quote is escaped: such a character is text,
+ * and the words after it may be flags (aegis on the first version of this).
+ */
+function withoutRedirects(raw: string): string {
+  if (/\\["']|`["']/.test(raw) || (raw.match(/"[^"]*"|'[^']*'/g) ?? []).some((quoted) => /[<>]/.test(quoted))) return raw;
+  return raw.replace(REDIRECT_TEXT, '$1');
+}
+
+/** A pulls call that can write: a method other than one GET, or, with no method, a field or input flag or an expanded word. `words`: the segment without its redirects. */
+function writes(segment: string, words: string): boolean {
   const methods = [...segment.matchAll(METHOD)].map((m) => m[1].toUpperCase());
   if (methods.length > 0) return methods.length > 1 || methods[0] !== 'GET';
-  return FIELD.test(segment) || EXPANDS.test(segment);
+  return FIELD.test(segment) || EXPANDS.test(words);
 }
 
 // ---------- the fail-closed segment rule (seat ruling 12-17, review round 3: "Any doubt says yes") ----------
@@ -293,19 +307,48 @@ function endpointKind(path: string): 'create' | 'graphql' | 'other' | 'unknown' 
 
 /** An endpoint word with an expansion in it, but a literal repos/<o>/<r>/<word>/ before it that names another call: not the pull list (the false-deny guard, critic). */
 function otherCallBeforeExpansion(w: LooseWord): boolean {
+  // A query or a fragment is no part of the path. A `?` or `#` inside an expansion (`${url##*/}`, `$#`) is not one, so those are masked first.
+  // A `..` segment (also written %2e) can leave the call the literal words name.
+  const cut = w.plain.replace(/\$\{[^}]*\}|\$\([^)]*\)|\$[?#]/g, (x) => '$'.repeat(x.length)).search(/[?#]/);
+  const path = cut < 0 ? w.plain : w.plain.slice(0, cut);
+  if (/(?:^|\/)(?:\.|%2e){2}(?:\/|$)/i.test(path)) return false;
   // The last path segment is a literal word other than pulls (`.../pulls/5/merge`, `.../comments`): not the pull list, whatever the expansions before it.
-  const segStart = w.plain.lastIndexOf('/') + 1;
-  const tail = w.plain.slice(segStart);
-  if (tail !== '' && w.last < segStart && !/^pulls$/i.test(tail) && /^\/?(?:repos|repositories)\//i.test(w.plain.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, ''))) return true;
+  const segStart = path.lastIndexOf('/') + 1;
+  const tail = path.slice(segStart);
+  if (tail !== '' && w.last < segStart && !/^pulls$/i.test(tail) && /^\/?(?:repos|repositories)\//i.test(path.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, ''))) return true;
   const m = /^\/?repos\/[\w.-]+\/[\w.-]+\/([\w.-]+)\/(.*)$/s.exec(w.lit);
   if (m === null || w.lit.length === w.plain.length) return false;
   if (m[1].toLowerCase() !== 'pulls') return true;
   // pulls/<expansion>/<literal word>...: a path below one pull request, not the pull list.
-  return /\/[A-Za-z]/.test(w.plain.slice(w.lit.length));
+  return /\/[A-Za-z]/.test(path.slice(w.lit.length));
+}
+
+/**
+ * One word as a parser gives it, quotes intact: does its literal text name a call that is not the pull list?
+ * decision-gate asks this for an endpoint it cannot read. A word the shell would split, or one with no expansion, answers no.
+ */
+export function namesOtherCall(raw: string): boolean {
+  // Plain variables only (`${X-pulls?}`, `$(...)` or a brace list write their own path text), and only after a literal repos/<o>/<r>/<word>/:
+  // a variable before that can name the pull list itself.
+  const plain = raw.replace(/\{owner\}|\{repo\}/g, 'x').replace(/\$\{[A-Za-z_]\w*\}|\$(?:env:)?[A-Za-z_]\w*/g, '$v');
+  if (!/^"?\/?repos\/[\w.-]+\/[\w.-]+\/[\w-]+\//.test(plain) || /[`(){}*[]|\$(?!v)/.test(plain)) return false;
+  const words = looseWords(raw);
+  return words.length === 1 && words[0].active && otherCallBeforeExpansion(words[0]);
+}
+
+/** The words without the redirects and their targets. */
+function dropRedirects(words: LooseWord[]): LooseWord[] {
+  const out: LooseWord[] = [];
+  for (let i = 0; i < words.length; i++) {
+    if (!REDIRECT.test(words[i].raw)) out.push(words[i]);
+    else if (REDIRECT_ALONE.test(words[i].raw)) i++;
+  }
+  return out;
 }
 
 /** The words after `gh api`: can this call write, and does it name the pull list (or something the reader cannot place)? */
-function apiMayCreate(rest: LooseWord[]): boolean {
+function apiMayCreate(after: LooseWord[]): boolean {
+  const rest = dropRedirects(after);
   const methods: string[] = [];
   let fields = false;
   let endpoint: LooseWord | null = null;
@@ -394,9 +437,10 @@ export function mayOpenPr(command: string): boolean {
           // The fail-closed rule reads the RAW segment (quotes and expansions intact): any doubt about a gh call says yes.
           if (segmentMayOpen(seg.text)) return true;
           const text = squash(seg.text);
-          for (const v of [text, text.replace(/[\\`^]/g, '')]) {
+          const words = squash(withoutRedirects(seg.text));
+          for (const [v, bare] of [[text, words], [text.replace(/[\\`^]/g, ''), words.replace(/[\\`^]/g, '')]]) {
             if (PR_CREATE.test(v) || ALIAS.test(v)) return true;
-            if (PULLS.test(v) && (GH_API.test(v) || GH_API_ANY.test(v)) && writes(v)) return true;
+            if (PULLS.test(v) && (GH_API.test(v) || GH_API_ANY.test(v)) && writes(v, bare)) return true;
             // A shell started with a command text that holds gh with api or pr reads that text again, so it is judged as the text of a create.
             if (WRAPPER.test(v) && /(?:^|[^\w.-])gh(?:\.exe)?(?![\w-])/i.test(v) && /(?:^|[\s(])(?:api|pr)(?![\w-])/i.test(v)) return true;
           }
