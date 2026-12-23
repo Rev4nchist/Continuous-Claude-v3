@@ -49,13 +49,14 @@ function runFolder(change = () => {}) {
   for (let t = Date.parse('2026-01-09T00:00:00Z'); t <= Date.parse('2026-12-23T00:00:00Z'); t += 864e5) {
     const day = new Date(t).toISOString().slice(0, 10);
     const [commits, prs] = COUNTS[day] ?? [0, 0];
-    history.push({ day, commits, prs: day >= '2026-12-22' ? prs : '' });
+    history.push({ day, commits, prs: day >= '2026-12-22' ? prs : '', closed: 0, created: 0, open_eod: 0 });
   }
   const run = {
     facts: {
       asof: { iso: '2026-12-23T14:15:16.000Z' },
       day: { date: '2026-12-23', start: '2026-12-23T06:00:00.000Z', end: '2026-12-24T06:00:00.000Z' },
       ref: 'fork/main', ref_sha: TIP, lands: [{ pr: 2 }],
+      board: { sessions: [], blocked_no_ask: 0, new_cards: 0 },
     },
     history,
     rollup: {
@@ -63,21 +64,26 @@ function runFolder(change = () => {}) {
       'w1.now.commits': [2, ''], 'w1.now.prs': [1, ''], 'w1.from': ['', '2026-12-22'], 'w1.to': ['', '2026-12-22'],
       'w7.now.commits': [3, ''], 'w7.now.prs': [1, ''], 'w7.from': ['', '2026-12-16'], 'w7.to': ['', '2026-12-22'],
       'w14.now.commits': [3, ''], 'w14.now.prs': [1, ''], 'w14.from': ['', '2026-12-09'], 'w14.to': ['', '2026-12-22'],
+      'board.held': [0, ''], 'board.noask': [0, ''], 'board.blocked': [0, ''], 'board.blocked_2027': [0, ''], 'board.waiting': [0, ''],
     },
     exportedAt: '2026-12-23T14:15:17Z',
     held: [],
+    // The lane board of the fixture, as the database would give it: no lane.
+    events: { lanes: [], events: [] },
   };
   change(run);
   const data = join(dir, 'progress', 'data');
   mkdirSync(data, { recursive: true });
   writeFileSync(join(dir, 'facts.json'), JSON.stringify(run.facts));
-  writeFileSync(join(data, 'history.csv'), ['day,commits,prs', ...run.history.map((h) => `${h.day},${h.commits},${h.prs}`)].join('\n') + '\n');
+  writeFileSync(join(data, 'history.csv'), ['day,commits,prs,closed,created,open_eod', ...run.history.map((h) => `${h.day},${h.commits},${h.prs},${h.closed},${h.created},${h.open_eod}`)].join('\n') + '\n');
+  writeFileSync(join(dir, 'events.json'), JSON.stringify(run.events));
   writeFileSync(join(data, 'rollup.csv'), ['id,value,text', ...Object.entries(run.rollup).map(([id, [v, text]]) => `${id},${v},${text}`)].join('\n') + '\n');
   writeFileSync(join(data, 'freshness.csv'), `exported_at,export_shown,ref\n${run.exportedAt},"23 Dec, 08:15",fork/main\n`);
   writeFileSync(join(dir, 'progress', 'held.json'), JSON.stringify(run.held));
   return dir;
 }
-const check = (dir, ...extra) => spawnSync(process.execPath, [SCRIPT, '--facts', join(dir, 'facts.json'), '--progress', join(dir, 'progress'), '--repo', REPO, ...extra], { encoding: 'utf8' });
+// --events stands in for the database, and only with the test variable: no test reads the live board.
+const check = (dir, ...extra) => spawnSync(process.execPath, [SCRIPT, '--facts', join(dir, 'facts.json'), '--progress', join(dir, 'progress'), '--repo', REPO, '--events', join(dir, 'events.json'), ...extra], { encoding: 'utf8', env: { ...process.env, RECONCILE_TEST: '1' } });
 const row = (run, day) => run.history.find((h) => h.day === day);
 const out = (r) => `${r.stdout}${r.stderr}`;
 
@@ -187,6 +193,45 @@ test('RC13: --today-only recounts the Today lands with no progress folder, and n
   assert.match(bad.stdout, /R2 FAIL facts\.lands: Today has 0, git has 1/);
   assert.equal(alone(undefined).status, 2, 'no progress folder and no flag');
   assert.equal(check(runFolder(), '--today-only').status, 2, 'a progress folder and the flag together');
+});
+
+/** A lane closed, reopened and closed again, and a reminder that counts nowhere. The page cells that agree with it. */
+function reopened(run) {
+  run.events = {
+    lanes: [{ id: 'a', state: 'done', track: 'ops', created_at: '2026-12-16T15:00:00Z' }, { id: 'rem', state: 'backlog', track: 'reminders', created_at: '2026-12-18T15:00:00Z' }],
+    events: [['2026-12-17', true], ['2026-12-19', false], ['2026-12-20', true]].map(([day, done]) => ({ lane_id: 'a', occurred_at: `${day}T15:00:00Z`, done })),
+  };
+  Object.assign(row(run, '2026-12-16'), { created: 1, open_eod: 1 });
+  row(run, '2026-12-19').open_eod = 1;
+  row(run, '2026-12-20').closed = 1;
+}
+
+test('RC14: R3 replays the lane events: a reopened lane is open between its two closes, and a wrong day end fails', () => {
+  const good = check(runFolder(reopened));
+  assert.equal(good.status, 0, out(good));
+  assert.match(good.stdout, /R3 ok/);
+  const bad = check(runFolder((run) => { reopened(run); row(run, '2026-12-19').open_eod = 0; }));
+  assert.equal(bad.status, 1, out(bad));
+  assert.match(bad.stdout, /R3 FAIL history\.csv 2026-12-19 open_eod: page 0, events 1/);
+  const held = check(runFolder((run) => { reopened(run); row(run, '2026-12-19').open_eod = ''; run.held = ['history.open_eod[2026-12-19]']; }));
+  assert.equal(held.status, 0, out(held));
+  assert.match(held.stdout, /R3 history\.open_eod\[2026-12-19\]: held back, not compared/);
+  assert.equal(spawnSync(process.execPath, [SCRIPT, '--facts', 'x', '--progress', 'y', '--events', 'z'], { encoding: 'utf8' }).status, 2, '--events without the test variable');
+});
+
+test('RC15: R4 the two pages must hold the same held, blocked-with-no-ask, new-card and land counts', () => {
+  const r = check(runFolder((run) => { run.facts.board = { sessions: [{ lapsed: false }, { lapsed: false, apart: true }, { lapsed: true }], blocked_no_ask: 3, new_cards: 2 }; }));
+  assert.equal(r.status, 1, out(r));
+  assert.match(r.stdout, /R4 FAIL lanes held: Today 1, Lane Progress 0/);
+  assert.match(r.stdout, /R4 FAIL blocked with no ask: Today 3, Lane Progress 0/);
+  assert.match(r.stdout, /R4 FAIL new cards: Today 2, Lane Progress 0/);
+  assert.equal(check(runFolder((run) => { delete run.facts.board; })).status, 2, 'no Today board to compare with');
+});
+
+test('RC16: R5 blocked is parked plus waiting', () => {
+  const r = check(runFolder((run) => { run.rollup['board.blocked'] = [5, '']; run.rollup['board.blocked_2027'] = [2, '']; run.rollup['board.waiting'] = [2, '']; }));
+  assert.equal(r.status, 1, out(r));
+  assert.match(r.stdout, /R5 FAIL blocked: 5 is not 2 parked and 2 waiting/);
 });
 
 test('RC8: what cannot be checked exits 2, never 0', () => {
