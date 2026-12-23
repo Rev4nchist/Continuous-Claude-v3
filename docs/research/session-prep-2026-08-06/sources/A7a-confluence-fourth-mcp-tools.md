@@ -23,7 +23,7 @@ MCP Admin API:
 
 Details of Fourth MCP tools (not just those set up for PE demo).
 
-The list was compiled from the original list of JSON files (of mocked tools) from Christian, at:
+The list was compiled from the original list of JSON files (of mocked tools) from CTO, at:
 https://github.com/fourth/MCPServer/tree/main/ap-input-data/tools
 
 Each section pulls source data from its respective page (HR from the HR page, Payroll from the Payroll page,

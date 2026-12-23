@@ -1,13 +1,13 @@
-# Write-back to Christian — portal scope, in writing
+# Write-back to CTO — portal scope, in writing
 
-**Purpose:** close check (3) of the A5 milestone bar — *"Dave's written statement of Christian's
+**Purpose:** close check (3) of the A5 milestone bar — *"Dave's written statement of CTO's
 vision sent and confirmed."* The bar is explicit that the milestone **fails if the scoping call
 happens and the boundary is still verbal** (A5 §Next Milestone).
 
 **Status:** draft, pre-session (2026-08-06). Send before or immediately after the session — the
 acknowledgment is what counts, not the meeting.
 
-**Voice:** reflecting Christian's direction back to him. Section 2 is his call; section 3 is
+**Voice:** reflecting CTO's direction back to him. Section 2 is his call; section 3 is
 labelled as Dave's derivation so the acknowledgment is unambiguous about what he is agreeing to.
 
 **What it deliberately does NOT do:** it does not claim the boundary is fully drawn. Check (2) of
@@ -18,7 +18,7 @@ named as open in section 4 rather than assumed.
 
 ---
 
-Christian — putting your portal answer in writing so we are working from the same statement, and
+CTO — putting your portal answer in writing so we are working from the same statement, and
 so the scope is on record rather than in a meeting.
 
 **What I understood you to say**
