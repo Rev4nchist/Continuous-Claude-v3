@@ -827,6 +827,22 @@ test('the v1 count says the day its evidence was written, and Today words its co
   assert.ok(html.includes('Pre-pr: 9 starts: 6 PASS, 2 FAIL, 1 still on; 1 more ended from the day before.'));
 });
 
+test('the held title counts what the tile counts: a lapsed lease and the master card are listed and marked, not counted', () => {
+  const board = {
+    ...A2_FACTS().board,
+    sessions: [
+      { lane: 'a', holder: 'One', title: 't', state: 'active', lapsed: false },
+      { lane: 'b', holder: null, title: 't', state: 'active', lapsed: true },
+      { lane: 're-program', holder: 'Seat', title: 't', state: 'active', lapsed: false, apart: true },
+    ],
+  };
+  const sources = [{ name: 'lane-export', ok: true, read_at: '2026-12-02T12:30:00Z' }];
+  const html = renderToday(A2_FACTS({ board, sources }), {});
+  assert.ok(html.includes('<b>1</b>lanes held<br><span>at 06:30</span>'), 'the time of the export, not of the page');
+  assert.ok(html.includes('<h2>Held lanes (1, by 1 session), CCv3 board only</h2>'));
+  for (const word of ['working', 'lease lapsed', 'not counted']) assert.ok(html.includes(`<td>${word}</td>`), word);
+});
+
 test('B3 one dated read: the oldest overdue open test, else the next due one; a met test is skipped; a tie takes the lowest id', () => {
   // The facts day is 2026-12-02.
   const next = renderToday(A2_FACTS(), {}, B_V1([B_TEST('g.1', '12-12'), B_TEST('g.2', '12-05', 'met'), B_TEST('g.10', '12-09'), B_TEST('g.3', '12-09')]));

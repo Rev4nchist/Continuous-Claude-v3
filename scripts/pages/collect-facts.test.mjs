@@ -88,6 +88,31 @@ test('landsFromGit counts a merge and a squash land of the first parent, and no 
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('landsFromGit: a merge from another owner is listed with no PR number, as Lane Progress does not count it', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lands-owner-'));
+  const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' });
+  execFileSync('git', ['init', '-q', '-b', 'main', dir]);
+  git('config', 'core.hooksPath', 'no-hooks');
+  git('remote', 'add', 'fork', 'https://github.com/ours/repo.git');
+  git('commit', '-q', '--allow-empty', '-m', 'start');
+  for (const [n, owner] of [[5, 'ours'], [6, 'other']]) {
+    git('checkout', '-q', '-b', `b${n}`);
+    git('commit', '-q', '--allow-empty', '-m', 'work');
+    git('checkout', '-q', 'main');
+    git('merge', '-q', '--no-ff', '-m', `Merge pull request #${n} from ${owner}/b${n}`, `b${n}`);
+  }
+  const lands = landsFromGit(dir, 'main', Date.now() - 3_600_000, Date.now() + 3_600_000);
+  assert.deepEqual(lands.map((l) => l.pr).sort(), [5, null]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('the fail-rate alert counts the same runs as the pre-pr line', () => {
+  const board = boardFacts([], Date.parse('2026-12-01T12:00:00Z'));
+  const runs = { fail: 4, ends: 10, pair: { pass: 9, fail: 1, error: 0 } };
+  assert.deepEqual(stuckFrom(board, runs), [], '1 of the 10 runs of the day failed');
+  assert.deepEqual(stuckFrom(board, { ...runs, pair: { pass: 1, fail: 1, error: 0 } }), [{ kind: 'fail-rate', n: 50 }]);
+});
+
 test('pre-pr runs are paired by process: a run still on is not lost, and an end from before the day stands apart', () => {
   const day = Date.parse('2026-12-23T06:00:00Z'), now = day + 8 * 3_600_000;
   const start = (pid, at) => ({ ts: at, event: 'start', kind: 'pre-pr', pid });

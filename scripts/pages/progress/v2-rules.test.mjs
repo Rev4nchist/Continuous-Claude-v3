@@ -305,6 +305,10 @@ test('a closed goal says the day it was closed, before every other state', () =>
   assert.deepEqual([s.code, s.status], ['closed', 'Closed 1 Dec']);
 });
 
+test('forecast: a closed goal has none', () => {
+  assert.equal(rules.weeksLeft({ code: 'closed', left: 2, net14w: 2 }), '');
+});
+
 test('next goal: the sentence shows with its day while its card is open, and goes when the card is done or parked', () => {
   const p = { next_goal: 'Build the board page.', next_goal_card: 'c', next_goal_day: '2026-12-23' };
   const lane = (o) => new Map([['c', { state: 'ready', on_list: false, ...o }]]);

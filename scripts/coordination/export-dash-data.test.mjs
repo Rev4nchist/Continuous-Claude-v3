@@ -634,8 +634,11 @@ describe('heldFields and holderName (fleetops-category-expand)', () => {
     // Breaks if Today prints a cut name with no sign of the cut (card pages-v2-data-run-export, step 6). holder keeps its value: FleetOps reads it.
     assert.equal(exportMod.fullName('Lane board handoff plan #b2b46d90'), 'Lane board handoff plan');
     const long = exportMod.fullName('A very long session name that goes far past forty characters in all');
-    assert.ok(long.endsWith(' far…') || long.endsWith('…') && long.length <= 40, long);
+    assert.ok(long.endsWith('…') && long.length <= 40, long);
     assert.equal('holder_name' in heldFields(row(), EXP, () => 'Lane board handoff plan'), false, 'the capped document gets no new field');
+    const whole = (name) => exportMod.wholeHolder(row(), heldFields(row(), EXP, () => name), () => name);
+    assert.deepEqual(whole('Lane board handoff plan'), { holder_name: 'Lane board handoff plan' });
+    assert.deepEqual(whole('Short'), {}, 'nothing was cut');
   });
 
   it('holderName clips to 16 characters and masks hex ids; empty gives null', () => {

@@ -982,6 +982,10 @@ describe('parked, dropped and reopened flags', () => {
     assert.ok(!readAll(outDir('run-lb')).includes('SECRET-DEFER-TEXT'), 'the note text stays in the database');
   });
 
+  it('the capped lanes.json never carries the whole holder name', () => {
+    for (const l of readDoc(outDir('run-lb'), 'lanes').rows) assert.equal('holder_name' in l, false, l.id);
+  });
+
   it('the snapshot row of today splits blocked into waiting and parked', () => {
     const today = readDoc(outDir('run-lb'), 'snapshots').rows.at(-1);
     assert.equal(typeof today.blocked_waiting, 'number');
