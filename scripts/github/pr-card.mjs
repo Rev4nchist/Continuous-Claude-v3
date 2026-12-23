@@ -9,7 +9,9 @@
  *   node scripts/github/pr-card.mjs save <pr> --head <the 40-character head the agent read> --text <file.json> [--planted wrong-path|wrong-effect]
  *       reads GitHub again, fills in every other line, lints the card (pr-card-lint.mjs), saves the text and adds one row to cards.jsonl, a FAIL too.
  *   node scripts/github/pr-card.mjs judge <card file> --wrong <n> [--note <text>]
- *       adds the verdict of the judge on one saved text to verdicts.jsonl: how many facts on it are wrong. The judge gets the card file and nothing else.
+ *       adds the verdict of the judge on one saved text to verdicts.jsonl: how many facts on it are wrong. The judge gets the card file and read access to
+ *       the PR on GitHub, never the log folder. It reads the checks as of the time on the card. In the Title, Does and Effect lines, a claim about the
+ *       risk, the checks or the options is a wrong fact.
  *   node scripts/github/pr-card.mjs report
  *       pass = 20 judged PRs, 0 wrong facts, the planted wrong path caught by the lint and the planted wrong effect caught by the judge.
  *   --dir <folder>  the log folder (default: .claudedocs/e2e-prflow-one-tap/shadow of the primary checkout, git-ignored).
@@ -48,7 +50,8 @@ const ODD_CHAR = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 export const modeOf = (config) => (config?.oneTap === 'shadow' ? 'shadow' : 'off');
 
 const sumOf = (files, key) => files.reduce((n, f) => n + f[key], 0);
-const refuseListed = (text, listedIds) => { if (countIdsIn(text, listedIds) > 0) throw new Error('a listed id stands in the text: nothing was printed or saved'); };
+/** countIdsIn finds a short number only after "PR" or "#", so the two longer ways to write that are made short first. */
+const refuseListed = (text, listedIds) => { if (countIdsIn(text.replace(/\b(?:pull\s+request|PR\s*:)\s*#?\s*/gi, 'PR '), listedIds) > 0) throw new Error('a listed id stands in the text: nothing was printed or saved'); };
 
 // ---------- facts: read from GitHub, never from the builder ----------
 
@@ -94,14 +97,14 @@ function refusePull(pull) {
 }
 
 /** The parts of a PR that must stay the same while the pages are read. */
-const stampOf = (pull) => JSON.stringify([pull?.head?.sha, pull?.changed_files, pull?.additions, pull?.deletions, pullLabelNames(pull).sort()]);
-const onCriticalList = (paths, config) => paths.some((p) => (config.checkpoint?.critical ?? []).some((g) => matchGlob(g.toLowerCase(), p.toLowerCase())));
+const stampOf = (pull) => JSON.stringify([pull?.head?.sha, pull?.base?.ref, pull?.state, pull?.draft, pull?.changed_files, pull?.additions, pull?.deletions, pullLabelNames(pull).sort()]);
+const criticalOf = (paths, config) => paths.filter((p) => (config.checkpoint?.critical ?? []).some((g) => matchGlob(g.toLowerCase(), p.toLowerCase())));
 
 /**
  * The facts of one PR. `gh(path)` gives the parsed answer of a GET. Throws when a fact is not certain, and when a listed id stands in one of them.
  * tests is null: GitHub holds no test counts, so none are made up.
  */
-export async function gatherFacts({ pr, repo, gh, config, listedIds }) {
+export async function gatherFacts({ pr, repo, gh, config, listedIds, now = new Date() }) {
   if (!Array.isArray(listedIds)) throw new Error('the listed ids are missing');
   if (listedIds.includes(String(pr))) throw new Error('this PR is on the listed set: it gets no card');
   const pullUrl = `repos/${repo}/pulls/${pr}`;
@@ -114,7 +117,7 @@ export async function gatherFacts({ pr, repo, gh, config, listedIds }) {
   if (!band) throw new Error('the config gives no risk band');
   const facts = {
     pr, title: String(pull.title ?? '').split(ODD_CHAR).join(' ').replace(/\s+/g, ' ').trim(), head: pull.head.sha, band: band.band,
-    critical: onCriticalList(paths, config), database: classify(paths, config).class === 'r3',
+    readAt: now.toISOString(), critical: criticalOf(paths, config), database: classify(paths, config).class === 'r3',
     files: files.map((f) => ({ path: f.filename, ...(f.previous_filename ? { was: f.previous_filename } : {}), additions: f.additions, deletions: f.deletions })),
     checks, tests: null,
   };
@@ -159,7 +162,7 @@ export function buildCard({ facts, text }) {
   const { files } = facts;
   return {
     pr: facts.pr, head: facts.head, band: facts.band, title: facts.title, ...agentText(text),
-    surfaces: surfacesOf(files), renames: files.filter((f) => f.was).map((f) => ({ from: f.was, to: f.path })),
+    readAt: facts.readAt, critical: facts.critical, surfaces: surfacesOf(files), renames: files.filter((f) => f.was).map((f) => ({ from: f.was, to: f.path })),
     counts: { files: files.length, plus: sumOf(files, 'additions'), minus: sumOf(files, 'deletions'), tests: facts.tests, checks: facts.checks },
     risk: { band: facts.band }, notChecked: notCheckedOf(facts), rollback: rollbackOf(facts), options: optionsOf(facts),
   };
@@ -302,7 +305,7 @@ const saveCommand = async ({ a, dir, live, out }) => {
 };
 const RUN = { report: reportCommand, judge: judgeCommand, facts: factsCommand, save: saveCommand };
 
-/** Runs one command and returns the exit code. `deps` holds fakes for the tests: gh, config, listedIds, out, err. */
+/** Runs one command and returns the exit code. `deps` holds fakes for the tests: gh, config, listedIds, now, out, err. */
 export async function main(argv, deps = {}) {
   const out = deps.out ?? ((line) => console.log(line));
   const err = deps.err ?? ((line) => console.error(line));
@@ -314,7 +317,7 @@ export async function main(argv, deps = {}) {
     const listedIds = () => deps.listedIds ?? readIdList(primaryRoot(REPO_ROOT));
     const live = () => {
       const run = deps.gh ? null : makeGh(); // the reader gets a path, so it can only GET
-      return gatherFacts({ pr: Number(a.arg), repo: DEFAULT_REPO, gh: deps.gh ?? ((url) => run(['api', url])), config, listedIds: listedIds() });
+      return gatherFacts({ pr: Number(a.arg), repo: DEFAULT_REPO, gh: deps.gh ?? ((url) => run(['api', url])), config, listedIds: listedIds(), now: deps.now });
     };
     return await RUN[a.cmd]({ a, dir, listedIds, live, out });
   } catch (e) {

@@ -1,17 +1,19 @@
 // pr-card-lint: the deterministic lint of the one-tap PR card (card prflow-one-tap; design note .claudedocs/e2e-prflow-one-tap/01-pr-card-design.md).
 // SHADOW ONLY: nothing here asks Dave, gates a land, writes a store or calls a model. pr-card.mjs feeds it `facts` read from GitHub (the diff, the check
-// runs, bandOf) and the `card`. The model writes only `does` and `effect`; the builder wrote `title`; every other field is filled by code from the same
-// facts, and this lint checks them all. Pure functions: no I/O. Tests: pr-card-lint.test.mjs.
+// runs, bandOf) and the `card`. The model writes only `does` and `effect`; the builder wrote `title`; code fills every other field from the same facts.
+// The lint checks the texts, the files, the band, the counts, the head and the options; no rule reads `renames`, `critical` or `readAt`. Pure functions: no I/O.
+// Tests: pr-card-lint.test.mjs.
 //
-// card:  { pr, head, band, title, does, effect, surfaces: [{ surface, files[] }], renames: [{ from, to }],
+// card:  { pr, head, band, title, does, effect, surfaces: [{ surface, files[] }], renames: [{ from, to }], critical: [], readAt,
 //          counts: { files, plus, minus, tests: { run, pass, fail } | null, checks: { total, green } }, risk: { band }, notChecked, rollback, options: [{ label }] }
-// facts: { pr, head, band, critical, files: [{ path, was?, additions, deletions }], checks: { total, green }, tests: { run, pass, fail } | null, listedIds: [] }
+// facts: { pr, head, band, critical: [], readAt, files: [{ path, was?, additions, deletions }], checks: { total, green }, tests: { run, pass, fail } | null, listedIds: [] }
 // Result: { ok, fails: [{ rule, msg }] }. A fail names a rule and a count or a field, never a listed id.
 import { countIdsIn } from './lib/holdout-ids.mjs';
 
 export const MAX_WORDS = 150;
 /** A surface with more files than this shows their number: nobody reads 86 names, and each name is a word of the limit. */
 const MAX_NAMES = 10;
+const MAX_RENAMES = 3;
 
 /**
  * The surface a repo path belongs to. The card groups its Surfaces lines by this, so a file listed under another surface fails (L2b). It is not the
@@ -35,7 +37,7 @@ export function surfaceOf(file) {
 }
 
 /** Hold comes first and nothing is Recommended: at HIGH, at CRITICAL, for a critical file (Dave's rule), and while a check is missing or not green. */
-export const mustHold = ({ band, critical, checks }) => band === 'HIGH' || band === 'CRITICAL' || critical === true || !(checks?.total > 0 && checks.green === checks.total);
+export const mustHold = ({ band, critical, checks }) => band === 'HIGH' || band === 'CRITICAL' || critical?.length > 0 || !(checks?.total > 0 && checks.green === checks.total);
 
 // ---------- shape ----------
 
@@ -49,10 +51,11 @@ const hasNums = (v, keys) => isObj(v) && keys.every((k) => isNum(v[k]));
 function shapeProblems(card) {
   if (!isObj(card)) return ['the card is not an object'];
   const c = card.counts;
-  const out = ['head', 'band', 'title', 'does', 'effect', 'notChecked', 'rollback'].filter((k) => !isStr(card[k])).map((k) => `field ${k} is not text`);
+  const out = ['head', 'band', 'title', 'does', 'effect', 'readAt', 'notChecked', 'rollback'].filter((k) => !isStr(card[k])).map((k) => `field ${k} is not text`);
   if (!isNum(card.pr)) out.push('field pr is not a number');
   if (!isListOf(card.surfaces, (s) => isStr(s.surface) && Array.isArray(s.files) && s.files.every(isStr))) out.push('field surfaces is not a list of { surface, files }');
   if (!isListOf(card.renames, (r) => isStr(r.from) && isStr(r.to))) out.push('field renames is not a list of { from, to }');
+  if (!Array.isArray(card.critical) || !card.critical.every(isStr)) out.push('field critical is not a list of files');
   if (!hasNums(c, ['files', 'plus', 'minus']) || !hasNums(c.checks, ['total', 'green']) || !(c.tests === null || hasNums(c.tests, ['run', 'pass', 'fail']))) out.push('field counts is incomplete');
   if (!isObj(card.risk) || !isStr(card.risk.band)) out.push('field risk has no band');
   if (!isListOf(card.options, (o) => isStr(o.label)) || card.options.length === 0) out.push('field options is not a list of labels');
@@ -61,8 +64,10 @@ function shapeProblems(card) {
 
 // ---------- text ----------
 
-const countsLine = ({ files, plus, minus, tests, checks }) =>
-  `${files} files, +${plus} -${minus}. ${checks.green} of ${checks.total} checks are green.${tests ? ` ${tests.pass} of ${tests.run} tests pass.` : ''}`;
+/** Checks end after a card is made, so the line says when they were read. Central time, as every time that Dave reads. */
+const centralOf = (iso) => `${new Date(iso).toLocaleString('sv-SE', { timeZone: 'America/Chicago' }).slice(0, 16)} Central`;
+const countsLine = ({ files, plus, minus, tests, checks }, readAt) =>
+  `At ${centralOf(readAt)}: ${files} files, +${plus} -${minus}. ${checks.green} of ${checks.total} checks are green.${tests ? ` ${tests.pass} of ${tests.run} tests pass.` : ''}`;
 
 /** The text that a reader sees. The word count (L7) and the id scan (L9) read this one text. */
 export function cardText(card) {
@@ -73,8 +78,9 @@ export function cardText(card) {
     `Does: ${card.does}`,
     `Effect: ${card.effect}`,
     ...card.surfaces.map((s) => `${s.surface}: ${names(s.files)}`),
-    ...(card.renames.length > MAX_NAMES ? [`Renamed: ${card.renames.length} files`] : card.renames.map((r) => `Renamed: ${r.from} -> ${r.to}`)),
-    countsLine(card.counts),
+    ...(card.renames.length > MAX_RENAMES ? [`Renamed: ${card.renames.length} files`] : card.renames.map((r) => `Renamed: ${r.from} -> ${r.to}`)),
+    ...(card.critical.length > 0 ? [`Critical files: ${names(card.critical)}`] : []),
+    countsLine(card.counts, card.readAt),
     `Risk ${card.risk.band}`,
     card.notChecked,
     card.rollback,
@@ -83,24 +89,26 @@ export function cardText(card) {
 }
 
 const PATH_TOKEN = /[\w.@-]+(?:\/[\w.@-]+)+\.[A-Za-z0-9]+/g;
-/** A bare file name. No .js and no .ts here: Node.js is a product, not a file. */
-const FILE_TOKEN = /[\w-][\w.-]*\.(?:mjs|cjs|tsx|ps1|py|sh|bat|json|jsonl|md|ya?ml|sql|toml)\b/g;
-/** What only code may say on a card: the risk, a count of checks or tests, and an option. */
-const CODE_CLAIM = /\brisk:? (?:low|mid|elevated|high|critical)\b|\b\d+ of \d+\b|\bapprove and merge\b|\(recommended\)/i;
-const PR_REFERENCE = /(?:#|\bPR\s*#?|\bpulls?\/)(\d+)/gi;
+/** A word that may be a bare file name, and the endings that make it one. No .js here: Node.js is a product, not a file. */
+const WORD = /[\w.-]*\w/g;
+const FILE_NAME = /\.(?:mjs|cjs|ts|tsx|ps1|py|sh|bat|json|jsonl|md|ya?ml|sql|toml)(?:\.template)?$/;
+/** What only code may say on a card: the risk, the state of the checks or tests, and an option. The judge reads for other wordings. */
+const CODE_CLAIM = /\brisk(?:\s+is|:)?\s+(?:low|mid|elevated|high|critical)\b|\b\d+\s*(?:of|\/)\s*\d+\s+(?:checks|tests)\b|\ball\s+(?:checks|tests)\s+(?:are|pass|passed)\b|\bapprove\s+and\s+merge\b|\(recommended\)|\brecommended:/i;
+const PR_REFERENCE = /(?:#|\bPR\s*[:#]?\s*|\bpulls?\/|\bpull\s+request\s*#?)(\d+)/gi;
 
 // ---------- rules: each one gives a message, or '' when the card keeps it ----------
 
 const some = (list) => list.slice(0, 3).join(', ');
 const sumOf = (files, key) => files.reduce((n, f) => n + (f[key] || 0), 0);
 
+/** The agent's lines and the Surfaces lines. The title is not read: the builder wrote it, the card says so, and the agent cannot change it. */
 function unknownPaths({ card, files }) {
   const paths = new Set(files.flatMap((f) => [f.path, f.was].filter(Boolean)));
   const names = new Set([...paths].map((p) => p.split('/').pop()));
-  const text = [card.title, card.does, card.effect].join('\n').replaceAll('\\', '/');
+  const text = `${card.does}\n${card.effect}`.replaceAll('\\', '/');
   const unknown = [...new Set([
     ...(text.match(PATH_TOKEN) ?? []).filter((p) => !paths.has(p)),
-    ...(text.replace(PATH_TOKEN, ' ').match(FILE_TOKEN) ?? []).filter((n) => !names.has(n)),
+    ...(text.replace(PATH_TOKEN, ' ').match(WORD) ?? []).filter((n) => FILE_NAME.test(n) && !names.has(n)),
     ...card.surfaces.flatMap((s) => s.files).filter((p) => !paths.has(p)),
   ])];
   return unknown.length > 0 ? `not in the PR file list, ${unknown.length} named on the card: ${some(unknown)}` : '';
@@ -150,8 +158,9 @@ function foreignIds({ card, facts, text }) {
 }
 
 const codeClaim = ({ card }) => {
-  const from = ['title', 'does', 'effect'].filter((k) => CODE_CLAIM.test(card[k]));
-  return from.length > 0 ? `a risk, a count or an option that only code may write stands in: ${from.join(', ')}` : '';
+  const texts = { title: card.title, does: card.does, effect: card.effect, 'a file name': card.surfaces.flatMap((s) => s.files).join('\n') };
+  const from = Object.keys(texts).filter((k) => CODE_CLAIM.test(texts[k]));
+  return from.length > 0 ? `a risk, a check result or an option that only code may write stands in: ${from.join(', ')}` : '';
 };
 
 const RULES = [
