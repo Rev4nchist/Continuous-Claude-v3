@@ -10,11 +10,11 @@
     "page-script.js": "51028e0428fe437da2e103eaec4b1d6380f616e45f12d9fd2a37a4d5353ec555"
   },
   "pending": {
-    "sha256": "8d874d2387a9b0f719fa738bd3bc5def058f91d81f331069b968474122f52acd",
+    "sha256": "efa51fce94d630ca71e95f11a552cb364cfd6f4d91158dca2efcad335a9cec7a",
     "parts": {
       "page-src.html": "954cf285e344c60978ed0db351609e57aff2c3d0883fbcbd0fda4d79d8dc2435",
       "page-css.css": "dd81126552bc103b2130851481263a10a2555098c113021c3ef56b053f64f102",
-      "page-script.js": "c391346f45293dc240be5aaf6c424e3d817177a9e5204b8edc835126c2c388ac"
+      "page-script.js": "21a71c9138954b7c68326e258d2c8cb8ee07fd40a1a456c3e299032c4c128989"
     }
   }
 }

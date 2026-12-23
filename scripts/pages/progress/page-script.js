@@ -14,6 +14,18 @@ window.LB = {
     const readerDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(nowMs));
     return readerDay > dataDay ? 'day' : nowMs - at > 3 * 36e5 ? 'hours' : '';
   },
+  /* The "Today so far" line shows when its closed count is a row: a held-back count is still a row. Data from before that cell has none. */
+  soFarShown: (closedRow) => !!closedRow,
+  /* Counts that fail to load must not look like counts that still load: the alerts would vanish with no word. */
+  countsFailed: (statusOf) => ['rollup', 'goals'].some((id) => statusOf(id) === 'error'),
+  /* A lane parked to 2027 is not waiting: it is named so, never flagged. Data from before the split has no such cell. */
+  onList: (row) => row.on_2027_list === 'y' && row.state !== 'done',
+  /* The mark of an ask `age` days old: 'alert' over the alert limit, 'mark' over the mark limit, else ''. An unknown limit marks nothing. */
+  askFlag: (row, age, alertD, markD) => {
+    if (window.LB.onList(row)) return '';
+    if (alertD !== null && age > alertD) return 'alert';
+    return markD !== null && age > markD ? 'mark' : '';
+  },
 };
 /* Burn-up per goal: draws the two lines only (the labels print goal cells). */
 dash.calc('burnup', {
@@ -129,14 +141,12 @@ dash.calc('burnup', {
     if (r.never_claimed === 'y') { if (r.state !== 'done') out.append(t(' · never claimed')); } else out.append(t(' · '), cell(r.claims, 'lanes', 'claims', w), t(r.claims === '1' ? ' claim' : ' claims'));
     return out;
   }
-  /* A lane parked to 2027 is not waiting: it is named so, never flagged. Data from before the split has no such cell. */
-  const onList = (r) => r.on_2027_list === 'y' && r.state !== 'done';
+  const onList = LB.onList;
   function askPill(r) {
-    const a = N(r.ask_age_d), text = cell(r.ask_age_d, 'lanes', 'ask_age_d', W('k', r.k), 'span', (v) => `${v} d`);
-    const alertD = lim('ask_alert_days'), markD = lim('ask_mark_days'), flags = !onList(r);
-    if (flags && alertD !== null && a > alertD) return crit(text, sr(' since the ask'));
-    if (flags && markD !== null && a > markD) return chip('is-hl', text, sr(' since the ask'));
-    return chip('', text, sr(' since the ask'));
+    const text = cell(r.ask_age_d, 'lanes', 'ask_age_d', W('k', r.k), 'span', (v) => `${v} d`);
+    const mark = LB.askFlag(r, N(r.ask_age_d), lim('ask_alert_days'), lim('ask_mark_days'));
+    if (mark === 'alert') return crit(text, sr(' since the ask'));
+    return chip(mark === 'mark' ? 'is-hl' : '', text, sr(' since the ask'));
   }
   const stateWord = (r) => (onList(r) ? STATE.parked : STATE[r.state] || r.state);
   /* A finish or gate row carries its state itself; parked is calm like every other parked lane. */
@@ -228,8 +238,7 @@ dash.calc('burnup', {
     replaced: () => !!replacedGoal(),
     's-prs': () => series() === 'prs', 's-commits': () => series() === 'commits', 's-closed': () => series() === 'closed',
     'left-replaced': () => goal(P().p_goal)?.code === 'replaced',
-    /* A held-back count is still a row: the line stays, and that count reads "not shown". */
-    sofar: () => !!RU('today.closed'),
+    sofar: () => LB.soFarShown(RU('today.closed')),
     'left-weeks': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.weeks_left !== ''; },
     'left-none': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.code !== 'parked' && g.code !== 'closed' && g.weeks_left === '' && N(g.open) > 0; },
     'left-closed': () => { const g = goal(P().p_goal); return !!g && g.code === 'closed' && N(g.open) > 0; },
@@ -319,8 +328,7 @@ dash.calc('burnup', {
   /* The dates of the chosen window, and the day the windows end on. Empty on data with no range cell. */
   draw('winr', ['rollup'], (el) => { const id = `w${win()}.range`, s = rt(id); fill(el, s ? mark(h('span', null, TXF.range(s)), 'rollup', 'text', W('id', id)) : t('')); }, { inline: true });
   draw('wend', ['freshness'], (el) => { const f = fresh(); fill(el, mark(h('span', null, day(LB.windowEnd(f))), 'freshness', f.window_end ? 'window_end' : 'today')); }, { inline: true });
-  /* Counts that fail to load must not look like counts that still load: the alerts would vanish with no word. */
-  dash.draw('loadfail', (el) => { fill(el, ['rollup', 'goals'].some((id) => D(id).status === 'error') ? h('p', 'lb-old', 'Counts did not load. Numbers and alerts on this page are missing.') : null); });
+  dash.draw('loadfail', (el) => { fill(el, LB.countsFailed((id) => D(id).status) ? h('p', 'lb-old', 'Counts did not load. Numbers and alerts on this page are missing.') : null); });
   /* The box is never [hidden]: the host runs no drawing under hidden, so it could not show itself. */
   draw('old', ['freshness'], (el) => {
     const f = fresh(), why = LB.oldNote(Date.now(), f.today, f.exported_at);
