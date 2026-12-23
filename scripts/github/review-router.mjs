@@ -118,6 +118,8 @@ export const TRUST_BOUNDARY = Object.freeze({
     // land step and the scripts it runs: the land-tap check, the migration gate, the push wrapper
     LAND_STEP, 'scripts/github/land-recheck.mjs', 'scripts/github/land-none-check.mjs', 'scripts/github/land-decision.mjs',
     'scripts/github/migration-gate.mjs', 'scripts/git-safe.ps1',
+    // card prflow-tap-list-land-helpers (Dave 2026-12-22): the combined check and the main CI gate that the land step runs
+    'scripts/github/land-combined-check.mjs', 'scripts/github/land-main-ci.mjs',
     // code that runs inside the land check or the land hook (card force-high-land-path, aegis on PR 669)
     'scripts/ratchets/lib/review-md.mjs', 'scripts/lib/resolve-deps.mjs',
     // card coord-force-high-followups (seat word 2026-11-22): the core of the none check, which the entry loads after the base-code check, and the git hooks of the checkout
