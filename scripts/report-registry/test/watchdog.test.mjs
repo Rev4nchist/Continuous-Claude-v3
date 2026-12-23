@@ -26,7 +26,8 @@ function vpEntry() {
 }
 function healthEntry() { return SCHEDULE.find((e) => e.type === 'System Health'); }
 function dashboardEntry() { return SCHEDULE.find((e) => e.type === 'Team Dashboard'); }
-function portfolioEntry() { return SCHEDULE.find((e) => e.type === 'Project Portfolio'); }
+// A fixture: the retired type was the only grace-00:00 entry, and the rule still needs its test.
+function portfolioEntry() { return { type: 'Project Portfolio', source: 'Project-Cards', cadence: 'daily', grace: { h: 0, m: 0 }, periodFormat: 'date', crossesMidnight: true }; }
 function selfImpEntry() { return SCHEDULE.find((e) => e.type === 'Self-Improvement'); }
 
 // --- isoWeekNumber / isoWeekLabel ------------------------------------------------

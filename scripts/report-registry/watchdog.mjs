@@ -96,7 +96,7 @@ import {
 // Its schedule entry is removed deliberately: leaving it here while the type is gone
 // from REPORT_TYPES would keep minting a Failed miss-row every Thursday forever for a
 // report nobody runs. Historical rows + its Notion child page are kept as an archive.
-// FourthOS Sponsor was RETIRED 2026-12-22 the same way.
+// FourthOS Sponsor and Project Portfolio were RETIRED 2026-12-22 the same way.
 export const SCHEDULE = [
   {
     type: 'System Health', source: 'Health-Check', cadence: 'weekly', weekday: 5,
@@ -105,10 +105,6 @@ export const SCHEDULE = [
   {
     type: 'Team Dashboard', source: 'Dashboard-Sync', cadence: 'daily',
     grace: { h: 6, m: 0 }, periodFormat: 'date', crossesMidnight: true,
-  },
-  {
-    type: 'Project Portfolio', source: 'Project-Cards', cadence: 'daily',
-    grace: { h: 0, m: 0 }, periodFormat: 'date', crossesMidnight: true,
   },
   {
     type: 'Self-Improvement', source: 'Self-Improvement', cadence: 'daily',

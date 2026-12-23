@@ -54,12 +54,6 @@ also `/log-work` the same item.
 Per the "one spine, two cuts" model: **any reportable FourthOS work should also land a
 Tracker row** (`Source=Code`, `Dashboard Section=Highlight`) so it appears in the team report too.
 
-**Refresh the living card too.** After reportable work on a FourthOS project that has a living status
-card, run `/project-card refresh "<project>"` so its Notion card reflects the change (the daily
-`CCv3-Project-Cards` sweep will catch it otherwise, but refresh now if it's report-worthy). The card is
-a machine mirror — you change the source data (Projects DB / Decisions & Outputs), the card regenerates;
-never hand-edit the card embed. See the `project-card` skill.
-
 ## How this feeds reporting
 
 - **Team dashboard** (`/weekly-report`): `collect_weekly_work_tracker` reads unpublished Tracker rows,
@@ -102,8 +96,7 @@ Then, as needed:
 - **Next scheduled runs:** `schtasks /query /tn "<task>"` for the tasks below, or PowerShell
   `Get-ScheduledTaskInfo <task>`.
 - **Dated logs:** `~/.claude/logs/<pipeline>/<YYYY-MM-DD>.log` — pipelines: `health-check/`,
-  `dashboard-sync/`, `self-improvement/` (project-cards logs to
-  `scripts/project-cards/sweep.jsonl`).
+  `dashboard-sync/`, `self-improvement/`.
 - **Hub surfaces:** the Reports hub launcher + Reporting Health strip are machine-owned and
   refreshed by `refresh-pages.mjs` — if they lag the registry, that IS the finding (see heal).
 
@@ -113,7 +106,6 @@ Then, as needed:
 |---|---|---|
 | System Health | `CCv3-Health-Check` (daily 07:50) | `.claude\scripts\scheduled\scheduled-health-check.bat`; output `~/.claude/state/health/latest.json`; Notion mirror skipped (D3) |
 | Team Dashboard | `CCv3-Dashboard-Sync` (daily) | `scripts\sync-tasks-dashboard.ps1` (LLM path; deterministic replacement is BLOCKED — see the 2026-07-17 efficiency handoff GAP-1..4) |
-| Project Portfolio (cards) | `CCv3-Project-Cards` (daily) | `node scripts/project-cards/sweep.mjs` (`--dry-run` is safe: no publishes, no claude spawn) |
 | Self-Improvement | none (no scheduled job is registered) | manual only: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\self-improvement\run-research.ps1`; digests queue in `docs/self-improvement/PENDING-DIGEST.md` for interactive Bridge sweep |
 
 Every run must land a registry row (make-run + upsert are wired into the wrappers); the upsert

@@ -20,6 +20,9 @@ const KEPT = ['.gitignore', 'lib/config.mjs', 'lib/notion.mjs', 'lib/page-lock.m
 const NAMES = 'CCv3-Project-Cards|/project-card([^s]|$)|`project-card`|mobile cockpit|'
   + 'project-cards/(sweep|refresh|cockpit|mobile-brief|assembler|run-sweep|bind-row|experiment|template)';
 
+// Test data of the kept library, and one dated note.
+const HISTORY = ['scripts/project-cards/test/notion-section.test.mjs', 'scripts/sync-tasks-dashboard-README.md'];
+
 test('only the shared library and its tests are left of the card engine', () => {
   assert.deepEqual(git('ls-files', 'scripts/project-cards', '.claude/skills/project-card').sort(), [...KEPT].sort());
 });
@@ -28,10 +31,12 @@ test('no live rule, skill or script names the retired tools', () => {
   let lines = [];
   try {
     lines = git('grep', '-n', '-i', '-I', '-E', NAMES, '--', '.claude/skills', '.claude/rules-ondemand', 'scripts', '.github',
-      ':!.claude/skills/_archive', `:!${SELF}`, ':!scripts/project-cards/lib');
+      ':!.claude/skills/_archive', `:!${SELF}`, ...HISTORY.map((f) => `:!${f}`), ':!scripts/project-cards/lib');
   } catch (err) {
     if (err.status !== 1) throw err;
   }
+  // A line that points into the archive is not a live use.
+  lines = lines.filter((l) => !l.includes('_archive/'));
   assert.deepEqual(lines.map((l) => l.split(':').slice(0, 2).join(':')), []);
 });
 
