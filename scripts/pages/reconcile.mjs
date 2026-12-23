@@ -1,0 +1,198 @@
+#!/usr/bin/env node
+/**
+ * reconcile -- recounts the Lane Progress data from git before any publish, and stops a wrong page (card pages-v2-data-run-export, step 3).
+ * It imports nothing from the build rules: a wrong rule in the build must not be wrong here too.
+ *
+ *   node scripts/pages/reconcile.mjs --facts <facts.json> --progress <run folder>/progress [--ref <git ref>] [--repo <dir>]
+ *
+ * It reads facts.json (asof, day, ref_sha, lands), <progress>/data/{history,rollup,freshness}.csv, <progress>/held.json and git.
+ * The commit is facts.ref_sha, the one the build read. --ref is for proof runs on facts from before ref_sha.
+ * R1  the page was built from the export of this run.
+ * R2  commits and pull requests landed: the last 8 days, the totals, the 1, 7 and 14 day windows and the Today lands.
+ * R6  the age of each typed source (printed only).
+ * A cell the listed-id scan blanked (held.json) is "held back, not compared". Its value is never printed.
+ * Exit 0 all pass | 1 a check failed: publish nothing | 2 it cannot check: publish nothing.
+ */
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const DAY_MS = 864e5;
+const FROM = '2026-01-09'; // the first day of the history on the page
+const WINDOWS = [1, 7, 14];
+const EXPORT_AFTER_MS = 10 * 60_000, EXPORT_BEFORE_MS = 60_000;
+const MAX_LINES = 20;
+const TYPED = ['scripts/coordination/lane-projects.json', '.claudedocs/ccv3-done-2026-12-05/v1-data.json', '.claudedocs/ccv3-done-2026-12-05/v1-notes.json', '.claudedocs/ccv3-done-2026-12-05/lane-areas.json'];
+
+const chicago = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' });
+const dayOf = (iso) => chicago.format(new Date(iso));
+const addDays = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
+const daysBetween = (from, to) => { const out = []; for (let d = from; d <= to; d = addDays(d, 1)) out.push(d); return out; };
+const sum = (list) => list.reduce((a, b) => a + b, 0);
+
+const argOf = (name) => { const i = process.argv.indexOf(name); const v = i >= 0 ? process.argv[i + 1] : undefined; return v && !v.startsWith('--') ? v : undefined; };
+
+/** A CSV text as objects by header name. Quoted fields may hold commas, quotes and line ends. */
+function parseCsv(text) {
+  const rows = [[]];
+  let cell = '', quoted = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (quoted) { if (c !== '"') cell += c; else if (text[i + 1] === '"') { cell += '"'; i += 1; } else quoted = false; }
+    else if (c === '"') quoted = true;
+    else if (c === ',') { rows.at(-1).push(cell); cell = ''; }
+    else if (c === '\n') { rows.at(-1).push(cell.replace(/\r$/, '')); cell = ''; rows.push([]); }
+    else cell += c;
+  }
+  if (cell !== '') rows.at(-1).push(cell);
+  const [head, ...body] = rows.filter((r) => r.length);
+  return body.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i] ?? ''])));
+}
+
+function readInputs(factsFile, progress, refArg) {
+  const facts = JSON.parse(readFileSync(factsFile, 'utf8'));
+  const asof = facts?.asof?.iso;
+  if (!Number.isFinite(Date.parse(asof))) throw new Error('the facts file has no usable asof.iso');
+  const sha = refArg ?? facts.ref_sha;
+  if (!sha) throw new Error('the facts file names no commit (ref_sha): run collect-facts again');
+  const table = (name) => parseCsv(readFileSync(join(progress, 'data', `${name}.csv`), 'utf8'));
+  const heldFile = join(progress, 'held.json');
+  return {
+    facts, asof, sha,
+    history: new Map(table('history').map((r) => [r.day, r])),
+    rollup: new Map(table('rollup').map((r) => [r.id, r])),
+    exportedAt: table('freshness')[0]?.exported_at,
+    held: new Set(existsSync(heldFile) ? JSON.parse(readFileSync(heldFile, 'utf8')) : []),
+  };
+}
+
+/** Commit days and pull request merge times of one commit, from a full walk (no --since: git stops early on old branches). */
+function readGit(repo, sha) {
+  const git = (args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 1 << 28, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const lines = (args) => git(args).split('\n').filter(Boolean);
+  let owner = '';
+  try { owner = /github\.com[:/]([^/]+)\//.exec(git(['remote', 'get-url', 'fork']))?.[1] ?? ''; } catch { owner = ''; }
+  const merges = lines(['log', sha, '--first-parent', '--merges', '--format=%cI%x09%s'])
+    .map((l) => l.split('\t')).map(([at, subject]) => ({ at: Date.parse(at), from: /^Merge pull request #\d+ from ([^/\s]+)\//.exec(subject)?.[1] }))
+    .filter((m) => m.from);
+  const tally = (days) => days.reduce((m, d) => m.set(d, (m.get(d) ?? 0) + 1), new Map());
+  return {
+    merges,
+    commits: tally(lines(['log', sha, '--format=%cI']).map(dayOf)),
+    prs: tally(merges.filter((m) => !owner || m.from === owner).map((m) => dayOf(m.at))),
+  };
+}
+
+function checkExport({ asof, exportedAt }, fail) {
+  const off = Date.parse(exportedAt) - Date.parse(asof);
+  const ok = Number.isFinite(off) && dayOf(exportedAt) === dayOf(asof) && off <= EXPORT_AFTER_MS && off >= -EXPORT_BEFORE_MS;
+  if (!ok) fail(`R1 FAIL freshness.exported_at: the page was built from the export of ${exportedAt || 'no time'}, the facts are of ${asof}`);
+}
+
+/** The history rows of the last 8 days: each day has a row, and each cell agrees or is named as held back. */
+function checkDays(input, git, days, { fail, note }) {
+  const { history, held } = input;
+  for (const day of days) {
+    const row = history.get(day);
+    if (!row) { fail(`R2 FAIL history.csv ${day}: no row, git has ${git.prs.get(day) ?? 0} lands and ${git.commits.get(day) ?? 0} commits`); continue; }
+    for (const col of ['commits', 'prs']) {
+      const name = `history.${col}[${day}]`, want = git[col].get(day) ?? 0;
+      if (held.has(name)) note(`R2 ${name}: held back, not compared`);
+      else if (row[col] === '') { if (isFaultBlank(input, git, col, day)) fail(`R2 FAIL history.csv ${day} ${col}: blank, and the build did not name it as held back`); }
+      else if (Number(row[col]) !== want) fail(`R2 FAIL history.csv ${day} ${col}: page ${row[col]}, git ${want}`);
+    }
+  }
+}
+
+/** A day whose history cell gives no number: named as held back, or blank although git counts something. */
+const isHidden = ({ history, held }, git, col, d) => held.has(`history.${col}[${d}]`) || (history.get(d)?.[col] === '' && (git[col].get(d) ?? 0) > 0);
+
+/** A blank cell that is a fault unless held.json names it. The one legitimate blank: pull requests before the first day that has one. */
+const isFaultBlank = ({ history }, git, col, d) => history.get(d)?.[col] === '' && !(col === 'prs' && d < ([...git.prs.keys()].sort()[0] ?? '9999'));
+
+/** One rollup count against git over `days`. With a hidden day in the range no number is printed: the two would give its value away. */
+function checkCount(input, git, id, col, days, { fail, note }) {
+  const cell = input.rollup.get(id);
+  const want = sum(days.map((d) => git[col].get(d) ?? 0));
+  const hidden = days.some((d) => isHidden(input, git, col, d));
+  if (input.held.has(`rollup.value[${id}]`)) note(`R2 rollup.value[${id}]: held back, not compared`);
+  else if (!cell || cell.value === '') fail(`R2 FAIL rollup ${id}: missing or blank, and the build did not name it as held back`);
+  else if (Number(cell.value) !== want) fail(hidden ? `R2 FAIL rollup ${id}: differs from git (no values: the days hold a held-back cell)` : `R2 FAIL rollup ${id}: page ${cell.value}, git ${want}`);
+}
+
+/** Totals since the first day. The column sum leaves the hidden days out on both sides. Days older than the last 8 are checked only here. */
+function checkTotals(input, git, days, out) {
+  const recent = addDays(days.at(-1), -7);
+  // A missing row of the last 8 days has its own line already.
+  const older = days.filter((d) => !input.history.has(d) && d < recent);
+  if (older.length) out.fail(`R2 FAIL history.csv: no row for ${older.length} older day(s), the first is ${older[0]}`);
+  for (const col of ['commits', 'prs']) {
+    const rows = days.filter((d) => input.history.has(d) && !input.held.has(`history.${col}[${d}]`));
+    const unnamed = rows.filter((d) => d < recent && isFaultBlank(input, git, col, d));
+    if (unnamed.length) out.fail(`R2 FAIL history.csv ${col}: ${unnamed.length} blank cells are not named as held back, the first is ${unnamed[0]}`);
+    const shown = rows.filter((d) => !isHidden(input, git, col, d));
+    const page = sum(shown.map((d) => Number(input.history.get(d)[col]))), want = sum(shown.map((d) => git[col].get(d) ?? 0));
+    if (page !== want) out.fail(`R2 FAIL history.csv ${col} total: page ${page}, git ${want} over the days that show a value`);
+    checkCount(input, git, `lens.${col}.total`, col, days, out);
+  }
+}
+
+function checkWindows(input, git, today, out) {
+  for (const col of ['commits', 'prs']) checkCount(input, git, `today.${col}`, col, [today], out);
+  for (const w of WINDOWS) {
+    const from = addDays(today, -w), to = addDays(today, -1);
+    for (const [end, want] of [['from', from], ['to', to]]) {
+      const page = input.rollup.get(`w${w}.${end}`)?.text;
+      if (page !== want) out.fail(`R2 FAIL rollup w${w}.${end}: page ${page || 'no value'}, git ${want}`);
+    }
+    for (const col of ['commits', 'prs']) checkCount(input, git, `w${w}.now.${col}`, col, daysBetween(from, to), out);
+  }
+}
+
+/** The lands on Today: first-parent pull request merges of the facts day, any owner, as the collector counts them. */
+function checkTodayLands({ facts }, git, { fail }) {
+  const start = Date.parse(facts.day?.start), end = Date.parse(facts.day?.end);
+  const shown = (facts.lands ?? []).filter((l) => l.pr !== null).length;
+  const want = git.merges.filter((m) => m.at >= start && m.at < end).length;
+  if (!Number.isFinite(start) || shown !== want) fail(`R2 FAIL facts.lands: Today has ${shown}, git has ${want}`);
+}
+
+/** The age of each typed source: the last commit of a tracked file, else the file time. It stops nothing. */
+function typedAges(repo, asof) {
+  return TYPED.map((rel) => {
+    const file = join(repo, rel);
+    if (!existsSync(file)) return `R6 ${rel}: not found`;
+    let at = '';
+    try { at = execFileSync('git', ['-C', repo, 'log', '-1', '--format=%cI', '--', rel], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { at = ''; }
+    const changed = at ? new Date(at) : statSync(file).mtime;
+    return `R6 ${rel}: changed ${dayOf(changed)}, ${Math.max(0, Math.round((Date.parse(asof) - changed.getTime()) / DAY_MS))} days old`;
+  });
+}
+
+function main() {
+  const factsFile = argOf('--facts'), progress = argOf('--progress');
+  if (!factsFile || !progress) { console.error('usage: reconcile.mjs --facts <facts.json> --progress <run folder>/progress [--ref <git ref>] [--repo <dir>]'); return 2; }
+  const repo = resolve(argOf('--repo') ?? join(HERE, '..', '..'));
+  const input = readInputs(resolve(factsFile), resolve(progress), argOf('--ref'));
+  const git = readGit(repo, input.sha);
+  const failures = [], notes = [];
+  const out = { fail: (l) => failures.push(l), note: (l) => notes.push(l) };
+  const today = dayOf(input.asof);
+  checkExport(input, out.fail);
+  const r1 = failures.length;
+  checkDays(input, git, daysBetween(addDays(today, -7), today), out);
+  checkTotals(input, git, daysBetween(FROM, today), out);
+  checkWindows(input, git, today, out);
+  checkTodayLands(input, git, out);
+  if (!r1) console.log('R1 ok: the page was built from the export of this run');
+  for (const line of notes) console.log(line);
+  for (const line of failures.slice(0, MAX_LINES)) console.log(line);
+  if (failures.length > MAX_LINES) console.log(`and ${failures.length - MAX_LINES} more failures`);
+  if (failures.length === r1) console.log(`R2 ok: commits and lands agree with git to ${today}`);
+  for (const line of typedAges(repo, input.asof)) console.log(line);
+  return failures.length ? 1 : 0;
+}
+
+try { process.exitCode = main(); } catch (e) { console.error(`reconcile: cannot check: ${String(e.message).split('\n')[0]}`); process.exitCode = 2; }

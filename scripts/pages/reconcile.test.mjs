@@ -94,6 +94,14 @@ test('RC2: the page of 23 Dec built from the nightly export fails R1 and R2 name
   assert.match(r.stdout, /R2 FAIL history\.csv 2026-12-23: no row, git has 1 lands and 2 commits/);
 });
 
+test('RC9: an older blank cell that no one named fails, and no total is printed from it; each fault prints one line', () => {
+  const r = check(runFolder((run) => { row(run, '2026-03-01').commits = ''; run.history = run.history.filter((h) => h.day !== '2026-04-01'); }));
+  assert.equal(r.status, 1, out(r));
+  assert.match(r.stdout, /R2 FAIL history\.csv commits: 1 blank cells are not named as held back, the first is 2026-03-01/);
+  assert.doesNotMatch(r.stdout, /commits total: page/);
+  assert.equal(r.stdout.split('\n').filter((l) => l.includes('2026-04-01')).length, 1, out(r));
+});
+
 test('RC3: one cell changed by hand fails with the cell and both values', () => {
   const r = check(runFolder((run) => { row(run, '2026-12-22').commits = 7; }));
   assert.equal(r.status, 1, out(r));
