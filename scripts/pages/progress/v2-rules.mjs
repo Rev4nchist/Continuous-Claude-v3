@@ -9,13 +9,16 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * The Chicago days of the pull requests landed on main. `lines` are "<iso>\t<subject>" of the first-parent commits: a merge of the fork
- * owner, or a squash land, whose subject ends in "(#N)". With the fork owner unreadable the filter would drop every merge and print zero
- * pull requests, a false fact: the first-parent merges of main are the pull requests landed, so any owner counts then.
+ * owner, or a squash land, whose subject ends in "(#N)", from the first such merge on (older ones are the history of the project that was
+ * forked). With the fork owner unreadable the filter would drop every merge and print zero pull requests, a false fact: the first-parent
+ * merges of main are the pull requests landed, so any owner counts then.
  */
 export function prDaysOf(lines, owner, chiDay) {
   const prRe = new RegExp(`^Merge pull request #\\d+ from ${owner ? `${escapeRe(owner)}/` : '[^/\\s]+/'}`);
-  const landed = (s) => prRe.test(s) || (!s.startsWith('Merge ') && /\(#\d+\)\s*$/.test(s));
-  return lines.map((x) => x.split('\t')).filter(([, s]) => landed(s)).map(([t]) => chiDay(t));
+  const rows = lines.map((x) => x.split('\t'));
+  const first = Math.min(...rows.filter(([, s]) => prRe.test(s)).map(([t]) => Date.parse(t)));
+  const landed = ([t, s]) => prRe.test(s) || (!s.startsWith('Merge ') && /\(#\d+\)\s*$/.test(s) && Date.parse(t) > first);
+  return rows.filter(landed).map(([t]) => chiDay(t));
 }
 
 /** The best day of a series: the latest of the tied days, and how many days tie. `rows` are in day order. */
