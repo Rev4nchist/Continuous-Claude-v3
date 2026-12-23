@@ -241,6 +241,19 @@ test('(c) collect marks an old export stale in its source row and adds an export
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('(d) a park map that cannot be read gives no lane facts, never an empty park list', (t) => {
+  const dir = makeTempDir('pch-nomap-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lane = path.join(dir, 'lane-dash');
+  fs.mkdirSync(lane);
+  fs.writeFileSync(path.join(lane, 'lanes-all.json'), JSON.stringify({ exportedAt: '2026-12-01T19:00:00Z', rows: [] }));
+  const repo = path.join(dir, 'no-map');
+  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  const r = collect(['--no-gh', '--day', '2026-11-30', '--now', '2026-12-01T20:00:00Z', '--lane-dash', lane, '--state', path.join(dir, 'state'), '--repo', repo]);
+  assert.equal(r.facts.sources.find((s) => s.name === 'lane-export').ok, false);
+  assert.ok(!r.facts.board, 'no board is built from an unknown park list');
+});
+
 test('(a) collect no longer reads projects.json: no projects source row and no finish facts, with the file present', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'puf-proj-'));
   try {

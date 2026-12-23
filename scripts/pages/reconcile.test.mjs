@@ -283,6 +283,17 @@ test('RC18: R4 and R5 also fail a held name over a shown value; a held blank cel
   assert.match(blank.stdout, /R5 a part of the parked split is held back, not compared/);
 });
 
+test('RC19: R3 also counts the closes of today so far', () => {
+  const closedToday = (run) => {
+    run.events = { lanes: [{ id: 't', state: 'done', track: 'ops', created_at: '2026-12-23T07:00:00Z' }], events: [{ lane_id: 't', occurred_at: '2026-12-23T08:00:00Z', done: true }] };
+  };
+  const bad = check(runFolder(closedToday));
+  assert.match(bad.stdout, /R3 FAIL history\.csv 2026-12-23 closed: page 0, events 1/);
+  assert.equal(bad.status, 1, out(bad));
+  const good = check(runFolder((run) => { closedToday(run); row(run, '2026-12-23').closed = 1; }));
+  assert.equal(good.status, 0, out(good));
+});
+
 test('RC17: R3 a lane closed after the export was open on the page; only a lane with no signal at all was never open', () => {
   const r = check(runFolder((run) => {
     reopened(run);
