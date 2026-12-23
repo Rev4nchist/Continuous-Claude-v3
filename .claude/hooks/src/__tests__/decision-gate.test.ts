@@ -1488,15 +1488,17 @@ describe('T16 a create is judged in every folder on the cd path before it', () =
     const cmd = `cd ${O} && cd /repo && ${C}`;
     expect(denied(bash(cmd), W)).toBe(true);
     expect(denied(bash(`cd /repo && cd ${O} && ${C}`), W)).toBe(true);
-    // narrow design: two cds before a create are not the one accepted cd, so even the tap does not allow it.
-    expect(denied(bash(cmd), W)).toBe(true);
+    // narrow design: two cds before a create are not the one accepted cd, so even the tap does not allow it. The reason is the unread create.
+    tap('open-pr', branchKey(), HEAD, 'Open draft PR (Recommended)');
+    expect(reasonOf(bash(cmd), W)).toContain(UNREAD);
   });
   it('a relative cd chains: each folder on the path is judged', () => {
     const calls: GitCall[] = [];
     const cmd = `cd sub && cd deeper && ${C}`;
     decide(bash(cmd), deps({ calls }));
-    // narrow design: two cds are refused as unread; the cd-path judgement of one relative cd is the next row.
-    expect(denied(bash(cmd))).toBe(true);
+    // narrow design: two cds are refused as unread; the cd-path judgement of one relative cd is the next row. With the tap, only that refusal denies.
+    tap('open-pr', branchKey(), HEAD, 'Open draft PR (Recommended)');
+    expect(reasonOf(bash(cmd))).toContain(UNREAD);
   });
   it('narrow design: one relative cd is judged in its folder', () => {
     const calls: GitCall[] = [];

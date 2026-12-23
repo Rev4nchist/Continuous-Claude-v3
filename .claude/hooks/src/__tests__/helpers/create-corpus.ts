@@ -139,9 +139,9 @@ export const EXTRA: [string, Want, Want][] = [
   [`hash -p /x/evil gh; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
   [`alias -- gh=true; gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],
   // Report 40 (final review): three paths with no stamp, four misreads, one false refusal.
-  [`gh api repos/${REPO}/pulls -X GET -X=POST -f head=feat/y ${BF}`, U('command'), U('command')],
-  [`gh api repos/${REPO}/pulls# -X POST -f head=feat/y ${BF}`, U('command'), U('command')],
-  [`gh api https://api.github.com/repos/${REPO}/pulls#x -f head=feat/y ${BF}`, U('command'), U('command')],
+  [`gh api repos/${REPO}/pulls -X GET -X=POST -f base=main -f head=feat/y ${BF}`, U('command'), U('command')],
+  [`gh api repos/${REPO}/pulls# -X POST -f base=main -f head=feat/y ${BF}`, U('command'), U('command')],
+  [`gh api https://api.github.com/repos/${REPO}/pulls#x -f base=main -f head=feat/y ${BF}`, U('command'), U('command')],
   [`${API} -f base=main \`\n -f head=feat/y \`\n ${BF}`, U('command'), U('command')], // narrow design: the command holds a line end or a backtick
   [`gh pr create --draft ${B} \`\n --title x \`\n`, U('command'), U('command')], // narrow design: the command holds a line end or a backtick
   [`export "GH_REPO"=parcadei/other && gh pr create --draft --head feat/x ${B}`, U('command'), U('command')],

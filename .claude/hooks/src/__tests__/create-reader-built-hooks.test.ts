@@ -125,7 +125,7 @@ async function setup(o: Opts = {}) {
   /** The one accepted create: a single gh api POST with an explicit head, base main, draft true and one body file. */
   const accepted = (head = 'feat/x', over: { title?: string; draft?: string | null; repo?: string } = {}): string => {
     const draft = over.draft === undefined ? ' -F draft=true' : over.draft === null ? '' : ` -F draft=${over.draft}`;
-    return `gh api repos/${over.repo ?? R}/pulls -X POST -f head=${head} -f base=main -f title=${over.title ?? 't'}${draft} -F body=@${bodyPath}`;
+    return `gh api repos/${over.repo ?? R}/pulls -X POST -f head=${head} -f base=main -f title=${over.title ?? 't'}${draft} -F "body=@${bodyPath}"`;
   };
   return { dir, headX, headY, mainHead, bodyPath, tap, hook, pair, stored, accepted, done };
 }
@@ -146,7 +146,7 @@ describe('N: the built hooks with the narrow reader (counsel E6 and the 1819 ver
       expect(verdict(a.decisionGate), JSON.stringify(a.decisionGate)).toBe('allow');
       expect(t.stored('cli-skip', 'feat/x', t.headX), 'the cli-skip tap is used up at the allow').toBe(false);
       t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
-      const withCd = t.pair(`cd ${t.dir.replace(/\\/g, '/')} && ${t.accepted()}`);
+      const withCd = t.pair(`cd "${t.dir.replace(/\\/g, '/')}" && ${t.accepted()}`);
       expect(verdict(withCd.prePr), JSON.stringify(withCd.prePr)).toBe('allow');
       expect(verdict(withCd.decisionGate), JSON.stringify(withCd.decisionGate)).toBe('allow');
     } finally { t.done(); }
@@ -159,9 +159,9 @@ describe('N: the built hooks with the narrow reader (counsel E6 and the 1819 ver
       t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
       t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
       t.tap('open-pr', 'feat/y', t.headY, OPEN_LABEL);
-      const noHead = `gh api repos/${R}/pulls -X POST -f base=main -f title=t -F draft=true -F body=@${t.bodyPath}`;
+      const noHead = `gh api repos/${R}/pulls -X POST -f base=main -f title=t -F draft=true -F "body=@${t.bodyPath}"`;
       const rows: [string, string][] = [
-        ['P2-switch-pr-create', `git switch feat/y && gh pr create --draft --title t --body-file ${t.bodyPath}`],
+        ['P2-switch-pr-create', `git switch feat/y && gh pr create --draft --title t --body-file "${t.bodyPath}"`],
         ['P2-checkout-api', `git checkout feat/y && ${noHead}`],
       ];
       for (const [row, command] of rows) {
@@ -181,7 +181,7 @@ describe('N: the built hooks with the narrow reader (counsel E6 and the 1819 ver
       t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
       t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
       t.tap('open-pr', 'feat/y', t.headY, OPEN_LABEL);
-      const command = `gh pr -R ${R} create --draft --head feat/y --body-file ${t.bodyPath}`;
+      const command = `gh pr -R ${R} create --draft --head feat/y --body-file "${t.bodyPath}"`;
       for (const tool of ['Bash', 'PowerShell']) {
         const a = t.pair(command, { tool });
         saveJson(`P3-${tool}`, { 'pre-pr-gate': a.prePr, 'decision-gate': a.decisionGate });
@@ -199,7 +199,7 @@ describe('N: the built hooks with the narrow reader (counsel E6 and the 1819 ver
       t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
       t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
       t.tap('open-pr', 'feat/y', t.headY, OPEN_LABEL);
-      const hidden = `${t.accepted('feat/x')}; gh api "repos/${R}/pulls?a=1" -X POST -f head=feat/y -f base=main -f title=t -F draft=true -F body=@${t.bodyPath}`;
+      const hidden = `${t.accepted('feat/x')}; gh api "repos/${R}/pulls?a=1" -X POST -f head=feat/y -f base=main -f title=t -F draft=true -F "body=@${t.bodyPath}"`;
       const chained = `${t.accepted('feat/x')} && ${t.accepted('feat/y')}`;
       for (const [row, command] of [['P4-hidden-query', hidden], ['P4-chained', chained]] as const) {
         const a = t.pair(command);
@@ -283,7 +283,7 @@ describe('N: the built hooks with the narrow reader (counsel E6 and the 1819 ver
     try {
       t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
       t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
-      const tail = `-f head=feat/y -f base=main -F draft=true -F body=@${t.bodyPath}`;
+      const tail = `-f head=feat/y -f base=main -F draft=true -F "body=@${t.bodyPath}"`;
       for (const command of [`gh api repos/${R}/pulls -X GET -X=POST ${tail}`, `gh api repos/${R}/pulls# -X POST ${tail}`]) {
         expect(verdict(t.hook('pre-pr-gate', command)), command).toBe('deny');
       }
@@ -338,7 +338,7 @@ describe('N: the built hooks with the narrow reader (counsel E6 and the 1819 ver
         saveJson(`N4-warn-${warn}-stamp`, { 'pre-pr-gate': stampDeny.prePr, 'decision-gate': stampDeny.decisionGate });
         expect(verdict(stampDeny.prePr)).toBe('deny');
         expect(reasonOf(stampDeny.prePr)).toMatch(/the stamp is for commit/);
-        const unread = t.hook('pre-pr-gate', `gh api repos/${R}/pulls -X POST -f head="$H" -f base=main -f title=t -F draft=true -F body=@${t.bodyPath}`);
+        const unread = t.hook('pre-pr-gate', `gh api repos/${R}/pulls -X POST -f head="$H" -f base=main -f title=t -F draft=true -F "body=@${t.bodyPath}"`);
         saveJson(`N4-warn-${warn}-unread`, { 'pre-pr-gate': unread });
         expect(verdict(unread), 'warn mode keeps a hard deny of an unread create').toBe('deny');
         expect(reasonOf(unread)).toMatch(/could not read the create's command/);
@@ -369,7 +369,7 @@ describe('N: the built hooks with the narrow reader (counsel E6 and the 1819 ver
     const t = await setup({ checkout: 'main' });
     try {
       t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
-      const a = t.pair(`gh api repos/${R}/pulls -X POST -f base=main -f title=t -F draft=true -F body=@${t.bodyPath}`);
+      const a = t.pair(`gh api repos/${R}/pulls -X POST -f base=main -f title=t -F draft=true -F "body=@${t.bodyPath}"`);
       expect(verdict(a.prePr), JSON.stringify(a.prePr)).toBe('deny');
     } finally { t.done(); }
   });
@@ -468,7 +468,7 @@ describe('N: the built hooks with the narrow reader (counsel E6 and the 1819 ver
     try {
       t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
       t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
-      const rest = `-f base=main -f title=t -F draft=true -F body=@${t.bodyPath}`;
+      const rest = `-f base=main -f title=t -F draft=true -F "body=@${t.bodyPath}"`;
       const refused = [
         t.accepted('parcadei:feat/x'),
         `gh api repos/${R}/pulls -X POST -f head=feat/x -f head=feat/y ${rest}`,
@@ -489,7 +489,7 @@ describe('N: the built hooks with the narrow reader (counsel E6 and the 1819 ver
     try {
       t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
       t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
-      const a = t.pair(`gh api repos/${R}/pulls -X POST -f head="$H" -f base=main -f title=t -F draft=true -F body=@${t.bodyPath}`);
+      const a = t.pair(`gh api repos/${R}/pulls -X POST -f head="$H" -f base=main -f title=t -F draft=true -F "body=@${t.bodyPath}"`);
       saveJson('P7-unread-head-text', { 'pre-pr-gate': a.prePr, 'decision-gate': a.decisionGate });
       for (const [name, ans] of [['pre-pr-gate', a.prePr], ['decision-gate', a.decisionGate]] as const) {
         expect(verdict(ans), name).toBe('deny');
@@ -509,7 +509,7 @@ describe('N: the built hooks with the narrow reader (counsel E6 and the 1819 ver
       t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
       t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
       t.tap('open-pr', 'feat/y', t.headY, OPEN_LABEL);
-      const a = t.hook('pre-pr-gate', `gh pr new --draft --head feat/y --body-file ${t.bodyPath}`);
+      const a = t.hook('pre-pr-gate', `gh pr new --draft --head feat/y --body-file "${t.bodyPath}"`);
       expect(verdict(a), JSON.stringify(a)).toBe('deny');
       expect(reasonOf(a)).toMatch(PLAIN);
       expect(t.stored('cli-skip', 'feat/x', t.headX)).toBe(true);
@@ -538,7 +538,7 @@ describe('N: the built hooks with the narrow reader (counsel E6 and the 1819 ver
       const plain = t.accepted();
       expect(verdict(t.hook('pre-pr-gate', plain)), 'control: no override').toBe('deny');
       expect(verdict(t.hook('pre-pr-gate', plain, { env })), 'the override lifts the stamp deny').not.toBe('deny');
-      expect(verdict(t.hook('pre-pr-gate', `gh api repos/${R}/pulls -X POST -f head="$H" -f base=main -f title=t -F draft=true -F body=@${t.bodyPath}`, { env })), 'the override never lifts an unread deny').toBe('deny');
+      expect(verdict(t.hook('pre-pr-gate', `gh api repos/${R}/pulls -X POST -f head="$H" -f base=main -f title=t -F draft=true -F "body=@${t.bodyPath}"`, { env })), 'the override never lifts an unread deny').toBe('deny');
     } finally { t.done(); }
   });
 
@@ -606,7 +606,7 @@ describe('N: the built hooks with the narrow reader (counsel E6 and the 1819 ver
     try {
       t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
       t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
-      const a = t.pair(`gh pr create --draft --head feat/x --body-file ${t.bodyPath}`);
+      const a = t.pair(`gh pr create --draft --head feat/x --body-file "${t.bodyPath}"`);
       saveJson('S2-standalone-pr-create', { 'pre-pr-gate': a.prePr, 'decision-gate': a.decisionGate });
       expect(verdict(a.prePr), JSON.stringify(a.prePr)).toBe('deny');
       expect(reasonOf(a.prePr)).toMatch(PLAIN);

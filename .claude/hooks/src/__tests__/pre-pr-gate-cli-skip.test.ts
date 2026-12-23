@@ -265,7 +265,8 @@ describe('KM: one cli-skip tap serves one create (PR 576 follow-up, item 1)', ()
     for (const first of ['gh pr list', 'gh x', 'gh issue view 1']) {
       const s = store({ [tap()]: { label: SKIP_LABEL } });
       // narrow design: a second command before the create is a chain, so it is refused (create-unread) and the tap stays unused
-      expect(verdict(`${first} ; gh pr create --draft --body-file ${BODY_ARG}`, s), first).toBe('deny');
+      // The create is the accepted form, so only the chain can refuse it.
+      expect(verdict(`${first} ; ${CREATE}`, s), first).toBe('deny');
       expect(s.used, first).toEqual([]);
     }
   });

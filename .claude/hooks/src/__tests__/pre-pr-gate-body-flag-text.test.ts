@@ -91,27 +91,27 @@ describe('G1 quoted flag words of an earlier command are text, not a body flag (
   });
   it("b: echo 'note --body here' ; create", () => {
     // narrow design: a second command before the create is a chain, refused (create-unread)
-    unread(bash(`echo 'note --body here' ; ${CREATE}`), 'single-quoted --body');
+    unread(bash(`echo 'note --body here' ; ${CREATE_OK}`), 'single-quoted --body');
   });
   it('c: echo "note --body here" ; create', () => {
     // narrow design: a second command before the create is a chain, refused (create-unread)
-    unread(bash(`echo "note --body here" ; ${CREATE}`), 'double-quoted --body');
+    unread(bash(`echo "note --body here" ; ${CREATE_OK}`), 'double-quoted --body');
   });
   it('d: git commit -m "see --body here" ; create', () => {
     // narrow design: a second command before the create is a chain, refused (create-unread)
-    unread(bash(`git commit -m "see --body here" ; ${CREATE}`), 'commit message with --body');
+    unread(bash(`git commit -m "see --body here" ; ${CREATE_OK}`), 'commit message with --body');
   });
   it("e: echo 'note -b here' ; create", () => {
     // narrow design: a second command before the create is a chain, refused (create-unread)
-    unread(bash(`echo 'note -b here' ; ${CREATE}`), 'single-quoted -b');
+    unread(bash(`echo 'note -b here' ; ${CREATE_OK}`), 'single-quoted -b');
   });
   it("f: echo 'note --body-file x' ; create", () => {
     // narrow design: a second command before the create is a chain, refused (create-unread)
-    unread(bash(`echo 'note --body-file x' ; ${CREATE}`), 'single-quoted --body-file after a word');
+    unread(bash(`echo 'note --body-file x' ; ${CREATE_OK}`), 'single-quoted --body-file after a word');
   });
   it("b2: the same text joined with && (echo 'note --body here' && create)", () => {
     // narrow design: a second command before the create is a chain, refused (create-unread)
-    unread(bash(`echo 'note --body here' && ${CREATE}`), 'joined with &&');
+    unread(bash(`echo 'note --body here' && ${CREATE_OK}`), 'joined with &&');
   });
 });
 
@@ -169,7 +169,7 @@ describe('G3 a text-only head that is not echo or commit is not read as inert (k
 describe('G4 PowerShell and Desktop Commander readings', () => {
   it("k: PowerShell, echo 'note --body here' ; create (the gap, as b)", () => {
     // narrow design: a second command before the create is a chain, refused (create-unread)
-    unread(pwsh(`echo 'note --body here' ; ${CREATE}`), 'PowerShell single-quoted --body');
+    unread(pwsh(`echo 'note --body here' ; ${CREATE_OK}`), 'PowerShell single-quoted --body');
   });
   it('k2: PowerShell, a plain stamped create (control: passes today)', () => {
     // narrow design: the plain stamped create is the accepted gh api form

@@ -25,7 +25,7 @@ let answer: unknown[] = [];
 let currentHook = '';
 // Only the reader is replaced: the shared refusal text stays real, so a hook cannot pass by printing its own.
 vi.mock('../shared/create-reader.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../shared/create-reader.js')>()),
+  ...((await importOriginal()) as typeof import('../shared/create-reader.js')),
   readCreates: (command: string, tool: string) => { calls.push({ command, tool, hook: currentHook }); return answer; },
 }));
 
