@@ -305,6 +305,10 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
   writeFileSync(path.join(repo, 'review-router.config.json'), JSON.stringify({ decisions: { enforce: true, enforcePush: true } }));
   git('add', '.');
   git('commit', '-q', '-m', 'one');
+  git('update-ref', 'refs/remotes/fork/main', 'HEAD'); // the gate reads the commits after main, and denies a push when it cannot
+  writeFileSync(path.join(repo, 'note.txt'), 'two\n');
+  git('add', '.');
+  git('commit', '-q', '-m', 'two');
   const head = git('rev-parse', 'HEAD');
   const tree = git('rev-parse', 'HEAD^{tree}');
   const card = `card:${'c'.repeat(64)}`;
