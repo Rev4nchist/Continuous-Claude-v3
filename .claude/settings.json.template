@@ -293,7 +293,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 10,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/file-claims.mjs"
             ]

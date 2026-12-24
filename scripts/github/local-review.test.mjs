@@ -3159,20 +3159,24 @@ test('FX-G6: a failed open-PR read refuses the range (fail closed)', async () =>
 
 // Card small-fixes-failed-runs. Ways it can fail: one network stop ends the run with no record; a read that fails twice leaves no row,
 // so no list shows that the head was never reviewed.
-test('FX-G8: one failed open-PR read is tried again and the run goes on', async () => {
+test('FX-G12: one failed open-PR read is tried again after 2 s and the run goes on', async () => {
   const w = liveWorld();
   let reads = 0;
-  const r = await liveRun(w, {}, { readOpenPr: async () => { reads += 1; if (reads === 1) throw new Error('TLS handshake timeout'); return null; } });
+  const sleeps = [];
+  const r = await liveRun(w, {}, { sleep: async (ms) => { sleeps.push(ms); }, readOpenPr: async () => { reads += 1; if (reads === 1) throw new Error('TLS handshake timeout'); return null; } });
   assert.equal(r.exit, EXIT.OK, JSON.stringify(r));
   assert.equal(reads, 2);
+  assert.deepEqual(sleeps, [2000]);
 });
 
-test('FX-G9: an open-PR read that fails twice refuses, writes one skip row and prints a line', async () => {
+test('FX-G13: an open-PR read that fails twice refuses, writes one skip row and prints a line', async () => {
   const w = liveWorld();
   let reads = 0;
-  const r = await liveRun(w, {}, { readOpenPr: async () => { reads += 1; throw new Error('TLS handshake timeout'); } });
+  const sleeps = [];
+  const r = await liveRun(w, {}, { sleep: async (ms) => { sleeps.push(ms); }, readOpenPr: async () => { reads += 1; throw new Error('TLS handshake timeout'); } });
   assertRefused(w, r, /open PR/i);
   assert.equal(reads, 2, 'one retry, not more');
+  assert.deepEqual(sleeps, [2000]);
   const rows = skipRows(w);
   assert.equal(rows.length, 1, JSON.stringify(rows));
   assert.match(rows[0].reason, /open-pr-unreadable/);

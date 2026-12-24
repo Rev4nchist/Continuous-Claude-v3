@@ -185,7 +185,7 @@ describe('the template keeps the live limits', () => {
 
   // Card small-fixes-failed-runs: Claude Code cancels a hook at its registered limit and runs the call. The smaller hooks had 5 and 15 s.
   it.each(['package-install-guard', 'destructive-command-guard', 'decision-gate', 'pre-pr-gate', 'scan-scope-guard', 'commit-preflight',
-    'rule-router', 'holdout-scan', 'dc-config-guard', 'explore-to-scout', 'no-haiku-enforcer', 'plan-mode-approval-gate'])('every %s registration has 60 seconds', (name) => {
+    'rule-router', 'holdout-scan', 'dc-config-guard', 'explore-to-scout', 'no-haiku-enforcer', 'plan-mode-approval-gate', 'file-claims'])('every %s registration has 60 seconds', (name) => {
     const limits = all.filter((h) => `${h.command} ${(h.args ?? []).join(' ')}`.includes(`${name}.mjs`)).map((h) => h.timeout);
     expect(limits.length).toBeGreaterThan(0);
     expect(limits.filter((t) => t !== 60)).toEqual([]);
