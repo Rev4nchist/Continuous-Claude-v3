@@ -9,6 +9,7 @@
  *   - the decision opens a skip of another reason (cap with no earn)                 -> K6
  *   - the decision is not used up at the allow (one tap opens two PRs)               -> K7
  *   - the allow path never reads the decision (the new rule does nothing)            -> K1
+ *   - the tap is used up when decision-gate denies the same create (no open-pr tap)  -> KT1 to KT5 (card tap-used-on-refused-create)
  */
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -34,13 +35,15 @@ const flagStamp = (over: Record<string, unknown> = {}) => stampJson({ cr_skipped
 
 type Row = { label: string };
 /** A store of decisions keyed "step\nkey\nhead", the shape of decisions.mjs. `unreadable` makes every read throw. */
-function store(rows: Record<string, Row> = {}, unreadable = false) {
+function store(rows: Record<string, Row> = {}, unreadable: boolean | 'open-pr' = false, autoOpenPr = true) {
   const used: string[] = [];
+  // A flag skip needs Dave's open-pr tap too (decision-gate denies a create without it). The old rows model a complete pair; the KT rows pass autoOpenPr = false.
+  if (autoOpenPr && Object.keys(rows).some((k) => k.startsWith(`cli-skip\n${KEY}\n`))) rows[`open-pr\n${KEY}\n${HEAD}`] = rows[`open-pr\n${KEY}\n${HEAD}`] ?? { label: 'Open draft PR (Recommended)' };
   const idOf = (t: { step: string; key: string; head: string }) => `${t.step}\n${t.key}\n${t.head.toLowerCase()}`;
   return {
     used,
     decisionRead: (t: { step: string; key: string; head: string }): Row | null => {
-      if (unreadable) throw new Error('store unreadable');
+      if (unreadable === true || (unreadable === 'open-pr' && t.step === 'open-pr')) throw new Error('store unreadable');
       return rows[idOf(t)] ?? null;
     },
     decisionUse: (t: { step: string; key: string; head: string }): { ok: boolean } => {
@@ -68,7 +71,8 @@ function deps(stamp: string, s = store()): Deps {
       if (args[0] === 'rev-parse' && args[1]?.endsWith('^{commit}')) return { status: 0, stdout: `${HEAD}\n` };
       return { status: 1, stdout: '' };
     },
-    readFile: (p) => (p === BODY_PATH ? BODY_TEXT : stamp),
+    // The config of the folder of the command: decisions.enforce true, as in the live repo. pre-pr-gate demands the open-pr tap only then (card tap-spend-after-create, E3).
+    readFile: (p) => (p === BODY_PATH ? BODY_TEXT : p.replace(/\\/g, '/').endsWith(`${ROOT}/review-router.config.json`) ? JSON.stringify({ decisions: { enforce: true } }) : stamp),
     now: () => NOW,
     env: {},
     decisionRead: s.decisionRead,
@@ -144,6 +148,114 @@ describe('KS: a CLI skip that Dave decided', () => {
     const none = store();
     handle(raw, deps(flagStamp(), none));
     expect(none.used).toEqual([]);
+  });
+});
+
+describe('KT: a tap is used up only when the create can run (card tap-used-on-refused-create)', () => {
+  const OPEN_PR = `open-pr\n${KEY}\n${HEAD}`;
+  const OPEN_LABEL = 'Open draft PR (Recommended)';
+  const rawCreate = JSON.stringify(payload);
+  const verdictOf = (s: ReturnType<typeof store>): string => JSON.parse(handle(rawCreate, deps(flagStamp(), s)) || '{}').hookSpecificOutput?.permissionDecision ?? 'allow';
+
+  it('KT1: a flag stamp with the cli-skip tap but no open-pr tap denies and leaves the cli-skip tap unused', () => {
+    // Breaks when: pre-pr-gate allows and uses the tap while decision-gate denies the same command (PR 1114: Dave tapped cli-skip twice).
+    const s = store({ [tap()]: { label: SKIP_LABEL } }, false, false);
+    expect(verdictOf(s)).toBe('deny');
+    expect(s.used).toEqual([]);
+    const d = run(flagStamp(), store({ [tap()]: { label: SKIP_LABEL } }, false, false));
+    expect(reasonOf(d)).toMatch(/open-pr/);
+  });
+
+  it('KT2: with both taps the create is allowed and only the cli-skip tap is used by this gate', () => {
+    // Breaks when: the new check blocks the pair, or this gate uses the open-pr tap (decision-gate owns that one).
+    const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, false, false);
+    expect(verdictOf(s)).toBe('allow');
+    expect(s.used).toEqual([tap()]);
+  });
+
+  it('KT3: an open-pr tap with another label does not count', () => {
+    // Breaks when: any recorded open-pr row counts, "Stop here" and "Show the PR body first" included.
+    for (const label of ['Stop here', 'Show the PR body first', '']) {
+      const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label } }, false, false);
+      expect(verdictOf(s), label).toBe('deny');
+      expect(s.used, label).toEqual([]);
+    }
+  });
+
+  it('KT4: an open-pr tap for another head or another branch does not count, and the tap stays unused', () => {
+    // Breaks when: the open-pr lookup ignores the head or the key.
+    for (const id of [`open-pr\n${KEY}\n${OTHER_HEAD}`, `open-pr\nRev4nchist/Continuous-Claude-v3@feat/other\n${HEAD}`]) {
+      const s = store({ [tap()]: { label: SKIP_LABEL }, [id]: { label: OPEN_LABEL } }, false, false);
+      expect(verdictOf(s), id).toBe('deny');
+      expect(s.used, id).toEqual([]);
+    }
+  });
+
+  it('KT5: a store that fails to read the open-pr row denies and uses nothing', () => {
+    // Breaks when: an open-pr read error counts as "present". The cli-skip read works, so only the open-pr catch is tested.
+    const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, 'open-pr', false);
+    expect(verdictOf(s)).toBe('deny');
+    expect(s.used).toEqual([]);
+  });
+
+  it('KT6: a create that names two heads denies and leaves the cli-skip tap unused (decision-gate denies two heads too)', () => {
+    // Breaks when: pre-pr-gate reads only the first head, allows, and uses the tap while decision-gate refuses the create.
+    for (const heads of ['-f head=feat/x -f head=feat/y', '-F head=feat/x -f head=feat/y']) {
+      const command = `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST ${heads} -f base=main -f title=t -F draft=true -F body=@${BODY_ARG}`;
+      const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, false, false);
+      const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'ks-kt6', tool_input: { command }, cwd: ROOT }), deps(flagStamp(), s)) || '{}');
+      expect(out.hookSpecificOutput?.permissionDecision, command).toBe('deny');
+      expect(s.used, command).toEqual([]);
+    }
+  });
+
+  it('KT7: the denial for a held tap names the open-pr question and the real branch, and does not send the builder back to a CLI run', () => {
+    // Breaks when: the text ends with "Run pre-pr.mjs again without --skip-cr" (a paid run the case does not need) or prints a <branch> placeholder.
+    const d = run(flagStamp(), store({ [tap()]: { label: SKIP_LABEL } }, false, false));
+    const text = reasonOf(d);
+    expect(text).toMatch(/open-pr/);
+    expect(text).toMatch(/--branch 'feat\/x'/);
+    expect(text).not.toMatch(/<branch>/);
+    expect(text).not.toMatch(/without --skip-cr/);
+    // Counsel T1: deny() appends "Run this from the repo root ... pre-pr.mjs --body-file <file> ... runs one CodeRabbit CLI review". A held tap must not carry that footer.
+    expect(text).not.toMatch(/pre-pr\.mjs --body/);
+    expect(text).not.toMatch(/Run this from the repo root/);
+    expect(text).not.toMatch(/runs one CodeRabbit CLI review/);
+  });
+
+  it('KT8: a create with one real head and the text head= in its title is not refused as two heads, and the tap is used once', () => {
+    // Breaks when: the head count reads the title (counsel T2): a valid create is refused and the false claim "decision-gate refuses it too" is printed.
+    for (const command of [CREATE.replace('title=t', 'title="Fix --head parsing, -f head=feat/y"'), `cd ${ROOT} && ${CREATE}`]) {
+      const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, false, false);
+      const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'ks-kt8', tool_input: { command }, cwd: ROOT }), deps(flagStamp(), s)) || '{}');
+      expect(out.hookSpecificOutput?.permissionDecision, command).not.toBe('deny');
+      expect(s.used, command).toEqual([tap()]);
+    }
+  });
+
+  it('KT9: two different heads in any spelling deny and leave the tap unused (counsel T3 and T4)', () => {
+    // Breaks when: --field=head=, --raw-field=head= or a clustered -dH is not read as a head, so a second head slips past.
+    const R = 'Rev4nchist/Continuous-Claude-v3';
+    for (const command of [
+      `gh api repos/${R}/pulls -X POST -fhead=feat/x -f head=feat/y -f base=main -f title=t -F draft=true -F body=@${BODY_ARG}`,
+      `gh api repos/${R}/pulls -X POST -f head=feat/x --field=head=feat/y -f base=main -f title=t -F draft=true -F body=@${BODY_ARG}`,
+      `gh api repos/${R}/pulls -X POST --field=head=feat/x --raw-field=head=feat/y -f base=main -f title=t -F draft=true -F body=@${BODY_ARG}`,
+    ]) {
+      const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, false, false);
+      const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'ks-kt9', tool_input: { command }, cwd: ROOT }), deps(flagStamp(), s)) || '{}');
+      expect(out.hookSpecificOutput?.permissionDecision, command).toBe('deny');
+      expect(s.used, command).toEqual([]);
+    }
+  });
+
+  it('KT10: a head named only by --field=head= is the head the taps are looked up for', () => {
+    // Breaks when: the gate reads the checkout branch while decision-gate reads feat/y (counsel T3): the taps of feat/x would pay for a create of feat/y.
+    const R = 'Rev4nchist/Continuous-Claude-v3';
+    const command = `gh api repos/${R}/pulls -X POST --field=head=feat/y -f base=main -f title=t -F draft=true -F body=@${BODY_ARG}`;
+    const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, false, false);
+    const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'ks-kt10', tool_input: { command }, cwd: ROOT }), deps(flagStamp(), s)) || '{}');
+    expect(out.hookSpecificOutput?.permissionDecision).toBe('deny');
+    expect(s.used).toEqual([]);
   });
 });
 
@@ -288,12 +400,18 @@ describe('KR: the tap is used up through the REAL store (CodeRabbit nitpick, PR 
         expect(real.offerWrite({ step: 'cli-skip', key: KEY, head: HEAD, spec }).ok).toBe(true);
         expect(real.decisionRecord({ step: 'cli-skip', key: KEY, head: HEAD, label })).toEqual({ ok: true });
       };
+      const recordOpenPr = () => {
+        const openSpec = { header: 'Open PR', question: 'Q?', options: [{ label: 'Open draft PR (Recommended)' }, { label: 'Stop here' }] };
+        expect(real.offerWrite({ step: 'open-pr', key: KEY, head: HEAD, spec: openSpec }).ok).toBe(true);
+        expect(real.decisionRecord({ step: 'open-pr', key: KEY, head: HEAD, label: 'Open draft PR (Recommended)' })).toEqual({ ok: true });
+      };
       const realDeps = (): Deps => ({ ...deps(flagStamp()), decisionRead: real.decisionRead, decisionUse: real.decisionUse } as Deps);
       const raw = JSON.stringify({ tool_name: 'Bash', session_id: 'ks-k8-session', tool_input: { command: CREATE }, cwd: ROOT });
       const verdictOf = (): string => JSON.parse(handle(raw, realDeps()) || '{}').hookSpecificOutput?.permissionDecision ?? 'allow';
       record('Keep the CLI review');
       expect(verdictOf()).toBe('deny');
       record(SKIP_LABEL);
+      recordOpenPr();
       expect(verdictOf()).toBe('allow');
       expect(verdictOf()).toBe('deny');
     } finally {

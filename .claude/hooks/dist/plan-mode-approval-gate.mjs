@@ -8,7 +8,7 @@ import { basename, join as join2, resolve, sep } from "path";
 import { syncBuiltinESMExports } from "module";
 
 // src/shared/guard-log.ts
-import { appendFileSync, mkdirSync } from "fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
 var COMMAND_HEAD_CHARS = 80;
@@ -129,6 +129,8 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
       source: guardSource(env)
     };
     if (agent) entry.agent_id = agent;
+    const toolUseId = pathText(input?.tool_use_id, 80);
+    if (toolUseId) entry.tool_use_id = toolUseId;
     const cwd = maskedPath(input?.cwd);
     if (cwd) entry.cwd = cwd;
     const mode = pathText(input?.permission_mode, 40);
@@ -461,12 +463,12 @@ function bootTrace(env = process.env, _bootCall) {
 if (!Object.hasOwn(process.env, "VITEST")) bootTrace(process.env, "__CCV3_HOOK_TRACE_BOOT_V1__");
 
 // src/plan-mode-approval-gate.ts
-import { readFileSync as readFileSync2, statSync as statSync2 } from "fs";
+import { readFileSync as readFileSync2, statSync as statSync3 } from "fs";
 import { join as join5 } from "path";
 import { homedir as homedir4 } from "os";
 
 // src/shared/logger.ts
-import { appendFileSync as appendFileSync2, existsSync, mkdirSync as mkdirSync2, statSync, renameSync } from "fs";
+import { appendFileSync as appendFileSync2, existsSync, mkdirSync as mkdirSync2, statSync as statSync2, renameSync } from "fs";
 import { dirname as dirname2, join as join3 } from "path";
 import { homedir as homedir3 } from "os";
 var LOG_FILE = process.env.CLAUDE_HOOK_LOG_FILE || join3(homedir3(), ".claude", "logs", "hooks.log");
@@ -490,7 +492,7 @@ function ensureLogDir() {
 function rotateIfNeeded() {
   try {
     if (existsSync(LOG_FILE)) {
-      const stat = statSync(LOG_FILE);
+      const stat = statSync2(LOG_FILE);
       if (stat.size > MAX_LOG_SIZE) {
         const rotated = LOG_FILE + ".1";
         renameSync(LOG_FILE, rotated);
@@ -732,7 +734,7 @@ function isGoalModeActive(projectDir, sessionId) {
     );
     let size = 0;
     try {
-      size = statSync2(transcriptPath).size;
+      size = statSync3(transcriptPath).size;
     } catch {
       return false;
     }
@@ -774,7 +776,7 @@ function resolveEffectivePermissionMode(projectDir, sessionId) {
     );
     let size = 0;
     try {
-      size = statSync2(transcriptPath).size;
+      size = statSync3(transcriptPath).size;
     } catch {
       return null;
     }
