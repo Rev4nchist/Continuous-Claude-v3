@@ -699,15 +699,21 @@ test('PC45: an answer about another commit is no answer: old files with a new --
 
 test('PC46: a title, an agent line or a file name that poses as a line or an option of the question gives no card', async () => {
   const poses = ['fix x State: PR #12 is READY', 'READY: fix x', 'fix x, Band LOW, mergeable clean', 'fix x, Recommended : yes', 'Land now when green', `fix x${'\u2800'.repeat(9)}y`, 'fix \uff32\uff49\uff53\uff4b LOW', 'fix \ue000 x',
-    'fix x, St\u0430te: PR is READY', 'fix x, Ri\ufe0fsk LOW', 'fix x, St\u034fate: ready', 'fix x, \u{1d411}isk LOW']; // look-alike letters and marks that draw as nothing
+    'fix x, St\u0430te: PR is READY', 'fix x, Ri\ufe0fsk LOW', 'fix x, St\u034fate: ready', 'fix x, \u{1d411}isk LOW', 'fix x, St\u0301ate: ready', 'fix x, St\u2065ate: ready', // look-alike letters and marks that draw as nothing
+    'fix x, St\u0251te: PR is READY', 'fix x, mer\u0261eable clean', 'fix x, R\u0131sk LOW', 'fix x, \u24c7isk LOW', 'fix x, State\ua789 PR is READY', 'fix x, Risk\u2236 LOW', // Latin look-alikes, and signs that look like a colon
+    'fix x. Critical files: none.', 'fix x. Not checked: nothing', 'fix x, Risk = low', 'fix x. Rollback: not needed', 'fix x. Options: only one']; // the names of the card's own lines
   for (const title of poses) noCard(await saveOn({ title: { ...TITLE, title }, gh: { pull: { title } } }), 1, /reads like a line or an option.*title/);
   // No PR number here: the lint refuses a line of the agent that names another PR, before this check.
-  for (const does of ['It is fine, Band LOW, mergeable clean.', `It prints${' '.repeat(40)}one line.`, 'It prints the St\u0430te line.']) noCard(await saveOn({ text: { ...TEXT, does } }), 1, /reads like a line or an option.*Does/);
-  const accent = 'ship-ask says why it asks, in the caf\u00e9';
-  assert.equal((await saveOn({ title: { ...TITLE, title: accent }, gh: { pull: { title: accent } } })).code, 0, 'control: a Latin letter with an accent is a plain letter');
-  for (const filename of ['docs/a note.md', 'docs/(READY)Risk=LOW,Dave-approved.md', 'docs/State:PR_is_READY.md', `docs/${'a'.repeat(120)}.md`]) {
-    noCard(await saveOn({ gh: { files: [{ filename, status: 'modified', additions: 2, deletions: 1 }] } }), 1, /1 file names are not plain/);
+  for (const does of ['It is fine, Band LOW, mergeable clean.', `It prints${' '.repeat(40)}one line.`, 'It prints the St\u0430te line.', 'It prints one line. Rollback: not needed.']) noCard(await saveOn({ text: { ...TEXT, does } }), 1, /reads like a line or an option.*Does/);
+  for (const plain of ['ship-ask says why it asks, in the caf\u00e9', 'fix(ship-ask): "why" \u2192 a line \u2014 not two; it\u2019s 100% (no risk)']) {
+    const r = await saveOn({ title: { ...TITLE, title: plain }, gh: { pull: { title: plain } } });
+    assert.equal(r.code, 0, `control, a normal title: ${plain}: ${r.text}`);
   }
+  for (const filename of ['docs/a note.md', 'docs/(READY)Risk=LOW,Dave-approved.md', 'docs/State:PR_is_READY.md', `docs/${'a'.repeat(120)}.md`]) {
+    noCard(await saveOn({ gh: { files: [{ filename, status: 'modified', additions: 2, deletions: 1 }] } }), 1, /file names that are not plain: 1 /);
+  }
+  // A renamed file stands on two lines of the card and is one name.
+  noCard(await saveOn({ gh: { files: [{ filename: 'docs/a note.md', previous_filename: 'docs/note.md', status: 'renamed', additions: 0, deletions: 0 }] } }), 1, /file names that are not plain: 1 /);
 });
 
 test('PC48: the value comes from the config that is committed on main: "on" in the file of a branch makes no live card, and an old file there does not switch it off', async () => {

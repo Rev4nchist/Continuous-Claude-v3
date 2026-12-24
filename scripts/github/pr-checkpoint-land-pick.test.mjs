@@ -79,7 +79,8 @@ function setup({ capacity = null, labels = [], paths = FIVE, oneTap = 'shadow' }
   const confirm = (pathway, over = {}, by = 'dave') => run(['--confirm', pathway, '--by', by, '--body', bodyFile, '--pr', String(PR)], over);
   const drop = () => spawnSync(process.execPath, [ENGINE, '--drop-taps', '--pr', String(PR)], { encoding: 'utf8', cwd: dir, env: env() });
   const step = () => { const r = run(['--json', '--pr', String(PR)]); assert.equal(r.status, 0, `${r.stdout} ${r.stderr}`); return JSON.parse(r.stdout).ledger; };
-  return { ask, confirm, drop, run, step, cards: path.join(dir, 'pr-cards'), bodyFile, pathwayFile: path.join(state, 'pathway.json') };
+  const runIn = (cwd) => spawnSync(process.execPath, [ENGINE, '--json', '--pr', String(PR), '--facts', factsFile], { encoding: 'utf8', cwd, env: env() });
+  return { ask, confirm, drop, run, runIn, step, cards: path.join(dir, 'pr-cards'), bodyFile, pathwayFile: path.join(state, 'pathway.json') };
 }
 
 const labelOf = (spec, re) => spec.options.find((o) => re.test(o.label))?.label;
@@ -411,11 +412,17 @@ test('LP24: with the value on and no card, the question is the one of today and 
   saveCard(t, { prTitle: 'the title before' });
   assert.match(t.step().note, /the title of the PR changed after the card was made/);
   assert.equal(D.offerRead(review()).tree, null);
+  // A note that the question has already stays beside the reason: here his tap was made before the PR went back to draft.
+  tap(labelOf(t.ask(), ROW), 'cli');
+  const again = JSON.parse(t.run(['--json', '--pr', String(PR), '--repick-since', new Date(Date.now() + 60_000).toISOString()]).stdout).ledger;
+  assert.match(again.note, /^The card of PR #349 is not shown: [^.]+\. The PR went back to draft\. Your earlier tap was not recorded\.$/);
+  assert.ok(again.text.startsWith(again.note), again.text);
 });
 
 test('LP26: the value comes from the config that is committed on main: a branch that sets "on" in its own file shows no card, and an old file on the branch hides none', () => {
   for (const [onMain, inBranch] of [['shadow', 'on'], ['on', 'shadow']]) {
-    const tree = saveCard(setup());
+    const t = setup();
+    const tree = saveCard(t);
     const repo = makeTempDir('land-pick-main-');
     const git = (...a) => { const r = spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: repo, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); };
     const config = (oneTap) => writeFileSync(path.join(repo, 'review-router.config.json'), JSON.stringify({ ...LIVE, oneTap }));
@@ -425,10 +432,11 @@ test('LP26: the value comes from the config that is committed on main: a branch 
     git('commit', '-q', '-m', 'config');
     git('update-ref', 'refs/remotes/fork/main', 'HEAD');
     config(inBranch);
-    const code = 'const [url, head, band, pr] = process.argv.slice(1); const m = await import(url); console.log(JSON.stringify(m.reviewCardOf({ head, auto: { band } }, { pr: Number(pr), titleNow: () => "the title", say: () => {} })?.tree ?? null));';
-    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code, pathToFileURL(ENGINE).href, HEAD, BAND, String(PR)], { cwd: repo, encoding: 'utf8', env: process.env });
+    // The whole engine, with no --config: that flag would take the place of the config on main.
+    const r = t.runIn(repo);
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(JSON.parse(r.stdout), onMain === 'on' ? tree : null, `main ${onMain}, branch ${inBranch}`);
+    assert.equal(JSON.parse(r.stdout).ledger.state, 'ask', r.stdout);
+    assert.equal(D.offerRead(review()).tree, onMain === 'on' ? tree : null, `main ${onMain}, branch ${inBranch}`);
   }
 });
 

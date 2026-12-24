@@ -1267,7 +1267,7 @@ test('CQ3: the real land path shows the saved card only with the value on, for t
   assert.equal(on.tree, `card:${row.cardSha256}`);
   assert.ok(on.spec.question.startsWith(`${CARD_TEXT}\nState: PR #349 is READY`), on.spec.question);
   assert.deepEqual(landPlan(repo, head, store, 'shadow'), today, 'shadow with a card on the disk');
-  const old = (plan) => { assert.equal(plan.tree, null); assert.doesNotMatch(plan.spec.question, /Approve and merge/); assert.match(plan.said, /the card of PR #349 is not shown/); };
+  const old = (plan) => { assert.equal(plan.tree, null); assert.doesNotMatch(plan.spec.question, /Approve and merge/); assert.match(plan.said, /tell Dave before the question: the card of PR #349 is not shown/); };
   old(landPlan(repo, b, store, 'on'));
   save({ band: 'MID', text: `${CARD_TEXT}\nx`, now: new Date(Date.now() + 60_000) });
   old(landPlan(repo, head, store, 'on'));
