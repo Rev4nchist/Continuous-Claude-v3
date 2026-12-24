@@ -135,6 +135,30 @@ test('7 the screen shows the same times and words as the Today page', async ({ p
   for (let i = 0; i < landTimes.length; i++) await expect(rows.nth(i)).toContainText(landTimes[i]);
 });
 
+test('9 the goal and the answered asks on the screen follow the notes of the day', async ({ page }, testInfo) => {
+  writePagesFile('facts', {
+    ...FACTS,
+    board: { ...FACTS.board, asks: { count: 1, oldest_days: 30, over_limit: 1, rows: [{ id: 'e2e-old-ask', title: 'An old ask of the fixture', band: 'P1', age_days: 30 }] } },
+    stuck: [{ kind: 'asks-over-limit', n: 1 }],
+  });
+  await page.goto('/');
+  await expect(page.getByTestId('day-stuck')).toContainText('1 ask is older than 21 days');
+  writePagesFile('today-notes', {
+    day: FACTS.day.date,
+    sessions: { 'e2e-redesign': { goal: 'The goal that the seat typed for this lane' } },
+    decisions: { 'e2e-old-ask': { action: 'none' } },
+  });
+  await page.reload();
+  await expect(page.getByTestId('day-session').nth(0)).toContainText('The goal that the seat typed for this lane');
+  await expect(page.getByTestId('day-readers')).toBeVisible();
+  await expect(page.getByTestId('day-stuck')).toHaveCount(0);
+  const shots = process.env.AGENTIC_OS_SHOT_DIR;
+  if (shots) {
+    mkdirSync(shots, { recursive: true });
+    writeFileSync(join(shots, `day-readers-notes-${testInfo.project.name}.png`), await page.screenshot({ fullPage: true }));
+  }
+});
+
 test('8 a very long lane id wraps inside the screen (card agentic-os-progress-view, seat ruling 2026-12-02)', async ({ page }) => {
   const longId = `e2e-${'long-lane-segment-'.repeat(8)}end`;
   writePagesFile('facts', {

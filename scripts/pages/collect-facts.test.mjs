@@ -460,6 +460,18 @@ test('E13 idle hours count from the newer of the last work and the last note, an
   assert.equal(by.e.idle_hours, 1, 'an older note does not make a newer work event older');
 });
 
+test('E19 idle hours count to the export time, so an old export adds no idle lane', () => {
+  // Breaks if the run time is the base: the app home reads the nightly export, and hours later every held lane read as idle.
+  const exported = Date.parse('2026-12-01T12:00:00Z');
+  const run = exported + 5 * 3600e3;
+  const row = (over) => ({ id: 'a', title: 't', state: 'active', held: true, last_work_at: '2026-12-01T11:30:00Z', last_note_at: null, lease_expires_at: '2026-12-01T13:00:00Z', ...over });
+  // c wrote its note a minute after the export began: idle is 0, never a negative number.
+  const b = boardFacts([row(), row({ id: 'b', last_work_at: '2026-12-01T06:00:00Z' }), row({ id: 'c', last_note_at: '2026-12-01T12:01:00Z' })], run, new Set(), exported);
+  const by = Object.fromEntries(b.sessions.map((s) => [s.lane, s.idle_hours]));
+  assert.deepEqual(by, { a: 0, b: 6, c: 0 });
+  assert.deepEqual(stuckFrom(b, null), [{ kind: 'idle-live-lease', n: 1 }], 'only the lane that was quiet for 4 hours at the export');
+});
+
 test('E14 the session row carries has_next of the export, and null when the export has no boolean (B3)', () => {
   const row = (id, over) => ({ id, title: 't', state: 'active', held: true, lease_expires_at: '2026-12-02T00:00:00Z', ...over });
   const s = boardFacts([row('a', { has_next: true }), row('b', { has_next: false }), row('c', {}), row('d', { has_next: 'true' })], Date.parse('2026-12-01T20:00:00Z')).sessions;
