@@ -503,9 +503,8 @@ async function startContainerWithRetry() {
 }
 var PORT_LIMIT_MS = 500;
 var LOCAL_HOSTS = ["localhost", "127.0.0.1", "::1"];
-function localDatabase() {
-  const value = DB_URL_VARS.map((name) => process.env[name]?.trim()).find(Boolean);
-  if (!value) return null;
+var ASKED_URL_VARS = [...DB_URL_VARS, "AGENTICA_POSTGRES_URL"];
+function localTarget(value) {
   try {
     const url = new URL(value);
     const host = url.hostname.replace(/^\[|\]$/g, "");
@@ -514,6 +513,13 @@ function localDatabase() {
   } catch {
     return null;
   }
+}
+function localDatabase() {
+  const values = ASKED_URL_VARS.map((name) => process.env[name]?.trim()).filter((v) => Boolean(v));
+  const targets = values.map(localTarget);
+  const [first] = targets;
+  if (!first) return null;
+  return targets.every((t) => t?.host === first.host && t.port === first.port) ? first : null;
 }
 function databaseAnswers() {
   const target = localDatabase();

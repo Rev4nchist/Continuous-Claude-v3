@@ -1,12 +1,11 @@
 /**
- * SessionStart Hook - Ensures PostgreSQL Docker container and daemons are running.
+ * SessionStart Hook - Ensures the PostgreSQL Docker container is running.
  *
  * This hook:
- * 1. Checks if continuous-claude-postgres container is running
- * 2. If not, starts it via docker compose
- * 3. Waits for it to be healthy before continuing
- * 4. Spawns tree_daemon for current project (if not running)
- * 5. Spawns memory_daemon globally (if not running)
+ * 1. Asks the local database that the address variables name. An answer ends the hook.
+ * 2. Else checks if the continuous-claude-postgres container is running
+ * 3. If not, starts it (docker start, or docker compose when it does not exist)
+ * 4. Waits for it to be healthy before continuing
  *
  * Part of the memory system infrastructure.
  */
@@ -166,13 +165,13 @@ async function startContainerWithRetry(): Promise<{ success: boolean; message: s
 const PORT_LIMIT_MS = 500;
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '::1'];
 
-/**
- * Where the database of the hooks listens, when it is on this machine; else null.
- * The port is never guessed: another PostgreSQL on 5432 must not count as ours.
- */
-function localDatabase(): { host: string; port: number } | null {
-  const value = DB_URL_VARS.map(name => process.env[name]?.trim()).find(Boolean);
-  if (!value) return null;
+// The hooks read DB_URL_VARS. opc (postgres_pool.py URL_VARS) reads one more name, in another order.
+const ASKED_URL_VARS = [...DB_URL_VARS, 'AGENTICA_POSTGRES_URL'];
+
+type Target = { host: string; port: number };
+
+/** The local host and port of one address; null when it is remote or cannot be read. */
+function localTarget(value: string): Target | null {
   try {
     const url = new URL(value);
     const host = url.hostname.replace(/^\[|\]$/g, '');
@@ -182,6 +181,18 @@ function localDatabase(): { host: string; port: number } | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The database on this machine that every set address variable names; else null, so no reader of
+ * another address loses the Docker check. The port is never guessed from anything but an address.
+ */
+function localDatabase(): Target | null {
+  const values = ASKED_URL_VARS.map(name => process.env[name]?.trim()).filter((v): v is string => Boolean(v));
+  const targets = values.map(localTarget);
+  const [first] = targets;
+  if (!first) return null;
+  return targets.every(t => t?.host === first.host && t.port === first.port) ? first : null;
 }
 
 /** True when the PostgreSQL of the address answers: an SSLRequest gets one byte, S or N. */
