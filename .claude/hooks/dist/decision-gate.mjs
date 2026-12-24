@@ -11,7 +11,7 @@ var __esm = (fn, res, err) => function __init() {
 };
 
 // src/shared/guard-log.ts
-import { appendFileSync, mkdirSync } from "fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
 function guardLogPath(env = process.env) {
@@ -81,6 +81,8 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
       source: guardSource(env)
     };
     if (agent) entry.agent_id = agent;
+    const toolUseId = pathText(input?.tool_use_id, 80);
+    if (toolUseId) entry.tool_use_id = toolUseId;
     const cwd = maskedPath(input?.cwd);
     if (cwd) entry.cwd = cwd;
     const mode = pathText(input?.permission_mode, 40);
@@ -956,7 +958,7 @@ import { readFileSync as readFileSync4 } from "fs";
 
 // ../../scripts/github/lib/decisions.mjs
 init_trace_boot();
-import { appendFileSync as appendFileSync2, closeSync as closeSync2, existsSync as existsSync2, mkdirSync as mkdirSync3, openSync as openSync2, readFileSync as readFileSync3, readSync, readdirSync, renameSync, statSync as statSync2, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
+import { appendFileSync as appendFileSync2, closeSync as closeSync3, existsSync as existsSync2, mkdirSync as mkdirSync3, openSync as openSync3, readFileSync as readFileSync3, readSync as readSync2, readdirSync, renameSync, statSync as statSync3, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 import os from "node:os";
 import path2 from "node:path";
@@ -964,7 +966,7 @@ import path2 from "node:path";
 // ../../scripts/github/lib/file-lock.mjs
 init_trace_boot();
 import { randomUUID } from "node:crypto";
-import { closeSync, openSync, readFileSync as readFileSync2, statSync, unlinkSync as unlinkSync2, writeSync } from "node:fs";
+import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync2, statSync as statSync2, unlinkSync as unlinkSync2, writeSync } from "node:fs";
 var MUTEX_STALE_MS = 2e3;
 var HELD_CODES = /* @__PURE__ */ new Set(["EEXIST", "EPERM", "EACCES"]);
 var sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -985,7 +987,7 @@ function pidAlive(pid) {
   }
 }
 function staleContent(lock, lockStaleMs) {
-  const st = statSync(lock);
+  const st = statSync2(lock);
   if (Date.now() - st.mtimeMs <= lockStaleMs) return null;
   if (!st.isFile()) return null;
   const content = readLock(lock);
@@ -994,11 +996,11 @@ function staleContent(lock, lockStaleMs) {
   return pidAlive(pid) ? null : content;
 }
 function createExclusive(path5, token) {
-  const fd = openSync(path5, "wx");
+  const fd = openSync2(path5, "wx");
   try {
     writeSync(fd, token);
   } finally {
-    closeSync(fd);
+    closeSync2(fd);
   }
 }
 function clearDeadMutex(mutex) {
@@ -1585,6 +1587,11 @@ function blankSpans(command, bash, pwsh) {
   }
   return out3;
 }
+
+// src/shared/open-pr-label.ts
+init_trace_boot();
+var OPEN_PR_LABEL = /^Open draft PR(?: \(Recommended\))?$/;
+var isOpenPrLabel = (label) => typeof label === "string" && OPEN_PR_LABEL.test(label);
 
 // src/shared/shell-tools.ts
 init_trace_boot();
@@ -3403,7 +3410,6 @@ var COMMAND_TOOLS2 = /* @__PURE__ */ new Set(["Bash", "PowerShell", `${DC}start_
 var WRITE_TOOLS = /* @__PURE__ */ new Set(["Write", "Edit", "NotebookEdit", `${DC}write_file`, `${DC}edit_block`, `${DC}move_file`, `${DC}write_pdf`]);
 var PATH_FIELDS = ["file_path", "notebook_path", "path", "destination", "source", "outputPath"];
 var GIT_TIMEOUT_MS = 2e3;
-var isOpenPrLabel = (label) => /^Open draft PR\b/.test(label);
 var isLandLabel = (label) => /^Land (?:now|when READY)\b/.test(label);
 var LAND_PICK_LABEL2 = "Land when READY (from the review pick)";
 var isShipLabel = (label) => /^Commit and push\b/.test(label);
