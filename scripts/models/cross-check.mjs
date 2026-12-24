@@ -17,14 +17,20 @@ import { CASES, modelText } from './check-models.mjs';
 
 const CACHE = fileURLToPath(new URL('./cache/', import.meta.url)); // git ignores a folder with this name
 
-/** Loads the model as a module with two more exports: read the state as text, and write it back. */
+let loads = 0;
+
+/**
+ * Loads the model as a module with two more exports: read the state as text, and write it back.
+ * The number in the address makes each load a new module. Without it, a second text with the same name gets the first model again.
+ */
 async function load(c, text) {
   const names = [...text.matchAll(/^let (\w+)/gm)].map((m) => m[1]);
   const seam = `\nexport const readState = () => JSON.stringify({ ${names.join(', ')} });\nexport const writeState = (t) => { ({ ${names.join(', ')} } = JSON.parse(t)); };\n`;
   mkdirSync(CACHE, { recursive: true });
   const file = `${CACHE}${c.name}.mjs`;
   writeFileSync(file, stripTypeScriptTypes(text) + seam);
-  return import(pathToFileURL(file).href);
+  loads += 1;
+  return import(`${pathToFileURL(file).href}?load=${loads}`);
 }
 
 /** The exported functions of the model: [{ name, values (one entry per call), always }]. */
@@ -36,7 +42,7 @@ function exportsOf(text) {
   });
 }
 
-/** Stops at the first broken rule, as the checker does. Depth counts states, so the start state has depth 1. */
+/** Stops at the first broken rule, as the checker does. Depth counts states, so the start state has depth 1. `rules` names the rules that it checked. */
 export async function search(c) {
   const text = modelText(c);
   const model = await load(c, text);
@@ -46,6 +52,7 @@ export async function search(c) {
   const rules = all.filter(isRule);
   const always = all.filter((e) => e.always);
   const actions = all.filter((e) => !rules.includes(e) && !always.includes(e));
+  const names = [...rules, ...always].map((e) => e.name);
   const depthOf = new Map([[start, 1]]);
   const queue = [start];
   const broken = (list, arg) => list.find((e) => !model[e.name](arg))?.name;
@@ -60,11 +67,11 @@ export async function search(c) {
         if (after === before) continue;
         const rule = (depthOf.has(after) ? undefined : broken(rules)) ?? broken(always, JSON.parse(before)); // the checker's order: one step can break both kinds
         if (!depthOf.has(after)) { depthOf.set(after, depth); queue.push(after); }
-        if (rule) return { broken: rule, states: depthOf.size, depth };
+        if (rule) return { broken: rule, states: depthOf.size, depth, rules: names };
       }
     }
   }
-  return { broken: null, states: depthOf.size, depth: Math.max(...depthOf.values()) };
+  return { broken: null, states: depthOf.size, depth: Math.max(...depthOf.values()), rules: names };
 }
 
 async function main() {
