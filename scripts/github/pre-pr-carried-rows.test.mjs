@@ -169,6 +169,7 @@ test('SKL26: a void marker that cannot be removed makes a good run a FAIL with n
   const run = await prePr(repo);
   assert.equal(run.result.ok, false, run.result.lines.join('\n'));
   assert.match(lockRow(run)?.detail ?? '', /void marker could not be removed/);
+  assert.doesNotMatch(lockRow(run).detail, /held by another process/, 'the row names the real cause');
   assert.equal(existsSync(stampFile), false);
 });
 
@@ -176,11 +177,14 @@ test('SKL27: when the old stamp can neither be removed nor voided at the pin, th
   const { repo, stampFile } = await stampedRepo();
   writeFileSync(`${stampFile}.lock`, `${process.pid} held-by-the-test`);
   mkdirSync(`${stampFile}.void`); // the marker cannot be written
-  const run = await shortLockWait(() => prePr(repo));
-  assert.equal(run.result.ok, false);
-  const steps = run.result.results.map((r) => `${r.step} ${r.status}`);
-  assert.ok(steps.includes('stamp-lock FAIL') && steps.indexOf('stamp-lock FAIL') < steps.findIndex((s) => s.startsWith('changes ')), steps.join(', '));
-  assert.match(lockRow(run).detail, /old stamp may still stand/);
+  for (const keepGoing of [false, true]) { // the run can write no stamp, so its gates prove nothing: --keep-going does not run them
+    const run = await shortLockWait(() => prePr(repo, { keepGoing }));
+    assert.equal(run.result.ok, false);
+    const steps = run.result.results.map((r) => `${r.step} ${r.status}`);
+    assert.ok(steps.includes('stamp-lock FAIL') && steps.indexOf('stamp-lock FAIL') < steps.findIndex((s) => s.startsWith('changes ')), steps.join(', '));
+    assert.match(lockRow(run).detail, /old stamp may still stand/);
+    assert.deepEqual(steps.filter((s) => s.startsWith('gate:')), ['gate:context-budget SKIP'], `keepGoing ${keepGoing}`);
+  }
 });
 
 test('SKL3: a failing run at the head drops the review pick and Land tap that a carry put there, and keeps every other row (counsel E-1)', async () => {
