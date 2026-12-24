@@ -940,7 +940,7 @@ export function gatherLand({ pr, repo }, env = process.env, { config = mainConfi
   const labelNames = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean);
   const band = repoName === DEFAULT_REPO && isCcv3Folder() ? readBandFor(s.head, labelNames) : null;
   const suggestions = repoName === DEFAULT_REPO ? readSuggestionsFor(s.head, s.branch) : null;
-  const card = repoName === DEFAULT_REPO ? cardForQuestion({ config, pr: Number(pr), head: s.head, band: band?.band, titleNow, say: (line) => console.error(`ship-ask: ${line}`) }) : null;
+  const card = repoName === DEFAULT_REPO ? cardForQuestion({ config, pr: Number(pr), head: s.head, band: band?.band, titleNow, say: (line) => console.error(`ship-ask: tell Dave before the question: ${line}`) }) : null;
   return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, ...summaryOf(s.head, s.branch), band, suggestions, pickLand, ...(card ? { card } : {}), ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
 }
 
