@@ -37,6 +37,8 @@ export const TEXTS: { label: string; text: string; masks: boolean }[] = [
   { label: 'fullwidth digits after #', text: `landed in #${[...PR].map((d) => String.fromCharCode(d.charCodeAt(0) + 0xfee0)).join('')} today`, masks: true },
   { label: 'zero-width mark inside the number', text: `see PR ${PR.slice(0, 2)}​${PR.slice(2)} now`, masks: true },
   { label: 'PR then 7 spaces then the number', text: `see PR${' '.repeat(7)}${PR} now`, masks: true },
+  // The token ends in a hex letter: the sha next to it is part of a longer hex run, and the matcher does not see it (rule of maskText, 2026-12-23).
+  { label: 'a short sha right after an old token', text: `head masked-id${SHA.slice(0, 10)} pushed`, masks: true },
   { label: 'a bare short number, no context', text: `build ${PR} passed`, masks: false },
   { label: 'a number that is not listed', text: 'see PR 17 now', masks: false },
   { label: 'a hex run that is not a listed sha', text: 'head 0123456789abcdef pushed', masks: false },
