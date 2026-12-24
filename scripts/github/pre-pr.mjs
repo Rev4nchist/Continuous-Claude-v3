@@ -100,6 +100,7 @@
  * A failed node --test gate runs each failed file alone once (lib/rerun-alone.mjs): all pass alone = FLAKE, the gate is PASS and the console, the
  * stamp, the gate row and the END row name each file; a fail alone = REAL. vitest gates and app gates are never rerun.
  * Exit 0 = no step failed and a stamp was written. Exit 1 = a step failed (any old stamp is removed).
+ * The stamp of an earlier run goes when the base is pinned, so a run that dies later leaves none. A stop before that (exit 75, --preflight) keeps it.
  * Exit 2 = bad usage (no --body, or the body file cannot be read). Exit 3 = an internal error (an exception inside the run,
  * for example a missing review-router.config.json); the message goes to stderr.
  * Files (all under the gitignored .claude/cache/):
@@ -2790,6 +2791,14 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   durations.set(results.find((r) => r.step === 'git:behind') ?? results[0], Math.round(fetchMs + performance.now() - checkT0));
   // R1: the base is pinned once, after the fetch. The changes step, the guard and the CLI all read this commit.
   const baseCommit = head ? resolveBaseCommit(git, base) : '';
+  // Card prflow-one-tap: from here the run works on this head, so the stamp of an earlier run goes now and not only at the end. A run that dies later (an error, a stop signal, a hard
+  // kill) then leaves no stamp that a gate accepts. A stop before this line keeps it (exit 75, --preflight, an unreadable config): nothing ran on the head, so its proof did not change.
+  // When the old stamp can neither be removed nor voided, the run is a FAIL here, before its gates (aegis, pre-slot).
+  const oldStamp = {};
+  if (!removeStampLocked(stampPath, oldStamp)) {
+    log(`pre-pr: ${stampNotRemovedText(oldStamp)}`);
+    if (oldStamp.markerDown === false) results.push(result('stamp-lock', 'FAIL', stampNotRemovedText(oldStamp)));
+  }
   const noBase = head && !baseCommit ? { paths: [], result: result('changes', 'FAIL', `cannot resolve the base commit (git merge-base HEAD ${remoteOf(git)}/${base} failed): no change set and no CLI review without it`) } : null;
   const changes = noBase ?? (head ? measure(() => changedFiles(git, base, baseCommit)) : { paths: [], result: result('changes', 'FAIL', 'cannot read HEAD') });
   if (head && !noBase) durations.set(changes.result, durations.get(changes));
@@ -2908,6 +2917,8 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   if (existsSync(stampPath)) unlinkSync(stampPath);
   clearVoidMarker(stampPath); // a stamp for this run's head replaces the old one: an earlier marker no longer applies
   if (ok) {
+    // `at` is the start of the run. A marker of this run's own pin is newer, so with that marker left the gate refuses the stamp: say it now, not at the open.
+    if (existsSync(`${stampPath}.void`)) throw new Error('the void marker could not be removed, so the gate would refuse this stamp');
     const slim = results.map(({ step, status, detail }) => ({ step, status, detail }));
     const flakes = results.flatMap((r) => r.flakes ?? []); // test files that failed in a suite and passed alone
     const cr = results.find((r) => r.step === 'coderabbit');
