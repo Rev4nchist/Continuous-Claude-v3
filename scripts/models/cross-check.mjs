@@ -75,7 +75,12 @@ export async function search(c) {
 }
 
 async function main() {
-  const { rows } = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+  const file = process.argv[2];
+  if (!file || file.startsWith('-')) {
+    console.error('usage: node cross-check.mjs <summary.json from check-models.mjs --out>');
+    return file === '--help' ? 0 : 2;
+  }
+  const { rows } = JSON.parse(readFileSync(file, 'utf8'));
   let bad = 0;
   for (const c of CASES) {
     const began = Date.now();

@@ -103,6 +103,10 @@ function runInChild(c) {
 const valueOf = (flag) => { const i = process.argv.indexOf(flag); return i < 0 ? null : process.argv[i + 1]; };
 
 async function main() {
+  if (process.argv.includes('--help')) {
+    console.log('usage: node check-models.mjs [--case <name>] [--out <folder>]');
+    return 0;
+  }
   const child = valueOf('--child');
   if (child) {
     setPriority(constants.priority.PRIORITY_LOW); // the machine is shared: a check never competes with a real run. The checker uses one worker.

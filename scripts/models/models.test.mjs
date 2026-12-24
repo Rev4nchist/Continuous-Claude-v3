@@ -12,6 +12,7 @@
  *   7. the package drops a rule or an action and says nothing     "missingExports"
  *   8. the two engines differ, or a row is missing                "cross-check"
  *   9. a case name with a typing error checks nothing             "check-models"
+ *  10. --help crashes, or starts a run of minutes                 "usage"
  * Not covered: a run of the package itself. That is `npm run check`.
  */
 import assert from 'node:assert/strict';
@@ -134,6 +135,14 @@ test('cross-check: another state count, another rule and a missing row each give
   assert.deepEqual([...r.stdout.matchAll(/^DIFF (\S+)/gm)].map((m) => m[1]), ['lane-claim', 'run-lock-no-put-back', 'run-lock-third-run']);
   assert.match(r.stdout, /^3 of 6 cases agree$/m);
   assert.equal(r.status, 1);
+});
+
+test('usage: --help and a missing summary file print the usage, with no crash and no run', () => {
+  for (const [script, args, code] of [['./cross-check.mjs', [], 2], ['./cross-check.mjs', ['--help'], 0], ['./check-models.mjs', ['--help'], 0]]) {
+    const r = run(script, ...args);
+    assert.match(r.stdout + r.stderr, /^usage: /m, `${script} ${args}`);
+    assert.equal(r.status, code, `${script} ${args}`);
+  }
 });
 
 test('check-models: a case name that does not exist is an error, not a pass with no cases', () => {
