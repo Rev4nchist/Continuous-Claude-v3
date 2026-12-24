@@ -90879,6 +90879,92 @@
       "reason": "Malicious code in assets-sync (PyPI) (GHSA-6276-97vr-ffc6)",
       "date": "2026-12-22",
       "advisory": "https://github.com/advisories/GHSA-6276-97vr-ffc6"
+    },
+    "tg-flash-cloud-97": {
+      "blocked_versions": [
+        "0.1.0",
+        "0.1.1"
+      ],
+      "reason": "Malicious code in tg-flash-cloud-97 (PyPI) (GHSA-fc2g-9w8f-h7q4)",
+      "date": "2026-12-24",
+      "advisory": "https://github.com/advisories/GHSA-fc2g-9w8f-h7q4"
+    },
+    "tg-flash-cloud-99": {
+      "blocked_versions": [
+        "0.1.0",
+        "0.1.1"
+      ],
+      "reason": "Malicious code in tg-flash-cloud-99 (PyPI) (GHSA-25gh-53hj-wwfq)",
+      "date": "2026-12-24",
+      "advisory": "https://github.com/advisories/GHSA-25gh-53hj-wwfq"
+    },
+    "tg-flash-cloud-94": {
+      "blocked_versions": [
+        "0.1.0",
+        "0.1.1"
+      ],
+      "reason": "Malicious code in tg-flash-cloud-94 (PyPI) (GHSA-gh3w-mjpc-wwq6)",
+      "date": "2026-12-24",
+      "advisory": "https://github.com/advisories/GHSA-gh3w-mjpc-wwq6"
+    },
+    "tg-flash-cloud-96": {
+      "blocked_versions": [
+        "0.1.0"
+      ],
+      "reason": "Malicious code in tg-flash-cloud-96 (PyPI) (GHSA-6xmm-65cm-hg96)",
+      "date": "2026-12-24",
+      "advisory": "https://github.com/advisories/GHSA-6xmm-65cm-hg96"
+    },
+    "tg-flash-cloud-100": {
+      "blocked_versions": [
+        "0.1.0"
+      ],
+      "reason": "Malicious code in tg-flash-cloud-100 (PyPI) (GHSA-hv2w-wq73-9fm4)",
+      "date": "2026-12-24",
+      "advisory": "https://github.com/advisories/GHSA-hv2w-wq73-9fm4"
+    },
+    "tg-cyber-sync-2": {
+      "blocked_versions": [
+        "0.1.0"
+      ],
+      "reason": "Malicious code in tg-cyber-sync-2 (PyPI) (GHSA-frp7-3g4r-794h)",
+      "date": "2026-12-24",
+      "advisory": "https://github.com/advisories/GHSA-frp7-3g4r-794h"
+    },
+    "tg-flash-cloud-102": {
+      "blocked_versions": [
+        "0.1.0"
+      ],
+      "reason": "Malicious code in tg-flash-cloud-102 (PyPI) (GHSA-g94c-hjqm-xf2q)",
+      "date": "2026-12-24",
+      "advisory": "https://github.com/advisories/GHSA-g94c-hjqm-xf2q"
+    },
+    "tg-flash-cloud-101": {
+      "blocked_versions": [
+        "0.1.0"
+      ],
+      "reason": "Malicious code in tg-flash-cloud-101 (PyPI) (GHSA-qf95-46mw-m9xh)",
+      "date": "2026-12-24",
+      "advisory": "https://github.com/advisories/GHSA-qf95-46mw-m9xh"
+    },
+    "tg-flash-cloud-104": {
+      "blocked_versions": [
+        "0.1.0"
+      ],
+      "reason": "Malicious code in tg-flash-cloud-104 (PyPI) (GHSA-27qj-h554-qcc8)",
+      "date": "2026-12-24",
+      "advisory": "https://github.com/advisories/GHSA-27qj-h554-qcc8"
+    },
+    "claudeeyes": {
+      "blocked_versions": [
+        "1.0.4",
+        "1.0.5",
+        "1.1.0",
+        "1.2.0"
+      ],
+      "reason": "Malicious code in claudeeyes (PyPI) (GHSA-9wfr-68rm-xr48)",
+      "date": "2026-12-23",
+      "advisory": "https://github.com/advisories/GHSA-9wfr-68rm-xr48"
     }
   },
   "npm": {
@@ -97721,7 +97807,10 @@
       "blocked_all": true,
       "reason": "Malicious code in orbitron-cli (npm) (GHSA-4m89-qrv7-j3hv)",
       "date": "2026-09-07",
-      "advisory": "https://github.com/advisories/GHSA-4m89-qrv7-j3hv"
+      "advisory": "https://github.com/advisories/GHSA-4m89-qrv7-j3hv",
+      "blocked_versions": [
+        "1.0.1"
+      ]
     },
     "agent-free": {
       "blocked_all": true,
@@ -119929,19 +120018,27 @@
     "supunfernando-baileys": {
       "blocked_versions": [
         "0.0.16",
-        "0.0.17"
+        "0.0.17",
+        "0.0.18",
+        "0.0.24",
+        "0.0.22",
+        "0.0.19",
+        "0.0.20",
+        "0.0.23"
       ],
-      "reason": "Malicious code in supunfernando-baileys (npm) (GHSA-6vxf-36jm-44c8)",
+      "reason": "Malicious code in supunfernando-baileys (npm) (GHSA-6vxf-36jm-44c8) [widened by GHSA-vjxg-5m5g-7rq5]",
       "date": "2026-12-22",
-      "advisory": "https://github.com/advisories/GHSA-6vxf-36jm-44c8"
+      "advisory": "https://github.com/advisories/GHSA-6vxf-36jm-44c8",
+      "blocked_all": true
     },
     "@xzipss/baileys": {
       "blocked_versions": [
         "1.0.0"
       ],
-      "reason": "Malicious code in @xzipss/baileys (npm) (GHSA-qpvq-hcp2-hv96)",
+      "reason": "Malicious code in @xzipss/baileys (npm) (GHSA-qpvq-hcp2-hv96) [widened by GHSA-97vc-v8xc-g89f]",
       "date": "2026-12-22",
-      "advisory": "https://github.com/advisories/GHSA-qpvq-hcp2-hv96"
+      "advisory": "https://github.com/advisories/GHSA-qpvq-hcp2-hv96",
+      "blocked_all": true
     },
     "@vinzzstarid/baileys": {
       "blocked_versions": [
@@ -120349,9 +120446,10 @@
       "blocked_versions": [
         "1.0.4"
       ],
-      "reason": "Malicious code in test-forge-utils-helper (npm) (GHSA-7h7w-9fhx-4c82)",
+      "reason": "Malicious code in test-forge-utils-helper (npm) (GHSA-7h7w-9fhx-4c82) [widened by GHSA-v384-jxxm-qj8c]",
       "date": "2026-12-22",
-      "advisory": "https://github.com/advisories/GHSA-7h7w-9fhx-4c82"
+      "advisory": "https://github.com/advisories/GHSA-7h7w-9fhx-4c82",
+      "blocked_all": true
     },
     "arslanmd-baileys": {
       "blocked_all": true,
@@ -120366,6 +120464,88 @@
       "reason": "Malware in dsh-meeting-plugin (GHSA-c9x9-3w2v-42hv)",
       "date": "2026-12-22",
       "advisory": "https://github.com/advisories/GHSA-c9x9-3w2v-42hv"
+    },
+    "mzazibaileys": {
+      "blocked_versions": [
+        "2.3.0",
+        "2.3.2",
+        "2.3.1"
+      ],
+      "reason": "Malicious code in mzazibaileys (npm) (GHSA-pqpg-737m-7q87)",
+      "date": "2026-12-24",
+      "advisory": "https://github.com/advisories/GHSA-pqpg-737m-7q87"
+    },
+    "@invulnerabile/baileys": {
+      "blocked_versions": [
+        "1.0.0"
+      ],
+      "reason": "Malicious code in @invulnerabile/baileys (npm) (GHSA-gw7q-q6vp-4mpx)",
+      "date": "2026-12-24",
+      "advisory": "https://github.com/advisories/GHSA-gw7q-q6vp-4mpx"
+    },
+    "tiny-redwood-ae19c5": {
+      "blocked_all": true,
+      "reason": "Malware in tiny-redwood-ae19c5 (GHSA-rf83-2f8x-62v5)",
+      "date": "2026-12-23",
+      "advisory": "https://github.com/advisories/GHSA-rf83-2f8x-62v5"
+    },
+    "lane-m-ws-be8706": {
+      "blocked_all": true,
+      "reason": "Malware in lane-m-ws-be8706 (GHSA-5hcg-vc96-fxcf)",
+      "date": "2026-12-23",
+      "advisory": "https://github.com/advisories/GHSA-5hcg-vc96-fxcf"
+    },
+    "quiet-lantern-ae19c5": {
+      "blocked_all": true,
+      "reason": "Malware in quiet-lantern-ae19c5 (GHSA-49x2-mxjf-856f)",
+      "date": "2026-12-23",
+      "advisory": "https://github.com/advisories/GHSA-49x2-mxjf-856f"
+    },
+    "quiet-lantern-a88c": {
+      "blocked_all": true,
+      "reason": "Malware in quiet-lantern-a88c (GHSA-92v7-9cq7-pjcw)",
+      "date": "2026-12-23",
+      "advisory": "https://github.com/advisories/GHSA-92v7-9cq7-pjcw"
+    },
+    "@dcdavidev/thehouse-win32-x64": {
+      "blocked_versions": [
+        "2.9.1"
+      ],
+      "reason": "Malware in @dcdavidev/thehouse-win32-x64 (GHSA-rf2j-px52-5wjx)",
+      "date": "2026-12-23",
+      "advisory": "https://github.com/advisories/GHSA-rf2j-px52-5wjx"
+    },
+    "codebuff-cli": {
+      "blocked_all": true,
+      "reason": "Malware in codebuff-cli (GHSA-x82r-vw2x-767r)",
+      "date": "2026-12-23",
+      "advisory": "https://github.com/advisories/GHSA-x82r-vw2x-767r"
+    },
+    "replit-agent": {
+      "blocked_all": true,
+      "reason": "Malware in replit-agent (GHSA-4g63-ffv8-j9xh)",
+      "date": "2026-12-23",
+      "advisory": "https://github.com/advisories/GHSA-4g63-ffv8-j9xh"
+    },
+    "rapyd-client": {
+      "blocked_versions": [
+        "1.0.0"
+      ],
+      "reason": "Malware in rapyd-client (GHSA-j2p6-333w-vpwg)",
+      "date": "2026-12-23",
+      "advisory": "https://github.com/advisories/GHSA-j2p6-333w-vpwg"
+    },
+    "@johnruff215-dev/solana-wallet-tracker": {
+      "blocked_all": true,
+      "reason": "Malware in @johnruff215-dev/solana-wallet-tracker (GHSA-pv96-mh9f-g53v)",
+      "date": "2026-12-23",
+      "advisory": "https://github.com/advisories/GHSA-pv96-mh9f-g53v"
+    },
+    "@notrainer/nobtrainer-sdk": {
+      "blocked_all": true,
+      "reason": "Malware in @notrainer/nobtrainer-sdk (GHSA-23q5-m4gh-xvv5)",
+      "date": "2026-12-23",
+      "advisory": "https://github.com/advisories/GHSA-23q5-m4gh-xvv5"
     }
   }
 }
