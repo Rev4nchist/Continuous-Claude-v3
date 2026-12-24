@@ -92,4 +92,31 @@ describe('R: the reservation file', () => {
     expect(readFileSync(reservePath(env), 'utf8')).toBe('{not json');
     expect(existsSync(`${reservePath(env)}.lock`)).toBe(false);
   });
+
+  it('R8: a create that waited over ten minutes (a permission prompt) still spends the tap when it ran', () => {
+    // Breaks when: a later reserve replaces the row, so the first create's Post finds nothing and its tap stays usable.
+    decisionReserve({ ...tap, toolUseId: 'a', now: T0, env });
+    expect(decisionReserve({ ...tap, toolUseId: 'b', now: T0 + RESERVE_TTL_MS + 1, env }).ok).toBe(true);
+    expect(decisionSettle({ toolUseId: 'a', outcome: 'spend' })).toEqual({ ok: true });
+    expect(decisionRead(tap)).toBeNull();
+  });
+
+  it('R9: a spend that the busy store refused stays owed: the next create pays it and gets no second PR', { timeout: 30_000 }, () => {
+    // Breaks when: a failed spend leaves a row that only expires, so the same tap pays for a second create.
+    decisionReserve({ ...tap, toolUseId: 'a', now: T0, env });
+    const storeLock = `${env.CCV3_DECISIONS_FILE}.lock`;
+    writeFileSync(storeLock, `${process.pid} held-by-the-test`);
+    expect(decisionSettle({ toolUseId: 'a', outcome: 'spend' }).ok).toBe(false);
+    rmSync(storeLock);
+    expect(decisionReserve({ ...tap, toolUseId: 'b', now: T0 + RESERVE_TTL_MS + 1, env })).toEqual({ ok: false, reason: 'no-decision' });
+    expect(decisionRead(tap)).toBeNull();
+  });
+
+  it('R10: a held reservation lock does not stop the spend of a create that ran', () => {
+    // Breaks when: the spend waits for the reservation lock and gives up: the PR is open and the tap stays usable.
+    decisionReserve({ ...tap, toolUseId: 'a', now: T0, env });
+    writeFileSync(`${reservePath(env)}.lock`, `${process.pid} held-by-the-test`);
+    expect(decisionSettle({ toolUseId: 'a', outcome: 'spend' })).toEqual({ ok: true });
+    expect(decisionRead(tap)).toBeNull();
+  });
 });

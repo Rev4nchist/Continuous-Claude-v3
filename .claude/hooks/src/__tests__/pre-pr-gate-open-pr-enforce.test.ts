@@ -6,7 +6,8 @@
  *   E3a decisions.enforce true, cli-skip tap, no open-pr tap  -> held-tap deny, tap kept
  *   E3b decisions.enforce false                               -> allow
  *   E3c no decisions block in the config                      -> allow
- * The config of the folder of the command is the one read (fork/main serves enforce true here, so a reader that looks there fails E3b and E3c).
+ * The config of the payload cwd is the one read, as decision-gate does (fork/main serves enforce true here, so a reader that looks there fails E3b
+ * and E3c; E3d and E3e hold the cwd and the folder of the command apart).
  */
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -26,8 +27,10 @@ const KEY = 'Rev4nchist/Continuous-Claude-v3@feat/x';
 const sha256 = (t: string) => createHash('sha256').update(t).digest('hex');
 const stamp = JSON.stringify({ head: HEAD, branch: 'feat/x', at: new Date(NOW - 3_600_000).toISOString(), body_sha256: sha256(BODY_TEXT), results: [], cr_skipped: true, cr_skip_reason: 'flag', cr_finished_runs: 0 });
 
-/** One cli-skip tap, no open-pr tap. `config` is the text of review-router.config.json in the folder of the command. */
-function run(config: string | null): { action: string; pattern?: string } {
+type Extra = { command?: string; stampText?: string };
+
+/** One cli-skip tap, no open-pr tap. `config` is the text of review-router.config.json: one text for every folder, or a text per file. */
+function run(config: string | null | ((file: string) => string), { command = CREATE, stampText = stamp }: Extra = {}): { action: string; pattern?: string; reason?: string } {
   const rows: Record<string, { label: string }> = { [`cli-skip\n${KEY}\n${HEAD}`]: { label: SKIP_LABEL } };
   const d = {
     git: (cwd: string, args: string[]) => {
@@ -45,16 +48,21 @@ function run(config: string | null): { action: string; pattern?: string } {
     },
     readFile: (p: string) => {
       if (p === BODY_PATH) return BODY_TEXT;
-      if (p.replace(/\\/g, '/').endsWith('/review-router.config.json') && !p.replace(/\\/g, '/').includes('/.claude/')) return config;
-      return stamp;
+      const file = p.replace(/\\/g, '/');
+      if (file.endsWith('/review-router.config.json') && !file.includes('/.claude/')) return typeof config === 'function' ? config(file) : config;
+      return stampText;
     },
     now: () => NOW,
     env: {},
     decisionRead: (t: { step: string; key: string; head: string }) => rows[`${t.step}\n${t.key}\n${t.head.toLowerCase()}`] ?? null,
     decisionUse: () => ({ ok: true }),
   } as unknown as Deps;
-  return decide({ tool_name: 'Bash', tool_input: { command: CREATE }, cwd: ROOT }, d) as { action: string; pattern?: string };
+  return decide({ tool_name: 'Bash', tool_input: { command }, cwd: ROOT }, d) as { action: string; pattern?: string; reason?: string };
 }
+
+/** The create runs after a cd to /work/other, while the payload cwd stays ROOT. Each folder has its own decisions.enforce. */
+const CD_CREATE = `cd /work/other && ${CREATE}`;
+const split = (atCwd: boolean, atFolder: boolean) => (file: string): string => JSON.stringify({ decisions: { enforce: file.includes('/work/other/') ? atFolder : atCwd } });
 
 describe('E3: the open-pr tap is demanded only where decisions.enforce is true', () => {
   it('E3a: enforce true, cli-skip tap, no open-pr tap: held-tap deny', () => {
@@ -72,6 +80,25 @@ describe('E3: the open-pr tap is demanded only where decisions.enforce is true',
   it('E3c: a config with no decisions block: decision-gate warns, so no open-pr tap is demanded', () => {
     // Breaks when: an absent flag counts as enforcing (decision-gate reads only a literal true).
     expect(run(JSON.stringify({ review: { tier: 'none' } })).action).toBe('allow');
+  });
+
+  it('E3d: the cwd enforces and the folder of the command does not: the tap is held, because decision-gate would refuse', () => {
+    // Breaks when: the flag is read from the folder after the cd: the tap is used up at the allow and decision-gate then refuses the create.
+    expect(run(split(true, false), { command: CD_CREATE }).pattern).toBe('held-tap');
+  });
+
+  it('E3e: the folder of the command enforces and the cwd does not: allowed, because decision-gate only warns there', () => {
+    // Breaks when: the flag is read from the folder after the cd: Dave is asked a question no gate needs.
+    expect(run(split(false, true), { command: CD_CREATE }).action).toBe('allow');
+  });
+});
+
+describe('H1: the held-tap text speaks only when the tap is all that is missing', () => {
+  it('H1: a body that changed after pre-pr is said first, before Dave is asked anything', () => {
+    // Breaks when: the held-tap text replaces every stamp problem: it says "the stamp is fine", Dave answers open-pr for nothing and the retry is denied.
+    const out = run(JSON.stringify({ decisions: { enforce: true } }), { stampText: stamp.replace(sha256(BODY_TEXT), sha256('another body')) });
+    expect(out.pattern).toBe('stamp');
+    expect(out.reason).toContain('is not the body pre-pr.mjs checked');
   });
 });
 

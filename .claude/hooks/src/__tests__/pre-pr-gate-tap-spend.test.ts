@@ -9,7 +9,7 @@
  *   S9 a Post for another tool_use_id settles nothing
  *
  * RED at 44458576 (before the code): handlePost and the Deps fields decisionReserve / decisionSettle did not exist, and handle() spent at the allow.
- * The rows run with decisions.spendAfterCreate true in the config of the folder of the command (S13: false and absent).
+ * The rows run with decisions.spendAfterCreate true in the home copy of the config (S13: false and absent; S21: the folder copy alone turns nothing on).
  */
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -64,8 +64,16 @@ function store() {
   };
 }
 
-/** `flag` is the text of decisions.spendAfterCreate in the config of the folder of the command: true turns reserve-then-spend on (critic H2). */
-function deps(st: ReturnType<typeof store>, flag: boolean | 'absent' = true): Deps {
+const HOME = '/work/home';
+const config = (flag: boolean | 'absent', more: Record<string, unknown> = {}) => JSON.stringify({ decisions: { ...more, ...(flag === 'absent' ? {} : { spendAfterCreate: flag }) } });
+
+/** `flag` is decisions.spendAfterCreate in the home copy of the config: true turns reserve-then-spend on (critic H2). `folderFlag` is the same key in the copy of the folder of the command. */
+function deps(st: ReturnType<typeof store>, flag: boolean | 'absent' = true, folderFlag: boolean | 'absent' = flag): Deps {
+  const fileText = (p: string): string => {
+    const file = p.replace(/\\/g, '/');
+    if (file.endsWith(`${HOME}/continuous-claude/review-router.config.json`)) return config(flag);
+    return file.endsWith(`${ROOT}/review-router.config.json`) ? config(folderFlag, { enforce: true }) : flagStamp;
+  };
   return {
     git: (cwd: string, args: string[]) => {
       const key = args.join(' ');
@@ -79,9 +87,9 @@ function deps(st: ReturnType<typeof store>, flag: boolean | 'absent' = true): De
       if (args[0] === 'rev-parse' && args[1]?.endsWith('^{commit}')) return { status: 0, stdout: `${HEAD}\n` };
       return { status: 1, stdout: '' };
     },
-    readFile: (p: string) => (p === BODY_PATH ? BODY_TEXT : p.replace(/\\/g, '/').endsWith(`${ROOT}/review-router.config.json`) ? JSON.stringify({ decisions: { enforce: true, ...(flag === 'absent' ? {} : { spendAfterCreate: flag }) } }) : flagStamp),
+    readFile: (p: string) => (p === BODY_PATH ? BODY_TEXT : fileText(p)),
     now: () => st.s.now,
-    env: {},
+    env: { USERPROFILE: HOME },
     decisionRead: st.decisionRead,
     decisionUse: st.decisionUse,
     decisionReserve: st.decisionReserve,
@@ -264,6 +272,16 @@ describe('TS: the cli-skip tap is spent after the create (card tap-spend-after-c
     expect(verdict(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', session_id: 'ts', tool_input: { command }, cwd: ROOT }), st)).toBe('allow');
     expect(st.s.reserved?.toolUseId).toBe('t1');
     handlePost(JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command }, tool_response: { exit_code: 0, stdout: '' }, cwd: ROOT }), st);
+    expect(st.s.spent).toBe(1);
+  });
+
+  it('S21: decisions.spendAfterCreate in the folder of the command turns nothing on; only the home copy does', () => {
+    // Breaks when: a branch turns reserve-then-spend on for itself with no PostToolUse registration: every ten minutes the tap pays for one more PR.
+    const st = store();
+    st.decisionUse = () => { st.s.spent += 1; st.s.tapLeft = false; return { ok: true }; };
+    const out = JSON.parse(handle(pre('t1'), deps(st, 'absent', true)) || '{}').hookSpecificOutput;
+    expect(out?.permissionDecision ?? 'allow').toBe('allow');
+    expect(st.s.reserved).toBeNull();
     expect(st.s.spent).toBe(1);
   });
 

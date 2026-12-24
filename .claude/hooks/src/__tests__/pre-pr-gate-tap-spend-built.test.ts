@@ -50,7 +50,11 @@ async function setup(opts: { enforce?: boolean; openPrTap?: boolean; spendAfterC
   git(dir, 'config', 'user.email', 't@example.invalid');
   git(dir, 'config', 'user.name', 't');
   writeFileSync(join(dir, 'review-router.config.json'), JSON.stringify({ checkpoint: { enforce: true }, decisions: { enforce, ...(spendAfterCreate ? { spendAfterCreate: true } : {}) } }));
-  git(dir, 'add', '.');
+  // pre-pr-gate reads spendAfterCreate from the home copy only, so it gets a temp home.
+  const home = join(dir, 'home');
+  mkdirSync(join(home, 'continuous-claude'), { recursive: true });
+  writeFileSync(join(home, 'continuous-claude', 'review-router.config.json'), JSON.stringify({ decisions: { ...(spendAfterCreate ? { spendAfterCreate: true } : {}) } }));
+  git(dir, 'add', 'review-router.config.json');
   git(dir, 'commit', '-q', '-m', 'main');
   git(dir, 'remote', 'add', 'fork', `https://github.com/${R}.git`);
   git(dir, 'update-ref', 'refs/remotes/fork/main', 'HEAD');
@@ -67,13 +71,13 @@ async function setup(opts: { enforce?: boolean; openPrTap?: boolean; spendAfterC
     expect(real.offerWrite({ step, key: keyOf('feat/x'), head: headX, spec: spec(label) }).ok).toBe(true);
     expect(real.decisionRecord({ step, key: keyOf('feat/x'), head: headX, label })).toEqual({ ok: true });
   }
-  const env = (): NodeJS.ProcessEnv => {
-    const e: NodeJS.ProcessEnv = { ...process.env, CCV3_DECISIONS_FILE: file, CCV3_GUARD_DECISIONS_LOG: join(dir, 'guard.jsonl') };
+  const env = (name: string): NodeJS.ProcessEnv => {
+    const e: NodeJS.ProcessEnv = { ...process.env, CCV3_DECISIONS_FILE: file, CCV3_GUARD_DECISIONS_LOG: join(dir, 'guard.jsonl'), ...(name === 'pre-pr-gate' ? { HOME: home, USERPROFILE: home } : {}) };
     delete e.VITEST;
     return e;
   };
   const hook = (name: string, payload: Record<string, unknown>): { out: Out; raw: string } => {
-    const r = spawnSync('node', [join(DIST_DIR, `${name}.mjs`)], { input: JSON.stringify({ tool_name: 'Bash', cwd: dir, session_id: 's-tap-spend', ...payload }), encoding: 'utf8', windowsHide: true, env: env() });
+    const r = spawnSync('node', [join(DIST_DIR, `${name}.mjs`)], { input: JSON.stringify({ tool_name: 'Bash', cwd: dir, session_id: 's-tap-spend', ...payload }), encoding: 'utf8', windowsHide: true, env: env(name) });
     expect(r.error, `${name} did not start`).toBeUndefined();
     expect(r.status, `${name} exit code; stderr: ${r.stderr}`).toBe(0);
     return { out: (JSON.parse(r.stdout || '{}') as { hookSpecificOutput?: Out }).hookSpecificOutput ?? {}, raw: r.stdout };
