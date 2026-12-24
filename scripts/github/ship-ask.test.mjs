@@ -1284,7 +1284,11 @@ test('CQ5: a review pick on a card needs no Land question while the card holds; 
   const triple = { step: 'land', key: `${DEFAULT_REPO}#349`, head };
   assert.equal(d.offerWrite({ ...triple, spec: { header: 'Land', question: 'q', options: [{ label: d.LAND_PICK_LABEL }, { label: 'Keep open' }] }, tree: cardTreeOf(row.cardSha256), cwd: repo }).ok, true);
   assert.equal(d.decisionRecord({ ...triple, label: d.LAND_PICK_LABEL, entry: 'cli' }).ok, true);
-  for (const oneTap of ['on', 'shadow']) assert.match(landPlan(repo, head, store, oneTap).refuse ?? '', /No question needed/, oneTap);
+  for (const oneTap of ['on', 'shadow']) {
+    const plan = landPlan(repo, head, store, oneTap);
+    assert.match(plan.refuse ?? '', /No question needed/, oneTap);
+    assert.doesNotMatch(plan.said, /tell Dave before the question/, `${oneTap}: no question comes, so there is nothing to tell`); // the card says HIGH and the band is LOW
+  }
   writeFileSync(path.join(dir, `349-${row.cardSha256}.txt`), 'another text');
   for (const oneTap of ['on', 'shadow']) assert.match(landPlan(repo, head, store, oneTap).spec?.question ?? '', /State: PR #349 is READY/, oneTap);
 });

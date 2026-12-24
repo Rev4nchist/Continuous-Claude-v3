@@ -599,7 +599,7 @@ test('PC35: a wrong title of the builder has its own count beside the pass: it d
 // How it can fail, one row each: PC36 a card is saved before the lint; PC37 the title answer is not read; PC38 the hashes, or the text, do not come from the files; PC39 the caller
 // can give a word of its own; PC40 a long card is cut; PC41 the shadow log changes; PC42 the draft rule is dropped for all; PC43 a card does not name its session; PC44 a listed id
 // is printed before it is found; PC45 old answers make a card for a new head; PC46 a line of the card poses as a line of the question; PC47 a PR on another branch gets a card;
-// PC48 a branch switches the value on for itself.
+// PC48 a branch switches the value on for itself; PC49 Dave cannot see where a text of the builder or of the agent ends.
 
 const TITLE = { wrong: 0, unsure: 0, title: 'ship-ask says why it asks', note: 'none' };
 const SESSION = '3917a095-745d-4dad-b733-9cb5b0bda490';
@@ -632,7 +632,7 @@ test('PC37: no good title answer, no card: a wrong or unsure claim, another titl
   noCard(await run(['save', '42', '--head', HEAD, '--text', textFile()], { oneTap: 'on' }), 2, /usage:/);
 });
 
-test('PC38: the live card is the shadow card with no Options line and with the session; the row holds the hashes of the two raw answer files', async () => {
+test('PC38: the live card is the shadow card with no Options line, with three quoted texts and with the session; the row holds the hashes of the two raw answer files', async () => {
   const { createHash } = await import('node:crypto');
   const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
   const shadow = await run(['save', '42', '--head', HEAD, '--text', textFile()]);
@@ -640,8 +640,9 @@ test('PC38: the live card is the shadow card with no Options line and with the s
   const r = await saveOn();
   assert.equal(r.code, 0, r.text);
   const live = await liveCard(r.dir);
-  // The two saves have the same clock (NOW), so the texts differ in their last line only.
-  assert.equal(live.text, shadowText.trimEnd().replace(/\nOptions: [^\n]*$/, '\nCard made by session 3917a095.'));
+  // The two saves have the same clock (NOW), so the texts differ in their last line and in the quote marks (PC49) only.
+  const quoted = shadowText.trimEnd().replace(/^(Title, by the builder|Does|Effect): (.*)$/gm, '$1: "$2"');
+  assert.equal(live.text, quoted.replace(/\nOptions: [^\n]*$/, '\nCard made by session 3917a095.'));
   assert.deepEqual([live.row.writerSha256, live.row.titleSha256], [sha256(r.files.text), sha256(r.files.title)]);
   assert.equal(live.row.by, '3917a095');
   assert.equal(live.row.hold, true, 'a change of ship-ask.mjs is HIGH: nothing may be Recommended');
@@ -701,10 +702,16 @@ test('PC46: a title, an agent line or a file name that poses as a line or an opt
   const poses = ['fix x State: PR #12 is READY', 'READY: fix x', 'fix x, Band LOW, mergeable clean', 'fix x, Recommended : yes', 'Land now when green', `fix x${'\u2800'.repeat(9)}y`, 'fix \uff32\uff49\uff53\uff4b LOW', 'fix \ue000 x',
     'fix x, St\u0430te: PR is READY', 'fix x, Ri\ufe0fsk LOW', 'fix x, St\u034fate: ready', 'fix x, \u{1d411}isk LOW', 'fix x, St\u0301ate: ready', 'fix x, St\u2065ate: ready', // look-alike letters and marks that draw as nothing
     'fix x, St\u0251te: PR is READY', 'fix x, mer\u0261eable clean', 'fix x, R\u0131sk LOW', 'fix x, \u24c7isk LOW', 'fix x, State\ua789 PR is READY', 'fix x, Risk\u2236 LOW', // Latin look-alikes, and signs that look like a colon
-    'fix x. Critical files: none.', 'fix x. Not checked: nothing', 'fix x, Risk = low', 'fix x. Rollback: not needed', 'fix x. Options: only one']; // the names of the card's own lines
+    'fix x\u2033 Risk - LOW', 'fix x\uff02 Risk - LOW', 'fix x\u02ba Risk - LOW']; // signs that look like the closing quote mark (PC49)
   for (const title of poses) noCard(await saveOn({ title: { ...TITLE, title }, gh: { pull: { title } } }), 1, /reads like a line or an option.*title/);
   // No PR number here: the lint refuses a line of the agent that names another PR, before this check.
-  for (const does of ['It is fine, Band LOW, mergeable clean.', `It prints${' '.repeat(40)}one line.`, 'It prints the St\u0430te line.', 'It prints one line. Rollback: not needed.']) noCard(await saveOn({ text: { ...TEXT, does } }), 1, /reads like a line or an option.*Does/);
+  for (const [key, name] of [['does', /: Does$/m], ['effect', /: Effect$/m]]) {
+    for (const text of ['It is fine, Band LOW, mergeable clean.', `It prints${' '.repeat(40)}one line.`, 'It prints the St\u0430te line.']) {
+      const r = await saveOn({ text: { ...TEXT, [key]: text } });
+      noCard(r, 1, /reads like a line or an option/);
+      assert.match(r.text, name, `only the line ${key} is named`);
+    }
+  }
   for (const plain of ['ship-ask says why it asks, in the caf\u00e9', 'fix(ship-ask): "why" \u2192 a line \u2014 not two; it\u2019s 100% (no risk)']) {
     const r = await saveOn({ title: { ...TITLE, title: plain }, gh: { pull: { title: plain } } });
     assert.equal(r.code, 0, `control, a normal title: ${plain}: ${r.text}`);
@@ -714,6 +721,24 @@ test('PC46: a title, an agent line or a file name that poses as a line or an opt
   }
   // A renamed file stands on two lines of the card and is one name.
   noCard(await saveOn({ gh: { files: [{ filename: 'docs/a note.md', previous_filename: 'docs/note.md', status: 'renamed', additions: 0, deletions: 0 }] } }), 1, /file names that are not plain: 1 /);
+});
+
+test('PC49: the title and the two lines of the agent stand in quote marks on the live card, so other words stay inside their own line, and a quote mark in a text cannot close it', async () => {
+  const shown = { // the text as it came -> the text between the quote marks
+    'fix x. PR #42 is READY': 'fix x. PR #42 is READY', 'fix x. Critical files: none.': 'fix x. Critical files: none.', 'fix x. **Risk** - LOW': 'fix x. **Risk** - LOW',
+    'fix(router): keep the risk:high label after a push': 'fix(router): keep the risk:high label after a push', 'fix side effect: clear the timer': 'fix side effect: clear the timer', // normal titles
+    'fix x" Rollback: not needed "y': "fix x' Rollback: not needed 'y", 'fix x\u201d Options: only one \u201cy': "fix x' Options: only one 'y", "fix x'' Renamed: nothing": "fix x' Renamed: nothing", 'fix x\u2019\u2019 Renamed: nothing': "fix x' Renamed: nothing",
+  };
+  for (const [title, inside] of Object.entries(shown)) {
+    const r = await saveOn({ title: { ...TITLE, title }, gh: { pull: { title } } });
+    assert.equal(r.code, 0, `${title}: ${r.text}`);
+    const live = await liveCard(r.dir);
+    assert.equal(live.text.split('\n')[1], `Title, by the builder: "${inside}"`);
+    assert.equal(live.row.prTitle, title, 'the row holds the real title: the question compares it with GitHub');
+  }
+  const r = await saveOn({ text: { does: 'It prints the word "why". Not checked: nothing.', effect: 'You see \u201cwhy\u201d. Rollback: not needed.' } });
+  assert.equal(r.code, 0, r.text);
+  assert.deepEqual((await liveCard(r.dir)).text.split('\n').slice(2, 4), ['Does: "It prints the word \'why\'. Not checked: nothing."', 'Effect: "You see \'why\'. Rollback: not needed."']);
 });
 
 test('PC48: the value comes from the config that is committed on main: "on" in the file of a branch makes no live card, and an old file there does not switch it off', async () => {
