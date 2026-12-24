@@ -97,7 +97,10 @@ test('U4 a tile built on a failed read shows a dash, never 0', () => {
   const none = { sessions: false, heldLanes: false, activeLanes: false };
   const shown = values(none);
   expect([shown.Live, shown['Needs Dave'], shown['Active lanes']]).toEqual(['-', '-', '-']);
+  // Rule breaks folds the state files of the LIVE sessions: with no roster it folds nothing.
+  expect(shown['Rule breaks']).toBe('-');
   const lines = words(StatTiles({ tiles, databaseOk: true, reads: none }));
+  expect(lines).not.toContain('no runs');
   expect(lines).not.toContain('working 0');
   expect(lines).not.toContain('blocked 0');
 });
