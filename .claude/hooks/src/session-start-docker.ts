@@ -15,6 +15,7 @@ import { execSync, spawn } from 'child_process';
 import { readFileSync, existsSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
+import { connect } from 'net';
 import type { SessionStartInput, HookOutput } from './shared/types.js';
 import { isCompactSource } from './shared/session-source.js';
 import { isEngineHost } from './shared/engine-host.js';
@@ -161,6 +162,22 @@ async function startContainerWithRetry(): Promise<{ success: boolean; message: s
   return { success: false, message: `Failed after ${MAX_RETRIES} attempts` };
 }
 
+const PORT_LIMIT_MS = 500;
+
+/** True when PostgreSQL answers on the container's port: an SSLRequest gets one byte, S or N. */
+function databaseAnswers(): Promise<boolean> {
+  const set = Number(process.env.POSTGRES_PORT);
+  const port = Number.isInteger(set) && set > 0 && set < 65536 ? set : 5432;
+  return new Promise(resolve => {
+    const socket = connect({ host: '127.0.0.1', port }, () => socket.write(Buffer.from([0, 0, 0, 8, 4, 210, 22, 47])));
+    const done = (answer: boolean) => { clearTimeout(timer); socket.destroy(); resolve(answer); };
+    const timer = setTimeout(() => done(false), PORT_LIMIT_MS);
+    socket.once('data', data => done(data.length === 1 && (data[0] === 0x53 || data[0] === 0x4e)));
+    socket.once('error', () => done(false));
+    socket.once('close', () => done(false));
+  });
+}
+
 /**
  * Print a context output. Under cursor-agent (the review engine) print the neutral output instead:
  * SessionStart text can reach the review model (seat ruling, Tier B). The docker work above still
@@ -199,6 +216,12 @@ export async function main(): Promise<void> {
       console.log(JSON.stringify({ result: 'continue' }));
       return;
     }
+  }
+
+  // The database answers: no Docker command is needed.
+  if (await databaseAnswers()) {
+    console.log(JSON.stringify({ result: 'continue' }));
+    return;
   }
 
   // Check if Docker is available

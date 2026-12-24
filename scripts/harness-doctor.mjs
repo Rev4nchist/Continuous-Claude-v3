@@ -1277,6 +1277,7 @@ function traceOffByEnv(home) {
  *   neither activity file has a live row: WARN "no activity signal" (never a vacuous PASS).
  *   activity and no <home>/.claude/cache/hook-trace-YYYY-MM-DD.jsonl: FAIL (also when the activity is old).
  *   the newest activity is more than 6 h old (a day file exists): PASS, detail starts "info: idle".
+ *   the activity day has a .dropped counter (its day file is full): WARN.
  *   activity and no live row (source live) in the newest day files: FAIL.
  *   the newest activity is more than 30 min newer than the newest live trace row of any name: FAIL.
  *   per name: the newest activity is a guard-decisions row whose hook is in HOT_PROGRAMS, or an identity-probe row. The newest live
@@ -1313,6 +1314,9 @@ function hookTraceFreshBody(o) {
   const days = existsSync(cacheDir) ? readdirSync(cacheDir).filter((f) => TRACE_DAY_FILE.test(f)).sort().reverse() : [];
   if (!days.length) return result('FAIL', 'hooks', 'trace-fresh', `${seen}, but no hook-trace-YYYY-MM-DD.jsonl under ${fwdPath(cacheDir)}: the tracer writes nothing (run the hooks build and sync-to-active.sh --changed, then check the mode file)`);
   if (Date.now() - activity.ts > TRACE_IDLE_MS) return result('PASS', 'hooks', 'trace-fresh', `info: idle, the newest ${seen} is more than 6 h old, so the tracer is not judged now`);
+  // A full day file is not a stopped tracer: the writer drops the rows past its cap and counts them in .dropped.
+  const full = join(cacheDir, `hook-trace-${new Date(activity.ts).toISOString().slice(0, 10)}.dropped`);
+  if (existsSync(full)) return result('WARN', 'hooks', 'trace-fresh', `the trace day file is full, so later rows are dropped and the tracer cannot be judged today: ${fwdPath(full)}`);
   const live = newestLiveTrace(cacheDir, days);
   if (live === null) return result('FAIL', 'hooks', 'trace-fresh', `${seen}, but no live trace row (source live) in the newest ${Math.min(days.length, TRACE_DAY_FILES_READ)} day file(s) under ${fwdPath(cacheDir)}: only test or probe rows, or none`);
   const lag = activity.ts - live;

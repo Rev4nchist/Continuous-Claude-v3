@@ -86,7 +86,7 @@ var HOT_PROGRAMS = [
   "smarter-everyday",
   "test-run-tracker"
 ];
-var DAY_CAP_BYTES = 32 * 1024 * 1024;
+var DAY_CAP_BYTES = 128 * 1024 * 1024;
 var PRUNE_DAYS = 10;
 var STDIN_KEEP = 64 * 1024;
 var STDOUT_KEEP = 8 * 1024;
@@ -374,6 +374,7 @@ import { execSync } from "child_process";
 import { readFileSync } from "fs";
 import { homedir as homedir2 } from "os";
 import { join as join2 } from "path";
+import { connect } from "net";
 
 // src/shared/session-source.ts
 var COMPACT_SOURCE = "compact";
@@ -497,6 +498,23 @@ async function startContainerWithRetry() {
   }
   return { success: false, message: `Failed after ${MAX_RETRIES} attempts` };
 }
+var PORT_LIMIT_MS = 500;
+function databaseAnswers() {
+  const set = Number(process.env.POSTGRES_PORT);
+  const port = Number.isInteger(set) && set > 0 && set < 65536 ? set : 5432;
+  return new Promise((resolve2) => {
+    const socket = connect({ host: "127.0.0.1", port }, () => socket.write(Buffer.from([0, 0, 0, 8, 4, 210, 22, 47])));
+    const done = (answer) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve2(answer);
+    };
+    const timer = setTimeout(() => done(false), PORT_LIMIT_MS);
+    socket.once("data", (data) => done(data.length === 1 && (data[0] === 83 || data[0] === 78)));
+    socket.once("error", () => done(false));
+    socket.once("close", () => done(false));
+  });
+}
 function printContext(input, output) {
   console.log(JSON.stringify(isEngineHost(input) ? { result: "continue" } : output));
 }
@@ -522,6 +540,10 @@ async function main() {
       console.log(JSON.stringify({ result: "continue" }));
       return;
     }
+  }
+  if (await databaseAnswers()) {
+    console.log(JSON.stringify({ result: "continue" }));
+    return;
   }
   if (!isDockerAvailable()) {
     const output2 = {
