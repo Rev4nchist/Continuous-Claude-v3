@@ -2643,3 +2643,25 @@ describe('H1 a create the gate cannot read is denied in a covered app folder', (
     expect(passes(bash(rest('repos/acme/stray/pul%6cs'), '/work/stray'))).toBe(true);
   });
 });
+
+// Same card, second hole (row F2 of the full test): an action that names CCv3 reads its flag from the folder of the command,
+// so a folder with its own config and no decisions key only gets a warning.
+describe('H2 an action that names CCv3 is denied from a folder whose own config has no decisions key', () => {
+  const CC = 'Rev4nchist/Continuous-Claude-v3';
+  const judged = (command: string, cwd: string, home: Record<string, boolean>): Decision => {
+    const d = deps({ config: JSON.stringify({ decisions: home }) });
+    const read = d.readFile;
+    return decide(bash(command, cwd), { ...d, readFile: (p) => (slash(p) === '/work/stray/review-router.config.json' ? '{}' : read(p)) });
+  };
+  it.each([
+    ['merge', `gh pr merge 7 --merge --repo ${CC}`, { enforce: true }],
+    ['merge by api', `gh api -X PUT repos/${CC}/pulls/7/merge -f sha=${HEAD}`, { enforce: true }],
+    ['open', `gh api repos/${CC}/pulls -X POST -f head=feat -f base=main -f title=t -F draft=true -F body=@/work/cc/b.md`, { enforce: true }],
+    ['land', 'pwsh -File /work/cc/scripts/github/land-pr.ps1 -Pr 7', { enforce: true }],
+    ['push', 'git -C /work/cc push fork feat', { enforce: true, enforcePush: true }],
+  ])('H2 %s', (_name, command, home) => {
+    // Breaks when: the flag of a CCv3 action is read from the folder the command starts in.
+    expect(judged(command, '/work/cc', home).action, 'control: denied in the CCv3 folder').toBe('deny');
+    expect(judged(command, '/work/stray', home).action).toBe('deny');
+  });
+});
