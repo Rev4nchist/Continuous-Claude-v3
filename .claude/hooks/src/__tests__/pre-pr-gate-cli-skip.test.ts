@@ -23,7 +23,8 @@ const REMOTES = 'fork\thttps://github.com/Rev4nchist/Continuous-Claude-v3.git (f
 const BODY_TEXT = 'default body\n';
 const BODY_PATH = resolve('/work/default-body.md');
 const BODY_ARG = BODY_PATH.replace(/\\/g, '/');
-const CREATE = `gh pr create --body-file ${BODY_ARG}`;
+// narrow design: the tap rows run the one accepted form (explicit head, base main, one body file); gh pr create is refused before the tap is read
+const CREATE = `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f base=main -f title=t -F draft=true -F body=@${BODY_ARG}`;
 const SKIP_LABEL = 'Skip the CLI review for this head';
 const KEY = 'Rev4nchist/Continuous-Claude-v3@feat/x';
 const sha256 = (t: string) => createHash('sha256').update(t).digest('hex');
@@ -263,8 +264,10 @@ describe('KM: one cli-skip tap serves one create (PR 576 follow-up, item 1)', ()
     // Breaks when: the separator class is too strict and a plain earlier gh call hides or doubles the create.
     for (const first of ['gh pr list', 'gh x', 'gh issue view 1']) {
       const s = store({ [tap()]: { label: SKIP_LABEL } });
-      expect(verdict(`${first} ; gh pr create --draft --body-file ${BODY_ARG}`, s), first).not.toBe('deny');
-      expect(s.used, first).toEqual([tap()]);
+      // narrow design: a second command before the create is a chain, so it is refused (create-unread) and the tap stays unused
+      // The create is the accepted form, so only the chain can refuse it.
+      expect(verdict(`${first} ; ${CREATE}`, s), first).toBe('deny');
+      expect(s.used, first).toEqual([]);
     }
   });
 });

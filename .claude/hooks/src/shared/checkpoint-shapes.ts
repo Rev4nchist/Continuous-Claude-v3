@@ -170,7 +170,7 @@ export function isReadyShape(raw: string): boolean {
  * losing the program name (CLI run 1 finding 3 and the seat's read, V7.6). The match is on the raw text, with no lexer. FILE_QUERY_FLAG must hold too, which
  * keeps a false deny on prose rare. A part that starts with a read command and runs nothing inside itself is still excused (fileFedLine).
  */
-const GH_API_GRAPHQL = /\bapi[ \t]+(?:[^\s|;&]+[ \t]+)*?graphql\b/i;
+const GH_API_GRAPHQL = /\bapi[ \t]+(?:[^\s|;&]+[ \t]+)*?(?:(?:https?:\/\/[^\s\/|;&]+)?\/)?graphql(?![\w-])/i;
 /** A query fed from a file or stdin: -F or -f or --field or --raw-field query=@x (the value may touch the flag), or --input in any spelling. */
 const FILE_QUERY_FLAG = /(?:^|[ \t])(?:-[Ff]|--field|--raw-field)(?:=|[ \t]*)query=@|(?:^|[ \t])--input(?:=|[ \t]|$)/i;
 /** A part that runs another command inside itself: its read command is no longer only a read. */

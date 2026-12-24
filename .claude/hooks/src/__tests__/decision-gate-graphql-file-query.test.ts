@@ -81,6 +81,8 @@ function ask(command: string, where: keyof typeof dirs = 'cc', tool = 'Bash', ex
 
 const FILE_FED: [string, string][] = [
   ['-F query=@file', 'gh api graphql -F query=@q.graphql'],
+  ['the /graphql path', 'gh api /graphql -F query=@q.graphql'],
+  ['the full graphql URL', 'gh api https://api.github.com/graphql --input body.json'],
   ['-f query=@file', 'gh api graphql -f query=@q.graphql'],
   ['--field query=@file', 'gh api graphql --field query=@q.graphql'],
   ['--raw-field query=@file', 'gh api graphql --raw-field query=@q.graphql'],

@@ -264,6 +264,7 @@ import {
   coverageOf, ghKey, ghRemote, keyRepo, needsGithubField, oneLine, openPrKey, pushDefaults, pushKey, readRegistry, underLiveRoot, type GitRun, type Registry,
 } from './shared/tap-scope.js';
 import { bodyDiffers, draftCreateOf, hasGoRow, readGoRows, stampProves, type GoRowFile } from './shared/standing-open.js';
+import { createRefusal, namesOtherCall, onePrCreate, readCreates, type ReadCreate } from './shared/create-reader.js';
 // @ts-ignore TS7016: repo-identity.mjs has no declaration file (tap-scope.ts imports it the same way; esbuild bundles it).
 import { stripCredentials } from '../../../scripts/github/lib/repo-identity.mjs';
 
@@ -1231,6 +1232,27 @@ const SAFE_API_KEY = new Set(['title', 'body', 'draft', 'maintainer_can_modify']
 const API_PULLS_PATH = /\/pulls\/?(?:\?.*)?$/i;
 const NOT_LITERAL_WORD = 'a word that is not a literal (a variable or a substitution outside a title or body value)';
 
+/** A field with a plain key other than head and issue (also not as head[] or issue[]), its value plain or in quotes. */
+const FIELD_WORD = /^(?:(?!(?:head|issue)(?:\[\])?=)[a-z_]+(?:\[\])?=(?:[^"'$`{}()*?[\]]*|"[^"]*"|'[^']*')|"(?!(?:head|issue)(?:\[\])?=)[a-z_]+(?:\[\])?=[^"]*"|'(?!(?:head|issue)(?:\[\])?=)[a-z_]+(?:\[\])?=[^']*')$/i;
+/** The value of --jq or -H: nothing the shell turns into another word. */
+const PLAIN_WORD = /^(?:[^"'$`{}()*?[\]]*|"[^"$`]*"|'[^']*')$/;
+
+/**
+ * True when every word beside the endpoint is on this closed list, so the call can send no head (a pull create needs one). A list of the bad
+ * spellings cannot be complete: gh also reads `-f=head=x` and `-ifhead=x`, and the shell can make `head` out of `[h]ead`.
+ */
+function sendsNoHead(args: Call['words'], endpoint: Call['words'][number]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i].raw;
+    if (args[i] === endpoint || /^(?:--silent|--paginate|--include|-i)$/.test(flag)) continue;
+    const shape = /^(?:-f|-F|--field|--raw-field)$/.test(flag) ? FIELD_WORD : /^(?:-X|--method)$/.test(flag) ? /^[A-Za-z]+$/ : /^(?:-q|--jq|-H|--header)$/.test(flag) ? PLAIN_WORD : null;
+    const value = args[i + 1];
+    if (shape === null || value === undefined || !shape.test(value.raw)) return false;
+    i++;
+  }
+  return true;
+}
+
 function createCallOf(call: Call): AstCreate | null {
   const w = call.words;
   if (w.length < 3 || progName(w[0].lit) !== 'gh') return null;
@@ -1253,12 +1275,19 @@ function createCallOf(call: Call): AstCreate | null {
   if (sub(1) !== 'api') return null;
   const args = w.slice(2);
   const valueFlag = (l: string | null | undefined): boolean => l != null && (API_FIELD.test(l) || API_VALUE.has(l));
-  const endpoint = args.find((a, i) => a.lit !== null && !a.lit.startsWith('-') && !valueFlag(args[i - 1]?.lit));
-  if (!endpoint || !API_PULLS_PATH.test(endpoint.lit as string)) return null;
   const flags = args.map((a) => a.lit ?? '');
   const post = flags.some((l, i) => (/^(?:-X|--method)$/i.test(l) && /^POST$/i.test(flags[i + 1] ?? '')) || /^(?:-XPOST|--method=POST)$/i.test(l));
   const anyMethod = flags.some((l) => /^(?:-X|--method)/i.test(l));
   const field = flags.some((l) => /^(?:-[fF]|--(?:raw-field|field|input))/.test(l));
+  // Seat ruling 12-17 (aegis B): the endpoint word itself is not a literal (a variable, a substitution, a splat): the call may be the pull list, so it is unread, not "no create".
+  const freeWord = args.find((a, i) => !a.raw.startsWith('-') && !valueFlag(args[i - 1]?.lit));
+  // Review of 79f86beb2, critic 1 (`.../issues/$N/comments`): a call whose endpoint text names another call and which can send no head opens nothing.
+  if (freeWord?.lit === null && namesOtherCall(freeWord.raw) && sendsNoHead(args, freeWord)) return null;
+  if ((freeWord === undefined || freeWord.lit === null) && (post || field || args.some((a) => a.lit === null && a !== freeWord && !a.raw.startsWith('"')))) {
+    return { read: BAD(NOT_LITERAL_WORD), cwdBefore, text };
+  }
+  const endpoint = args.find((a, i) => a.lit !== null && !a.lit.startsWith('-') && !valueFlag(args[i - 1]?.lit));
+  if (!endpoint || !API_PULLS_PATH.test(endpoint.lit as string)) return null;
   if (!post && !(field && !anyMethod)) return null;
   const lits: string[] = [];
   for (const a of args) {
@@ -2283,6 +2312,19 @@ function ghFlagFirstDenies(raw: string, tool: string | undefined, deps: Deps, cw
  * app text (homeFlags), a CCv3 folder or a folder git cannot place the plain text, an uncovered folder nothing (as for every create and merge).
  */
 const GRAPHQL_FILE_WHY = 'a gh api graphql call reads its query from a file, from stdin or from a request body (--input), so this gate cannot read what it sends: a mutation there could mark a PR ready or change a PR with no tap. Put the query inline in the command: gh api graphql -f query=\'...\'. Prose that only names this form (a commit message, a note) should say "a file-fed query".';
+function createShapeDenies(raw: string, tool: string | undefined, deps: Deps, cwd: string, shell: 'bash' | 'pwsh'): Deny[] {
+  // Card stamp-check-in-decision-gate (counsel T2 to T4): the old parser does not see every create, so the one broad trigger is asked here too.
+  const name = tool ?? 'Bash';
+  const reads = readCreates(name.startsWith('mcp__plugin_desktop-commander') ? raw : blankInertQuotes(raw, name), name);
+  const refused = reads.filter((r) => r.verdict === 'unread' && r.field !== 'body');
+  if (refused.length === 0 || onePrCreate(raw, name)) return [];
+  const dirs = rawDirs(raw, tool, cwd, shell, deps.home).filter((d) => !isUnexpanded(d));
+  const lost = rawDirList(raw, tool, cwd, shell).some((d) => isUnexpanded(d) && knownDirs([d], deps.home).length === 0);
+  // Only a repo flag or an api path names the target; the repo's name inside a title or a body does not.
+  const named = new RegExp(`(?:-R|--repo)[= ]+['"]?(?:https://github\\.com/)?${CCV3_REPO}|repos/${CCV3_REPO}/pulls`, 'i').test(raw);
+  if (!named && !lost && !dirs.some((d) => ccv3OrUnplaced(deps, d))) return [];
+  return [deny('create-unread', createRefusal(refused) ?? '')];
+}
 function graphqlFileDenies(raw: string, tool: string | undefined, deps: Deps, cwd: string, shell: 'bash' | 'pwsh'): Deny[] {
   if (!fileFedGraphql(raw)) return [];
   const dirs = rawDirs(raw, tool, cwd, shell, deps.home).filter((d) => !isUnexpanded(d));
@@ -3317,14 +3359,45 @@ function judgeCreate(s: Shape, deps: Deps, dir: string, cmd: CmdRepo, input: Hoo
   // Round 3 C1 (seat ruling A): both paths read the head from the raw tail, not from the &-cut text.
   if (route === 'app') return judgeAppCreate(s.tail ?? s.ftext ?? s.text!, s.pwsh === true, deps, dir, cmd, s.read);
   if (route === 'foreign') return deny('repo-foreign', goThereWhy(cmd.repo!));
+  const tool = input.tool_name || input.tool || 'Bash';
+  const shellText = readShellCommand(input);
+  const raw = shellText.kind === 'command' ? shellText.text : '';
+  const reads = readCreates(tool.startsWith('mcp__plugin_desktop-commander') ? raw : blankInertQuotes(raw, tool), tool);
+  // This gate has no body rule, and its route already judged the repo of an {owner}/{repo} api path: pre-pr-gate refuses both.
+  // Such an entry is left to the old check, which judged each create of the command on its own shape.
+  const plainPr = onePrCreate(raw, tool);
+  const left = (r: (typeof reads)[number]): boolean => r.verdict === 'unread' && (r.field === 'body' || plainPr);
+  // Seat ruling N14: an old deny stays a deny. Where the reader also calls the create unread, its text says what to fix.
+  const hard = reads.filter((r) => r.verdict === 'unread' && !left(r));
+  const say = (d: Decision): Decision => (d.action === 'deny' && hard.length > 0 ? { ...d, reason: deny(d.pattern, createRefusal(hard) ?? '').reason } : d);
   // G4: the CCv3 head is read from the base cut (any & ends it), as in base main 7a0e2f34. Round 3 C1: from one known place, once.
   const cr = s.read ?? createRead(s.tail ?? s.text!, s.pwsh === true);
-  if (cr.bad !== null) return deny('head-unresolved', createBadWhy(dir, cr.bad));
-  if (cr.heads.length > 1) return deny('head-unresolved', createBadWhy(dir, `two head values (${cr.heads.join(', ')}); gh takes the last`));
+  if (cr.bad !== null) return say(deny('head-unresolved', createBadWhy(dir, cr.bad)));
+  if (cr.heads.length > 1) return say(deny('head-unresolved', createBadWhy(dir, `two head values (${cr.heads.join(', ')}); gh takes the last`)));
   const branch = readBranch(cr.heads[0] ?? null, deps, dir);
+  // Seat ruling A (card stamp-check-in-decision-gate): the old checks run first and keep their texts. Where they would allow, the shared strict reader
+  // (the one pre-pr-gate uses) judges again: an unread create or more than one create is refused, and the tap is checked for the head the reader names,
+  // with no early allow for the branch main.
+  const first = openPrFor(branch, true, s, deps, dir, input);
+  if (first.action === 'deny') return say(first);
+  if (reads.length === 0 || hard.length > 0) return deny('head-unresolved', createRefusal(reads.filter((r) => !left(r))) ?? '');
+  // Each create of the command needs the tap of its own head (the one-create rule is pre-pr-gate's: one tap spend there).
+  for (const read of reads.filter((r): r is ReadCreate => r.verdict === 'read')) {
+    const named = readBranch(read.head, deps, dir);
+    // Seat ruling B1: the branch main stays not gated only when both readings say main and the create names no owner and no other repo.
+    const ownMain = read.owner === '' && (read.repo === '' || read.repo.toLowerCase() === CCV3_REPO.toLowerCase());
+    if (named === branch && (branch !== 'main' || ownMain)) continue;
+    const d = openPrFor(named, false, s, deps, dir, input);
+    if (d.action === 'deny') return d;
+  }
+  return first;
+}
+
+/** The open-pr tap (or the standing yes) of one head branch of a CCv3 create. `allowMain`: the branch main is not gated by the old reading of the text. */
+function openPrFor(branch: string, allowMain: boolean, s: Shape, deps: Deps, dir: string, input: HookInput): Decision {
   // An empty head (detached HEAD, or no head the text names) cannot be tied to a tap: deny, never allow.
   if (branch === '') return deny('head-unresolved', `the head branch of this create cannot be named in ${dir} (detached HEAD?), so its open-pr decision cannot be found. Name the head (gh pr create --head <branch>) or run the command from the repo on a branch.`);
-  if (branch === 'main') return ALLOW;
+  if (branch === 'main' && allowMain) return ALLOW;
   const r = deps.git(dir, ['rev-parse', `${branch}^{commit}`]);
   if (r.status !== 0) return deny('head-unresolved', `cannot read the head of ${branch} in ${dir}, so its open-pr decision cannot be found. Run the command again from the repo.`);
   const head = r.stdout.trim();
@@ -4310,6 +4383,7 @@ function judgeCommand(input: HookInput, deps: Deps, notes: Set<string>, denies: 
   for (const d of hiddenGhDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   for (const d of ghFlagFirstDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   for (const d of graphqlFileDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
+  for (const d of createShapeDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   return denies;
 }
 /**

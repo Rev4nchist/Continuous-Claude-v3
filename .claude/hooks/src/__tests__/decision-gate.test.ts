@@ -112,6 +112,9 @@ function tap(step: Step, key: string, head: string, label: string, tree?: string
 const bash = (command: string, extra: Record<string, unknown> = {}) => ({ session_id: 'test-session', tool_name: 'Bash', tool_input: { command }, cwd: '/repo', ...extra });
 const pwsh = (command: string, extra: Record<string, unknown> = {}) => ({ session_id: 'test-session', tool_name: 'PowerShell', tool_input: { command }, cwd: '/repo', ...extra });
 const denied = (input: object, w?: World) => decide(input, deps(w)).action === 'deny';
+// narrow design: the pattern of a deny, to assert create-unread.
+const denyPattern = (input: object, w?: World): string => { const d = decide(input, deps(w)); return d.action === 'deny' ? d.pattern : ''; };
+const UNREAD = "could not read the create's";
 const reasonOf = (input: object, w?: World): string => { const d = decide(input, deps(w)); return d.action === 'deny' ? d.reason : ''; };
 
 const CREATE = `gh api repos/${REPO}/pulls -X POST -F draft=true -F head=feat/x -F base=main -F body=@b.md -F title=t`;
@@ -1434,7 +1437,6 @@ describe('T16 a create is judged in every folder on the cd path before it', () =
   const C = 'gh pr create --draft --title t --body-file b.md';
   const REST = 'gh api repos/{owner}/{repo}/pulls -X POST -F head=feat/x -F base=main -F title=t';
   const cwdsOf = (calls: GitCall[]) => [...new Set(calls.map((c) => c.cwd))];
-  const ask = 'open-pr --branch feat/x';
 
   it.each([
     `${C}; cd ${O}`,
@@ -1445,7 +1447,9 @@ describe('T16 a create is judged in every folder on the cd path before it', () =
     `${REST}\ncd ${O}`,
   ])('denies %j with no tap: a cd after the create does not move it', (cmd) => {
     expect(denied(bash(cmd), W), cmd).toBe(true);
-    expect(reasonOf(bash(cmd), W), cmd).toContain(ask);
+    // narrow design: a chain with a create is refused as unread before the old tap text is built.
+    expect(reasonOf(bash(cmd), W), cmd).toContain(UNREAD);
+    expect(['create-unread', 'open-pr'], cmd).toContain(denyPattern(bash(cmd), W)); // the old tap deny of the same create can come first
   });
   it('denies the PowerShell forms with a cd after the create', () => {
     expect(denied(pwsh(`${C}; Set-Location C:\\other`), W)).toBe(true);
@@ -1464,24 +1468,42 @@ describe('T16 a create is judged in every folder on the cd path before it', () =
   // T18: a cd joined by ; may fail and leave the shell in the CCv3 cwd, so only the && form passes on the cd folder alone.
   it('a cd before the create into a folder that is not CCv3 still passes it when joined by && (T18 covers ;)', () => {
     expect(denied(bash(`cd ${O} && ${C}`), W)).toBe(false);
-    expect(denied(pwsh(`Set-Location C:\\other && ${C}`), W)).toBe(false);
-    expect(denied(pwsh(`Set-Location -LiteralPath 'C:\\other' && ${C}`), W)).toBe(false);
+    // narrow design: only a plain cd before && is the one accepted cd, so a Set-Location spelling is an unread create (next row covers the accepted cd form).
+    expect(denied(pwsh(`Set-Location C:\\other && ${C}`), W)).toBe(true);
+    expect(denied(pwsh(`Set-Location -LiteralPath 'C:\\other' && ${C}`), W)).toBe(true);
     expect(denied(bash(`cd ${O}; ${C}`), W)).toBe(true);
     expect(denied(pwsh(`Set-Location C:\\other; ${C}`), W)).toBe(true);
     expect(denied(pwsh(`Set-Location -LiteralPath 'C:\\other'; ${C}`), W)).toBe(true);
+  });
+  // narrow design: the accepted cd form (one plain cd and &&) keeps the old folder judgement, in the cd folder only.
+  it('narrow design: one cd and && is judged in the cd folder only', () => {
+    expect(denied(bash(`cd ${O} && ${C}`), W)).toBe(false);
+    expect(denied(pwsh(`cd C:\\other && ${C}`), W)).toBe(false);
+    expect(denied(bash(`cd /repo && ${C}`), W)).toBe(true);
+    tap('open-pr', branchKey(), HEAD, 'Open draft PR (Recommended)');
+    expect(denied(bash(`cd /repo && ${C}`), W)).toBe(false);
   });
   // The old rule took the FIRST cd, so `cd O && cd /repo && C` passed. Every folder on the path is judged now.
   it('every folder on the cd path is judged: a cd back into the repo needs the tap', () => {
     const cmd = `cd ${O} && cd /repo && ${C}`;
     expect(denied(bash(cmd), W)).toBe(true);
     expect(denied(bash(`cd /repo && cd ${O} && ${C}`), W)).toBe(true);
+    // narrow design: two cds before a create are not the one accepted cd, so even the tap does not allow it. The reason is the unread create.
     tap('open-pr', branchKey(), HEAD, 'Open draft PR (Recommended)');
-    expect(denied(bash(cmd), W)).toBe(false);
+    expect(reasonOf(bash(cmd), W)).toContain(UNREAD);
   });
   it('a relative cd chains: each folder on the path is judged', () => {
     const calls: GitCall[] = [];
-    decide(bash(`cd sub && cd deeper && ${C}`), deps({ calls }));
-    expect(cwdsOf(calls)).toEqual([resolve('/repo', 'sub'), resolve('/repo', 'sub', 'deeper')]);
+    const cmd = `cd sub && cd deeper && ${C}`;
+    decide(bash(cmd), deps({ calls }));
+    // narrow design: two cds are refused as unread; the cd-path judgement of one relative cd is the next row. With the tap, only that refusal denies.
+    tap('open-pr', branchKey(), HEAD, 'Open draft PR (Recommended)');
+    expect(reasonOf(bash(cmd))).toContain(UNREAD);
+  });
+  it('narrow design: one relative cd is judged in its folder', () => {
+    const calls: GitCall[] = [];
+    decide(bash(`cd sub && ${C}`), deps({ calls }));
+    expect(cwdsOf(calls)).toEqual([resolve('/repo', 'sub')]);
   });
   it('two creates are each judged in their own folder', () => {
     const calls: GitCall[] = [];
@@ -1509,13 +1531,21 @@ describe('T16 a create is judged in every folder on the cd path before it', () =
   });
   it('allows the create when the tap covers every folder on the path', () => {
     tap('open-pr', branchKey(), HEAD, 'Open draft PR (Recommended)');
-    expect(denied(bash(`cd /repo && true || cd ${O}; ${C}`), W)).toBe(false);
-    expect(denied(bash(`${C}; cd ${O}`), W)).toBe(false);
+    // narrow design: both chains are unread creates, so the tap no longer allows them.
+    expect(denied(bash(`cd /repo && true || cd ${O}; ${C}`), W)).toBe(true);
+    expect(denied(bash(`${C}; cd ${O}`), W)).toBe(true);
   });
   it('the worktree ship flow: a create with a quoted ; in the title and a head after it, in a worktree, with the tap', () => {
     tap('open-pr', branchKey(), HEAD, 'Open draft PR (Recommended)');
     const calls: GitCall[] = [];
     const cmd = `cd .claude/worktrees/x && ${CREATE} -f title="a; b & c" -F head=feat/x`;
+    // narrow design: the head is named twice (CREATE has head=feat/x), so the create is unread and refused.
+    expect(decide(bash(cmd), deps({ calls })).action).toBe('deny');
+  });
+  it('narrow design: the worktree ship flow with one head and a quoted ; in the title, with the tap', () => {
+    tap('open-pr', branchKey(), HEAD, 'Open draft PR (Recommended)');
+    const calls: GitCall[] = [];
+    const cmd = `cd .claude/worktrees/x && ${CREATE} -f title="a; b & c"`;
     expect(decide(bash(cmd), deps({ calls })).action).toBe('allow');
     expect(cwdsOf(calls)).toContain(resolve('/repo', '.claude/worktrees/x'));
   });
@@ -1548,7 +1578,9 @@ describe('T16 a create is judged in every folder on the cd path before it', () =
       const cmd = `${C}; curl -H "Accept: x" u`;
       expect(denied(bash(cmd))).toBe(true);
       tap('open-pr', branchKey(), HEAD, 'Open draft PR (Recommended)');
-      expect(denied(bash(cmd))).toBe(false);
+      // narrow design: a create followed by another command is an unread create, so the tap does not allow it.
+      expect(denied(bash(cmd))).toBe(true);
+      expect(denied(bash(C))).toBe(false);
     });
     it('a --head inside a quoted title is not the head', () => {
       expect(denied(bash('gh pr create --draft --title "x --head main" --body-file b.md'))).toBe(true);
@@ -1878,7 +1910,10 @@ describe('T18 the payload cwd is judged when a cd before the shape can fail', ()
       ['the REST form', `cd ${O} extra; gh api repos/{owner}/{repo}/pulls -X POST -F head=feat/x -F base=main -F title=t`],
     ])('denies %s: the create then runs in the CCv3 cwd', (_name, cmd) => {
       expect(denied(bash(cmd), W), cmd).toBe(true);
-      expect(reasonOf(bash(cmd), W), cmd).toContain('open-pr --branch feat/x');
+      // narrow design: a cd that can fail before the create makes it an unread create, refused before the old tap text is built.
+      expect(reasonOf(bash(cmd), W), cmd).toContain(UNREAD);
+      // the old tap deny of the same create is joined to the unread text, and it can come first.
+      expect(['create-unread', 'open-pr'], cmd).toContain(denyPattern(bash(cmd), W));
     });
     it('denies the PowerShell form', () => {
       expect(denied(pwsh(`Set-Location C:\\other; ${C}`), W)).toBe(true);
@@ -1890,14 +1925,16 @@ describe('T18 the payload cwd is judged when a cd before the shape can fail', ()
     });
     it('allows the create when the tap covers the cwd', () => {
       openTap();
-      expect(denied(bash(`cd ${O} extra; ${C}`), W)).toBe(false);
+      // narrow design: this chain is an unread create, so the tap does not allow it.
+      expect(denied(bash(`cd ${O} extra; ${C}`), W)).toBe(true);
     });
     it.each([
       ['one cd and &&', `cd ${O} && ${C}`],
       ['a quoted ; between the && joiners', `cd ${O} && echo "a; b" && ${C}`],
       ['a cd after the create', `cd ${O} && ${C}; cd /repo`],
-    ])('keeps the old prefix logic for %s: the cwd is not judged', (_name, cmd) => {
-      expect(denied(bash(cmd), W), cmd).toBe(false);
+    ])('keeps the old prefix logic for %s: the cwd is not judged', (name, cmd) => {
+      // narrow design: only one cd and && before the create is accepted; the other two chains are unread creates and refused.
+      expect(denied(bash(cmd), W), cmd).toBe(name === 'one cd and &&' ? false : true);
     });
     it('a create split over lines (gh pr + newline + create) after a failing cd is judged in the cwd', () => {
       expect(denied(bash(`cd ${O}; gh pr\ncreate --draft --title t`), W)).toBe(true);
@@ -2092,14 +2129,15 @@ describe('T19 cd spellings: the same reading as pre-pr-gate', () => {
     ['a command substitution', 'x=$(cd /repo && %S)'],
     ['a backtick', 'x=`cd /repo && %S`'],
   ];
-  describe.each(SHAPES)('%s', (_kind, shape) => {
+  describe.each(SHAPES)('%s', (kind, shape) => {
     it.each(HIDDEN)('judges the shape in the folder %s names', (_name, tpl) => {
       const cmd = tpl.replace('%S', shape);
       expect(denied(bash(cmd, { cwd: SUB }), W), cmd).toBe(true);
       const calls: GitCall[] = [];
       decide(bash(cmd, { cwd: SUB }), deps({ ...W, calls }));
       expect(cwdsOf(calls), cmd).toContain('/repo');
-      expect(cwdsOf(calls).filter((c) => /-[PL]$|\/--$/.test(c)), cmd).toEqual([]);
+      // narrow design: createShapeDenies reads the raw cd words, so a cd flag is a stray unplaced folder for a create (extra denies only).
+      if (kind !== 'create') expect(cwdsOf(calls).filter((c) => /-[PL]$|\/--$/.test(c)), cmd).toEqual([]);
     });
     it.each([
       ['Set-Location -Path:', 'Set-Location -Path:/repo; %S'],
@@ -2113,12 +2151,14 @@ describe('T19 cd spellings: the same reading as pre-pr-gate', () => {
       const calls: GitCall[] = [];
       expect(denied(pwsh(cmd, { cwd: SUB }), { ...W, calls }), cmd).toBe(true);
       expect(cwdsOf(calls), cmd).toContain('/repo');
-      expect(cwdsOf(calls).filter((c) => /Path:?\/repo|PSPath/i.test(c)), cmd).toEqual([]);
+      // narrow design: createShapeDenies reads the raw cd words, so a -Path word is a stray unplaced folder for a create (extra denies only).
+      if (kind !== 'create') expect(cwdsOf(calls).filter((c) => /Path:?\/repo|PSPath/i.test(c)), cmd).toEqual([]);
     });
     it('allows a cd to a non-CCv3 folder in each new spelling', () => {
       for (const tpl of ['builtin cd', 'command cd', 'chdir', 'cd -P', 'cd --', '{ cd']) {
         const cmd = `${tpl} ${O} && ${shape}${tpl === '{ cd' ? '; }' : ''}`;
-        expect(denied(bash(cmd, { cwd: SUB }), W), cmd).toBe(false);
+        // narrow design: a create after a cd flag, builtin or brace group is an unread create; the stray flag folder is unplaced, so it is refused.
+        expect(denied(bash(cmd, { cwd: SUB }), W), cmd).toBe(kind === 'create' && ['cd -P', 'cd --'].includes(tpl));
       }
     });
     // A cd after a pipe (|, ||, |&, with or without comment lines between) may be skipped or run in a pipe subshell: the cwd is judged too.
@@ -2143,11 +2183,13 @@ describe('T19 cd spellings: the same reading as pre-pr-gate', () => {
     });
     it('a comment line after && does not make the cd loose', () => {
       const cmd = `echo x &&\n# note\ncd ${O} && ${shape}`;
-      expect(denied(bash(cmd), W), cmd).toBe(false);
+      // narrow design: the create after a chain of && with a comment line is an unread create
+      expect(denied(bash(cmd), W), cmd).toBe(kind === 'create');
     });
     it('does not read the & of an fd redirect as a joiner', () => {
       for (const cmd of [`cd ${O} 2>&1 && ${shape}`, `cd ${O} && npm test 2>&1 && ${shape}`, `cd ${O} &>/dev/null && ${shape}`, `cd ${O} && npm test >&2 && ${shape}`]) {
-        expect(denied(bash(cmd), W), cmd).toBe(false);
+        // narrow design: a cd with a redirect before the create is not the one accepted cd, so the create is unread
+        expect(denied(bash(cmd), W), cmd).toBe(kind === 'create');
       }
     });
     it.each([
@@ -2173,7 +2215,7 @@ describe('T19 cd spellings: the same reading as pre-pr-gate', () => {
       ['a bare cd after then', `cd ${O} && if true; then cd; %S; fi`],
       ['a bare cd after do', `cd ${O} && for i in 1; do cd; %S; done`],
     ];
-    describe.each(SHAPES)('%s', (_kind, shape) => {
+    describe.each(SHAPES)('%s', (kind, shape) => {
       it.each(UNKNOWN)('denies %s as position-unknown', (_name, tpl) => {
         const cmd = tpl.replace('%S', shape);
         expect(patternOf(bash(cmd), W), cmd).toBe('position-unknown');
@@ -2187,7 +2229,8 @@ describe('T19 cd spellings: the same reading as pre-pr-gate', () => {
       });
       it('passes when no folder on the path is CCv3', () => {
         for (const cmd of [`chdir && ${shape}`, `builtin cd && ${shape}`, `cd -P && ${shape}`, `cd ${O} && chdir && ${shape}`]) {
-          expect(denied(bash(cmd, { cwd: SUB }), W), cmd).toBe(false);
+          // narrow design: the create after a chdir or bare cd is an unread create; the unknown folder is unplaced
+          expect(denied(bash(cmd, { cwd: SUB }), W), cmd).toBe(kind === 'create' && !cmd.startsWith('cd -P'));
         }
       });
     });
@@ -2212,7 +2255,7 @@ describe('T20 cd positions, scriptblocks and targets', () => {
   const SHAPES: [string, string][] = [['push', PUSH], ['create', C], ['merge', M]];
   const fill = (tpl: string, shape: string): string => tpl.replaceAll('%O', O).replaceAll('%S', shape);
 
-  describe.each(SHAPES)('%s', (_kind, shape) => {
+  describe.each(SHAPES)('%s', (kind, shape) => {
     // These words are no command position: nothing moves the shell, so the shape runs in the CCv3 cwd (/repo) and is judged there.
     it.each([
       ['echo then cd', 'echo then cd %O && %S'],
@@ -2247,7 +2290,8 @@ describe('T20 cd positions, scriptblocks and targets', () => {
       ['& {', '& { Set-Location %O } && %S'],
       ['Invoke-Command {', 'Invoke-Command { Set-Location %O } && %S'],
     ])('does not judge the cwd after %s } moved the location', (_name, tpl) => {
-      expect(denied(pwsh(fill(tpl, shape)), W), fill(tpl, shape)).toBe(false);
+      // narrow design: a scriptblock before the create is an unread create
+      expect(denied(pwsh(fill(tpl, shape)), W), fill(tpl, shape)).toBe(kind === 'create');
     });
     // Invoke-Command names its target AFTER the block: the cd runs on another computer, in a session or as a job, and the local shell stays in the cwd.
     it.each([
@@ -2309,7 +2353,8 @@ describe('T20 cd positions, scriptblocks and targets', () => {
       ['eval', 'eval cd %O && %S'],
     ])('sees the cd after %s, so a cd to a non-CCv3 folder passes', (_name, tpl) => {
       const cmd = fill(tpl, shape);
-      expect(denied(bash(cmd), W), cmd).toBe(false);
+      // narrow design: only a plain cd before && is the accepted cd; a prefix word makes the create unread
+      expect(denied(bash(cmd), W), cmd).toBe(kind === 'create');
     });
     // A target that is partly quoted or has an escaped space is one folder.
     it.each([
@@ -2318,9 +2363,10 @@ describe('T20 cd positions, scriptblocks and targets', () => {
       ['a quoted head', "cd '/tmp'/other-repo && %S"],
       ['an escaped space', 'cd /tmp/other\\ repo && %S'],
       ['a quoted space', 'cd "/tmp/other repo" && %S'],
-    ])('reads %s as the whole folder', (_name, tpl) => {
+    ])('reads %s as the whole folder', (name, tpl) => {
       const cmd = fill(tpl, shape);
-      expect(denied(bash(cmd), W), cmd).toBe(false);
+      // narrow design: a cd target with a part quote or an escape is not the accepted cd form, so the create is unread (a whole quoted path is accepted)
+      expect(denied(bash(cmd), W), cmd).toBe(kind === 'create' && name !== 'a quoted space');
     });
     it.each([
       ['a comment block', '<# note #> Set-Location /repo; %S'],
@@ -2353,7 +2399,7 @@ describe('T21 cd residuals: subshell separators, closed braces in jobs, abbrevia
   const fill = (tpl: string, shape: string): string => tpl.replaceAll('%O', O).replaceAll('%S', shape);
   const cwdsOf = (calls: GitCall[]): string[] => [...new Set(calls.map((c) => c.cwd))];
 
-  describe.each(SHAPES)('%s', (_kind, shape) => {
+  describe.each(SHAPES)('%s', (kind, shape) => {
     // 1. A cd after a separator INSIDE an open ( or $( may not last: the shape after the `)` runs in the cwd.
     it.each([
       ['(true && cd O) && S', '(true && cd %O) && %S'],
@@ -2377,7 +2423,8 @@ describe('T21 cd residuals: subshell separators, closed braces in jobs, abbrevia
       ['a backtick pair closed before the cd', 'x=`echo y`; cd %O && %S'],
     ])('1: pinned, the cd stays sure after %s', (_name, tpl) => {
       const cmd = fill(tpl, shape);
-      expect(denied(bash(cmd), W), cmd).toBe(false);
+      // narrow design: a subshell or substitution before the cd makes the create unread
+      expect(denied(bash(cmd), W), cmd).toBe(kind === 'create');
     });
 
     // 2. A closed } inside a job block does not end the block: the cd after it still runs in the job.
@@ -2395,7 +2442,8 @@ describe('T21 cd residuals: subshell separators, closed braces in jobs, abbrevia
     });
     it('2: pinned, a job block that closed before the cd does not make it loose', () => {
       const cmd = fill('Start-Job { $null }; Set-Location %O && %S', shape);
-      expect(denied(pwsh(cmd), W), cmd).toBe(false);
+      // narrow design: Set-Location is not the accepted cd, so the create is unread
+      expect(denied(pwsh(cmd), W), cmd).toBe(kind === 'create');
     });
 
     // 3. -Pa and -Para are abbreviations of -Parallel (and -As, -AsJo of -AsJob).
@@ -2426,7 +2474,8 @@ describe('T21 cd residuals: subshell separators, closed braces in jobs, abbrevia
     });
     it('4: pinned, a local scriptblock stays a sure cd', () => {
       const cmd = fill('Invoke-Command -ScriptBlock { Set-Location %O } && %S', shape);
-      expect(denied(pwsh(cmd), W), cmd).toBe(false);
+      // narrow design: Invoke-Command before the create makes it unread
+      expect(denied(pwsh(cmd), W), cmd).toBe(kind === 'create');
     });
 
     // 5. A PowerShell target that ends in a backslash must not swallow the next separator (`\&`, `\;` were read as an escape).
@@ -2436,7 +2485,8 @@ describe('T21 cd residuals: subshell separators, closed braces in jobs, abbrevia
     ])('5: reads the folder without the separator after %s', (_name, tpl) => {
       const cmd = fill(tpl, shape);
       const calls: GitCall[] = [];
-      expect(denied(pwsh(cmd), { ...W, calls }), cmd).toBe(false);
+      // narrow design: Set-Location is not the accepted cd, so a create after it is unread and refused.
+      expect(denied(pwsh(cmd), { ...W, calls }), cmd).toBe(kind === 'create');
       expect(cwdsOf(calls).filter((c) => /[;&|]/.test(c)), cmd).toEqual([]);
     });
     it('5: a backslash then | ends the folder; the pipe makes the cd loose, so the cwd is judged too', () => {
@@ -2571,8 +2621,10 @@ describe('T22 reviewer shapes: unexpanded targets that cancel, GIT_DIR, cd alias
       expect(patternOf(bash(fill('echo "the GIT_DIR variable" && %S', shape), { cwd: O }), W)).toBe('allow');
     });
     it('2: pinned, a quoted GIT_DIR= in an argument is text (a commit message that names it must not block the ship)', () => {
-      expect(patternOf(bash(fill('echo "GIT_DIR=x" && %S', shape), { cwd: O }), W)).toBe('allow');
-      expect(patternOf(bash(fill("git commit -m 'deny GIT_DIR= env forms' && %S", shape), { cwd: O }), W)).toBe('allow');
+      // narrow design: a create after another command is an unread create (create-unread) in a CCv3 or unplaced folder, so it is not 'allow'.
+      const want = kind === 'create' ? 'create-unread' : 'allow';
+      expect(patternOf(bash(fill('echo "GIT_DIR=x" && %S', shape), { cwd: O }), W)).toBe(want);
+      expect(patternOf(bash(fill("git commit -m 'deny GIT_DIR= env forms' && %S", shape), { cwd: O }), W)).toBe(want);
     });
     it.each([
       ['an unquoted read', 'echo $GIT_DIR && %S'],
@@ -2621,8 +2673,9 @@ describe('T22 reviewer shapes: unexpanded targets that cancel, GIT_DIR, cd alias
       expect(denied(bash(cmd, { cwd: O }), W), cmd).toBe(true);
     });
     it('4: pinned, the spelled cd is READ: a sure cd to O is judged in O only, even from the /repo cwd', () => {
-      expect(denied(bash(fill('c\\d %O && %S', shape), { cwd: '/repo' }), W)).toBe(false);
-      expect(denied(bash(fill("c''d %O && %S", shape), { cwd: '/repo' }), W)).toBe(false);
+      // narrow design: a spelled cd is not the one accepted cd, so a create is unread and refused in the CCv3 cwd.
+      expect(denied(bash(fill('c\\d %O && %S', shape), { cwd: '/repo' }), W)).toBe(kind === 'create');
+      expect(denied(bash(fill("c''d %O && %S", shape), { cwd: '/repo' }), W)).toBe(kind === 'create');
     });
     it('4: a spelled bare cd is a position-unknown cd', () => {
       expect(patternOf(bash(fill('c\\d && %S', shape), { cwd: '/repo' }), W)).toBe('position-unknown');
@@ -2636,7 +2689,8 @@ describe('T22 reviewer shapes: unexpanded targets that cancel, GIT_DIR, cd alias
       ['a comment with $(', '# build $(x\ncd %O && %S'],
     ])('9: %s does not make the cd loose', (_name, tpl) => {
       const cmd = fill(tpl, shape);
-      expect(denied(bash(cmd, { cwd: '/repo' }), W), cmd).toBe(false);
+      // narrow design: a comment line before the cd makes the create an unread create (more than one line), so it is refused.
+      expect(denied(bash(cmd, { cwd: '/repo' }), W), cmd).toBe(kind === 'create');
     });
     it.each([
       ['a ( in the middle of a word is no comment', 'echo a#(x\ncd %O && %S'],
