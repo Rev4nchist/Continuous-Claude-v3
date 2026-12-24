@@ -26,7 +26,8 @@
  *
  * The flag: oneTap in review-router.config.json. `shadow` is the log above. `on` (Dave's own tap) makes live cards, the ones that Dave reads on his question:
  *   node scripts/github/pr-card.mjs save <pr> --head <sha> --text <writer answer> --title <title answer>
- *       both are the raw answer files of two read-only agents (docs/coordination/pr-card-prompts.md). Each answer also holds `head`, the full sha that the agent read.
+ *       both are the raw answer files of two read-only agents. Each answer also holds `head`, the full sha that the agent read. The prompts in
+ *       docs/coordination/pr-card-prompts.md do not ask for it yet: that text comes before the value goes to on. A session never adds it by hand.
  *       The card is saved only when the lint passes, no line poses as a line of the question, and the title answer is good: wrong 0, unsure 0, and the title of the PR
  *       now. The caller gives no text of its own. Exit 1 = no card, and Dave gets the old questions. A draft gets a card at HIGH and CRITICAL only, because its review
  *       pick comes before it is ready. A PR that does not go into main gets none. judge does not run with `on`.
@@ -256,13 +257,16 @@ function titleProblem(answer, title) {
 
 /**
  * Text that nobody may put on Dave's question, or null. The lines of the builder and of the agent follow the rules of the builder rows on the old question, where such a row
- * reads "text withheld". A card is refused, because it must be whole. A file name with a space or a letter outside plain ASCII could carry a sentence.
+ * reads "text withheld". A card is refused, because it must be whole. A letter that is not Latin can look like one, and a mark can draw as nothing: "State" with a Cyrillic a
+ * passes every word rule. A file name with a space, a bracket or a colon could carry a sentence. No tracked file that changed in three weeks of December 2026 breaks PLAIN_NAME.
  */
+const LOOK_ALIKE = /(?!\p{Script=Latin})\p{L}|\p{M}|\p{Default_Ignorable_Code_Point}/u;
+const PLAIN_NAME = /^[A-Za-z0-9._\-/@+]{1,120}$/;
 function posing(card) {
-  const lines = Object.entries({ title: card.title, Does: card.does, Effect: card.effect }).filter(([, text]) => posesOnScreen(text)).map(([name]) => name);
-  const files = [...card.surfaces.flatMap((s) => s.files), ...card.renames.flatMap((r) => [r.from, r.to])].filter((f) => !/^[\x21-\x7e]+$/.test(f));
+  const lines = Object.entries({ title: card.title, Does: card.does, Effect: card.effect }).filter(([, text]) => posesOnScreen(text) || LOOK_ALIKE.test(text)).map(([name]) => name);
+  const files = [...card.surfaces.flatMap((s) => s.files), ...card.renames.flatMap((r) => [r.from, r.to])].filter((f) => !PLAIN_NAME.test(f));
   if (lines.length > 0) return `reads like a line or an option of the question, or holds an odd character: ${lines.join(', ')}`;
-  return files.length > 0 ? `${files.length} file names hold a space or an odd character` : null;
+  return files.length > 0 ? `${files.length} file names are not plain (letters, digits and . _ - / @ +, at most 120 characters)` : null;
 }
 
 /** The text on Dave's question: the card with no Options line, because the real options stand below it, and with the session that made it. */
@@ -277,7 +281,8 @@ function liveText(card, by) {
  * its own. Returns { ok: true, row } or { ok: false, why }: then nothing was saved.
  */
 export function saveLive({ dir, facts, writer, title, headNow, by, now = new Date() }) {
-  if (!by) throw new Error('a live card names the session that made it, and CLAUDE_CODE_SESSION_ID is not set');
+  // The value stands on the card, so it must have the shape of an id: any other words there would be words of the caller.
+  if (!/^[0-9a-f]{8}$/.test(String(by))) throw new Error('a live card names the session that made it, and CLAUDE_CODE_SESSION_ID holds no session id');
   const no = (...why) => ({ ok: false, why });
   const [wrote, checked] = liveAnswers({ writer, title, listedIds: facts.listedIds });
   if ([wrote, checked].some((a) => a.head !== facts.head)) return no(`an answer does not name the commit ${facts.head.slice(0, 7)} as the head that the agent read`);
@@ -438,18 +443,19 @@ const saveLiveCommand = async ({ a, live, out, err }) => {
 const RUN = { report: reportCommand, judge: judgeCommand, facts: factsCommand, save: saveCommand };
 const RUN_ON = { report: reportCommand, facts: factsCommand, save: saveLiveCommand };
 
-/** The router config committed on main, as this checkout knows it. No main at all: {}. */
-const mainConfig = () => readMainConfig({ git: (args) => spawnSync('git', args, { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true }) }).config ?? {};
+/** The router config committed on main, as the checkout `root` knows it. No main at all: {}. */
+const mainConfig = (root) => readMainConfig({ git: (args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true }) }).config ?? {};
 
-/** Runs one command and returns the exit code. `deps` holds fakes for the tests: gh, config, listedIds, now, out, err. */
+/** Runs one command and returns the exit code. `deps` holds fakes for the tests: gh, config, root (the checkout that holds the config), listedIds, now, out, err. */
 export async function main(argv, deps = {}) {
   const out = deps.out ?? ((line) => console.log(line));
   const err = deps.err ?? ((line) => console.error(line));
   try {
     const a = parseArgs(argv);
-    const main = deps.config ?? mainConfig();
+    const root = deps.root ?? REPO_ROOT;
+    const main = deps.config ?? mainConfig(root);
     const on = modeOf(main) === 'on';
-    const config = on ? main : deps.config ?? JSON.parse(readFileSync(path.join(REPO_ROOT, 'review-router.config.json'), 'utf8'));
+    const config = on ? main : deps.config ?? JSON.parse(readFileSync(path.join(root, 'review-router.config.json'), 'utf8'));
     const mode = !on && modeOf(config) === 'on' ? 'off' : modeOf(config);
     if (a.cmd !== 'report' && (mode === 'off' || (on && !Object.hasOwn(RUN_ON, a.cmd)))) { err('pr-card: off (oneTap in review-router.config.json is not shadow). Nothing was read or saved.'); return 3; }
     // --title belongs to a live card and --planted to the shadow log. A live card with no title answer is refused, never saved.

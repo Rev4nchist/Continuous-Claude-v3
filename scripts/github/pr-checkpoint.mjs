@@ -1268,11 +1268,15 @@ async function runRecommend(o) {
   const result = recommend(facts, policy);
   const asks = o['--json'] && pr !== null && !o['--no-ledger'] && ledgerOn(policy);
   const branch = asks ? (spawnSync('git', ['branch', '--show-current'], { encoding: 'utf8', windowsHide: true }).stdout ?? '').trim() : '';
-  const cardNotes = []; // why a card is not shown: the mod drops stderr of a good run, so the words go into the text for the model
+  const cardNotes = []; // why a card is not shown: the mod shows Dave the `note` of a question, and drops its text and the stderr of a good run
   const card = asks ? reviewCardOf(result, { pr, repo: o['--repo'], ...(o['--config'] === undefined ? {} : { configOf: () => policy }), say: (line) => cardNotes.push(line) }) : null;
   const block = asks && card === null ? await blockOf(result, { repo: o['--repo'], branch, fixture: o['--facts'] !== undefined }) : [];
   const ledger = asks ? ledgerStep({ pr, repo: o['--repo'], result, slotLine: slotText(result.capacity, clockMs(facts)), askAnyway: o['--ask-anyway'] === true, now: clockMs(facts), repickSince: o['--repick-since'] ?? null, block, card }) : null;
-  if (ledger?.state === 'ask' && cardNotes.length > 0) ledger.text = `${ledger.text} Tell Dave in one line that ${cardNotes.join('; ')}.`;
+  if (ledger?.state === 'ask' && cardNotes.length > 0) {
+    const why = `${cardNotes.join('; ')}.`.replace(/^t/, 'T');
+    ledger.note = [why, ledger.note].filter(Boolean).join(' ');
+    ledger.text = `${why} ${ledger.text}`; // the note leads the text, as in askAgain
+  }
   console.log(o['--json'] ? JSON.stringify(ledger ? { ...result, ledger } : result) : renderText(result));
 }
 
