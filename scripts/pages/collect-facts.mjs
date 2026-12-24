@@ -114,8 +114,10 @@ export function boardFacts(rows, nowMs, parkIds = new Set(), leaseAtMs = nowMs) 
       lane: r.id, holder: r.holder_name || r.holder || r.holder_label || null, goal: r.goal || null, title: r.title, band: r.band || null, state: r.state || null,
       last_work_at: r.last_work_at || null, last_note_at: r.last_note_at || null, lease_expires_at: r.lease_expires_at || null,
       has_next: typeof r.has_next === 'boolean' ? r.has_next : null,
-      // B2: a session that wrote a note is not idle. The idle time counts from the newer of the last work and the last note.
-      idle_hours: Number.isFinite(lastSign(r)) ? Math.floor((nowMs - lastSign(r)) / HOUR) : null,
+      // B2: a session that wrote a note is not idle. The idle time counts from the newer of the last work and the last note, to the export
+      // time, as the lease is judged: from the run time, an old export made every held lane read as idle. A note written during the
+      // export is 0, not negative.
+      idle_hours: Number.isFinite(lastSign(r)) ? Math.max(0, Math.floor((leaseAtMs - lastSign(r)) / HOUR)) : null,
       lapsed: Number.isFinite(when(r.lease_expires_at)) ? when(r.lease_expires_at) <= leaseAtMs : false,
     })),
   };
