@@ -91,7 +91,10 @@ dash.calc('burnup', {
 
   /* ---- data access ---- */
   const D = (id) => dash.data(id) || { status: 'loading' };
-  const R = (id) => { const d = D(id); return d.status === 'ok' && Array.isArray(d.data) ? d.data : null; };
+  /* The host gives null for an empty CSV cell; the rules of this page read ''. One copy per data array, so idx() keeps its memo. */
+  const blanked = new WeakMap();
+  const noNulls = (rows) => rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v ?? ''])));
+  const R = (id) => { const d = D(id); if (d.status !== 'ok' || !Array.isArray(d.data)) return null; let rows = blanked.get(d.data); if (!rows) { rows = noNulls(d.data); blanked.set(d.data, rows); } return rows; };
   const status = (ids) => { let s = 'ok'; for (const id of ids) { const x = D(id).status; if (x === 'error') return 'error'; if (x !== 'ok') s = 'loading'; } return s; };
   const memo = new WeakMap();
   const idx = (id, key) => { const r = R(id); if (!r) return new Map(); let m = memo.get(r); if (!m) { m = new Map(); memo.set(r, m); } if (!m.has(key)) m.set(key, new Map(r.map((x) => [x[key], x]))); return m.get(key); };
