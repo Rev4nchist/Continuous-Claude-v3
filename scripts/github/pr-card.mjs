@@ -257,24 +257,30 @@ function titleProblem(answer, title) {
 
 /**
  * Text that nobody may put on Dave's question, or null. The lines of the builder and of the agent follow the rules of the builder rows on the old question, where such a row
- * reads "text withheld". A card is refused, because it must be whole. PLAIN_TEXT lists what may stand there, because letters and signs that look like an "a" or a colon are too
- * many to list: "State" with one of them passes every word rule. CARD_LABEL holds the names of the card's own lines. A file name with a space, a bracket or a colon could
- * carry a sentence. Measured on main, 2026-12-24: PLAIN_TEXT refuses 2 of the lines in three months of commit messages, not counting tabs, and PLAIN_NAME 15 of 4869 files.
+ * reads "text withheld". A card is refused, because it must be whole. PLAIN_TEXT lists what may stand there, because letters and signs that look like an "a", a colon or a
+ * quote mark are too many to list: "State" with one of them passes every word rule. A file name with a space, a bracket or a colon could carry a sentence. Other words that
+ * read like a line of the card are not refused: the quote marks of liveText show whose words they are. Measured on main, 2026-12-24: PLAIN_TEXT refuses 2 of the lines in
+ * three months of commit messages, not counting tabs, and PLAIN_NAME 15 of 4869 files.
  */
 const PLAIN_TEXT = /^[\x20-\x7e\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u00ff·→…—–‘’“”≈✓]*$/;
-const CARD_LABEL = /\b(?:does|effect|renamed|critical files|risk|not checked|rollback|options)\s*[:=]/i;
 const PLAIN_NAME = /^[A-Za-z0-9._\-/@+]{1,120}$/;
 function posing(card) {
-  const odd = (text) => posesOnScreen(text) || CARD_LABEL.test(text) || !PLAIN_TEXT.test(text);
+  const odd = (text) => posesOnScreen(text) || !PLAIN_TEXT.test(text);
   const lines = Object.entries({ title: card.title, Does: card.does, Effect: card.effect }).filter(([, text]) => odd(text)).map(([name]) => name);
   const names = new Set([...card.surfaces.flatMap((s) => s.files), ...card.renames.flatMap((r) => [r.from, r.to])].filter((f) => !PLAIN_NAME.test(f)));
   if (lines.length > 0) return `reads like a line or an option of the question, or holds an odd character: ${lines.join(', ')}`;
   return names.size > 0 ? `file names that are not plain: ${names.size} (only letters, digits and . _ - / @ + are plain, at most 120 characters)` : null;
 }
 
-/** The text on Dave's question: the card with no Options line, because the real options stand below it, and with the session that made it. */
+/** In quote marks, so Dave sees where a text that code did not write starts and ends. A quote mark inside, or a row of marks that looks like one, becomes one apostrophe. */
+const quoted = (text) => `"${text.replace(/["“”'‘’]{2,}|["“”]/g, "'")}"`;
+
+/**
+ * The text on Dave's question: the card with the title and the two lines of the agent in quote marks, with no Options line, because the real options stand below it, and with
+ * the session that made it.
+ */
 function liveText(card, by) {
-  const lines = cardText(card).split('\n');
+  const lines = cardText({ ...card, title: quoted(card.title), does: quoted(card.does), effect: quoted(card.effect) }).split('\n');
   if (!lines.pop().startsWith('Options: ')) throw new Error('the last line of the card is not its Options line');
   return [...lines, `Card made by session ${by}.`].join('\n');
 }

@@ -1247,8 +1247,8 @@ test('CQ2: a card that must hold puts Keep open first and recommends nothing: it
 });
 
 /** The real land path in a CCv3 test repo, with the value `oneTap` ('' reads the config as in real use): the plan, and what the script said. */
-function landPlan(repo, head, store, oneTap) {
-  const status = { pr: 349, head, ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [], branch: 'feat/land' };
+function landPlan(repo, head, store, oneTap, over = {}) {
+  const status = { pr: 349, head, ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [], branch: 'feat/land', ...over };
   const code = 'const [url, oneTap] = process.argv.slice(1); const m = await import(url); console.log(JSON.stringify(m.planOf("land", m.gatherLand({ pr: 349 }, process.env, { ...(oneTap === "" ? {} : { config: { oneTap } }), titleNow: () => "the title" }), { pr: 349 })));';
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', code, pathToFileURL(SCRIPT).href, oneTap], { cwd: repo, encoding: 'utf8', env: { ...process.env, CCV3_DECISIONS_FILE: store, SHIP_ASK_TEST: '1', SHIP_ASK_STATUS_SCRIPT: fakeStatus(repo, status) } });
   assert.equal(r.status, 0, r.stderr);
@@ -1291,6 +1291,9 @@ test('CQ5: a review pick on a card needs no Land question while the card holds; 
   }
   writeFileSync(path.join(dir, `349-${row.cardSha256}.txt`), 'another text');
   for (const oneTap of ['on', 'shadow']) assert.match(landPlan(repo, head, store, oneTap).spec?.question ?? '', /State: PR #349 is READY/, oneTap);
+  const draft = landPlan(repo, head, store, 'on', { isDraft: true });
+  assert.match(draft.refuse ?? '', /is a draft/);
+  assert.doesNotMatch(draft.said, /tell Dave before the question/, 'a draft gets no Land question');
 });
 
 test('CQ6: the value comes from the config that is committed on main: "on" in the file of the checkout shows no card, and an old file there hides none', async () => {
