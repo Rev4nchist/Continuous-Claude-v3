@@ -286,7 +286,7 @@
       ],
       "mode": "inject",
       "skill": [
-        "^([\\w-]+:)?(frontend-design|scroll-craft|landing-page-builder|landing-page-score|impeccable|ui-audit|dataviz|artifact-design|frontend-slides|fourth-presentation-suite|fourth-brand-guidelines|ui-ux-pro-max|shadcn-create|archify)$"
+        "^([\\w-]+:)?(frontend-design|scroll-craft|landing-page-builder|landing-page-score|impeccable|ui-audit|dataviz|artifact-design|frontend-slides|ui-ux-pro-max|shadcn-create|archify)$"
       ]
     },
     {

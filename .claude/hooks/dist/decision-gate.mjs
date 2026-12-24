@@ -759,7 +759,7 @@ function readyCallsAcrossShells(raw) {
 function isReadyShape(raw) {
   return readyCalls(raw).open > 0;
 }
-var GH_API_GRAPHQL = /\bapi[ \t]+(?:[^\s|;&]+[ \t]+)*?graphql\b/i;
+var GH_API_GRAPHQL = /\bapi[ \t]+(?:[^\s|;&]+[ \t]+)*?(?:(?:https?:\/\/[^\s\/|;&]+)?\/)?graphql(?![\w-])/i;
 var FILE_QUERY_FLAG = /(?:^|[ \t])(?:-[Ff]|--field|--raw-field)(?:=|[ \t]*)query=@|(?:^|[ \t])--input(?:=|[ \t]|$)/i;
 var RUNS_INSIDE = /\$\(|`|<\(/;
 function fileFedGraphql(raw) {
@@ -2201,11 +2201,11 @@ var isBarrier = (e) => e.t === "barrier" || e.t === "call" && (BARRIER_PROGS.has
 function resolve2(events, dialect) {
   const key = (n) => dialect === "pwsh" ? n.toLowerCase() : n;
   const unsafe = events.some((e) => e.t === "unsafe");
-  const writes = /* @__PURE__ */ new Map();
+  const writes2 = /* @__PURE__ */ new Map();
   events.forEach((e, i) => {
     if (e.t === "assign") {
       const k = key(e.name);
-      writes.set(k, [...writes.get(k) ?? [], { ...e, i }]);
+      writes2.set(k, [...writes2.get(k) ?? [], { ...e, i }]);
     }
   });
   const barriers = [];
@@ -2224,7 +2224,7 @@ function resolve2(events, dialect) {
       return;
     }
     if (e.t !== "call") return;
-    for (const w of e.words) resolveWord(w, i, writes, key, unsafe, barriers);
+    for (const w of e.words) resolveWord(w, i, writes2, key, unsafe, barriers);
     e.cwdBefore = [...cwd];
     const t = cdTarget(e);
     if (t !== void 0) cwd.push(t);
@@ -2233,9 +2233,9 @@ function resolve2(events, dialect) {
   return { calls: events.filter((e) => e.t === "call"), assigns };
 }
 var SPLITS = /[\s*?[\]{]|^$/;
-function resolveWord(w, i, writes, key, unsafe, barriers) {
+function resolveWord(w, i, writes2, key, unsafe, barriers) {
   if (w.kind !== "var" || w.lit !== null || unsafe) return;
-  const ws = writes.get(key(w.var));
+  const ws = writes2.get(key(w.var));
   if (ws?.length !== 1 || ws[0].lit == null || !ws[0].top || !(ws[0].i < i)) return;
   if (barriers.some((b) => b > ws[0].i && b < i)) return;
   if (w.quoted === false && SPLITS.test(ws[0].lit)) return;
@@ -2801,6 +2801,600 @@ function stampProves(raw, head, body, now, voidRaw = null) {
   }
 }
 
+// src/shared/create-reader.ts
+init_trace_boot();
+var FORK_OWNER = "Rev4nchist";
+var PLAIN_FORM = "gh api repos/<owner>/<repo>/pulls -X POST -f head=<branch> -f base=main -f title=<title> -F draft=true -F body=@<file>";
+var FIELD_ORDER = ["command", "shell", "repo", "head", "body"];
+function shellOf(tool) {
+  if (tool === "PowerShell") return "powershell";
+  if (/desktop-commander/i.test(tool)) return "cmd";
+  return "bash";
+}
+function createRefusal(reads) {
+  const use = `Run it alone, as one plain command (only \`cd <dir> &&\` may come first): ${PLAIN_FORM}`;
+  const bad = reads.find((r) => r.verdict === "unread");
+  if (bad !== void 0 && bad.verdict === "unread") return `could not read the create's ${bad.field}: ${bad.cause}. ${use}`;
+  if (reads.length > 1) return `this is more than one create in one command, so one tap and one stamp cannot be tied to it. ${use}`;
+  if (reads.length === 0) return `could not read the create's command: the reader found no plain gh create in this text. ${use}`;
+  return null;
+}
+var Unread = class {
+  constructor(field, cause) {
+    this.field = field;
+    this.cause = cause;
+  }
+  field;
+  cause;
+};
+var unread = (field, cause) => ({ verdict: "unread", field, cause });
+var BARE_OK = /^[A-Za-z0-9 \t\-_./=:@{},+]$/;
+var QUOTED_OK = /^[\x20-\x7E\n]$/;
+var squash = (s) => s.replace(/["'`]/g, "");
+function splitSegments(text, shell) {
+  const out3 = [];
+  let q = "";
+  let cur = "";
+  let sub = false;
+  let lone = false;
+  let before = "";
+  const push = (after) => {
+    out3.push({ text: cur, before, after, sub, lone });
+    cur = "";
+    sub = false;
+    lone = false;
+    before = after;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      cur += ch;
+      if (ch === q) q = "";
+      continue;
+    }
+    if (ch === "'" && shell !== "cmd") {
+      q = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '"') {
+      q = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === ";" && shell !== "cmd" || ch === "\n") {
+      push(ch === ";" ? ";" : "\n");
+      continue;
+    }
+    if (ch === "&" && text[i + 1] === "&") {
+      push("&&");
+      i++;
+      continue;
+    }
+    if (ch === "|" && text[i + 1] === "|") {
+      push("||");
+      i++;
+      continue;
+    }
+    if (ch === "|") {
+      push("|");
+      continue;
+    }
+    if (ch === "&") {
+      if (text[i - 1] === ">" && /\d/.test(text[i + 1] ?? "")) {
+        cur += ch;
+        continue;
+      }
+      if (shell === "cmd") {
+        push("&");
+        continue;
+      }
+      lone = true;
+      cur += ch;
+      continue;
+    }
+    if (ch === "(" || ch === ")" || ch === "`" || ch === "{" && text[i - 1] === "$") sub = true;
+    cur += ch;
+  }
+  push("");
+  return out3.filter((s) => s.text.trim() !== "" || s.before !== "");
+}
+function tokenize(seg, shell) {
+  const text = seg.replace(/(^|\s)2>&1(?=\s|$)/g, "$1").replace(/\s\d?>>?\s*[^\s"'<>|&;]+\s*$/, "");
+  const words = [];
+  let pieces = [];
+  let bare = "";
+  const flushBare = () => {
+    if (bare !== "") {
+      pieces.push({ kind: "bare", text: bare });
+      bare = "";
+    }
+  };
+  const endWord = () => {
+    flushBare();
+    const open = pieces.filter((p) => p.kind === "bare").map((p) => p.text).join("");
+    if (shell !== "powershell" && open.includes("{") && /,|\.\./.test(open)) throw new Unread("command", "bash expands a brace list into more words");
+    if (pieces.length === 0) return;
+    const quoted = pieces.filter((p) => p.kind !== "bare").length;
+    const valueQuote = pieces.length === 2 && pieces[0].kind === "bare" && pieces[0].text.endsWith("=") && pieces[1].kind !== "bare";
+    words.push({ text: pieces.map((p) => p.text).join(""), pieces, glued: pieces.length > 1 && !valueQuote && quoted > 0, subst: pieces.some((p) => p.kind === "double" && /\$(?!\d)/.test(p.text)), pos: pieces.some((p) => p.kind === "double" && /\$\d/.test(p.text)) });
+    pieces = [];
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === " " || ch === "	") {
+      endWord();
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      flushBare();
+      const end = text.indexOf(ch, i + 1);
+      if (end < 0) throw new Unread("command", "a quote in the command is not closed");
+      const inner = text.slice(i + 1, end);
+      for (const c of inner) {
+        if (!QUOTED_OK.test(c)) throw new Unread("command", "the command holds a character the reader does not model inside quotes");
+        if (ch === '"' && (c === "`" || c === "\\" && shell === "bash")) throw new Unread("command", "the command holds a backtick or an escape inside double quotes");
+      }
+      pieces.push({ kind: ch === "'" ? "single" : "double", text: inner });
+      i = end;
+      continue;
+    }
+    if (ch === "\\" && shell === "powershell") {
+      bare += ch;
+      continue;
+    }
+    if (!BARE_OK.test(ch)) throw new Unread("command", `the command holds a character the reader does not model (${JSON.stringify(ch)})`);
+    if (shell !== "bash" && (ch === "," || ch === "@" && bare === "" && pieces.length === 0)) throw new Unread("command", "PowerShell splits a bare comma and splats a word that starts with an at sign");
+    bare += ch;
+  }
+  endWord();
+  return words;
+}
+var newDraft = () => ({ heads: [], headBad: null, bodyFiles: [], bodyOther: null, base: "", draft: false, repo: "", problems: [] });
+function takeHead(d, value, word) {
+  if (word !== null && (word.subst || word.pos)) {
+    d.headBad = d.headBad ?? "the head holds a variable the hook cannot expand";
+    return;
+  }
+  if (/\{branch\}|\{[a-z]+\}/i.test(value)) {
+    d.headBad = d.headBad ?? "the head is a {placeholder} that gh fills in";
+    return;
+  }
+  if (value === "" || value.startsWith("@")) {
+    d.headBad = d.headBad ?? "the head is empty or comes from a file";
+    return;
+  }
+  d.heads.push(value);
+}
+function parseApi(words, shell, d) {
+  let endpoint = "";
+  let method = "";
+  let hasField = false;
+  let sawInput = false;
+  let methods = 0;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const t = w.text;
+    const next = words[i + 1];
+    if (/^(?:-X|--method(?:=|$))/.test(t) && (++methods > 1 || t.startsWith("-X="))) d.problems.push(new Unread("command", "the api method is written twice or with an equals sign"));
+    const field = (kv, word, typed) => {
+      hasField = true;
+      const eq = kv.indexOf("=");
+      if (eq < 0) {
+        d.problems.push(new Unread("command", "an api field with no key=value"));
+        return;
+      }
+      const k = kv.slice(0, eq);
+      const v = kv.slice(eq + 1);
+      if (k.includes("$")) {
+        d.headBad = d.headBad ?? "an api field name holds a variable";
+        return;
+      }
+      if (k === "head") takeHead(d, v, word);
+      else if (k === "body") {
+        if (typed && v === "@-") d.bodyOther = d.bodyOther ?? "the body comes from stdin, not a file the stamp checked";
+        else if (typed && v.startsWith("@") && v.length > 1 && word?.subst !== true && word?.pos !== true) d.bodyFiles.push(v.slice(1));
+        else d.bodyOther = d.bodyOther ?? (v.startsWith("@") && !typed ? "a raw -f body is literal text: gh reads a body file only through -F" : "the body is inline text, not a file the stamp checked");
+      } else if (k === "base") d.base = v;
+      else if (k === "title") {
+      } else if (k === "draft") d.draft = typed && v === "true";
+      else d.problems.push(new Unread("command", `the api call sets a field the reader does not know (${k.slice(0, 40)})`));
+    };
+    if (t === "--input" || t.startsWith("--input=")) {
+      sawInput = true;
+      d.headBad = d.headBad ?? "the head and body come from an --input file the reader cannot see";
+      if (t === "--input") i++;
+      continue;
+    }
+    if (t === "-f" || t === "-F" || t === "--field" || t === "--raw-field") {
+      if (next === void 0) {
+        d.problems.push(new Unread("command", `${t} has no value`));
+        continue;
+      }
+      field(next.text, next, t === "-F" || t === "--field");
+      i++;
+      continue;
+    }
+    if (/^--(?:field|raw-field)=/.test(t)) {
+      field(t.slice(t.indexOf("=") + 1), w, t.startsWith("--field="));
+      continue;
+    }
+    if (/^-[fF][^=\s-]/.test(t)) {
+      if (shell === "powershell" && t.includes(".")) {
+        d.headBad = d.headBad ?? "PowerShell splits a short flag value at a dot";
+        continue;
+      }
+      field(t.slice(2), w, t[1] === "F");
+      continue;
+    }
+    if (t === "--hostname" || t.startsWith("--hostname=")) {
+      d.problems.push(new Unread("repo", "the api call names a --hostname, so the repo is not the github.com one the path names"));
+      if (t === "--hostname") i++;
+      continue;
+    }
+    if (t === "-X" || t === "--method") {
+      if (next === void 0) {
+        d.problems.push(new Unread("command", `${t} has no value`));
+        continue;
+      }
+      method = next.text.toUpperCase();
+      i++;
+      continue;
+    }
+    if (/^--method=/.test(t)) {
+      method = t.slice(9).toUpperCase();
+      continue;
+    }
+    if (/^-X./.test(t)) {
+      method = t.slice(2).toUpperCase();
+      continue;
+    }
+    if (t === "-H" || t === "--header" || t === "-q" || t === "--jq" || t === "-t" || t === "--template" || t === "--cache" || t === "-p" || t === "--preview") {
+      if (next === void 0) {
+        d.problems.push(new Unread("command", `${t} has no value`));
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (/^--(?:header|jq|template|cache|preview)=/.test(t) || ["--paginate", "--slurp", "--silent", "--verbose", "-i", "--include"].includes(t)) continue;
+    if (!t.startsWith("-") && endpoint === "") {
+      if (w.subst || w.pos) d.problems.push(new Unread("repo", "the api path holds a variable or a positional parameter"));
+      endpoint = t;
+      continue;
+    }
+    d.problems.push(new Unread("command", `a word the reader does not know on the api call (${t})`));
+  }
+  const m = /^\/?repos\/([^/]+)\/([^/]+)\/pulls$/.exec(endpoint);
+  const placeholder = /\{owner\}|\{repo\}/.test(endpoint);
+  const isPulls = m !== null || placeholder && /\/pulls$/.test(endpoint);
+  const post = method === "POST" || method === "" && (hasField || sawInput);
+  if (placeholder && post) d.problems.push(new Unread("repo", "the repo in the api path is a {placeholder} that gh fills from its default repo"));
+  return { isCreate: isPulls && post, repoFromUrl: m !== null ? `${m[1]}/${m[2]}` : "" };
+}
+function bodyProblem(path5, shell) {
+  if (/:/.test(path5.replace(/^[A-Za-z]:(?=[\\/])/, ""))) return "the body path holds a colon that is not a drive letter";
+  if (shell === "bash" && process.platform === "win32" && /^[\\/]/.test(path5) && !/^\/[A-Za-z]\//.test(path5)) return "Git Bash rewrites a body path that starts with a slash before gh sees it";
+  return null;
+}
+function firstProblem(list) {
+  for (const f of FIELD_ORDER) {
+    const hit = list.find((p) => p.field === f);
+    if (hit) return hit;
+  }
+  return null;
+}
+var PR_CREATE = /(?:^|[^\w.-])gh(?:\.exe)?(?:\s+-\S*(?:\s+(?!pr\b)[^-\s]\S*)?)*\s+pr(?:\s+-\S*(?:\s+(?!(?:create|new)\b)[^-\s]\S*)?)*\s+(?:create|new)(?![\w-])/i;
+var GH_API = /(?:^|[^\w.-])gh(?:\.exe)?(?:\s+\S+)?\s+api(?![\w-])/i;
+var GH_API_ANY = /(?:^|[^\w.-])gh(?:\.exe)?\s[^;&|\n]{0,200}?\bapi(?![\w-])/i;
+var PULLS = /repos\/[^\s/]+\/[^\s/]+\/pulls(?![\w-]|\/[^\s/?#])/i;
+var METHOD = /(?:^|\s)(?:-[A-Za-z]*X|--method)[ \t=]*(\S*)/g;
+var FIELD = /(?:^|\s)(?:-[A-Za-z]*[fF]|--field|--raw-field|--input)/;
+var EXPANDS = /(?:^|\s)[$@][A-Za-z_{]/;
+var REDIRECT_TEXT = /(^|\s)(?:\d|\*|&)?(?:>>?|<{1,3})(?!\()[ \t]*(?:"[^"]*"|'[^']*'|[^\s<>|&;"'])*/g;
+var REDIRECT = /^(?:\d|\*|&)?(?:>>?|<{1,3})(?!\()/;
+var REDIRECT_ALONE = /^(?:\d|\*|&)?(?:>>?|<{1,3})$/;
+var ALIAS = /(?:^|[^\w.-])gh(?:\.exe)?\s+alias\s+(?:set|import)(?![\w-])/i;
+function withoutRedirects(raw) {
+  if (/\\["']|`["']/.test(raw) || (raw.match(/"[^"]*"|'[^']*'/g) ?? []).some((quoted) => /[<>]/.test(quoted))) return raw;
+  return raw.replace(REDIRECT_TEXT, "$1");
+}
+function writes(segment, words) {
+  const methods = [...segment.matchAll(METHOD)].map((m) => m[1].toUpperCase());
+  if (methods.length > 0) return methods.length > 1 || methods[0] !== "GET";
+  return FIELD.test(segment) || EXPANDS.test(words);
+}
+function looseWords(seg) {
+  const out3 = [];
+  let q = "";
+  let plain = "";
+  let raw = "";
+  let active = false;
+  let lit = "";
+  let last = -1;
+  let started = false;
+  const mark = () => {
+    if (!active) {
+      active = true;
+      lit = plain;
+    }
+    last = plain.length;
+  };
+  const end = () => {
+    if (started) out3.push({ plain, active, lit: active ? lit : plain, raw, last });
+    plain = "";
+    raw = "";
+    active = false;
+    lit = "";
+    last = -1;
+    started = false;
+  };
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i];
+    if (q === "'") {
+      raw += ch;
+      if (ch === "'") q = "";
+      else plain += ch;
+      continue;
+    }
+    if (q === '"') {
+      raw += ch;
+      if (ch === '"') q = "";
+      else {
+        if (ch === "$" || ch === "`") mark();
+        plain += ch;
+      }
+      continue;
+    }
+    if (ch === " " || ch === "	" || ch === "\r" || ch === "\n") {
+      end();
+      continue;
+    }
+    started = true;
+    raw += ch;
+    if (ch === "'" || ch === '"') {
+      q = ch;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < seg.length && seg[i + 1] !== "\n") {
+      i++;
+      raw += seg[i];
+      plain += seg[i];
+      continue;
+    }
+    if ("$`{(?*[%".includes(ch) || ch === "@" && plain === "" && raw.length === 1) mark();
+    plain += ch;
+  }
+  end();
+  return out3;
+}
+var GH_PROGRAM = /(?:^|[\\/])gh(?:\.exe)?$/i;
+var COMMAND_PREFIX = /^(?:[A-Za-z_]\w*=.*|&|\.|call|env|command|exec|sudo|time|nohup)$/i;
+var API_VALUE_FLAGS = /* @__PURE__ */ new Set(["-H", "--header", "--hostname", "-q", "--jq", "-t", "--template", "--cache", "-p", "--preview"]);
+var API_FIELD_FLAGS = /* @__PURE__ */ new Set(["-f", "-F", "--field", "--raw-field"]);
+var QUERY_FILE = /^(?:-[A-Za-z]*[Ff]=?|--field=|--raw-field=)?query=@/;
+function endpointKind(path5) {
+  const bare = path5.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, "").split(/[?#]/)[0];
+  const segs = bare.split("/").filter((s) => s !== "" && s !== ".");
+  if (segs.includes("..")) return "unknown";
+  const head = (segs[0] ?? "").toLowerCase();
+  if (head === "graphql") return "graphql";
+  const at2 = head === "repos" ? 3 : head === "repositories" ? 2 : -1;
+  if (at2 < 0) return head === "" ? "unknown" : "other";
+  if ((segs[at2] ?? "").toLowerCase() === "pulls") return segs.length === at2 + 1 ? "create" : "other";
+  return "other";
+}
+function otherCallBeforeExpansion(w) {
+  const cut = w.plain.replace(/\$\{[^}]*\}|\$\([^)]*\)|\$[?#]/g, (x) => "$".repeat(x.length)).search(/[?#]/);
+  const path5 = cut < 0 ? w.plain : w.plain.slice(0, cut);
+  if (/(?:^|\/)(?:\.|%2e){2}(?:\/|$)/i.test(path5)) return false;
+  const segStart = path5.lastIndexOf("/") + 1;
+  const tail = path5.slice(segStart);
+  if (tail !== "" && w.last < segStart && !/^pulls$/i.test(tail) && /^\/?(?:repos|repositories)\//i.test(path5.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, ""))) return true;
+  const m = /^\/?repos\/[\w.-]+\/[\w.-]+\/([\w.-]+)\/(.*)$/s.exec(w.lit);
+  if (m === null || w.lit.length === w.plain.length) return false;
+  if (m[1].toLowerCase() !== "pulls") return true;
+  return /\/[A-Za-z]/.test(path5.slice(w.lit.length));
+}
+function namesOtherCall(raw) {
+  const plain = raw.replace(/\{owner\}|\{repo\}/g, "x").replace(/\$\{[A-Za-z_]\w*\}|\$(?:env:)?[A-Za-z_]\w*/g, "$v");
+  if (!/^"?\/?repos\/[\w.-]+\/[\w.-]+\/[\w-]+\//.test(plain) || /[`(){}*[]|\$(?!v)/.test(plain)) return false;
+  const words = looseWords(raw);
+  return words.length === 1 && words[0].active && otherCallBeforeExpansion(words[0]);
+}
+function dropRedirects(words) {
+  const out3 = [];
+  for (let i = 0; i < words.length; i++) {
+    if (!REDIRECT.test(words[i].raw)) out3.push(words[i]);
+    else if (REDIRECT_ALONE.test(words[i].raw)) i++;
+  }
+  return out3;
+}
+function apiMayCreate(after) {
+  const rest = dropRedirects(after);
+  const methods = [];
+  let fields = false;
+  let endpoint = null;
+  let flagsActive = false;
+  for (let j = 0; j < rest.length; j++) {
+    const w = rest[j];
+    const p = w.plain;
+    if (p === "-X" || p === "--method") {
+      if (rest[j + 1]) {
+        methods.push(rest[j + 1].plain.toUpperCase());
+        if (rest[j + 1].active) flagsActive = true;
+        j++;
+      }
+      continue;
+    }
+    if (/^-X./.test(p)) {
+      methods.push(p.slice(2).toUpperCase());
+      continue;
+    }
+    if (/^--method=/i.test(p)) {
+      methods.push(p.slice(9).toUpperCase());
+      continue;
+    }
+    if (API_FIELD_FLAGS.has(p)) {
+      fields = true;
+      j++;
+      continue;
+    }
+    if (/^(?:-[fF]|--field=|--raw-field=)./.test(p)) {
+      fields = true;
+      continue;
+    }
+    if (p === "--input" || p.startsWith("--input=")) {
+      fields = true;
+      if (p === "--input") j++;
+      continue;
+    }
+    if (API_VALUE_FLAGS.has(p)) {
+      j++;
+      continue;
+    }
+    if (!p.startsWith("-") || w.active) {
+      if (endpoint === null && !p.startsWith("-")) {
+        endpoint = w;
+        continue;
+      }
+      if (w.active) flagsActive = true;
+    }
+  }
+  const nonGet = methods.some((m) => m !== "GET");
+  const canWrite = nonGet || methods.length === 0 && fields || flagsActive;
+  if (endpoint === null) return canWrite;
+  if (endpoint.active) return canWrite && !otherCallBeforeExpansion(endpoint);
+  const kind = endpointKind(endpoint.plain);
+  if (kind === "graphql") {
+    return rest.some((w) => w.active || QUERY_FILE.test(w.plain) || w.plain === "--input" || w.plain.startsWith("--input="));
+  }
+  return canWrite && (kind === "create" || kind === "unknown");
+}
+var MAX_API_WORDS = 400;
+function ghCallMayOpen(words, from) {
+  let at2 = from;
+  const free = [];
+  while (at2 < words.length && free.length < 2 && at2 < from + 16) {
+    const a = words[at2];
+    if (a.plain === "-R" || a.plain === "--repo") {
+      at2 += 2;
+      continue;
+    }
+    if (a.plain.startsWith("-") && !a.active) {
+      at2++;
+      continue;
+    }
+    free.push(at2);
+    at2++;
+  }
+  if (words[free[0]]?.active) return true;
+  const sub = (words[free[0]]?.plain ?? "").toLowerCase();
+  if (sub === "api") {
+    if (words.length - free[0] > MAX_API_WORDS) return true;
+    return apiMayCreate(words.slice(free[0] + 1));
+  }
+  if (sub === "pr") return words[free[1]]?.active === true || /^(?:create|new)$/i.test(words[free[1]]?.plain ?? "");
+  return false;
+}
+function segmentMayOpen(seg) {
+  const words = looseWords(seg);
+  let prefixOnly = true;
+  for (let g = 0; g < words.length; g++) {
+    const w = words[g];
+    const program = GH_PROGRAM.test(w.plain);
+    const viaVariable = prefixOnly && w.active && /^[$&]/.test(w.raw) && /^(?:api|pr)$/i.test(words[g + 1]?.plain ?? "");
+    if ((program || viaVariable) && ghCallMayOpen(words, g + 1)) return true;
+    prefixOnly = prefixOnly && COMMAND_PREFIX.test(w.plain);
+  }
+  return false;
+}
+var WRAPPER = /(?:^|[^\w.-])(?:bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?(?:\s[^|;&]*?)?\s(?:-c|-Command|\/c)(?![\w-])/i;
+var NO_CREATE_CALL = String.raw`gh(?:\.exe)?(?:[ \t]+(?:-R|--repo)[ \t]+[\w./:-]+)?[ \t]+pr[ \t]+(?:checkout|checks|close|comment|diff|edit|list|merge|ready|reopen|review|status|view)(?![\w-])(?:[ \t]+[\w./:=,-]+)*`;
+var WRAPPED_NO_CREATE = new RegExp(String.raw`^\s*(?:bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?(?:[ \t]+-[A-Za-z]+)*[ \t]+(?:-c|-Command|/c)[ \t]+(["'])[ \t]*${NO_CREATE_CALL}(?:[ \t]*(?:;|&&)[ \t]*${NO_CREATE_CALL})*[ \t]*\1(?:[ \t]+2>&1)?\s*$`, "i");
+function mayOpenPr(command) {
+  try {
+    const raw = String(command ?? "");
+    for (const joined of /* @__PURE__ */ new Set([raw.replace(/[\\`^]\r?\n/g, " "), raw.replace(/[\\`^]\r?\n/g, "")])) {
+      const plain = squash(joined);
+      const views = [.../* @__PURE__ */ new Set([plain, plain.replace(/[\\`^]/g, "")])];
+      if (views.some((v) => /createPullRequest/i.test(v) && GH_API_ANY.test(v))) return true;
+      for (const shell of ["bash", "cmd"]) {
+        for (const seg of splitSegments(joined, shell)) {
+          if (segmentMayOpen(seg.text)) return true;
+          const text = squash(seg.text);
+          const words = squash(withoutRedirects(seg.text));
+          for (const [v, bare] of [[text, words], [text.replace(/[\\`^]/g, ""), words.replace(/[\\`^]/g, "")]]) {
+            if (PR_CREATE.test(v) || ALIAS.test(v)) return true;
+            if (PULLS.test(v) && (GH_API.test(v) || GH_API_ANY.test(v)) && writes(v, bare)) return true;
+            if (WRAPPER.test(v) && /(?:^|[^\w.-])gh(?:\.exe)?(?![\w-])/i.test(v) && /(?:^|[\s(])(?:api|pr)(?![\w-])/i.test(v) && (/[\r\n]/.test(raw) || !WRAPPED_NO_CREATE.test(seg.text))) return true;
+          }
+        }
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+var OVERRIDE = /^(?:SKIP_PRE_PR_GATE=1\s+|\$[Ee][Nn][Vv]:SKIP_PRE_PR_GATE\s*=\s*(['"]?)1\1\s*;\s*)/;
+var CD = /^cd[ \t]+(?:"[^"$`]*"|'[^']*'|[^\s;&|<>()$`"']+)[ \t]*&&[ \t]*/;
+var REDIRECT_END = /\s\d?>>?\s*[^\s"'<>|&;]+\s*$/;
+function accept(command, shell) {
+  let text = String(command ?? "").trim().replace(OVERRIDE, "").replace(CD, "").replace(/[ \t]+2>&1$/, "");
+  if (/[\r\n`]/.test(text)) throw new Unread("command", "the command holds a line end or a backtick");
+  if (shell === "cmd" && (/['^%]/.test(text) || /\\"/.test(text) || /""/.test(text))) throw new Unread("shell", "cmd.exe reads a quote, ^ or % in another way than this reader");
+  if (REDIRECT_END.test(text)) throw new Unread("command", "the command writes to a file");
+  const words = tokenize(text, shell);
+  if (!/^gh(?:\.exe)?$/.test(words[0]?.text ?? "") || words[0].glued) throw new Unread("command", "something comes before gh, or the create is not the only command");
+  if (words.some((w) => w.subst)) throw new Unread("command", "the command holds a variable or a substitution");
+  const head = words.slice(1);
+  const d = newDraft();
+  let urlRepo = "";
+  if (head[0]?.text === "api" && !head[0].glued) {
+    const r = parseApi(head.slice(1), shell, d);
+    if (!r.isCreate) throw new Unread("command", "the api call is not a POST to the plain path repos/<owner>/<repo>/pulls");
+    urlRepo = r.repoFromUrl;
+  } else throw new Unread("command", "gh pr create is not accepted here (it hangs on this machine and takes too many forms), so use the gh api form");
+  if (shell === "powershell" && head.some((w) => w.glued)) d.headBad = d.headBad ?? "PowerShell splits a word where a quote is glued to it";
+  const list = [...d.problems];
+  if (d.headBad !== null) list.push(new Unread("head", d.headBad));
+  if (d.heads.length !== 1) list.push(new Unread("head", d.heads.length === 0 ? "the command names no head" : "the command names the head more than once"));
+  let owner = "";
+  let headName2 = d.heads[0] ?? "";
+  if (headName2.includes(":")) {
+    owner = headName2.slice(0, headName2.indexOf(":"));
+    headName2 = headName2.slice(headName2.indexOf(":") + 1);
+    if (owner.toLowerCase() !== FORK_OWNER.toLowerCase()) list.push(new Unread("head", `the head names the owner ${owner}, and only ${FORK_OWNER} is read`));
+  }
+  if (d.heads.length === 1 && (headName2 === "" || headName2.includes(":") || headName2.startsWith("-"))) list.push(new Unread("head", "the head is not a branch or one owner:branch"));
+  const bodyPath = d.bodyFiles.length === 1 ? d.bodyFiles[0] : "";
+  if (d.bodyOther !== null) list.push(new Unread("body", d.bodyOther));
+  else if (d.bodyFiles.length !== 1) list.push(new Unread("body", d.bodyFiles.length === 0 ? "the command names no body file" : "the command names two body flags"));
+  else {
+    const bp = bodyProblem(bodyPath, shell);
+    if (bp !== null) list.push(new Unread("body", bp));
+  }
+  const hit = firstProblem(list);
+  if (hit !== null) throw hit;
+  if (d.base !== "main") throw new Unread("command", "the base is not the literal main, so ask the seat before you open this pull request");
+  return { verdict: "read", head: headName2, owner, repo: d.repo || urlRepo, base: d.base, draft: d.draft, bodyPath, bodySource: "file", shell };
+}
+function onePrCreate(command, tool) {
+  const text = String(command ?? "").replace(/\\\r?\n/g, " ").trim().replace(OVERRIDE, "").replace(CD, "");
+  const segs = splitSegments(text, shellOf(tool));
+  return segs.length === 1 && !segs[0].sub && !segs[0].lone && /^gh(?:\.exe)?[ \t]+pr[ \t]+(?:create|new)(?!\S)/.test(segs[0].text.trim());
+}
+function readCreates(command, tool) {
+  if (!mayOpenPr(command)) return [];
+  try {
+    return [accept(command, shellOf(tool))];
+  } catch (e) {
+    if (e instanceof Unread) return [unread(e.field, e.cause)];
+    return [unread("command", "the reader could not read this command")];
+  }
+}
+
 // src/decision-gate.ts
 var HOOK = "decision-gate";
 var noCreds = stripCredentials;
@@ -3011,8 +3605,8 @@ function inStoreDir(dir, deps) {
 }
 function cwdStoreWrite(text, deps, cwd) {
   const scan = maskCommitMessages(text.replace(/\\/g, "/"));
-  const writes = WRITE_VERB_RE.test(scan) || [...scan.matchAll(STORE_REDIRECT_RE)].some((m) => !plainTargetElsewhere(m[1] ?? ""));
-  if (!writes) return false;
+  const writes2 = WRITE_VERB_RE.test(scan) || [...scan.matchAll(STORE_REDIRECT_RE)].some((m) => !plainTargetElsewhere(m[1] ?? ""));
+  if (!writes2) return false;
   const dirs = /* @__PURE__ */ new Set();
   let lost = false;
   for (const tool of ["Bash", "PowerShell"]) {
@@ -3166,12 +3760,12 @@ function unmodelled(text, pwsh = false) {
     if (ch === "\\" && (QUOTE_CH.has(text[i - 1] ?? "") || QUOTE_CH.has(text[i + 1] ?? ""))) return true;
     if (q === "'") {
       if (ch === "'") q = "";
-      else if (!QUOTED_OK.test(ch)) return true;
+      else if (!QUOTED_OK2.test(ch)) return true;
       continue;
     }
     if (q === '"') {
       if (ch === '"') q = "";
-      else if (!QUOTED_OK.test(ch) || "$`".includes(ch) || ch === "\\" && !pwsh) return true;
+      else if (!QUOTED_OK2.test(ch) || "$`".includes(ch) || ch === "\\" && !pwsh) return true;
       continue;
     }
     if (ch === "'" || ch === '"') {
@@ -3180,13 +3774,13 @@ function unmodelled(text, pwsh = false) {
     }
     if (ch === "@" && i > 0 && !/[ \t]/.test(text[i - 1])) continue;
     if (ch === "\\" && pwsh) continue;
-    if (!BARE_OK.test(ch)) return true;
+    if (!BARE_OK2.test(ch)) return true;
   }
   return false;
 }
 var QUOTE_CH = /* @__PURE__ */ new Set(["'", '"']);
-var BARE_OK = /^[A-Za-z0-9 \t\-_./=:]$/;
-var QUOTED_OK = /^[\x20-\x7E\n]$/;
+var BARE_OK2 = /^[A-Za-z0-9 \t\-_./=:]$/;
+var QUOTED_OK2 = /^[\x20-\x7E\n]$/;
 var UNREAD_HEAD = { sha: null, shaBad: true };
 var HEAD_UNREAD_WHY = (pr) => `the merge head cannot be read as gh reads it: two head values, a value that is not a literal 40-hex sha, a flag this gate does not know, an unpaired quote, or a character this gate cannot read the same way in bash and PowerShell. Name the head once: gh pr merge ${pr && /^\d+$/.test(pr) ? pr : "<n>"} --match-head-commit <sha>, or gh api .../merge -f sha=<sha>. ${PLAIN_WAY_OUT}`;
 var PLAIN_WAY_OUT = "For a redirect: run the call with no redirect. For a $ variable or $(...): put the value in the command as plain text or use a body file.";
@@ -3375,6 +3969,19 @@ var SAFE_CREATE_VALUE = /* @__PURE__ */ new Set(["--title", "-t", "--body", "-b"
 var SAFE_API_KEY = /* @__PURE__ */ new Set(["title", "body", "draft", "maintainer_can_modify"]);
 var API_PULLS_PATH = /\/pulls\/?(?:\?.*)?$/i;
 var NOT_LITERAL_WORD = "a word that is not a literal (a variable or a substitution outside a title or body value)";
+var FIELD_WORD = /^(?:(?!(?:head|issue)(?:\[\])?=)[a-z_]+(?:\[\])?=(?:[^"'$`{}()*?[\]]*|"[^"]*"|'[^']*')|"(?!(?:head|issue)(?:\[\])?=)[a-z_]+(?:\[\])?=[^"]*"|'(?!(?:head|issue)(?:\[\])?=)[a-z_]+(?:\[\])?=[^']*')$/i;
+var PLAIN_WORD = /^(?:[^"'$`{}()*?[\]]*|"[^"$`]*"|'[^']*')$/;
+function sendsNoHead(args, endpoint) {
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i].raw;
+    if (args[i] === endpoint || /^(?:--silent|--paginate|--include|-i)$/.test(flag)) continue;
+    const shape = /^(?:-f|-F|--field|--raw-field)$/.test(flag) ? FIELD_WORD : /^(?:-X|--method)$/.test(flag) ? /^[A-Za-z]+$/ : /^(?:-q|--jq|-H|--header)$/.test(flag) ? PLAIN_WORD : null;
+    const value = args[i + 1];
+    if (shape === null || value === void 0 || !shape.test(value.raw)) return false;
+    i++;
+  }
+  return true;
+}
 function createCallOf(call) {
   const w = call.words;
   if (w.length < 3 || progName(w[0].lit) !== "gh") return null;
@@ -3405,12 +4012,17 @@ function createCallOf(call) {
   if (sub(1) !== "api") return null;
   const args = w.slice(2);
   const valueFlag = (l) => l != null && (API_FIELD.test(l) || API_VALUE.has(l));
-  const endpoint = args.find((a, i) => a.lit !== null && !a.lit.startsWith("-") && !valueFlag(args[i - 1]?.lit));
-  if (!endpoint || !API_PULLS_PATH.test(endpoint.lit)) return null;
   const flags = args.map((a) => a.lit ?? "");
   const post = flags.some((l, i) => /^(?:-X|--method)$/i.test(l) && /^POST$/i.test(flags[i + 1] ?? "") || /^(?:-XPOST|--method=POST)$/i.test(l));
   const anyMethod = flags.some((l) => /^(?:-X|--method)/i.test(l));
   const field = flags.some((l) => /^(?:-[fF]|--(?:raw-field|field|input))/.test(l));
+  const freeWord = args.find((a, i) => !a.raw.startsWith("-") && !valueFlag(args[i - 1]?.lit));
+  if (freeWord?.lit === null && namesOtherCall(freeWord.raw) && sendsNoHead(args, freeWord)) return null;
+  if ((freeWord === void 0 || freeWord.lit === null) && (post || field || args.some((a) => a.lit === null && a !== freeWord && !a.raw.startsWith('"')))) {
+    return { read: BAD(NOT_LITERAL_WORD), cwdBefore, text };
+  }
+  const endpoint = args.find((a, i) => a.lit !== null && !a.lit.startsWith("-") && !valueFlag(args[i - 1]?.lit));
+  if (!endpoint || !API_PULLS_PATH.test(endpoint.lit)) return null;
   if (!post && !(field && !anyMethod)) return null;
   const lits = [];
   for (const a of args) {
@@ -4116,8 +4728,8 @@ function rawPushDenies(raw, tool, deps, cwd, shell, subagent) {
     return hit ? [hardOf(deny("push-target-unresolved", RAW_PUSH_WHY, "push"))] : [];
   }
   if (v.kind === "unsafe") return [deny("push-unsafe", appRawUnsafeWhy(dir), "app-push")];
-  const unread = deny("push-target-unresolved", appUnreadWhy(dir), "app-push");
-  return [subagent ? unread : { ...unread, tapPath: true }];
+  const unread2 = deny("push-target-unresolved", appUnreadWhy(dir), "app-push");
+  return [subagent ? unread2 : { ...unread2, tapPath: true }];
 }
 function hiddenGhDenies(raw, tool, deps, cwd, shell) {
   if (!hiddenPieces(raw, tool).some(hiddenGh)) return [];
@@ -4144,6 +4756,17 @@ function ghFlagFirstDenies(raw, tool, deps, cwd, shell) {
   return [];
 }
 var GRAPHQL_FILE_WHY = `a gh api graphql call reads its query from a file, from stdin or from a request body (--input), so this gate cannot read what it sends: a mutation there could mark a PR ready or change a PR with no tap. Put the query inline in the command: gh api graphql -f query='...'. Prose that only names this form (a commit message, a note) should say "a file-fed query".`;
+function createShapeDenies(raw, tool, deps, cwd, shell) {
+  const name = tool ?? "Bash";
+  const reads = readCreates(name.startsWith("mcp__plugin_desktop-commander") ? raw : blankInertQuotes(raw, name), name);
+  const refused = reads.filter((r) => r.verdict === "unread" && r.field !== "body");
+  if (refused.length === 0 || onePrCreate(raw, name)) return [];
+  const dirs = rawDirs(raw, tool, cwd, shell, deps.home).filter((d) => !isUnexpanded(d));
+  const lost = rawDirList(raw, tool, cwd, shell).some((d) => isUnexpanded(d) && knownDirs([d], deps.home).length === 0);
+  const named = new RegExp(`(?:-R|--repo)[= ]+['"]?(?:https://github\\.com/)?${CCV3_REPO}|repos/${CCV3_REPO}/pulls`, "i").test(raw);
+  if (!named && !lost && !dirs.some((d) => ccv3OrUnplaced(deps, d))) return [];
+  return [deny("create-unread", createRefusal(refused) ?? "")];
+}
 function graphqlFileDenies(raw, tool, deps, cwd, shell) {
   if (!fileFedGraphql(raw)) return [];
   const dirs = rawDirs(raw, tool, cwd, shell, deps.home).filter((d) => !isUnexpanded(d));
@@ -4813,7 +5436,7 @@ function segmentsOf2(raw, shell, kindOf = segmentKind) {
   }
   return { seq, before };
 }
-var shellOf = (input) => (input.tool_name || input.tool) === "PowerShell" ? "pwsh" : "bash";
+var shellOf2 = (input) => (input.tool_name || input.tool) === "PowerShell" ? "pwsh" : "bash";
 var ALLOW = { action: "allow" };
 var STANDING = /* @__PURE__ */ new WeakMap();
 function standingYes(input, deps, dir, branch, head) {
@@ -4853,12 +5476,33 @@ function judgeCreate(s, deps, dir, cmd, input) {
   const route = routeOf(deps, dir, cmd);
   if (route === "app") return judgeAppCreate(s.tail ?? s.ftext ?? s.text, s.pwsh === true, deps, dir, cmd, s.read);
   if (route === "foreign") return deny("repo-foreign", goThereWhy(cmd.repo));
+  const tool = input.tool_name || input.tool || "Bash";
+  const shellText = readShellCommand(input);
+  const raw = shellText.kind === "command" ? shellText.text : "";
+  const reads = readCreates(tool.startsWith("mcp__plugin_desktop-commander") ? raw : blankInertQuotes(raw, tool), tool);
+  const plainPr = onePrCreate(raw, tool);
+  const left = (r) => r.verdict === "unread" && (r.field === "body" || plainPr);
+  const hard = reads.filter((r) => r.verdict === "unread" && !left(r));
+  const say = (d) => d.action === "deny" && hard.length > 0 ? { ...d, reason: deny(d.pattern, createRefusal(hard) ?? "").reason } : d;
   const cr = s.read ?? createRead(s.tail ?? s.text, s.pwsh === true);
-  if (cr.bad !== null) return deny("head-unresolved", createBadWhy(dir, cr.bad));
-  if (cr.heads.length > 1) return deny("head-unresolved", createBadWhy(dir, `two head values (${cr.heads.join(", ")}); gh takes the last`));
+  if (cr.bad !== null) return say(deny("head-unresolved", createBadWhy(dir, cr.bad)));
+  if (cr.heads.length > 1) return say(deny("head-unresolved", createBadWhy(dir, `two head values (${cr.heads.join(", ")}); gh takes the last`)));
   const branch = readBranch(cr.heads[0] ?? null, deps, dir);
+  const first = openPrFor(branch, true, s, deps, dir, input);
+  if (first.action === "deny") return say(first);
+  if (reads.length === 0 || hard.length > 0) return deny("head-unresolved", createRefusal(reads.filter((r) => !left(r))) ?? "");
+  for (const read of reads.filter((r) => r.verdict === "read")) {
+    const named = readBranch(read.head, deps, dir);
+    const ownMain = read.owner === "" && (read.repo === "" || read.repo.toLowerCase() === CCV3_REPO.toLowerCase());
+    if (named === branch && (branch !== "main" || ownMain)) continue;
+    const d = openPrFor(named, false, s, deps, dir, input);
+    if (d.action === "deny") return d;
+  }
+  return first;
+}
+function openPrFor(branch, allowMain, s, deps, dir, input) {
   if (branch === "") return deny("head-unresolved", `the head branch of this create cannot be named in ${dir} (detached HEAD?), so its open-pr decision cannot be found. Name the head (gh pr create --head <branch>) or run the command from the repo on a branch.`);
-  if (branch === "main") return ALLOW;
+  if (branch === "main" && allowMain) return ALLOW;
   const r = deps.git(dir, ["rev-parse", `${branch}^{commit}`]);
   if (r.status !== 0) return deny("head-unresolved", `cannot read the head of ${branch} in ${dir}, so its open-pr decision cannot be found. Run the command again from the repo.`);
   const head = r.stdout.trim();
@@ -5482,7 +6126,7 @@ function judgeCommand(input, deps, notes, denies = []) {
   for (const d of [...scriptRunnerDenies(deps.parsed), ...scriptRunnerLateDenies(deps.parseLate)]) if (!denies.some((o) => o.pattern === d.pattern)) denies.push(d);
   for (const d of parseErrorDenies(deps.parsed)) if (!denies.some((o) => o.pattern === d.pattern)) denies.push(d);
   const shapes = shapesOf(cmd.text, cmd.tool, deps.parsed, deps.astOnly === true);
-  const shell = shellOf(input);
+  const shell = shellOf2(input);
   if (input.agent_id && shapes.some((s) => s.kind !== "push")) denies.push(subagentDeny(shapes, deps, cwd, shell));
   const pushes = shapes.filter((s) => s.kind === "push");
   const rest = input.agent_id ? [] : shapes.filter((s) => s.kind !== "push");
@@ -5516,6 +6160,7 @@ function judgeCommand(input, deps, notes, denies = []) {
   for (const d of hiddenGhDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   for (const d of ghFlagFirstDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   for (const d of graphqlFileDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
+  for (const d of createShapeDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   return denies;
 }
 function subagentDeny(shapes, deps, cwd, shell) {
@@ -5852,7 +6497,7 @@ function pushUnderLiveRoot(input, deps) {
     if (pushes?.length === 0) return false;
     const reg = scope.registry();
     const cwd = input.cwd || process.cwd();
-    const shell = shellOf(input);
+    const shell = shellOf2(input);
     const paths = knownDirs((pushes ?? []).flatMap((s) => [cwd, ...pushDirsOf(s.push, cwd, shell), ...chainDirsOf(s.push, cwd, shell)]).concat(cwd), deps.home);
     const dirs = [...paths, ...paths.flatMap((d) => moveTargets(cmd.text, d, shell, deps.home))];
     return dirs.some((d) => underLiveRoot(d, reg, scope, { outsideCcv3: true }));
@@ -5871,7 +6516,7 @@ function pushFoldersUnregistered(input, deps) {
     const reg = scope.registry();
     if (reg.state !== "ok") return false;
     const cwd = input.cwd || process.cwd();
-    const shell = shellOf(input);
+    const shell = shellOf2(input);
     const raw = pushes.flatMap((s) => [cwd, ...pushDirsOf(s.push, cwd, shell), ...chainDirsOf(s.push, cwd, shell)]).concat(cwd);
     if (raw.some((d) => isUnexpanded(d))) return false;
     const paths = knownDirs(raw, deps.home);

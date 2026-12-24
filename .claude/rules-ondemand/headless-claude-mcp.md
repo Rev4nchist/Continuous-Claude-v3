@@ -15,10 +15,10 @@ Key-unset alone is NOT sufficient. The connector loading + OAuth session are rel
 
 - **Set `--effort` explicitly** (high) on a headless probe. Without the flag, the probe takes its effort from settings.
 - **Capture stdout/stderr** to a dated log (`~/.claude/logs/<pipeline>/<YYYY-MM-DD>.log`) — never discard `claude -p` output in a scheduled wrapper.
-- **Never derive a registry OK from exit code alone** — exit 0 covers SKIP and silent no-ops. Verify artifact truth (see `scripts/fourthos-weekly/verify-run.mjs` as the reference classifier) or read back the write.
+- **Never derive a registry OK from exit code alone** — exit 0 covers SKIP and silent no-ops. Verify artifact truth or read back the write.
 - **Distinguish permission-denied from mcp-unavailable** in guard prose — the former is a fixable FAILURE, never a benign SKIP.
 - Prefer the **`ntn` CLI for deterministic Notion steps** (works headless unconditionally); reserve `claude -p` + MCP for steps needing LLM synthesis or MCP-only operations (embed bind, view creation).
 
 ## Reference implementations
 
-`scripts/fourthos-weekly/scheduled-fourthos-weekly.bat` (grant + log + verify), `scripts/scheduled-health-check.bat` (grant + log), `scripts/project-cards/sweep.mjs` (per-child key-strip + scoped grant + retry-once — the pipeline that never had the bug).
+`scripts/scheduled-health-check.bat` (grant + log).

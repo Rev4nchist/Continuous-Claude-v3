@@ -5,7 +5,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdir
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FILES, SCRIPT_BREAK, buildPage, checkPage, readRecord, recordPage, sha256 } from './build-page.mjs';
+import { runInNewContext } from 'node:vm';
+import { FILES, SCRIPT_BREAK, buildPage, checkPage, readRecord, readText, recordPage, sha256 } from './build-page.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..', '..', '..');
@@ -22,7 +23,8 @@ const run = (script, args) => spawnSync(process.execPath, [join(HERE, script), .
 test('P1: the repo page code builds the text that the store held at the recorded version', () => {
   const r = checkPage(HERE);
   assert.deepEqual(r.files, []);
-  assert.equal(r.builtSha, readRecord(HERE).sha256);
+  const rec = readRecord(HERE);
+  assert.equal(r.builtSha, (rec.pending ?? rec).sha256);
   assert.equal(r.ok, true);
 });
 
@@ -245,4 +247,101 @@ test('P16: a blank weekly cell draws no segment, marks its week not shown and ad
   assert.equal(w2.held, false, 'every cell of the week is shown');
   assert.equal(w2.h, 10);
   assert.deepEqual(weekRank(WK), [['g2', 9], ['g1', 6], ['g3', 2]], 'a blank cell adds no 0 and no count to the rank');
+});
+
+// Card pages-v2-data-run-export: a PR changes the page code, and Dave publishes after the land. The record then names the one page that waits for publish.
+const setPending = (dir) => run('build-page.mjs', ['--pending', '--dir', dir]);
+
+test('P20: an edited page passes the check only after --pending names that exact page', () => {
+  const s = scratch();
+  try {
+    edit(s.dir, 'page-css.css', (t) => `${t}\n/* waits for publish */`);
+    assert.equal(checkPage(s.dir).ok, false, 'an unnamed edit fails');
+    assert.equal(setPending(s.dir).status, 0);
+    const r = checkPage(s.dir);
+    assert.equal(r.ok, true);
+    assert.equal(r.pending, true);
+    assert.equal(readRecord(s.dir).sha256, readRecord(HERE).sha256, 'the record of what the store holds does not change');
+    assert.equal(readRecord(s.dir).version, readRecord(HERE).version);
+  } finally { s.done(); }
+});
+
+test('P21: an edit after --pending fails again and names the file', () => {
+  const s = scratch();
+  try {
+    edit(s.dir, 'page-css.css', (t) => `${t}\n/* first */`);
+    setPending(s.dir);
+    edit(s.dir, 'page-css.css', (t) => `${t}\n/* second */`);
+    const r = checkPage(s.dir);
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.files, ['page-css.css']);
+  } finally { s.done(); }
+});
+
+test('P22: recording the store write clears the pending name', () => {
+  const s = scratch();
+  try {
+    edit(s.dir, 'page-css.css', (t) => `${t}\n/* published */`);
+    setPending(s.dir);
+    recordPage(s.dir, readRecord(HERE).version + 1, sha256(buildPage(s.dir)));
+    assert.equal(readRecord(s.dir).pending, undefined);
+    assert.equal(checkPage(s.dir).ok, true);
+    assert.equal(checkPage(s.dir).pending, false);
+  } finally { s.done(); }
+});
+
+/** The day helpers of the page (first script block), run as the page runs them. */
+function pageHelpers() {
+  const box = { window: {}, dash: { calc: () => {} } };
+  runInNewContext(readText(join(HERE, 'page-script.js')).split(SCRIPT_BREAK)[0], box);
+  return box.window.LB;
+}
+const AT = '2026-12-23T14:15:16Z'; // 08:15 in Chicago
+
+test('P23: the old-data note: another Chicago day for the reader, or an export over 3 hours old', () => {
+  const LB = pageHelpers();
+  const note = (now, dataDay, exportedAt) => LB.oldNote(Date.parse(now), dataDay, exportedAt);
+  assert.equal(note('2026-12-23T16:00:00Z', '2026-12-23', AT), '');
+  assert.equal(note('2026-12-23T17:15:17Z', '2026-12-23', AT), 'hours');
+  assert.equal(note('2026-12-24T06:05:00Z', '2026-12-23', '2026-12-24T05:50:00Z'), 'day');
+  assert.equal(note('2026-12-24T05:59:00Z', '2026-12-23', '2026-12-24T05:50:00Z'), '', 'it is still 23 Dec in Chicago');
+  assert.equal(note('2026-12-23T16:00:00Z', '2026-12-23', undefined), '', 'no export time: no note');
+});
+
+test('P25: the "Today so far" line stays when its closed count is held back', () => {
+  const LB = pageHelpers();
+  assert.equal(LB.soFarShown({ id: 'today.closed', value: '' }), true, 'a held-back count is still a row');
+  assert.equal(LB.soFarShown({ id: 'today.closed', value: '3' }), true);
+  assert.equal(LB.soFarShown(undefined), false, 'data from before the cell');
+});
+
+test('P26: a load failure is said when the counts or the goals fail to load', () => {
+  const LB = pageHelpers();
+  const failed = (status) => LB.countsFailed((id) => status[id] ?? 'ok');
+  assert.equal(failed({ goals: 'error' }), true);
+  assert.equal(failed({ rollup: 'error' }), true);
+  assert.equal(failed({ rollup: 'loading' }), false);
+});
+
+test('P27: the ask of a parked lane is never flagged', () => {
+  const LB = pageHelpers();
+  const flag = (row, age) => LB.askFlag(row, age, 30, 14);
+  assert.equal(flag({ state: 'blocked' }, 50), 'alert');
+  assert.equal(flag({ state: 'blocked' }, 20), 'mark');
+  assert.equal(flag({ state: 'blocked' }, 3), '');
+  assert.equal(flag({ state: 'blocked', on_2027_list: 'y' }, 50), '');
+  assert.equal(flag({ state: 'done', on_2027_list: 'y' }, 50), 'alert', 'a done lane is not parked');
+});
+
+test('P24: the windows end on window_end, and on the data day for data from before that cell', () => {
+  const LB = pageHelpers();
+  assert.equal(LB.windowEnd({ today: '2026-12-23', window_end: '2026-12-22' }), '2026-12-22');
+  assert.equal(LB.windowEnd({ today: '2026-12-23' }), '2026-12-23');
+  assert.equal(LB.windowEnd({ today: '2026-12-23', window_end: '' }), '2026-12-23');
+});
+
+test('P25: no drawing element starts hidden: the host never runs it, so it can never show itself', () => {
+  const stuck = [...readText(join(HERE, 'page-src.html')).matchAll(/<[^>]*\bdata-draw="([^"]*)"[^>]*>/g)]
+    .filter((m) => /\shidden(?=[\s>=/])/.test(m[0])).map((m) => m[1]);
+  assert.deepEqual(stuck, []);
 });

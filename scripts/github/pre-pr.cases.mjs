@@ -120,7 +120,7 @@ const FX_STATE = mkdtempSync(path.join(os.tmpdir(), 'prepr-cursor-env-'));
 process.env.CURSOR_REVIEW_LEDGER = path.join(FX_STATE, 'cursor-review-ledger.jsonl');
 process.env.CCV3_GROK_SLOTS_FILE = path.join(FX_STATE, 'grok-slots.json');
 registerTempCleanup(); // card temp-run-owned: the PFL9 case below makes its folders with makeTempDir; they go when the file ends
-const LOCK_SAMPLES_ENV ={ ...process.env, RUN_LOCK_TEST_SAMPLES: JSON.stringify({ free: [8, 8, 8], load: [10, 10, 10] }) };
+const LOCK_SAMPLES_ENV ={ ...process.env, PRE_PR_NET_CHECK: 'off', RUN_LOCK_TEST_SAMPLES: JSON.stringify({ free: [8, 8, 8], load: [10, 10, 10] }) };
 const tempLedger = () =>path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-ledger-')), 'coderabbit-paid.jsonl');
 
 const HEAD = 'a'.repeat(40);
@@ -1747,8 +1747,10 @@ function hookVerdict(repoDir, command) {
   if (command === undefined) {
     const bodyFile = path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-hookbody-')), 'body.md');
     writeFileSync(bodyFile, STAMPED_BODY);
-    // A draft create: a CCv3 create that is not a draft is denied for that reason first, which these checks do not test.
-    command = `gh pr create --draft --body-file "${bodyFile.replace(/\\/g, '/')}"`;
+    // The one create form the guard accepts: gh api, the checked-out branch as head, base main, a typed draft, a body file.
+    // A draft: a create that is not a draft is denied for that reason first, which these checks do not test.
+    const head = git(repoDir, 'rev-parse', '--abbrev-ref', 'HEAD');
+    command = `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=${head} -f base=main -f title=t -F draft=true -F "body=@${bodyFile.replace(/\\/g, '/')}"`;
   }
   const log = path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-hooklog-')), 'g.jsonl');
   // A busy machine (the full suite runs files in parallel) can pass the hook's 2 s git limit; a git timeout on a PR
@@ -1756,7 +1758,11 @@ function hookVerdict(repoDir, command) {
   const env = { ...process.env, CCV3_GUARD_DECISIONS_LOG: log, SKIP_PRE_PR_GATE: '', PRE_PR_GATE_GIT_TIMEOUT_MS: '10000' };
   const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: repoDir, session_id: 't' }), encoding: 'utf8', windowsHide: true, env });
   assert.equal(r.status, 0, r.stderr);
-  return r.stdout.trim() === '{}' ? { allow: true } : { allow: false, reason: JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason };
+  if (r.stdout.trim() === '{}') return { allow: true };
+  const reason = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason;
+  // Breaks when: the guard refuses the form itself. A check that expects a deny would then pass without testing its stamp rule.
+  assert.doesNotMatch(reason, /is not accepted here/);
+  return { allow: false, reason };
 }
 const withFork = (repo) => { git(repo.dir, 'remote', 'add', 'fork', 'https://github.com/Rev4nchist/Continuous-Claude-v3.git'); return repo; };
 
@@ -1789,7 +1795,9 @@ test('B1k: an answer-key stamp written by pre-pr is allowed by the built hook on
     assert.equal(v.allow, false, JSON.stringify(over));
     assert.match(v.reason, /answer-key/, JSON.stringify(over));
   }
-  assert.equal(denied({ cr_skip_reason: 'flag' }).allow, false, 'the fields do not excuse flag');
+  const flagged = denied({ cr_skip_reason: 'flag' });
+  assert.equal(flagged.allow, false, 'the fields do not excuse flag');
+  assert.match(flagged.reason, /skipped the CodeRabbit CLI review/);
 });
 
 test('B2: the same run with the cap reached, or a known rate-limit wait, or no CLI, is allowed by the built hook; a review that ran is allowed', async () => {

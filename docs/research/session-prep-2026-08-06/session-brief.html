@@ -86,7 +86,7 @@
 <header class="top">
   <div class="eyebrow">FourthOS · Principal AI Mandate</div>
   <h1>Sponsor Session Brief — Thursday morning, Aug 6</h1>
-  <p class="sub">For the Carly + Christian session · prepared Wed evening 2026-08-05 · Pillars 1 &amp; 3 + the weekly-update proposal. Pillar 2 arrives from Dave separately.</p>
+  <p class="sub">For the VP + CTO session · prepared Wed evening 2026-08-05 · Pillars 1 &amp; 3 + the weekly-update proposal. Pillar 2 arrives from Dave separately.</p>
 </header>
 
 <section id="asks">
@@ -94,20 +94,20 @@
   <p class="lede">Everything below funnels into three decisions this meeting can close. If only one thing happens Thursday, make it Ask&nbsp;1 — in writing.</p>
 
   <div class="card ask">
-    <h3><span class="n">1 ·</span> Christian: the portal boundary answer — captured in writing, live <span class="pill open">Open 7 days</span></h3>
+    <h3><span class="n">1 ·</span> CTO: the portal boundary answer — captured in writing, live <span class="pill open">Open 7 days</span></h3>
     <p style="margin:6px 0 0; font-size:14px;">Is the Developer Portal primarily a <b>documentation-and-onboarding experience</b>, or the <b>customer-facing operational control centre</b> for MCP integrations, token management, and tool discovery? Put 07-30 with a same-day decide-by; no answer on record. The milestone bar: written and acknowledged — the milestone fails if the call happens and the boundary is still verbal.</p>
     <div class="meta">Everything portal-shaped sequences behind this. Also resolves in one question: is "PerformanceOS" a real second platform, or a naming artifact? (The transcript only ever says Fourth360.)</div>
   </div>
 
   <div class="card ask">
     <h3><span class="n">2 ·</span> Assign an owner to the catalog security gate (D-2 ESCALATE, carried) <span class="pill open">Unowned since 07-30</span></h3>
-    <p style="margin:6px 0 0; font-size:14px;">If any tool catalog survives scoping, the portal cannot publish installable tools without a security gate (~a sprint). If Christian picks docs-only, this dissolves by its own wrong-if clause.</p>
+    <p style="margin:6px 0 0; font-size:14px;">If any tool catalog survives scoping, the portal cannot publish installable tools without a security gate (~a sprint). If CTO picks docs-only, this dissolves by its own wrong-if clause.</p>
   </div>
 
   <div class="card ask">
     <h3><span class="n">3 ·</span> Reconcile the six carried-forward research decisions <span class="pill due">All due</span></h3>
     <p style="margin:6px 0 0; font-size:14px;">The 08-05 weekly was skipped (no cockpit movement), so none of the 07-30 docket's six decisions has a recorded checkpoint outcome. Dave states each status in the meeting; outcomes land in the cockpit the same day.</p>
-    <div class="meta">Follow-ups riding along: the four access items Toma promised (repo link, hosted apps + keys, Confluence access, QAI + demo keys) still undelivered — they block persona testing; and the Michael + Christian user-provisioning session (closes the token-acquisition gap) needs booking.</div>
+    <div class="meta">Follow-ups riding along: the four access items Toma promised (repo link, hosted apps + keys, Confluence access, QAI + demo keys) still undelivered — they block persona testing; and the Michael + CTO user-provisioning session (closes the token-acquisition gap) needs booking.</div>
   </div>
 </section>
 
@@ -128,7 +128,7 @@
     <tr><th>#</th><th>Workstream → artifact</th><th style="min-width:220px">What it makes possible</th><th>Basis</th></tr>
     <tr><td>D-7</td><td>Salesforce connector → 13-role rubric on live traffic</td><td>Grade every real alpha conversation daily; file an issue for each one below the bar</td><td>R</td></tr>
     <tr><td>D-8</td><td>Salesforce connector → call-log check</td><td>Catch right answers reached through dozens of redundant calls — cost the current test scores as a pass</td><td>R</td></tr>
-    <tr><td>D-9</td><td>NetSuite connector → planning decision map</td><td>Planning decisions become tracked tickets, so Christian's architecture review can trace why each call was made</td><td>D (2 maps)</td></tr>
+    <tr><td>D-9</td><td>NetSuite connector → planning decision map</td><td>Planning decisions become tracked tickets, so CTO's architecture review can trace why each call was made</td><td>D (2 maps)</td></tr>
     <tr><td>D-10</td><td>Developer portal → agent-readable docs bundle</td><td>The portal's first reader may be a customer's coding agent; ship one bundle it can integrate from directly</td><td>D (1 case)</td></tr>
     <tr><td>D-11</td><td>Internal harness → pre-build validation gate</td><td>The reviewer writes the pass/fail gate before the build, so a milestone cannot pass on the builder's own claims</td><td>D (1 case)</td></tr>
   </table></div>
@@ -143,17 +143,17 @@
 
 <section id="p3">
   <h2>Pillar 3 — External Developer Portal <span class="tag">Scope is the work</span></h2>
-  <p class="lede">Synthesized from seven sources including the raw 47-minute Toma transcript, the live Management API, both Confluence pages, and Christian's actual prototype repo — not just the meeting notes.</p>
+  <p class="lede">Synthesized from seven sources including the raw 47-minute Toma transcript, the live Management API, both Confluence pages, and CTO's actual prototype repo — not just the meeting notes.</p>
 
   <div class="readbox">
-    <p><b>The read.</b> The portal is not a blank page and not blocked on building anything. The plumbing — a tool server with 300+ tools and a live token-management API — already exists and Engineering owns it. A working prototype of every portal surface already exists inside Christian's own prototype repo, running on fake data. What is missing is one written answer from Christian. Everything else sequences behind it.</p>
+    <p><b>The read.</b> The portal is not a blank page and not blocked on building anything. The plumbing — a tool server with 300+ tools and a live token-management API — already exists and Engineering owns it. A working prototype of every portal surface already exists inside CTO's own prototype repo, running on fake data. What is missing is one written answer from CTO. Everything else sequences behind it.</p>
   </div>
 
   <div class="cols">
     <div class="surf"><b>MCP server + registry <span class="pill live">Live · QAI</span></b><p>C#/.NET, database-backed registry routes 300+ tools to newly built backend APIs. Four-state estate legend: real data / mock / erroring / undeployed — reliability is uneven by Toma's own account.</p></div>
     <div class="surf"><b>Management API <span class="pill live">Live · 25 endpoints</span></b><p>PAT create/revoke, scopes, entitlements, full tool CRUD with JSON schemas. This is the machinery a portal Access-Management pillar would front. No RBAC detail, no audit trail yet.</p></div>
     <div class="surf"><b>Token model <span class="pill next">Designed + gaps</span></b><p>Customer-wide vs user-scoped PATs; two-level scope filtering. Two disclosed holes: anyone who knows the acquisition APIs can get a token; vendor key grouping is unenforced. Rotation, revocation, IdP: never discussed.</p></div>
-    <div class="surf"><b>Fourth360 front-end <span class="pill next">Engineering's build</span></b><p>Christian's POC migrated in; Vance, Cisco and others building. Raw-prototype key/webhook config section. Engineering starts its own token-request UI <b>within weeks</b> — the boundary is time-sensitive.</p></div>
+    <div class="surf"><b>Fourth360 front-end <span class="pill next">Engineering's build</span></b><p>CTO's POC migrated in; Vance, Cisco and others building. Raw-prototype key/webhook config section. Engineering starts its own token-request UI <b>within weeks</b> — the boundary is time-sensitive.</p></div>
     <div class="surf"><b>agent-poc repo <span class="pill next">Prototype · mock data</span></b><p>POC-grade instance of all three portal pillars: Docusaurus docs hub generated from OpenAPI, key lifecycle with approval flow, tool catalog + working FourthIQ chat. Every surface runs on a localhost mock gateway.</p></div>
     <div class="surf"><b>Docs estate <span class="pill next">Internal-only</span></b><p>Architecture pages, ADRs, API docs — nothing developer-facing. Toma expects portal docs to be <i>skills for LLMs</i>, not human manuals. Doc drift already visible inside the prototype (tool counts disagree 211/282/300+).</p></div>
   </div>
@@ -169,7 +169,7 @@
     <div class="card"><b>Tool Catalog</b><p>If confirmed: curate a badged subset, not all 300+; triggers the D-2 security gate. Propose dropping the per-tool playground — low value on the record, MCP Inspector covers it.</p></div>
   </div>
 
-  <p class="lede" style="margin-top:14px;"><b>Not gated on Christian — starting now:</b> chase the four promised access items and personally walk vendor-to-first-call (the experience audit nobody can currently narrate, and the portal's first metric); build the MCP tool-testing agent Toma wanted (generates the reliability data any catalog needs); spike registry-generated docs. Full brief with citations: <code>pillar3-devportal.md</code>.</p>
+  <p class="lede" style="margin-top:14px;"><b>Not gated on CTO — starting now:</b> chase the four promised access items and personally walk vendor-to-first-call (the experience audit nobody can currently narrate, and the portal's first metric); build the MCP tool-testing agent Toma wanted (generates the reliability data any catalog needs); spike registry-generated docs. Full brief with citations: <code>pillar3-devportal.md</code>.</p>
 </section>
 
 <section id="proposal">
@@ -194,11 +194,11 @@
     <li><b>Skips stay honest:</b> a no-movement week reports a skip; the daily landings + Tuesday close make skips rare. Items not yet built are badged DESIGNED·NEXT in the proposal itself.</li>
   </ul>
 
-  <p class="lede"><b>What this asks of you two:</b> hold the Thursday slot and read Tier 1 in one phone pass; turn decisions around in-meeting or by Friday (unanswered asks reappear with their age); and Christian — the boundary answer in writing. Full proposal: <code>PROPOSAL-weekly-sponsor-update.md</code>.</p>
+  <p class="lede"><b>What this asks of you two:</b> hold the Thursday slot and read Tier 1 in one phone pass; turn decisions around in-meeting or by Friday (unanswered asks reappear with their age); and CTO — the boundary answer in writing. Full proposal: <code>PROPOSAL-weekly-sponsor-update.md</code>.</p>
 </section>
 
 <footer>
-  <p><b>Provenance.</b> Built 2026-08-05 by 25 verification-gated agents across three workflows (source digesters → synthesis → adversarial citation + completeness + format audits → fix passes). Sources: the mandate page, the raw Toma transcript (docx), 2 Confluence pages, the live Management API spec, Christian's agent-poc repo (3,655 files), the 07-30 sponsor package, 22 bookmarked YouTube transcripts, 20 X bookmarks + 4 Notion-saved posts.</p>
+  <p><b>Provenance.</b> Built 2026-08-05 by 25 verification-gated agents across three workflows (source digesters → synthesis → adversarial citation + completeness + format audits → fix passes). Sources: the mandate page, the raw Toma transcript (docx), 2 Confluence pages, the live Management API spec, CTO's agent-poc repo (3,655 files), the 07-30 sponsor package, 22 bookmarked YouTube transcripts, 20 X bookmarks + 4 Notion-saved posts.</p>
   <p>Depth lives in <code>continuous-claude/docs/research/session-prep-2026-08-06/</code> — <code>pillar1-research.md</code> · <code>pillar3-devportal.md</code> · <code>PROPOSAL-weekly-sponsor-update.md</code> · <code>sources/</code> (A0–A9 + digests). Private page — not sponsor-facing until Dave says so.</p>
 </footer>
 </div>

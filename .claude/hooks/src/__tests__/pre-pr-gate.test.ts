@@ -42,7 +42,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { isPrOpenCommand } from '../pr-opened-review-loop.js';
 import { hasCcv3Endpoint } from '../shared/checkpoint-shapes.js';
 import * as gateModule from '../pre-pr-gate.js';
@@ -133,6 +133,12 @@ const CREATE = [
   `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -f title=t -f head=feat/x -F body=@${DB}`,
 ];
 
+// Narrow design (counsel E6): the hook allows one standalone gh api create with an explicit head and base main. A stamped allow uses these.
+const CREATE_OK = [
+  `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f base=main -f title=t -F draft=true -F body=@${DB}`,
+  `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -f head=feat/x -f base=main -f title=t -F draft=true -F body=@${DB}`,
+];
+
 const CONTINUED = [
   'gh api repos/Rev4nchist/Continuous-Claude-v3/pulls `\n  -X POST `\n  -f title=t -F body=@' + DB,
   'gh api repos/Rev4nchist/Continuous-Claude-v3/pulls `\r\n  --method POST `\r\n  -f title=t -F body=@' + DB,
@@ -164,7 +170,11 @@ describe('P: continued lines and field values', () => {
       for (const tool of ['Bash', 'PowerShell']) {
         expect(decide(input(c, { tool_name: tool }), deps({ stamp: null })).action, `${tool}: ${JSON.stringify(c)}`).toBe('deny');
       }
-      expect(decide(input(c), deps({ stamp: stampJson() })).action, JSON.stringify(c)).toBe('allow');
+      // Report 40 item 2: two backtick line ends are a substitution in the Bash tool, so bash does not give gh those lines. PowerShell joins them.
+      // narrow design: a line continuation is not the one accepted form, so a valid stamp no longer lets any of these through (create-unread)
+      const unread = (tool: string) => { const d = decide(input(c, { tool_name: tool }), deps({ stamp: stampJson() })); return d.action === 'deny' ? d.pattern : d.action; };
+      expect(unread('Bash'), JSON.stringify(c)).toBe('create-unread');
+      expect(unread('PowerShell'), JSON.stringify(c)).toBe('create-unread');
     }
   });
 
@@ -303,23 +313,23 @@ describe('D: the stamp decides', () => {
   });
 
   it('D3: a stamp for the head allows; a stamp for another head denies and names both', () => {
-    for (const c of CREATE) expect(decide(input(c), deps({ stamp: stampJson() })).action, c).toBe('allow');
-    const d = decide(input(CREATE[0]), deps({ stamp: stampJson({ head: 'c'.repeat(40) }) }));
+    for (const c of CREATE_OK) expect(decide(input(c), deps({ stamp: stampJson() })).action, c).toBe('allow');
+    const d = decide(input(CREATE_OK[0]), deps({ stamp: stampJson({ head: 'c'.repeat(40) }) }));
     expect(d.action).toBe('deny');
     expect((d as { reason: string }).reason).toContain('ccccccc');
     expect((d as { reason: string }).reason).toContain('aaaaaaa');
-    expect(decide(input(CREATE[0]), deps({ stamp: stampJson({ head: 'A'.repeat(40) }) })).action).toBe('allow');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: stampJson({ head: 'A'.repeat(40) }) })).action).toBe('allow');
   });
 
   it('D4: 24 hours is the limit; a future stamp is refused', () => {
     expect(MAX_STAMP_AGE_MS).toBe(24 * 3_600_000);
     const at = (ms: number) => new Date(NOW - ms).toISOString();
-    expect(decide(input(CREATE[0]), deps({ stamp: stampJson({ at: at(MAX_STAMP_AGE_MS - 1000) }) })).action).toBe('allow');
-    const old = decide(input(CREATE[0]), deps({ stamp: stampJson({ at: at(MAX_STAMP_AGE_MS + 1000) }) }));
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: stampJson({ at: at(MAX_STAMP_AGE_MS - 1000) }) })).action).toBe('allow');
+    const old = decide(input(CREATE_OK[0]), deps({ stamp: stampJson({ at: at(MAX_STAMP_AGE_MS + 1000) }) }));
     expect(old.action).toBe('deny');
     expect((old as { reason: string }).reason).toMatch(/24 hours|older/i);
-    expect(decide(input(CREATE[0]), deps({ stamp: stampJson({ at: at(-3_600_000) }) })).action).toBe('deny');
-    expect(decide(input(CREATE[0]), deps({ stamp: stampJson({ at: at(-60_000) }) })).action).toBe('allow');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: stampJson({ at: at(-3_600_000) }) })).action).toBe('deny');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: stampJson({ at: at(-60_000) }) })).action).toBe('allow');
   });
 
   it('D4v: a stamp.void marker newer than the stamp denies; an older one, none, or a file that is no marker allows; an unparsable marker denies (counsel T4)', () => {
@@ -329,7 +339,7 @@ describe('D: the stamp decides', () => {
       const base = deps({ stamp: stampJson() });
       return { ...base, readFile: (p) => (p.replace(/\\/g, '/').endsWith('/stamp.json.void') ? marker : base.readFile(p)) };
     };
-    const verdict = (marker: string | null) => decide(input(CREATE[0]), withMarker(marker));
+    const verdict = (marker: string | null) => decide(input(CREATE_OK[0]), withMarker(marker));
     expect(verdict(null).action).toBe('allow');
     const newer = verdict(JSON.stringify({ void: true, at: new Date(stampAt + 1000).toISOString() }));
     expect(newer.action).toBe('deny');
@@ -366,14 +376,15 @@ describe('D: the stamp decides', () => {
     const d = deps({ stamp: stampJson() });
     // PR B: a non-draft create also reads review-router.config.json (the warn or enforce switch). This test is about where the STAMP is read.
     const spy: Deps = { ...d, readFile: (p) => { if (p === DEFAULT_BODY_PATH) return DEFAULT_BODY_TEXT; if (p.endsWith('review-router.config.json')) return WARN_CONFIG[join(ROOT, 'review-router.config.json')]; if (!p.endsWith('.void')) seen.push(p.replace(/\\/g, '/')); return stampJson(); } }; // the void marker read (counsel T4) is not a stamp read
-    decide(input(CREATE[0]), spy);
+    decide(input(CREATE_OK[0]), spy);
     expect(seen).toEqual([`${ROOT}/${STAMP_REL}`]);
     seen.length = 0;
-    decide(input(`cd /other/checkout && ${CREATE[0]}`), spy);
+    decide(input(`cd /other/checkout && ${CREATE_OK[0]}`), spy);
     expect(seen).toEqual([`/other/checkout/${STAMP_REL}`]);
     seen.length = 0;
     const wt = 'worktree /work/ccv3\nHEAD aaa\nbranch refs/heads/main\n\nworktree /work/wt-x\nHEAD bbb\nbranch refs/heads/feat/x\n';
-    const c = 'gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f title=t -F body=@' + DB;
+    // narrow design: the command gets base=main and draft=true (the accepted form); the worktree search it tests is unchanged
+    const c = 'gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f base=main -f title=t -F draft=true -F body=@' + DB;
     const res = decide(input(c), deps({ worktrees: wt, stamps: { ...WARN_CONFIG, [join('/work/wt-x', STAMP_REL)]: stampJson() } }));
     expect(res.action).toBe('allow');
   });
@@ -419,14 +430,17 @@ describe('U: a cd target the hook cannot expand (D13)', () => {
 
   it('U3: the override still lets the command through, and a literal cd keeps its old decision', () => {
     const d = deps({ stamp: stampJson() });
-    expect(handle(JSON.stringify(input(`$env:SKIP_PRE_PR_GATE='1'; cd $wt; ${CREATE[0]}`, { tool_name: 'PowerShell' })), d)).toBe('{}');
-    expect(JSON.parse(handle(JSON.stringify(input(`cd $wt; ${CREATE[0]}`)), deps({ stamp: null }))).hookSpecificOutput.permissionDecision).toBe('deny');
-    expect(decide(input(`cd /other/checkout && ${CREATE[0]}`), d).action).toBe('allow');
-    expect(decide(input(`cd /other/checkout && ${CREATE[0]}`), deps({ stamp: null })).action).toBe('deny');
+    // narrow design: `cd $wt;` is not the one accepted form (a variable cd target and a `;`), and the override never lifts create-unread, so this is now a deny
+    expect(JSON.parse(handle(JSON.stringify(input(`$env:SKIP_PRE_PR_GATE='1'; cd $wt; ${CREATE_OK[0]}`, { tool_name: 'PowerShell' })), d)).hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(JSON.parse(handle(JSON.stringify(input(`cd $wt; ${CREATE_OK[0]}`)), deps({ stamp: null }))).hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(decide(input(`cd /other/checkout && ${CREATE_OK[0]}`), d).action).toBe('allow');
+    expect(decide(input(`cd /other/checkout && ${CREATE_OK[0]}`), deps({ stamp: null })).action).toBe('deny');
   });
 
   it('U4: a variable in a later command, not in the cd target, is not an unexpanded cd', () => {
-    expect(decide(input(`cd /other/checkout && echo $HOME && ${CREATE[0]}`), deps({ stamp: stampJson() })).action).toBe('allow');
+    // narrow design: a second command (echo) before the create is a chain, so it is refused (create-unread)
+    const d = decide(input(`cd /other/checkout && echo $HOME && ${CREATE_OK[0]}`), deps({ stamp: stampJson() }));
+    expect(d.action === 'deny' ? d.pattern : d.action).toBe('create-unread');
   });
 });
 
@@ -435,33 +449,33 @@ describe('K: the CodeRabbit CLI skip in the stamp', () => {
 
   it('K0: cap needs a finished run; cli-missing is allowed; cli-error and the old cli-unavailable are denied', () => {
     const cap = (n?: unknown) => stampJson({ cr_skipped: true, cr_skip_reason: 'cap', ...(n === undefined ? {} : { cr_finished_runs: n }) });
-    expect(decide(input(CREATE[0]), deps({ stamp: cap(1) })).action).toBe('allow');
-    expect(decide(input(CREATE[0]), deps({ stamp: cap(2) })).action).toBe('allow');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: cap(1) })).action).toBe('allow');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: cap(2) })).action).toBe('allow');
     for (const n of [undefined, 0, -1, '2', null]) {
-      const d = decide(input(CREATE[0]), deps({ stamp: cap(n) }));
+      const d = decide(input(CREATE_OK[0]), deps({ stamp: cap(n) }));
       expect(d.action, String(n)).toBe('deny');
       expect(d.action === 'deny' && d.reason, String(n)).toMatch(/cr_finished_runs/);
     }
-    expect(decide(input(CREATE[0]), deps({ stamp: skipped('cli-missing') })).action).toBe('allow');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: skipped('cli-missing') })).action).toBe('allow');
     // cli-cap: today's paid CLI spend reached the daily cap (review-router.config.json coderabbit.cli_daily_cap_usd); no run was spent.
-    expect(decide(input(CREATE[0]), deps({ stamp: skipped('cli-cap') })).action).toBe('allow');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: skipped('cli-cap') })).action).toBe('allow');
     for (const r of ['cli-error', 'cli-unavailable']) {
-      const d = decide(input(CREATE[0]), deps({ stamp: skipped(r) }));
+      const d = decide(input(CREATE_OK[0]), deps({ stamp: skipped(r) }));
       expect(d.action, r).toBe('deny');
       expect(d.action === 'deny' && d.reason, r).toMatch(new RegExp(r));
     }
   });
 
   it('K1: a stamp that skipped the review is denied unless the reason is an allowed one', () => {
-    const flag = decide(input(CREATE[0]), deps({ stamp: skipped('flag') }));
+    const flag = decide(input(CREATE_OK[0]), deps({ stamp: skipped('flag') }));
     expect(flag.action).toBe('deny');
     expect(flag.action === 'deny' && flag.reason).toMatch(/skipped the CodeRabbit CLI review/);
     expect(flag.action === 'deny' && flag.reason).toMatch(/flag/);
-    for (const r of [undefined, null, '', 'other']) expect(decide(input(CREATE[0]), deps({ stamp: skipped(r) })).action, String(r)).toBe('deny');
-    expect(decide(input(CREATE[0]), deps({ stamp: stampJson({ cr_skipped: true, cr_skip_reason: 'cap', cr_finished_runs: 1 }) })).action).toBe('allow');
-    expect(decide(input(CREATE[0]), deps({ stamp: skipped('cli-missing') })).action).toBe('allow');
-    expect(decide(input(CREATE[0]), deps({ stamp: stampJson({ cr_skipped: false, cr_skip_reason: null }) })).action).toBe('allow');
-    expect(decide(input(CREATE[0]), deps({ stamp: stampJson() })).action).toBe('allow');
+    for (const r of [undefined, null, '', 'other']) expect(decide(input(CREATE_OK[0]), deps({ stamp: skipped(r) })).action, String(r)).toBe('deny');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: stampJson({ cr_skipped: true, cr_skip_reason: 'cap', cr_finished_runs: 1 }) })).action).toBe('allow');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: skipped('cli-missing') })).action).toBe('allow');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: stampJson({ cr_skipped: false, cr_skip_reason: null }) })).action).toBe('allow');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: stampJson() })).action).toBe('allow');
   });
 });
 
@@ -469,15 +483,15 @@ describe('K2: rate-limited and no-changes skips', () => {
   const skip = (reason: string, minutes?: unknown) => stampJson({ cr_skipped: true, cr_skip_reason: reason, ...(minutes === undefined ? {} : { cr_retry_minutes: minutes }) });
 
   it('K2: rate-limited is allowed only with a known positive retry time; no-changes and other reasons are denied', () => {
-    expect(decide(input(CREATE[0]), deps({ stamp: skip('rate-limited', 12) })).action).toBe('allow');
-    for (const m of [undefined, 0, -1, '12', null]) expect(decide(input(CREATE[0]), deps({ stamp: skip('rate-limited', m) })).action, String(m)).toBe('deny');
-    const none = decide(input(CREATE[0]), deps({ stamp: skip('no-changes') }));
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: skip('rate-limited', 12) })).action).toBe('allow');
+    for (const m of [undefined, 0, -1, '12', null]) expect(decide(input(CREATE_OK[0]), deps({ stamp: skip('rate-limited', m) })).action, String(m)).toBe('deny');
+    const none = decide(input(CREATE_OK[0]), deps({ stamp: skip('no-changes') }));
     expect(none.action).toBe('deny');
     expect(none.action === 'deny' && none.reason).toMatch(/no-changes/);
-    expect(decide(input(CREATE[0]), deps({ stamp: skip('earlier-step-failed') })).action).toBe('deny');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: skip('earlier-step-failed') })).action).toBe('deny');
     // A retry time does not excuse any other reason.
-    expect(decide(input(CREATE[0]), deps({ stamp: skip('no-changes', 12) })).action).toBe('deny');
-    expect(decide(input(CREATE[0]), deps({ stamp: skip('flag', 12) })).action).toBe('deny');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: skip('no-changes', 12) })).action).toBe('deny');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: skip('flag', 12) })).action).toBe('deny');
   });
 });
 
@@ -485,7 +499,7 @@ describe('K3: the docs-only skip', () => {
   const docsOnly = (over: Record<string, unknown> = {}) => stampJson({ cr_skipped: true, cr_skip_reason: 'docs-only', cr_docs_only: true, docs_verified: true, ...over });
 
   it('K3a: docs-only is allowed when the stamp has cr_docs_only true and docs_verified true', () => {
-    expect(decide(input(CREATE[0]), deps({ stamp: docsOnly() })).action).toBe('allow');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: docsOnly() })).action).toBe('allow');
   });
 
   it('K3b: docs-only without cr_docs_only true, or without docs_verified true, is denied with a reason that names the fields', () => {
@@ -506,11 +520,13 @@ describe('K3: the docs-only skip', () => {
 describe('K4: the answer-key skip', () => {
   // The repo rule: pass session_id in all test inputs.
   const kInput = () => input(CREATE[0], { session_id: 'k4-answer-key-test' });
+  // narrow design: the allow rows (K4a) run the accepted form; the deny rows keep the old command
+  const kOkInput = () => input(CREATE_OK[0], { session_id: 'k4-answer-key-test' });
   const key = (over: Record<string, unknown> = {}) => stampJson({ cr_skipped: true, cr_skip_reason: 'answer-key', cr_answer_key: true, answer_key_paths: 2, ...over });
 
   it('K4a: answer-key is allowed when the stamp has cr_answer_key true and answer_key_paths a whole number of 1 or more', () => {
-    expect(decide(kInput(), deps({ stamp: key() })).action).toBe('allow');
-    expect(decide(kInput(), deps({ stamp: key({ answer_key_paths: 1 }) })).action).toBe('allow');
+    expect(decide(kOkInput(), deps({ stamp: key() })).action).toBe('allow');
+    expect(decide(kOkInput(), deps({ stamp: key({ answer_key_paths: 1 }) })).action).toBe('allow');
   });
 
   it('K4b: answer-key with one field missing, or answer_key_paths 0, negative, fractional or text, is denied with a reason that names the fields', () => {
@@ -531,12 +547,12 @@ describe('K4: the answer-key skip', () => {
 describe('B: the pushed head and the body file', () => {
   it('B1: a pushed head (refs/remotes/fork/<branch>) must equal the stamped head', () => {
     const other = 'e'.repeat(40);
-    const d = decide(input(CREATE[0]), deps({ stamp: stampJson(), pushed: other }));
+    const d = decide(input(CREATE_OK[0]), deps({ stamp: stampJson(), pushed: other }));
     expect(d.action).toBe('deny');
     expect(d.action === 'deny' && d.reason).toContain('eeeeeee');
     expect(d.action === 'deny' && d.reason).toMatch(/pushed/);
-    expect(decide(input(CREATE[0]), deps({ stamp: stampJson(), pushed: HEAD })).action).toBe('allow');
-    expect(decide(input(CREATE[0]), deps({ stamp: stampJson(), pushed: null })).action).toBe('allow');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: stampJson(), pushed: HEAD })).action).toBe('allow');
+    expect(decide(input(CREATE_OK[0]), deps({ stamp: stampJson(), pushed: null })).action).toBe('allow');
     // A named head branch is the one that is looked up.
     const calls: Array<{ cwd: string; args: string[] }> = [];
     decide(input('gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/named -f title=t -F body=@' + DB), deps({ calls, stamp: stampJson(), pushed: HEAD }));
@@ -552,10 +568,11 @@ describe('B: the pushed head and the body file', () => {
   const sha = (t: string) => createHash('sha256').update(t).digest('hex');
 
   it('B2: -F body=@file or --body-file must hash to the stamp body_sha256', () => {
-    const api = `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -F body=@${BODY_PATH.replace(/\\/g, '/')}`;
+    // narrow design: the api command gets base=main and draft=true (accepted form); the gh pr create command is refused whatever the stamp says
+    const api = `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f base=main -F draft=true -F body=@${BODY_PATH.replace(/\\/g, '/')}`;
     const cli = `gh pr create --head feat/x --body-file ${BODY_PATH.replace(/\\/g, '/')}`;
     for (const c of [api, cli]) {
-      expect(decide(input(c), bodyDeps('the body\n', sha('the body\n'))).action, c).toBe('allow');
+      expect(decide(input(c), bodyDeps('the body\n', sha('the body\n'))).action, c).toBe(c === api ? 'allow' : 'deny');
       const bad = decide(input(c), bodyDeps('an edited body\n', sha('the body\n')));
       expect(bad.action, c).toBe('deny');
       expect(bad.action === 'deny' && bad.reason).toMatch(/body file/);
@@ -621,18 +638,23 @@ describe('X: the PR body must be verifiable, and the body path and checkout must
     }
   });
 
-  it('X4: the override still lets an unverifiable body through, and logs it as an override (sh form on Bash, $env form on PowerShell)', () => {
+  it('X4: the override lifts the stamp rules only: an unverifiable body stays refused; a stamp deny is still lifted and logged (sh form on Bash, $env form on PowerShell)', () => {
+    // Card stamp-check-in-decision-gate (seat ruling A1): the override never lifts an unread or unverifiable body.
+    for (const [tool, c] of [['Bash', 'SKIP_PRE_PR_GATE=1 gh pr create --head feat/x --fill'], ['PowerShell', "$env:SKIP_PRE_PR_GATE='1'; gh pr create --head feat/x --body inline"]] as Array<[string, string]>) {
+      expect(decide(input(c, { tool_name: tool }), withBody()).action, `${tool}: ${c}`).toBe('deny');
+    }
     const cases: Array<[string, string]> = [
-      ['Bash', 'SKIP_PRE_PR_GATE=1 gh pr create --head feat/x --fill'],
-      ['PowerShell', "$env:SKIP_PRE_PR_GATE='1'; gh pr create --head feat/x --body inline"],
+      // narrow design: the override lifts the stamp deny only for the accepted form, so these run CREATE_OK[0]
+      ['Bash', `SKIP_PRE_PR_GATE=1 ${CREATE_OK[0]}`],
+      ['PowerShell', `$env:SKIP_PRE_PR_GATE='1'; ${CREATE_OK[0]}`],
     ];
-    for (const [tool, c] of cases) expect(decide(input(c, { tool_name: tool }), withBody()).action, `${tool}: ${c}`).toBe('override');
+    for (const [tool, c] of cases) expect(decide(input(c, { tool_name: tool }), deps({ stamp: null })).action, `${tool}: ${c}`).toBe('override');
     const dir = mkdtempSync(join(tmpdir(), 'prepr-gate-x4-'));
     const file = join(dir, 'guard-decisions.jsonl');
     const saved = process.env.CCV3_GUARD_DECISIONS_LOG;
     process.env.CCV3_GUARD_DECISIONS_LOG = file;
     try {
-      for (const [tool, c] of cases) expect(handle(JSON.stringify(input(c, { tool_name: tool })), withBody()), `${tool}: ${c}`).toBe('{}');
+      for (const [tool, c] of cases) expect(handle(JSON.stringify(input(c, { tool_name: tool })), deps({ stamp: null })), `${tool}: ${c}`).toBe('{}');
     } finally {
       if (saved === undefined) delete process.env.CCV3_GUARD_DECISIONS_LOG;
       else process.env.CCV3_GUARD_DECISIONS_LOG = saved;
@@ -661,7 +683,8 @@ describe('X: the PR body must be verifiable, and the body path and checkout must
   });
 
   it('X6: a body file path with spaces is hashed whole: a matching body allows', () => {
-    const c = `gh pr create --head feat/x --body-file "${fwd(SPACED)}"`;
+    // narrow design: the same quoted spaced path, in the accepted gh api form
+    const c = `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f base=main -f title=t -F draft=true -F "body=@${fwd(SPACED)}"`;
     expect(decide(input(c), withBody({ [SPACED]: TEXT })).action).toBe('allow');
   });
 
@@ -689,9 +712,10 @@ describe('X: the PR body must be verifiable, and the body path and checkout must
   it('X9: the same explicit CCv3 target from a CCv3 checkout (a worktree shares its remotes) is still allowed', () => {
     for (const c of [
       `gh pr create --repo Rev4nchist/Continuous-Claude-v3 --head feat/x --body-file ${fwd(BODY)}`,
-      `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -F body=@${fwd(BODY)}`,
+      // narrow design: the api command gets base=main and draft=true (accepted form); the gh pr create command is refused (create-unread)
+      `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f base=main -F draft=true -F body=@${fwd(BODY)}`,
     ]) {
-      expect(decide(input(c), withBody()).action, c).toBe('allow');
+      expect(decide(input(c), withBody()).action, c).toBe(c.startsWith('gh pr create') ? 'deny' : 'allow');
     }
   });
 });
@@ -705,6 +729,8 @@ describe('Y: the body flag, the repo forms and the body path are read the way gh
   const B = fwd(BODY);
   const O = fwd(OTHER);
   const API = 'gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f title=t';
+  // narrow design: the allow rows of this block run the accepted form (base=main, draft=true)
+  const API_OK = `${API} -f base=main -F draft=true`;
   const withBody = (over: { remotes?: string; env?: NodeJS.ProcessEnv } = {}): Deps => ({
     ...deps({ remotes: over.remotes, stamps: { ...WARN_CONFIG, [join(ROOT, STAMP_REL)]: stampJson({ body_sha256: createHash('sha256').update(TEXT).digest('hex') }), [BODY]: TEXT, [OTHER]: 'other\n' } }),
     ...(over.env ? { env: over.env } : {}),
@@ -736,14 +762,14 @@ describe('Y: the body flag, the repo forms and the body path are read the way gh
 
   it('Y1b: one equals-form body file field is read as that file', () => {
     expect(bodyFileOf(`${API} --field=body=@${B}`)).toBe(B);
-    expect(decide(input(`${API} --field=body=@${B}`), withBody()).action).toBe('allow');
+    expect(decide(input(`${API_OK} --field=body=@${B}`), withBody()).action).toBe('allow');
   });
 
   it('Y2: one body file with other flags is still allowed (the Y1 checks do not deny a normal create)', () => {
     for (const c of [
       `gh pr create --head feat/x --title "a title" --body-file ${B}`,
-      `${API} -F body=@${B}`,
-    ]) expect(decide(input(c), withBody()).action, c).toBe('allow');
+      `${API_OK} -F body=@${B}`,
+    ]) expect(decide(input(c), withBody()).action, c).toBe(c.startsWith('gh pr create') ? 'deny' : 'allow'); // narrow design: gh pr create is refused (create-unread)
   });
 
   // Finding 3: gh accepts HOST/OWNER/REPO, a URL and a glued -R value.
@@ -802,7 +828,8 @@ describe('Y: the body flag, the repo forms and the body path are read the way gh
   // Finding 5: -F is gh's own short form of --body-file for gh pr create (and a field flag for gh api).
   it('Y6: gh pr create -F <file> is a body file: a matching file allows, another file and stdin deny', () => {
     expect(bodyFileOf(`gh pr create --head feat/x -F ${B}`)).toBe(B);
-    expect(decide(input(`gh pr create --head feat/x -F ${B}`), withBody()).action).toBe('allow');
+    // narrow design: gh pr create is refused whatever the stamp says (create-unread); bodyFileOf above still reads the file
+    expect(decide(input(`gh pr create --head feat/x -F ${B}`), withBody()).action).toBe('deny');
     expect(reasonOf(`gh pr create --head feat/x -F ${O}`, withBody())).toMatch(/not the body/);
     expect(reasonOf('gh pr create --head feat/x -F -', withBody())).toContain('--body-file <file>');
   });
@@ -950,7 +977,8 @@ describe('G: finding git', () => {
   it('G8: with git missing, a command that is not gated still allows, and the leading override still lets a create through', () => {
     const d: Deps = { ...deps({ stamp: stampJson() }), git: makeGit(() => ({ status: 0, stdout: '' }), {}, null), logError: () => {} };
     expect(handle(JSON.stringify(input('ls -la')), d)).toBe('{}');
-    expect(handle(JSON.stringify(input(`SKIP_PRE_PR_GATE=1 ${CREATE[0]}`)), d)).toBe('{}');
+    // narrow design: the override lifts the check failure only for the accepted form
+    expect(handle(JSON.stringify(input(`SKIP_PRE_PR_GATE=1 ${CREATE_OK[0]}`)), d)).toBe('{}');
   });
 });
 
@@ -964,8 +992,11 @@ describe('O: the override', () => {
     expect(hasOverride('gh pr create --fill # SKIP_PRE_PR_GATE=1', {})).toBe(false);
     expect(hasOverride('SKIP_PRE_PR_GATE=0 gh pr create', {})).toBe(false);
     expect(hasOverride('gh pr create', { SKIP_PRE_PR_GATE: '1' })).toBe(true);
-    const d = decide(input('SKIP_PRE_PR_GATE=1 gh pr create --fill'), deps({ stamp: null }));
+    // narrow design: the override lifts the stamp deny only for the accepted form
+    const d = decide(input(`SKIP_PRE_PR_GATE=1 ${CREATE_OK[0]}`), deps({ stamp: null }));
     expect(d.action).toBe('override');
+    // Card stamp-check-in-decision-gate (seat ruling A1): an unverifiable body (--fill) is refused even with the override.
+    expect(decide(input('SKIP_PRE_PR_GATE=1 gh pr create --fill'), deps({ stamp: null })).action).toBe('deny');
     expect(decide(input('echo SKIP_PRE_PR_GATE=1 && gh pr create --fill'), deps({ stamp: null })).action).toBe('deny');
   });
 });
@@ -1113,7 +1144,10 @@ describe('F: fail open', () => {
     process.env.CCV3_GUARD_DECISIONS_LOG = file;
     try {
       const broken: Deps = { ...deps({ stamp: null }), git: () => { throw new Error('git is broken'); } };
-      expect(handle(JSON.stringify(input('SKIP_PRE_PR_GATE=1 gh pr create --fill')), broken)).toBe('{}');
+      // narrow design: the override lifts the check failure only for the accepted form
+      expect(handle(JSON.stringify(input(`SKIP_PRE_PR_GATE=1 ${CREATE_OK[0]}`)), broken)).toBe('{}');
+      // Card stamp-check-in-decision-gate: the override never lifts an unverifiable body, also when the check itself failed.
+      expect(handle(JSON.stringify(input('SKIP_PRE_PR_GATE=1 gh pr create --fill')), broken)).not.toBe('{}');
       const denied = JSON.parse(handle(JSON.stringify(input('echo SKIP_PRE_PR_GATE=1 && gh pr create --fill')), broken));
       expect(denied.hookSpecificOutput.permissionDecision).toBe('deny');
     } finally {
@@ -1121,7 +1155,7 @@ describe('F: fail open', () => {
       else process.env.CCV3_GUARD_DECISIONS_LOG = saved;
     }
     const rows = readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-    expect(rows.map((r) => r.decision)).toEqual(['override', 'deny']);
+    expect(rows.map((r) => r.decision)).toEqual(['override', 'deny', 'deny']);
   });
 
   it('F1: bad input, other tools and a git crash on a command that is not a PR create give {} and never block', () => {
@@ -1149,8 +1183,9 @@ describe('F: fail open', () => {
     expect(out.hookSpecificOutput.hookEventName).toBe('PreToolUse');
     expect(out.hookSpecificOutput.permissionDecision).toBe('deny');
     expect(out.hookSpecificOutput.permissionDecisionReason).toContain('pre-pr.mjs');
-    expect(handle(JSON.stringify(input(CREATE[0])), deps({ stamp: stampJson() }))).toBe('{}');
-    expect(handle(JSON.stringify(input('SKIP_PRE_PR_GATE=1 gh pr create')), deps({ stamp: null }))).toBe('{}');
+    // narrow design: the two allow outputs run the accepted form
+    expect(handle(JSON.stringify(input(CREATE_OK[0])), deps({ stamp: stampJson() }))).toBe('{}');
+    expect(handle(JSON.stringify(input(`SKIP_PRE_PR_GATE=1 ${CREATE_OK[0]}`)), deps({ stamp: null }))).toBe('{}');
     for (const tool of ['Bash', 'PowerShell']) {
       expect(JSON.parse(handle(JSON.stringify(input(CREATE[0], { tool_name: tool })), deps({ stamp: null }))).hookSpecificOutput.permissionDecision).toBe('deny');
     }
@@ -1180,9 +1215,9 @@ describe('DC: Desktop Commander shell tools are gated like Bash', () => {
   });
 
   it('DC1b: a fresh stamp lets the same DC create through, and the leading override still works', () => {
-    expect(verdict(startInput(CREATE[0]), deps({ stamp: stampJson() }))).toBe('allow');
-    expect(verdict(interactInput(CREATE[0]), deps({ stamp: stampJson() }))).toBe('allow');
-    expect(verdict(startInput(`SKIP_PRE_PR_GATE=1 ${CREATE[0]}`), deps({ stamp: null }))).toBe('allow');
+    expect(verdict(startInput(CREATE_OK[0]), deps({ stamp: stampJson() }))).toBe('allow');
+    expect(verdict(interactInput(CREATE_OK[0]), deps({ stamp: stampJson() }))).toBe('allow');
+    expect(verdict(startInput(`SKIP_PRE_PR_GATE=1 ${CREATE_OK[0]}`), deps({ stamp: null }))).toBe('allow');
   });
 
   it('DC2: the command is read from `command` (start_process) and `input` (interact_with_process), not from the other field', () => {
@@ -1275,7 +1310,8 @@ describe('DC: Desktop Commander shell tools are gated like Bash', () => {
     const wrapped = count(startInput(WRAPPED));
     expect(bashCalls, 'a Bash create must make git calls, or the count proves nothing').toBeGreaterThan(0);
     expect(plain, 'plain DC create: Bash reading + PowerShell reading').toBe(bashCalls * 2);
-    expect(wrapped, 'wrapped DC create: the two unblanked readings judge it, the two blanked readings see no create').toBe(plain);
+    // Card stamp-check-in-decision-gate: the shared reader reads the text as cmd.exe runs it, so the blanked readings now see the create too and cost one rev-parse each.
+    expect(wrapped, 'wrapped DC create: every reading judges it').toBe(plain + 2);
   });
 });
 
@@ -1287,7 +1323,8 @@ describe('L: the decision log', () => {
     process.env.CCV3_GUARD_DECISIONS_LOG = file;
     try {
       handle(JSON.stringify(input(CREATE[0], { session_id: 's1' })), deps({ stamp: null }));
-      handle(JSON.stringify(input('SKIP_PRE_PR_GATE=1 gh pr create --fill', { session_id: 's1' })), deps({ stamp: null }));
+      // narrow design: the override lifts the stamp deny only for the accepted form
+      handle(JSON.stringify(input(`SKIP_PRE_PR_GATE=1 ${CREATE_OK[0]}`, { session_id: 's1' })), deps({ stamp: null }));
       handle(JSON.stringify(input('ls', { session_id: 's1' })), deps({ stamp: null }));
     } finally {
       if (saved === undefined) delete process.env.CCV3_GUARD_DECISIONS_LOG;
@@ -1437,8 +1474,10 @@ describe('B: the checkpoint gate (PR B)', () => {
     `gh pr create --draft --body-file ${DB}`,
     `gh pr create -d --base main --head feat/x --title "t" --body-file ${DB}`,
     `gh pr create --base main --head feat/x --body-file ${DB} --draft`,
-    `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F draft=true -f title=t -f head=feat/x -F body=@${DB}`,
-    `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f draft=true -f title=t -F body=@${DB}`,
+    // narrow design: the two api rows get head=feat/x and base=main (the accepted form); the gh pr create rows are refused (create-unread), see B1
+    `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F draft=true -f title=t -f head=feat/x -f base=main -F body=@${DB}`,
+    // seat ruling 12-17 (aegis): a raw -f draft=true sends the string "true", so the reader no longer counts it as a draft; the typed form stays in the row above
+    `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F body=@${DB} -f title=t -f head=feat/x -f base=main -F draft=true`,
     // A real draft token outside the quotes still counts, whatever the quoted title says.
     `gh pr create --draft --title "add -d flag" --body-file ${DB}`,
     // Dave A.d: a draft create WITHOUT a review: label stays allowed (guards: they pass today and must keep passing).
@@ -1491,7 +1530,8 @@ describe('B: the checkpoint gate (PR B)', () => {
 
   /** One command per new pattern. Each is allowed today; each must be a deny in enforce mode and a logged allow in warn mode. */
   const NEW_DENIES: Array<{ name: string; command: string; pattern: string; reason: RegExp }> = [
-    { name: 'non-draft create', command: CREATE[1], pattern: 'non-draft', reason: /open as draft; call pr_checkpoint \{pr\}/ },
+    // narrow design: the non-draft create is the accepted gh api form without draft=true (gh pr create is refused before the draft rule can warn)
+    { name: 'non-draft create', command: `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f base=main -f title=t -F body=@${DB}`, pattern: 'non-draft', reason: /open as draft; call pr_checkpoint \{pr\}/ },
     { name: 'self-confirm', command: 'node scripts/github/pr-checkpoint.mjs --confirm none --by dave', pattern: 'self-confirm', reason: /pr-checkpoint[\s\S]*press/i },
     { name: 'ready', command: 'gh pr ready 201', pattern: 'ready', reason: /call pr_checkpoint \{pr\}/i },
     { name: 'review label', command: 'gh pr edit 201 --add-label review:coderabbit', pattern: 'review-label', reason: /call pr_checkpoint \{pr\}/i },
@@ -1501,8 +1541,10 @@ describe('B: the checkpoint gate (PR B)', () => {
   it('B1: a draft create with a valid stamp is allowed with or without a pathway, on Bash and PowerShell, in enforce mode', () => {
     for (const c of DRAFT_OK) {
       for (const tool of ['Bash', 'PowerShell']) {
-        expect(act(c, { config: ENFORCE }, tool).action, `${tool}: ${c}`).toBe('allow');
-        expect(act(c, { config: ENFORCE, pathway: pathwayFor(HEAD) }, tool).action, `${tool} + pathway: ${c}`).toBe('allow');
+        // narrow design: only the gh api rows are the accepted form; every gh pr create row is now refused (create-unread)
+        const want = /^gh api /.test(c) ? 'allow' : 'deny';
+        expect(act(c, { config: ENFORCE }, tool).action, `${tool}: ${c}`).toBe(want);
+        expect(act(c, { config: ENFORCE, pathway: pathwayFor(HEAD) }, tool).action, `${tool} + pathway: ${c}`).toBe(want);
       }
     }
   });
@@ -1576,6 +1618,8 @@ describe('B: the checkpoint gate (PR B)', () => {
         for (const tool of ['Bash', 'PowerShell']) {
           let out = '';
           const rows = logged(() => { out = handle(payload(n.command, tool), gdeps({ config })); });
+          // narrow design: a create with a $REPO value cannot be read (the reader refuses a $), so warn mode no longer lets it through
+          if (n.pattern === 'nonliteral-repo') { expect(JSON.parse(out).hookSpecificOutput.permissionDecision, `${label} / ${tool} / ${n.name}`).toBe('deny'); continue; }
           expect(out, `${label} / ${tool} / ${n.name}: allowed`).toBe('{}');
           expect(rows, `${label} / ${tool} / ${n.name}: one row`).toHaveLength(1);
           expect(rows[0], `${label} / ${tool} / ${n.name}`).toMatchObject({ hook: 'pre-pr-gate', tool, decision: 'warn', reason: n.pattern, session_id: 's1' });
@@ -1636,7 +1680,8 @@ describe('B: the checkpoint gate (PR B)', () => {
   it('D2: no config + a non-draft CCv3 create (gh api POST) is denied non-draft; a review label add naming CCv3 is denied review-label', () => {
     expect(denied(NAMED_NO_CONFIG[3], {})?.pattern).toBe('non-draft');
     expect(denied('gh pr edit 217 --add-label review:deep -R Rev4nchist/Continuous-Claude-v3', {})?.pattern).toBe('review-label');
-    expect(denied('gh pr create --draft -R Rev4nchist/Continuous-Claude-v3 --body-file ' + DB, {})).toBeNull();
+    // narrow design: the draft create names CCv3 in the api path (the accepted form), not with -R
+    expect(denied('gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f base=main -f title=t -F draft=true -F body=@' + DB, {})).toBeNull();
   });
 
   it('D3: no config + a command for another repo is unchanged: allowed, no log row', () => {
@@ -1899,6 +1944,12 @@ describe('B: the checkpoint gate (PR B)', () => {
         }
       }
       // Warn mode with a pathway: allowed, one warn row. (No pathway in warn mode is B4.)
+      // Seat ruling 12-17 (round 3, "any doubt says yes"): `gh pr {ready,ready}` holds a hidden pr subcommand, so the trigger may-opens it and the reader refuses it
+      // in warn mode too (create-unread). It stays denied in enforce mode with its ready text above.
+      if (/^gh pr \{/.test(c)) {
+        expect(JSON.parse(handle(payload(c), gdeps({ config: WARN_OFF, pathway: pathwayFor(HEAD) }))).hookSpecificOutput.permissionDecision, `warn, hidden subcommand: ${c}`).toBe('deny');
+        continue;
+      }
       for (const config of [WARN_OFF]) {
         let out = '';
         const rows = logged(() => { out = handle(payload(c), gdeps({ config, pathway: pathwayFor(HEAD) })); });
@@ -1978,12 +2029,14 @@ describe('B: the checkpoint gate (PR B)', () => {
       // Warn mode: allowed with one warn row.
       let out = '';
       const rows = logged(() => { out = handle(payload(c), gdeps({ config: WARN_OFF })); });
-      expect(out, `warn: ${c}`).toBe('{}');
+      // narrow design: --label exists only on gh pr create, which is refused (create-unread) before warn mode can let it through
+      expect(JSON.parse(out).hookSpecificOutput.permissionDecision, `warn: ${c}`).toBe('deny');
       expect(rows, `warn: ${c}`).toHaveLength(1);
-      expect(rows[0], c).toMatchObject({ decision: 'warn', reason: 'review-label' });
+      expect(rows[0], c).toMatchObject({ decision: 'deny', reason: 'create-unread' });
     }
     // Over-blocking guards (pass today): a draft create with no review label, and a --label review: on another repo's create.
-    for (const c of DRAFT_OK) expect(act(c, { config: ENFORCE }).action, c).toBe('allow');
+    // narrow design: only the gh api rows of DRAFT_OK are the accepted form; the gh pr create rows are refused (create-unread)
+    for (const c of DRAFT_OK) expect(act(c, { config: ENFORCE }).action, c).toBe(/^gh api /.test(c) ? 'allow' : 'deny');
     // A --repo on another repo no longer helps in a CCv3 checkout; a foreign checkout allows it.
     expect(act(`gh pr create --draft --repo someone/else --label review:none --body-file ${DB}`, { config: ENFORCE, stamp: false }).action, 'another repo, CCv3 checkout').toBe('deny');
     expect(act(`gh pr create --draft --repo someone/else --label review:none --body-file ${DB}`, { config: ENFORCE, stamp: false, remotes: FOREIGN_REMOTES }).action, 'another repo, foreign checkout').toBe('allow');
@@ -2093,6 +2146,9 @@ describe('B: the checkpoint gate (PR B)', () => {
       for (const tool of ['Bash', 'PowerShell']) {
         expect(denied(c, { config: ENFORCE }, tool)?.pattern, `enforce ${tool}: ${JSON.stringify(c)}`).toBe('ready');
       }
+      // Seat ruling 12-23 (a merge is not a create), in place of the 12-17 round 3 ruling for this closed form only: a wrapped text that holds only
+      // literal `gh pr` calls that cannot create, `ready` among them, is judged like the plain form, so warn mode logs it and lets it pass. Every
+      // other wrapped text keeps the create-unread refusal in warn mode too (create-reader-fail-closed.test.ts).
       let out = '';
       const rows = logged(() => { out = handle(payload(c), gdeps({ config: WARN_OFF })); });
       expect(out, `warn: ${JSON.stringify(c)}`).toBe('{}');
@@ -2367,11 +2423,12 @@ describe('B: the checkpoint gate (PR B)', () => {
       }
     }
     // Literal values, and a $ that is not a repo value, stay allowed.
+    // narrow design: the --repo / -R rows become gh api path rows (the accepted form); the $5 title row keeps its quoted $5
     for (const c of [
-      `gh pr create --draft --repo Rev4nchist/Continuous-Claude-v3 --body-file ${DB}`,
-      `gh pr create --draft --repo "Rev4nchist/Continuous-Claude-v3" --body-file ${DB}`,
-      `gh pr create --draft -R Rev4nchist/Continuous-Claude-v3 --body-file ${DB}`,
-      `gh pr create --draft --title "costs $5" --body-file ${DB}`,
+      `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f base=main -f title=t -F draft=true -F body=@${DB}`,
+      `gh api "repos/Rev4nchist/Continuous-Claude-v3/pulls" -X POST -f head=feat/x -f base=main -f title=t -F draft=true -F body=@${DB}`,
+      `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -f head=feat/x -f base=main -f title=t -F draft=true -F body=@${DB}`,
+      `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f base=main -F draft=true -f title="costs $5" -F body=@${DB}`,
     ]) {
       expect(act(c, { config: ENFORCE }).action, c).toBe('allow');
     }
@@ -2555,6 +2612,11 @@ describe('W: the folders a PR open may run in (cds before the open only)', () =>
       [`${name} [X=A]`, (o) => fill(tpl, A, o), { B: 'stamp', C: ['stamp', 'repo-identity'] }, tool],
       [`${name} [X=B]`, (o) => fill(tpl, B, o), { A: 'stamp', B: 'allow', C: ['allow', 'repo-identity'] }, tool],
     ];
+    // Card stamp-check-in-decision-gate (seat ruling A1): an open inside $( ) or backticks is unread and refused, so the rows that allowed it now refuse it.
+    const substituted = (name: string, tpl: string, tool?: Tool): Row[] => [
+      [`${name} [X=A]`, (o) => fill(tpl, A, o), { B: 'stamp', C: ['stamp', 'repo-identity'] }, tool],
+      [`${name} [X=B]`, (o) => fill(tpl, B, o), { A: 'stamp', B: 'create-unread', C: ['create-unread', 'repo-identity'] }, tool],
+    ];
     const NL = '\n';
     return [
       // bash command positions: if / while / elif / time / a variable prefix / a backslash / a wrapper chain / eval
@@ -2583,9 +2645,9 @@ describe('W: the folders a PR open may run in (cds before the open only)', () =>
       ...loose('(cd X) && open', '(cd %X) && %O'),
       ...loose('(cd X && open )', '(cd %X && %O )'),
       ...loose('x=$(cd X) && open', 'x=$(cd %X) && %O'),
-      ...loose('x=$(cd X && open )', 'x=$(cd %X && %O )'),
+      ...substituted('x=$(cd X && open )', 'x=$(cd %X && %O )'),
       ...loose('x=`cd X` && open', 'x=`cd %X` && %O'),
-      ...loose('x=`cd X && open `', 'x=`cd %X && %O `'),
+      ...substituted('x=`cd X && open `', 'x=`cd %X && %O `'),
       // |& with comment lines between the pipe and the cd
       ...loose('echo x |&<nl># note<nl>cd X && open', `echo x |&${NL}# note${NL}cd %X && %O`),
       ...loose('echo x |&<nl># one<nl># two<nl>cd X && open', `echo x |&${NL}# one${NL}# two${NL}cd %X && %O`),
@@ -2848,6 +2910,8 @@ describe('W: the folders a PR open may run in (cds before the open only)', () =>
     ...CD_RESIDUALS_ROUND3(),
   ];
   const cwds: Record<string, string> = { A, B, C };
+  const W_FLIPS: string[] = [];
+  afterAll(() => { if (process.env.W_FLIP_LOG) writeFileSync(process.env.W_FLIP_LOG, W_FLIPS.join('\n')); });
 
   for (const [form, open] of [['CLI', CLI], ['API', API]] as const) {
     for (const [name, build, expected, tool] of ROWS) {
@@ -2855,8 +2919,16 @@ describe('W: the folders a PR open may run in (cds before the open only)', () =>
         const exp = Array.isArray(want) ? want[form === 'CLI' ? 0 : 1] : want;
         // a trailing backslash is a path separator only on Windows: on POSIX path.resolve keeps it in the folder name, so the [X=B] folder is not found
         const posixBackslash = process.platform !== 'win32' && tool === 'PowerShell' && /X\\ && open \[X=B\]/.test(name);
-        it.skipIf(posixBackslash)(`W-${form}: from ${cwdName}, \`${name}\` is ${exp}${tool ? ` (${tool})` : ''}`, () => {
-          expect(verdict(build(open), cwds[cwdName], tool)).toBe(exp);
+        // Card stamp-check-in-decision-gate (narrow design): the old cd-path judgement is unchanged, but a text that would be allowed is now allowed only when it
+        // is the one accepted form (an optional `cd <dir> &&`, then one plain gh api create). Every other allowed text is refused as create-unread.
+        const text = build(open);
+        const accepted = form === 'API' && /^(?:cd (?:[^\s;&|"'$`()]+|"[^"$`]*") && )?gh api [^;&|\n`$()]*$/.test(text) && !/[\\]/.test(text);
+        // A checkout of another repo (C) is no concern of the stamp or of the reader, unless the text moves into one of the CCv3 folders (A, B).
+        const touchesCcv3 = cwdName !== 'C' || /work[^\s]{0,4}[ab]\b|cd -/.test(text);
+        const final = exp === 'allow' && !accepted && touchesCcv3 ? 'create-unread' : exp;
+        if (final !== exp) W_FLIPS.push(`${form} ${cwdName} ${name}`);
+        it.skipIf(posixBackslash)(`W-${form}: from ${cwdName}, \`${name}\` is ${final}${tool ? ` (${tool})` : ''}`, () => {
+          expect(verdict(text, cwds[cwdName], tool)).toBe(final);
         });
       }
     }
@@ -2884,7 +2956,8 @@ describe('W: the folders a PR open may run in (cds before the open only)', () =>
   });
 
   it('W9: a quoted `; cd X` is text, not a cd', () => {
-    expect(verdict(`${CLI} --title "a; cd ${A}"`, B)).toBe('allow');
+    // narrow design: the command is the accepted gh api form (the quoted `; cd` sits in a second title field)
+    expect(verdict(`${API} -f title="a; cd ${A}"`, B)).toBe('allow');
     expect(verdict(`${CLI} --title "a; cd ${B}"`, A)).toBe('stamp');
   });
 
@@ -2892,8 +2965,9 @@ describe('W: the folders a PR open may run in (cds before the open only)', () =>
     const ps = (text: string, cwd: string) => decide(input(text, { cwd, tool_name: 'PowerShell' }), world());
     expect(ps(`${CLI}; Set-Location ${B}`, A).action).toBe('deny');
     expect(ps(`Set-Location ${B}; ${CLI}`, A).action).toBe('deny');
-    expect(ps(`Set-Location ${B} && ${CLI}`, A).action).toBe('allow');
-    expect(ps(`${CLI}; Set-Location ${A}`, B).action).toBe('allow');
+    // narrow design: Set-Location is not the accepted `cd <dir> &&` wrapper, and a second command after the create is a chain, so both are now denied (create-unread)
+    expect(ps(`Set-Location ${B} && ${CLI}`, A).action).toBe('deny');
+    expect(ps(`${CLI}; Set-Location ${A}`, B).action).toBe('deny');
   });
 
   it('W12: PowerShell: a || before Set-Location, and Pop-Location, sl and a bare Set-Location, are read like their bash forms', () => {
@@ -2902,13 +2976,15 @@ describe('W: the folders a PR open may run in (cds before the open only)', () =>
       return d.action === 'deny' ? d.pattern : d.action;
     };
     expect(ps(`$true || Set-Location ${B} && ${CLI}`, A)).toBe('stamp');
-    expect(ps(`$true || Set-Location ${B} && ${CLI}`, B)).toBe('allow');
+    // narrow design: a || and Set-Location around the create is not the accepted form (create-unread); the same applies to the allow rows below
+    expect(ps(`$true || Set-Location ${B} && ${CLI}`, B)).toBe('create-unread');
     expect(ps(`Pop-Location; ${CLI}`, B)).toBe('position-unknown');
     expect(ps(`Set-Location ${B}; Pop-Location; ${CLI}`, C)).toBe('position-unknown');
     expect(ps(`sl; ${CLI}`, B)).toBe('position-unknown');
     expect(ps(`Set-Location; ${CLI}`, A)).toBe('position-unknown');
+    // from C (a checkout of another repo, no CCv3 folder on the path) the reader is no concern of this gate, so the old allow stays
     expect(ps(`Set-Location ${C}; Pop-Location; ${CLI}`, C)).toBe('allow');
-    expect(ps(`${CLI}; Pop-Location`, B)).toBe('allow');
+    expect(ps(`${CLI}; Pop-Location`, B)).toBe('create-unread');
   });
 
   it('W12b: PowerShell: round 2 shapes (comment after ||, Set-Location - with a redirect, chdir, a script block, -Path:)', () => {
@@ -2922,7 +2998,8 @@ describe('W: the folders a PR open may run in (cds before the open only)', () =>
     expect(ps(`chdir ${A}; ${CLI}`, B)).toBe('stamp');
     expect(ps(`& { Set-Location ${A} }; ${CLI}`, B)).toBe('stamp');
     expect(ps(`Set-Location -Path:${A}; ${CLI}`, B)).toBe('stamp');
-    expect(ps(`Set-Location -Path:${B} && ${CLI}`, A)).toBe('allow');
+    // narrow design: Set-Location is not the accepted wrapper
+    expect(ps(`Set-Location -Path:${B} && ${CLI}`, A)).toBe('create-unread');
   });
 
   it('W15: ACCEPTED over-deny, pinned: a heredoc body line `popd`, `cd -` or a bare `cd` reads as a command (no heredoc tracking: that needs a lexer)', () => {
@@ -2951,8 +3028,9 @@ describe('W: the folders a PR open may run in (cds before the open only)', () =>
 
   it('W19: the folder of a closed subshell is read without the `)`: a stamped folder in a subshell is judged at its own stamp', () => {
     // `(cd B)`: the target is B, not "B)". Both folders (the cwd and B) are CCv3 here, so a wrongly read folder shows as a stamp deny from a stamped cwd.
-    expect(verdict(`(cd ${B}) && ${CLI}`, B)).toBe('allow');
-    expect(verdict(`x=\`cd ${B}\` && ${CLI}`, B)).toBe('allow');
+    // narrow design: a subshell or a backtick cd is not the accepted wrapper, so the stamp is no longer reached (create-unread)
+    expect(verdict(`(cd ${B}) && ${CLI}`, B)).toBe('create-unread');
+    expect(verdict(`x=\`cd ${B}\` && ${CLI}`, B)).toBe('create-unread');
   });
 
   // A world where a folder that is not A, B or C does not exist (git: DIR_NOT_FOUND), as in a real checkout. The shell may still resolve such a target (a glob, CDPATH, a PowerShell expression).
@@ -2984,17 +3062,19 @@ describe('W: the folders a PR open may run in (cds before the open only)', () =>
   });
 
   it('W20b: CDPATH changes only a relative cd; an absolute or ./ cd is read as written', () => {
-    expect(handleIn(`export CDPATH=/work; cd ${B} && ${CLI}`, A)).toBeUndefined();
+    // narrow design: an `export` before the cd and a `;` after it are not the accepted form, so the allow rows are now create-unread denies
+    expect(handleIn(`export CDPATH=/work; cd ${B} && ${CLI}`, A)?.permissionDecisionReason).toMatch(/could not read the create/);
     expect(handleIn(`export CDPATH=/work; cd ${A} && ${CLI}`, B)?.permissionDecisionReason).toMatch(/no stamp/);
-    expect(handleIn(`export CDPATH=/work; cd ./nope; ${CLI}`, B)).toBeUndefined();
-    expect(handleIn(`cd ./nope; ${CLI}`, B)).toBeUndefined();
+    expect(handleIn(`export CDPATH=/work; cd ./nope; ${CLI}`, B)?.permissionDecisionReason).toMatch(/could not read the create/);
+    expect(handleIn(`cd ./nope; ${CLI}`, B)?.permissionDecisionReason).toMatch(/could not read the create/);
   });
 
   it('W20c: an env CDPATH makes a relative cd unknown too', () => {
     const d = missingWorld();
     const o = handleIn(`cd ua; ${CLI}`, B, 'Bash', { ...d, env: { CDPATH: '/work' } });
     expect(o?.permissionDecisionReason).toMatch(/cannot expand/);
-    expect(handleIn(`cd ua; ${CLI}`, B, 'Bash', { ...d, env: { CDPATH: '' } })).toBeUndefined();
+    // narrow design: `cd ua; <create>` (a `;`) is not the accepted form, so the empty-CDPATH allow is now a create-unread deny
+    expect(handleIn(`cd ua; ${CLI}`, B, 'Bash', { ...d, env: { CDPATH: '' } })?.permissionDecisionReason).toMatch(/could not read the create/);
   });
 
   it('W21: a backtick command substitution as the cd target is not read, so it fails closed (cannot expand)', () => {
@@ -3013,7 +3093,8 @@ describe('W: the folders a PR open may run in (cds before the open only)', () =>
 
   it('W22: ACCEPTED over-deny, pinned: `! cd X && open` reads as a sure cd, so X is judged (real bash runs the open only when the cd failed)', () => {
     expect(verdict(`! cd ${A} && ${CLI}`, B)).toBe('stamp');
-    expect(verdict(`! cd ${B} && ${CLI}`, A)).toBe('allow');
+    // narrow design: a leading `!` is not the accepted form
+    expect(verdict(`! cd ${B} && ${CLI}`, A)).toBe('create-unread');
   });
 
   it('W13: an unknown folder does not stop the other denies: a non-CCv3 cwd and path still judge the known folders', () => {
@@ -3047,8 +3128,9 @@ describe('W: the folders a PR open may run in (cds before the open only)', () =>
   });
 
   it('W5b: a create whose head and body file end in `;` before a cd is judged on the real head and file', () => {
-    expect(verdict(`gh pr create --draft --head feat/x --body-file ${DB}; cd ${A}`, B)).toBe('allow');
-    expect(verdict(`gh pr create --draft --body-file ${DB} --head feat/x; cd ${A}`, B)).toBe('allow');
+    // narrow design: a second command after the create is a chain, so both are now create-unread denies
+    expect(verdict(`gh pr create --draft --head feat/x --body-file ${DB}; cd ${A}`, B)).toBe('create-unread');
+    expect(verdict(`gh pr create --draft --body-file ${DB} --head feat/x; cd ${A}`, B)).toBe('create-unread');
   });
 
   it('W11: makeGit marks a missing folder with the code DIR_NOT_FOUND, so a cd to it can be told from a git error', () => {

@@ -10,10 +10,10 @@ under `OtherWorlds/` are the upstream author's machine and do not exist here.
 - The standard is now the house standard, not one person's preference.
   SKILL.md names its provenance once (the upstream reviewer, Nate, 2026-09-04);
   `hero-depth.md` and `approved-collection.md` say "the reviewer".
-- New `references/fourth.md`: Fourth brand floor (token map, iQ, Poppins, tone),
+- New Fourth reference file (archived 2026-12-22): Fourth brand floor (token map, iQ, Poppins, tone),
   the layer contract for a B2B platform (the focal subject is a person using
   the real product), demo data only, no customer material in kie.ai uploads,
-  and brand-review acceptance. SKILL.md Bootstrap points to it.
+  and brand-review acceptance. SKILL.md no longer points to it.
 - New `scripts/budget.mjs` and a budget section in `verify.md`: opening weight
   (desktop 4,000 KB, phone 2,000 KB), LCP 2,500 ms, CLS 0.1, with a throttled
   phone run. Bytes come from the browser network log, CLS is the largest

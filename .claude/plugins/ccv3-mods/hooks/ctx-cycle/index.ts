@@ -12,6 +12,8 @@ import {
   HANDOFF_MARK,
   RESUME_MARK,
   STALE_MS,
+  afterCompact,
+  afterDone,
   afterFailed,
   afterNoAnswer,
   askQuestion,
@@ -176,7 +178,8 @@ const slashed = (p: string): string => p.replace(/\\/g, '/').replace(/\/$/, '')
 
 /**
  * The handoff roots to search, in order: the git top level of the session folder (a Set-Location into a subfolder, seat cycle 12-12 23:58),
- * the session root, then the session folder itself. Each holds thoughts/shared/handoffs. No duplicates; a folder that cannot be read is skipped.
+ * the session root, the session folder itself, then the main checkout, the folder that holds the shared `.git` (a worktree session wrote its
+ * file there, 12-20 18:37). Each holds thoughts/shared/handoffs. No duplicates; a folder that cannot be read is skipped.
  */
 const handoffRoots = async ($: EngineInterface): Promise<string[]> => {
   const out: string[] = []
@@ -190,10 +193,17 @@ const handoffRoots = async ($: EngineInterface): Promise<string[]> => {
   } catch {
     // No session folder: the other roots may still answer.
   }
+  let main: string | null = null
   if (cwd !== '') {
     try {
-      const run = await $.process.run(['git', '-C', cwd, 'rev-parse', '--show-toplevel'], { timeoutMs: 5_000 })
-      if (run.exitCode === 0) add(run.stdout.split(/\r?\n/)[0] ?? null)
+      const run = await $.process.run(['git', '-C', cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { timeoutMs: 5_000 })
+      if (run.exitCode === 0) {
+        const [top, common] = run.stdout.split(/\r?\n/)
+        add(top ?? null)
+        // The main checkout holds `.git`. A submodule's common dir has another name, so it adds no folder.
+        const shared = slashed((common ?? '').trim())
+        if (shared.endsWith('/.git')) main = shared.slice(0, -'/.git'.length)
+      }
     } catch {
       // Git cannot answer: the session root and the session folder follow.
     }
@@ -204,6 +214,7 @@ const handoffRoots = async ($: EngineInterface): Promise<string[]> => {
     // No session root.
   }
   add(cwd)
+  add(main)
   return out.map(r => `${r}/thoughts/shared/handoffs`)
 }
 
@@ -517,9 +528,18 @@ const trySubmit = async ($: EngineInterface, text: string): Promise<string | nul
   }
 }
 
+/** The token count right after a compact: still the count of before it (README, 2.1.296). Undefined when it cannot be read. */
+const oldCount = async ($: EngineInterface): Promise<number | undefined> => {
+  try {
+    return ((await $.session.usage()) as { context?: { tokens?: number } }).context?.tokens
+  } catch {
+    return undefined
+  }
+}
+
 const sendResume = async ($: EngineInterface, after: Loaded, cur: CycleRecord, loadToken: string, t: number): Promise<void> => {
   const sessionId = cur.sessionId
-  const resuming = await save($, { ...cur, phase: 'resuming', phaseAt: t, compactAt: t }, after.version)
+  const resuming = await save($, { ...cur, phase: 'resuming', phaseAt: t, compactAt: t, compactedFrom: await oldCount($) }, after.version)
   if (resuming === null) return
   armDeadline($, sessionId, loadToken, 'resuming', t, t)
   const ref = cur.handoff?.notionUrl ?? cur.handoff?.path ?? ''
@@ -532,6 +552,9 @@ const sendResume = async ($: EngineInterface, after: Loaded, cur: CycleRecord, l
   if (again.rec === null || again.rec.phase !== 'resuming' || again.rec.loadToken !== loadToken) return
   await save($, { ...again.rec, resumeSentAt: await $.clock.now() }, again.version)
 }
+
+/** A Yes on a question that is no longer open: Dave tapped, so he hears why nothing starts. */
+const QUESTION_CLOSED = 'Ctx cycle not started: that question was already closed (no answer in 10 minutes, a compact or a reload). It comes again when it is due.'
 
 /** The question, drawn outside any hook. Only the exact label starts the cycle. */
 const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, askedAt: number, pct: number, tokens: number, window: number, level: number): Promise<void> => {
@@ -556,7 +579,10 @@ const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, 
   const now = await $.clock.now()
   const at = await load($, sessionId)
   // A late answer to a question that timed out must not move the record of a newer one: askedAt names this question.
-  if (at.rec === null || at.rec.phase !== 'asking' || at.rec.loadToken !== loadToken || at.rec.askedAt !== askedAt) return
+  if (at.rec === null || at.rec.phase !== 'asking' || at.rec.loadToken !== loadToken || at.rec.askedAt !== askedAt) {
+    if (answer === YES && (at.rec?.askedAt !== askedAt || at.rec.phase === 'idle')) await tellDave($, QUESTION_CLOSED)
+    return
+  }
   if (answer !== YES) {
     // Not now, a dismissal or a failed question keep the level raised: only a question that nobody answers gives it back (the deadline).
     if ((await save($, { ...at.rec, phase: 'idle', phaseAt: now, prevLevel: undefined }, at.version)) !== null) {
@@ -566,7 +592,10 @@ const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, 
   }
   await logOutcome($, sessionId, 'yes', level, pct, now)
   const moved = await save($, { ...at.rec, phase: 'handoff', phaseAt: now, tapAt: now, handoffTurns: 0, handoff: undefined, compactTries: undefined, compactAt: undefined, resumeSentAt: undefined, failReason: undefined, guardHold: undefined, handoffTurnId: undefined, handoffRetried: undefined, resumeTurnId: undefined }, at.version)
-  if (moved === null) return
+  if (moved === null) {
+    await tellDave($, QUESTION_CLOSED)
+    return
+  }
   armDeadline($, sessionId, loadToken, 'handoff', now, now, STALE_MS)
   const dropped = await trySubmit($, handoffText({ sessionId, hhmm: hhmm(now) }))
   if (dropped !== null) {
@@ -593,9 +622,12 @@ const onAnswerTurn = async ($: EngineInterface, loadToken: string, failedBefore:
   let at = await load($, sessionId)
   let cur = at.rec ?? fresh(sessionId, now, loadToken)
   if (cur.phase === 'done' && cur.loadToken === loadToken) {
-    // The cycle ended on an earlier turn: back to idle, the level kept, so the re-arm rule decides the next ask.
-    await save($, { ...cur, phase: 'idle', phaseAt: now }, at.version)
-    return
+    // The cycle ended on an earlier turn, after its compact: back to idle with the level reset (afterDone), so this turn can ask.
+    const next = afterDone(cur, now)
+    const saved = await save($, next, at.version)
+    if (saved === null) return
+    at = { rec: next, version: saved }
+    cur = next
   }
   if (cur.phase === 'failed' && failedBefore) {
     // A failed cycle of an earlier turn ends here: idle, the level reset to 0 (afterFailed), so this turn can ask (card ctx-cycle-failed-unmute: it used to mute the mod
@@ -609,6 +641,8 @@ const onAnswerTurn = async ($: EngineInterface, loadToken: string, failedBefore:
   if (cur.phase !== 'idle') return
   const usage = await $.session.usage()
   const tokens = (usage as { context?: { tokens?: number } }).context?.tokens
+  // No response came since the last compact: this is the count of before it.
+  if (tokens !== undefined && tokens === cur.compactedFrom) return
   const window = windowOf({ CCV3_CONTEXT_WINDOW: (await $.env.get('CCV3_CONTEXT_WINDOW')) ?? undefined })
   const d = decide({ tokens, level: cur.level, window })
   if (d.action === 'none') {
@@ -631,6 +665,21 @@ const onAnswerTurn = async ($: EngineInterface, loadToken: string, failedBefore:
   $.clock.after(1, () => {
     void askNow($, sessionId, loadToken, now, d.pct, tokens ?? 0, window, d.level).catch(() => undefined)
   })
+}
+
+/**
+ * A compact of this session ended. A cycle that runs keeps its record; any other record goes back to level 0 (afterCompact). A session with no record gets
+ * one, so the old count is known. An answer or a deadline can write at the same moment: a lost compare-and-set tries again on the new record.
+ */
+const onCompacted = async ($: EngineInterface, loadToken: string): Promise<void> => {
+  const sessionId = await $.session.id()
+  const tokens = await oldCount($)
+  const now = await $.clock.now()
+  for (let tries = 0; tries < 3; tries++) {
+    const at = await load($, sessionId)
+    const next = afterCompact(at.rec ?? fresh(sessionId, now, loadToken), now, tokens)
+    if (next === null || (await save($, next, at.version)) !== null) return
+  }
 }
 
 /** The per-copy flags. `booted` makes the recovery run once per start, so an attach (or a reconnect) does not recover again; `interactive` lets the turn hooks work. */
@@ -704,10 +753,18 @@ export const ctxCycle = (on: On) => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
-  // The proof for compactByCommand. It reads the result and changes nothing; the direct call raises trigger plugin and is not watched.
-  on('session.compact', { trigger: 'manual' }, async ($, e, next) => {
+  // The proof for compactByCommand, and the level reset after a compact. It never changes the result. `precompute` is left out: it installs nothing.
+  // The direct call of this mod raises trigger plugin and is not watched.
+  on('session.compact', { trigger: ['manual', 'auto', 'plugin'] }, async ($, e, next) => {
     const out = await next(e)
-    if (commandWatch.open && (e as { agentId?: unknown }).agentId === undefined) commandWatch.seen = { skip: (out as { skip?: string }).skip }
+    if ((e as { agentId?: unknown }).agentId !== undefined) return out
+    const skip = (out as { skip?: string }).skip
+    if (commandWatch.open && e.trigger === 'manual') commandWatch.seen = { skip }
+    try {
+      if (skip === undefined && copy.interactive && !(await isOff($))) await onCompacted($, loadToken)
+    } catch {
+      // The level is not reset; the compaction stands.
+    }
     return out
   }).catch(($, e, next) => next(e))
 

@@ -163,8 +163,10 @@ test('LD8: a call with no answer counts a miss; re-ask 1 of 2, re-ask 2 of 2, th
   const states = [0, 1, 2, 3].map(() => t.call().ledger);
   assert.deepEqual(states.map((l) => l.state), ['ask', 'ask', 'ask', 'stop']);
   assert.deepEqual(states.slice(0, 3).map((l) => l.reasked), [0, 1, 2]);
-  assert.match(states[1].text, /1 of 2/);
-  assert.match(states[2].text, /2 of 2/);
+  // The store only knows that there is no tap: a lost tap and a wrong answer look the same, so the text must not call the answer wrong.
+  assert.match(states[1].text, /No tap was recorded for the last question\. This is re-ask 1 of 2\./);
+  assert.match(states[2].text, /No tap was recorded for the last question\. This is re-ask 2 of 2\./);
+  assert.doesNotMatch(states[1].text, /matched/);
   assert.equal(states[3].ask ?? null, null, 'no question after the stop');
   assert.match(states[3].text, /PR #349 stays a draft\. Nothing was recorded\./);
   assert.equal(D.missCount(review()), 3);

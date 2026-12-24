@@ -10,6 +10,10 @@
       "reason": "archived hook tests of pruned hooks; not live"
     },
     {
+      "path": ".claude/skills/_archive/2026-12-22/**",
+      "reason": "archived code kept for history; not live"
+    },
+    {
       "path": ".claude/skills/systematic-debugging/evals/files/flaky-vitest/hook-state.test.ts",
       "reason": "fixture: a flaky vitest project for a skill eval, flaky on purpose"
     },
@@ -612,6 +616,14 @@
       "reason": "pre-pr gate only; CI has no step"
     },
     {
+      "path": "scripts/github/pr-card-lint.test.mjs",
+      "reason": "pre-pr gate only; CI has no step"
+    },
+    {
+      "path": "scripts/github/pr-card.test.mjs",
+      "reason": "pre-pr gate only; CI has no step"
+    },
+    {
       "path": "scripts/github/pr-checkpoint-auto.test.mjs",
       "reason": "pre-pr gate only; CI has no step"
     },
@@ -709,6 +721,14 @@
     },
     {
       "path": "scripts/pages/guide-check.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
+      "path": "scripts/pages/lane-base.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
+      "path": "scripts/pages/reconcile.test.mjs",
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
     },
     {

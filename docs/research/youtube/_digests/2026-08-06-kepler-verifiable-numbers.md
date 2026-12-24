@@ -14,7 +14,7 @@ corpus_path: docs/research/youtube/ai-engineer
 # The model may never emit the number
 
 **Scope.** One talk — *How Kepler Built Verifiable AI for Financial Services*, Vinoo Ganesh
-[vid:Tt2kX2sgQio] — read against Pillar 1 of the Carly & Christian weekly sponsor update. Already
+[vid:Tt2kX2sgQio] — read against Pillar 1 of the VP & CTO weekly sponsor update. Already
 in the corpus since 2026-07-29 and never cited. Out of scope: the FDE track by the same speaker,
 which shipped separately in the 2026-08-06 digest.
 
@@ -80,7 +80,7 @@ passes all three, because all three ask a model.
 
 Not applied. The card is written out ready to insert in
 `thoughts/shared/handoffs/fourthos-session-prep/2026-08-06_06-46_pillar1-kepler-provenance.yaml`,
-because another session holds the briefing. Knowing it worked: D-13 appears in the C&CB Pillar 1
+because another session holds the briefing. Knowing it worked: D-13 appears in the VP & CTO Pillar 1
 docket with a named connector field set, and its `Wrong if` gets answered — either connectors
 already pass figures through untouched, or they do not.
 

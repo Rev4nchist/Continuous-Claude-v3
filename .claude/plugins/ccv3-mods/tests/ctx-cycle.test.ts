@@ -27,11 +27,15 @@ type Opts = {
   env?: Record<string, string>
   guard?: 'clear' | 'deferred' | 'exit1' | 'junk' | 'throw' | 'timeout'
   answer?: string | 'dismiss'
+  // Another copy writes the record once, right after it was read.
+  raceOnce?: boolean
   drop?: boolean
   // Card ctx-cycle-repo-root: the session folder after a Set-Location, what `git rev-parse --show-toplevel` answers ('' = it fails) and the session root.
   cwd?: string
   top?: string
   root?: string
+  // What `--git-common-dir` answers when the call asks for it; unset = `<top>/.git`, a normal checkout.
+  common?: string
   store?: Record<string, unknown>
   // What $.session.surfaces() answers (the engine's client roster).
   surfaces?: string[]
@@ -123,7 +127,7 @@ const world = (on: On, o: Opts = {}) => {
     return { value: (status === 'absent' ? {} : { state: { status } }) as never }
   })
   // The /compact the mod runs raises session.compact with trigger manual: the test hands in the call that raises it.
-  const host: { manual: (() => Promise<unknown>) | null; release: (() => void) | null } = { manual: null, release: null }
+  const host: { manual: (() => Promise<unknown>) | null; release: (() => void) | null; answer: (() => void) | null } = { manual: null, release: null, answer: null }
   ;(on as unknown as (name: string, h: (_$: unknown, e: { command: string }) => unknown) => void)('command.run', async (_$, e) => {
     seen.events.push(`command:${e.command}`)
     if (o.command !== 'silent') await host.manual?.()
@@ -149,6 +153,10 @@ const world = (on: On, o: Opts = {}) => {
   on('store.get', (_$, e) => {
     if (o.storeFail === true) throw new Error('store down')
     const row = kv.get(e.key)
+    if (o.raceOnce === true && row !== undefined && e.key === `ctx-cycle:${SID}`) {
+      o.raceOnce = false
+      kv.set(e.key, { value: row.value, version: row.version + 1 })
+    }
     return ((e as { isVersioned?: boolean; options?: { isVersioned?: boolean } }).isVersioned === true || (e as { options?: { isVersioned?: boolean } }).options?.isVersioned === true
       ? { value: row?.value, version: row?.version ?? 0 }
       : { value: row?.value }) as never
@@ -204,7 +212,8 @@ const world = (on: On, o: Opts = {}) => {
   on('process.run', (_$, e) => {
     if (e.argv[0] === 'git') {
       seen.gitArgv.push([...e.argv])
-      if (e.argv.includes('rev-parse')) return { value: { exitCode: (o.top ?? '') === '' ? 128 : 0, stdout: o.top ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+      const common = e.argv.includes('--git-common-dir') ? `\n${o.common ?? `${o.top ?? ''}/.git`}` : ''
+      if (e.argv.includes('rev-parse')) return { value: { exitCode: (o.top ?? '') === '' ? 128 : 0, stdout: `${o.top ?? ''}${common}`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
       return { value: { exitCode: 0, stdout: sum?.gitOut ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
     if (!e.argv.some(p => p.includes('ctx-cycle-guard'))) return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -228,6 +237,11 @@ const world = (on: On, o: Opts = {}) => {
     // Card ctx-cycle-failed-unmute: a question Dave never answers.
     if (o.answer === 'hang') await new Promise(() => undefined)
     if (o.answer === 'dismiss') return { deny: 'dismissed' }
+    // A Yes that comes when the test calls host.answer().
+    if (o.answer === 'late') {
+      await new Promise<void>(done => { host.answer = done })
+      return { result: { questions: [], answers: { [question]: YES } } }
+    }
     return { result: { questions: [], answers: { [question]: o.answer ?? YES } } }
   })
   on('prompt.submit', (_$, e) => {
@@ -430,6 +444,86 @@ describe('ctx-cycle handoff check (engine)', () => {
     expect(w.seen.gitArgv.some(a => a.includes('rev-parse') && a.includes('C:/r'))).toBe(true)
   })
 
+  // Card ctx-cycle-desktop-abort, SCOPE ADD 1 (live 12-20 18:37): a session in a linked worktree wrote its handoff in the main checkout, and the cycle stopped with no file.
+  // MC1 the file is only in the main checkout: found
+  // MC2 a file in both places: the newest wins, both ways
+  // MC3 the session is in the main checkout itself: its folder is searched one time
+  // MC4 git cannot answer: only the session folders are searched
+  // MC5 a common dir that is not named .git (a bare repo): its parent is not searched
+  // MC6 another session's file in the main checkout, by name: passed over
+  // MC7 another session's id inside a file in the main checkout: refused
+  const TREE = 'C:/r/.claude/worktrees/w'
+  const TREE_FILE = `${TREE}/thoughts/shared/handoffs/general/2026-12-12_16-30_45a61c13_ctx-tree.yaml`
+  const inTree = { cwd: TREE, top: TREE, root: TREE, common: 'C:/r/.git' }
+
+  test('MC1 a worktree session whose handoff lies only in the main checkout: the file is found', async ($, on) => {
+    const w = world(on, inTree)
+    await tapped($, w)
+    w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+    await turn($)
+    expect({ phase: phaseOf(w), path: recOf(w)?.handoff?.path }).toEqual({ phase: 'ready', path: FILE })
+    expect(w.seen.gitArgv).toContainEqual(['git', '-C', TREE, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'])
+  })
+
+  // The main checkout holds the files of every session: the name filter and verifyHandoff must hold there too.
+  test('MC6 a newer file of another session in the main checkout is passed over by its name', async ($, on) => {
+    const w = world(on, inTree)
+    await tapped($, w)
+    w.disk.set(TREE_FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+    w.disk.set(`${DIR}/general/2026-12-12_16-31_deadbeef_other.yaml`, { text: yamlOf(), mtimeMs: NOW + 9000 })
+    await turn($)
+    expect({ phase: phaseOf(w), path: recOf(w)?.handoff?.path }).toEqual({ phase: 'ready', path: TREE_FILE })
+  })
+
+  test('MC7 a file in the main checkout that holds another session id is found and refused', async ($, on) => {
+    const w = world(on, inTree)
+    await tapped($, w)
+    w.disk.set(FILE, { text: yamlOf({ sid: 'other-session' }), mtimeMs: NOW + 5000 })
+    await turn($)
+    await retryTurn($, w)
+    expect({ phase: phaseOf(w), handoff: recOf(w)?.handoff }).toEqual({ phase: 'failed', handoff: undefined })
+    expect(recOf(w)?.failReason).toContain('belongs to another session')
+  })
+
+  const both: Array<[string, number, number, string]> = [
+    ['the worktree file is newer', 9000, 5000, TREE_FILE],
+    ['the main checkout file is newer', 5000, 9000, FILE],
+  ]
+  for (const [name, treeAt, mainAt, want] of both) {
+    test(`MC2 a handoff in both places, ${name}: the newest wins`, async ($, on) => {
+      const w = world(on, inTree)
+      await tapped($, w)
+      w.disk.set(TREE_FILE, { text: yamlOf(), mtimeMs: NOW + treeAt })
+      w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + mainAt })
+      await turn($)
+      expect({ phase: phaseOf(w), path: recOf(w)?.handoff?.path }).toEqual({ phase: 'ready', path: want })
+    })
+  }
+
+  test('MC3 a session in the main checkout itself: its handoff folder is searched one time', async ($, on) => {
+    const w = world(on, { cwd: 'C:/r', top: 'C:/r', common: 'C:/r/.git' })
+    await tapped($, w)
+    await turn($)
+    await retryTurn($, w)
+    expect(recOf(w)?.failReason?.split(DIR).length).toBe(2)
+  })
+
+  const notSearched: Array<[string, Opts]> = [
+    ['MC4 git cannot answer in a worktree session', { ...inTree, top: '' }],
+    ['MC5 a common dir that is not named .git', { ...inTree, common: 'C:/r/bare.git' }],
+  ]
+  for (const [name, opts] of notSearched) {
+    test(`${name}: the main checkout is not searched`, async ($, on) => {
+      const w = world(on, opts)
+      await tapped($, w)
+      w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+      await turn($)
+      await retryTurn($, w)
+      expect(recOf(w)?.failReason).toContain(`no handoff file under ${TREE}/thoughts/shared/handoffs`)
+      expect(recOf(w)?.failReason).not.toContain(DIR)
+    })
+  }
+
   const bad: Array<[string, { text: string; mtimeMs: number } | null]> = [
     ['no file', null],
     ['a file older than the tap', { text: yamlOf(), mtimeMs: NOW - 1000 }],
@@ -571,9 +665,12 @@ describe('ctx-cycle compact and resume (engine)', () => {
   })
 
   test('C7 C9 a later answer turn and a second poll cause no second compact and no second resume', async ($, on) => {
-    const w = world(on)
+    const o: Opts = {}
+    const w = world(on, o)
     await toReady($, w)
     await pollOnce(w)
+    // The compact made the session small: over 40 percent the turn after the cycle asks again (RC3).
+    o.tokens = 100_000
     await turn($)
     await pollOnce(w)
     await turn($)
@@ -583,9 +680,11 @@ describe('ctx-cycle compact and resume (engine)', () => {
   })
 
   test('C9 the first answer turn after the resume closes the cycle (done); the next one returns it to idle', async ($, on) => {
-    const w = world(on)
+    const o: Opts = {}
+    const w = world(on, o)
     await toReady($, w)
     await pollOnce(w)
+    o.tokens = 100_000
     await turn($)
     expect(phaseOf(w)).toBe('done')
     await turn($)
@@ -1811,6 +1910,174 @@ describe('ctx-cycle desktop compact through the command (engine)', () => {
     await w.clock.advance(60_000)
     expect(w.seen.events).toEqual([])
     expect(phaseOf(w)).toBe('ready')
+  })
+})
+
+// Card ctx-cycle-rearm-after-compact (12-23): a session rested at 31 percent after a cycle at level 60. The level went back to 0 only under
+// 30 percent, so no question came at 50, 69 and 93 percent, and the session stopped at 97.7 with "Prompt is too long".
+describe('ctx-cycle asks again after a compact (engine)', () => {
+  const asksAt = async ($: Engine, w: ReturnType<typeof world>, o: Opts, tokens: number): Promise<number> => {
+    o.tokens = tokens
+    await turn($)
+    await settle(w)
+    return w.seen.asks.length
+  }
+  /** A whole cycle from a question at 63.4 percent to the end of the resume turn, which rests at `rest`. The next answer is `then`. */
+  const cycled = async ($: Engine, on: On, rest: number, then: string) => {
+    const o: Opts = { tokens: 634_000 }
+    const w = world(on, o)
+    await toReady($, w)
+    await pollOnce(w)
+    expect(levelOf(w)).toBe(60)
+    o.answer = then
+    o.tokens = rest
+    await turn($)
+    expect(phaseOf(w)).toBe('done')
+    return { o, w }
+  }
+  const compactBy = ($: Engine, extra: Record<string, unknown> = {}): Promise<unknown> =>
+    $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'x', toolUses: [] }], ...extra } as never) as Promise<unknown>
+  const IDLE_60 = { v: 2, sessionId: SID, lane: null, phase: 'idle', level: 60, phaseAt: NOW - 1000, loadToken: 'old' }
+  const idle60 = async ($: Engine, on: On, more: Opts = {}) => {
+    const o: Opts = { tokens: 634_000, answer: 'Not now', store: { [`ctx-cycle:${SID}`]: IDLE_60 }, ...more }
+    const w = world(on, o)
+    await start($)
+    return { o, w }
+  }
+
+  test('RC1 a cycle at level 60 rests at 31 percent: the question comes at 50 percent', async ($, on) => {
+    const { o, w } = await cycled($, on, 310_000, 'Not now')
+    expect(await asksAt($, w, o, 310_000)).toBe(1)
+    expect(await asksAt($, w, o, 320_000)).toBe(1)
+    expect(await asksAt($, w, o, 500_000)).toBe(2)
+  })
+
+  test('RC2 a resume turn that worked on to 65 percent: the next answer turn asks', async ($, on) => {
+    const { o, w } = await cycled($, on, 650_000, 'Not now')
+    expect(await asksAt($, w, o, 660_000)).toBe(2)
+    expect(levelOf(w)).toBe(60)
+  })
+
+  test('RC3 a session that rests over 40 percent gets one question, and Not now holds until the next line', async ($, on) => {
+    const { o, w } = await cycled($, on, 450_000, 'Not now')
+    expect(await asksAt($, w, o, 450_000)).toBe(2)
+    expect(await asksAt($, w, o, 460_000)).toBe(2)
+    expect(await asksAt($, w, o, 590_000)).toBe(2)
+  })
+
+  for (const trigger of ['manual', 'auto', 'plugin']) {
+    test(`RC4 a ${trigger} compact of an idle session at level 60: silent on the old count, silent at 31, a question at 50 percent`, async ($, on) => {
+      const { o, w } = await idle60($, on)
+      await compactBy($, { trigger })
+      // The engine still holds the count of before the compact until the next response (README, 2.1.296).
+      expect(await asksAt($, w, o, 634_000)).toBe(0)
+      expect(await asksAt($, w, o, 310_000)).toBe(0)
+      expect(await asksAt($, w, o, 500_000)).toBe(1)
+    })
+  }
+
+  test('RC5 a compact of a failed cycle: the old count draws no question', async ($, on) => {
+    const { o, w } = await idle60($, on)
+    w.kv.set(`ctx-cycle:${SID}`, { value: { ...(w.kv.get(`ctx-cycle:${SID}`)?.value as object), phase: 'failed', failReason: 'x' }, version: 9 })
+    await compactBy($)
+    expect(await asksAt($, w, o, 634_000)).toBe(0)
+    expect(await asksAt($, w, o, 500_000)).toBe(1)
+  })
+
+  test('RC6 a skipped compact keeps the level: no question at 70 percent', async ($, on) => {
+    const { o, w } = await idle60($, on, { compact: 'skip' })
+    await compactBy($)
+    expect(await asksAt($, w, o, 700_000)).toBe(0)
+  })
+
+  test('RC7 a subagent that compacts its own transcript keeps the level', async ($, on) => {
+    const { o, w } = await idle60($, on)
+    await compactBy($, { agentId: 'a1' })
+    expect(await asksAt($, w, o, 700_000)).toBe(0)
+  })
+
+  test('RC7b a precomputed compact installs nothing, so it keeps the level', async ($, on) => {
+    const { o, w } = await idle60($, on)
+    await compactBy($, { trigger: 'precompute' })
+    expect(await asksAt($, w, o, 700_000)).toBe(0)
+  })
+
+  for (const phase of ['handoff', 'ready', 'compacting', 'resuming']) {
+    test(`RC8 a compact by hand in phase ${phase} moves nothing of the record`, async ($, on) => {
+      const { w } = await idle60($, on)
+      w.kv.set(`ctx-cycle:${SID}`, { value: { ...(w.kv.get(`ctx-cycle:${SID}`)?.value as object), phase, tapAt: NOW }, version: 9 })
+      const before = JSON.stringify(w.kv.get(`ctx-cycle:${SID}`))
+      await compactBy($)
+      expect(JSON.stringify(w.kv.get(`ctx-cycle:${SID}`))).toBe(before)
+    })
+  }
+
+  test('RC9 a store that is down when the compact ends: the compact runs once and stands', async ($, on) => {
+    const { o, w } = await idle60($, on)
+    o.storeFail = true
+    const out = (await compactBy($)) as { messages?: unknown[] }
+    expect(out.messages?.length).toBe(1)
+    expect(w.seen.events).toEqual(['compact:manual'])
+  })
+
+  test('RC10 a compact closes an open question: the next one comes at the 40 line', async ($, on) => {
+    const { o, w } = await idle60($, on, { answer: 'hang', store: { [`ctx-cycle:${SID}`]: { ...IDLE_60, level: 40 } } })
+    expect(await asksAt($, w, o, 634_000)).toBe(1)
+    expect(phaseOf(w)).toBe('asking')
+    await compactBy($)
+    expect(phaseOf(w)).toBe('idle')
+    o.answer = 'Not now'
+    expect(await asksAt($, w, o, 450_000)).toBe(2)
+  })
+
+  test('RC11 a late Yes on a question that a compact closed starts no handoff, and Dave is told', async ($, on) => {
+    const { o, w } = await idle60($, on, { answer: 'late', store: { [`ctx-cycle:${SID}`]: { ...IDLE_60, level: 40 } } })
+    expect(await asksAt($, w, o, 634_000)).toBe(1)
+    await compactBy($)
+    w.host.answer?.()
+    await settle(w)
+    expect(phaseOf(w)).toBe('idle')
+    expect(handoffs(w)).toEqual([])
+    expect(w.seen.toasts.filter(t => t.includes('already closed')).length).toBe(1)
+  })
+
+  test('RC11b a late Yes on a closed question while a newer one is open: Dave is told, and the newer one stays open', async ($, on) => {
+    const { o, w } = await idle60($, on, { answer: 'late', store: { [`ctx-cycle:${SID}`]: { ...IDLE_60, level: 40 } } })
+    expect(await asksAt($, w, o, 634_000)).toBe(1)
+    await compactBy($)
+    o.answer = 'hang'
+    expect(await asksAt($, w, o, 450_000)).toBe(2)
+    w.host.answer?.()
+    await settle(w)
+    expect(phaseOf(w)).toBe('asking')
+    expect(handoffs(w)).toEqual([])
+    expect(w.seen.toasts.filter(t => t.includes('already closed')).length).toBe(1)
+  })
+
+  test('RC12 a session with no record yet: the old count draws no question after a compact', async ($, on) => {
+    const { o, w } = await idle60($, on, { store: {} })
+    await compactBy($)
+    expect(await asksAt($, w, o, 634_000)).toBe(0)
+    expect(await asksAt($, w, o, 450_000)).toBe(1)
+  })
+
+  test('RC13 a cycle whose resume was refused after the compact: the old count draws no question', async ($, on) => {
+    const o: Opts = { tokens: 634_000, dropResume: true }
+    const w = world(on, o)
+    await toReady($, w)
+    await pollOnce(w)
+    expect(phaseOf(w)).toBe('failed')
+    o.answer = 'Not now'
+    expect(await asksAt($, w, o, 634_000)).toBe(1)
+    expect(await asksAt($, w, o, 450_000)).toBe(2)
+  })
+
+  test('RC14 another write at the moment the compact ends: the level still resets', async ($, on) => {
+    const { o, w } = await idle60($, on)
+    o.raceOnce = true
+    await compactBy($)
+    expect(o.raceOnce).toBe(false)
+    expect(levelOf(w)).toBe(0)
   })
 })
 
