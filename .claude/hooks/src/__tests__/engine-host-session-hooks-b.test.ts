@@ -131,9 +131,12 @@ const claudeStart = (sessionId: string, tmp: string, source = 'startup') => ({
 const CONTINUE = '{"result":"continue"}';
 const T = 30000;
 
+// The hook asks the database port first. A closed port keeps a real database on 5432 out of these cases.
+const NO_DB = { POSTGRES_PORT: '1' };
+
 describe('session-start-docker (empty PATH: docker absent)', () => {
   it('Cursor payload: prints the neutral output, no additionalContext', () => {
-    const r = runHook('session-start-docker', cursorStart(sid('dk-cursor')), newTmp());
+    const r = runHook('session-start-docker', cursorStart(sid('dk-cursor')), newTmp(), NO_DB);
     expect(r.status).toBe(0);
     expect(r.stderr).toBe('');
     expect(r.stdout).toBe(CONTINUE);
@@ -141,7 +144,7 @@ describe('session-start-docker (empty PATH: docker absent)', () => {
 
   it('Claude payload: prints the original "Docker not available" context', () => {
     const tmp = newTmp();
-    const r = runHook('session-start-docker', claudeStart(sid('dk-claude'), tmp), tmp);
+    const r = runHook('session-start-docker', claudeStart(sid('dk-claude'), tmp), tmp, NO_DB);
     expect(r.status).toBe(0);
     expect(r.stdout).toBe(JSON.stringify({
       hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'Docker not available - memory system will use SQLite fallback' },
