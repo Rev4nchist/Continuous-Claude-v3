@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 
+import { buildDayReaders } from '../src/lib/day-readers';
 import { buildWaitingList } from '../src/lib/waiting-list';
 
 /**
@@ -232,12 +233,15 @@ test('15 notes are not read as current while the facts are missing or carry no d
 });
 
 /*
- * Card app-home-equals-today, part 5 (seat ruling 12-24): the notes' `decisions` map hides an answered ask, by the rule of decideModel in
- * scripts/pages/today-render.mjs: only an entry with action "none" hides it. The map is the notes' own, never the Finish Line list.
+ * Card app-home-equals-today, part 5 (seat rulings 12-24): the notes' `decisions` map hides an answered ask; only action "none" does.
+ * A mark is keyed by the lane id, so a new question on the same lane must not be hidden by an older mark: notes of the day of the facts
+ * hide it, and older notes hide it only when the ask is surely older than them (age_days above the day difference). One rule for the
+ * list and for the Stuck line. The map is the notes' own, never the Finish Line list.
  * Ways it can fail:
  *   16 an answered ask stays listed and counted, or an ask with another mark or no entry is lost
- *   17 notes of another day hide an ask
+ *   17 older notes hide a question asked after them, or bring back an older answered one
  *   18 a lane id named like an Object member is hidden by an inherited value
+ *   19 notes of a later day, or a day that is missing, hide an ask
  */
 const laneIds = (list: ReturnType<typeof buildWaitingList>) => list.groups.find((g) => g.id === 'lane-asks')?.items.map((i) => i.id);
 const marks = (decisions: unknown) => ({ ...NOTES_TODAY, decisions });
@@ -253,9 +257,29 @@ test('16 an ask that the notes mark "none" is not listed or counted; another mar
   }
 });
 
-test('17 notes of another day hide no ask', () => {
-  const list = tapsOf(FACTS_TODAY, { ...marks({ 'old-card': { action: 'none' } }), day: '2026-12-01' });
-  expect(laneIds(list)).toEqual(['old-card', 'mid-card', 'new-card']);
+const AGED = [ASK('age-30', 30), ASK('age-3', 3), ASK('age-1', 1), ASK('age-0', 0)];
+const AGED_FACTS = { day: FACTS_TODAY.day, board: { asks: { rows: AGED } }, stuck: [{ kind: 'asks-over-limit', n: 1 }], sources: LANE_EXPORT_OK };
+const allMarked = (day: unknown) => ({ day, decisions: Object.fromEntries(AGED.map((a) => [a.id, { action: 'none' }])) });
+const stuckOf = (notes: unknown) => buildDayReaders(AGED_FACTS, notes).stuck.items.map((i) => i.n);
+
+test('17 older notes hide only an ask that is older than them, in the list and in the Stuck line', () => {
+  // Yesterday's notes: the asks of 0 and 1 days can be new questions, so they stay.
+  expect(laneIds(tapsOf(AGED_FACTS, allMarked('2026-12-01')))).toEqual(['age-1', 'age-0']);
+  expect(stuckOf(allMarked('2026-12-01'))).toEqual([]);
+  // Notes of five days ago keep hiding the ask of 30 days and no longer hide the one of 3 days.
+  expect(laneIds(tapsOf(AGED_FACTS, allMarked('2026-11-27')))).toEqual(['age-3', 'age-1', 'age-0']);
+  expect(stuckOf(allMarked('2026-11-27'))).toEqual([]);
+  // The same day hides all four.
+  expect(laneIds(tapsOf(AGED_FACTS, allMarked(TODAY)))).toEqual([]);
+});
+
+test('19 notes of a later day, or a day that is missing, hide nothing', () => {
+  const all = AGED.map((a) => a.id);
+  for (const day of ['2026-12-03', undefined, null, '', 'today', 20261202]) {
+    expect(laneIds(tapsOf(AGED_FACTS, allMarked(day))), `notes day ${JSON.stringify(day)}`).toEqual(all);
+    expect(stuckOf(allMarked(day)), `notes day ${JSON.stringify(day)}`).toEqual([1]);
+  }
+  expect(laneIds(tapsOf({ ...AGED_FACTS, day: undefined }, allMarked(TODAY)))).toEqual(all);
 });
 
 test('18 a lane id named like an Object member is hidden only by its own entry', () => {
