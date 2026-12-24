@@ -173,7 +173,7 @@ jobs:
         run: node --test scripts/github/cap-override.test.mjs scripts/github/pre-pr-cli-run2.test.mjs scripts/github/pre-pr-merge-base.test.mjs
       - name: hook payload gate tests (fixture planner, run, pre-pr surface rows)
         timeout-minutes: 5
-        run: node --test scripts/github/hook-payload.test.mjs scripts/github/pre-pr-hook-payload.test.mjs
+        run: node --test scripts/github/hook-payload.test.mjs scripts/github/pre-pr-hook-payload.test.mjs scripts/github/pre-pr-guard-surface.test.mjs
       - name: slot-queue unit tests
         timeout-minutes: 5
         run: node --test scripts/github/slot-queue.test.mjs scripts/github/slot-queue-model.test.mjs scripts/github/slot-queue-mod-sync.test.mjs scripts/github/slot-queue-paid-cap.test.mjs
