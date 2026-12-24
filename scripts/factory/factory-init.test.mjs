@@ -310,9 +310,11 @@ test('FI12 (finding 5): a --gate argument with a shell character is refused, fai
 
 // ---- Card factory-init-pnpm ----
 // Ways it can fail: a pnpm app gets the npm install; the runner has no pnpm; the version floats; a version text reaches the `run:` line unchecked;
-// an npm app with a stray pnpm lockfile changes.
+// an npm app with a stray pnpm lockfile changes; a damaged field gives npm in silence; a pnpm gate gets a runner with no pnpm.
 const ciOf = (plan) => plan.writes.find((w) => w.path === '.github/workflows/ci.yml').content;
 const runLines = (ci) => [...ci.matchAll(/^ {8}run: (.+)$/gm)].map((m) => m[1]);
+/** Every changed or new file, .gitignore and .githooks too (snapshot skips each name that starts with .git). */
+const treeOf = (dir) => git(dir, 'status', '--porcelain', '-uall');
 /** A scratch app with one dependency and the named (empty) lock files. */
 function appWith(locks, extra = {}) {
   const dir = scratchRepo({ devDependencies: { typescript: '5.9.3' }, ...extra });
@@ -328,16 +330,19 @@ test('FI13: a pnpm app gets pnpm on the runner in the exact version of package.j
   }
   const noLock = planInit({ root: appWith([], { packageManager: 'pnpm@10.22.0' }), name: 'rev4nchist/p' });
   assert.deepEqual(runLines(ciOf(noLock)), ['npm install -g pnpm@10.22.0', 'pnpm install', 'node --test'], 'a frozen install needs a lock file');
+  const npmLock = planInit({ root: appWith(['package-lock.json'], { packageManager: 'pnpm@10.22.0' }), name: 'rev4nchist/p' });
+  assert.deepEqual(runLines(ciOf(npmLock)), ['npm install -g pnpm@10.22.0', 'pnpm install', 'node --test'], 'the field wins over the lock file of npm');
 });
 
 test('FI14: a pnpm app with no exact version in packageManager is refused with exit 1, and nothing is written', () => {
-  const cases = [{}, { packageManager: 'pnpm' }, { packageManager: 'pnpm@latest' }, { packageManager: 'pnpm@^10.0.0' }, { packageManager: 'pnpm@10' }, { packageManager: 'pnpm@10.22.0 && echo x' }, { packageManager: 'pnpm@10.22.0\necho x' }];
+  const cases = [{}, { packageManager: '' }, { packageManager: ' pnpm@10.22.0' }, { packageManager: 'pnpm' }, { packageManager: 'pnpm@latest' }, { packageManager: 'pnpm@^10.0.0' }, { packageManager: 'pnpm@10' }, { packageManager: 'pnpm@10.22.0 && echo x' }, { packageManager: 'pnpm@10.22.0\necho x' }];
   for (const extra of cases) {
     const dir = appWith(['pnpm-lock.yaml'], extra);
+    const before = treeOf(dir);
     const r = cli(['--repo', dir, '--apply']);
     assert.equal(r.status, 1, `${JSON.stringify(extra)}: ${r.stdout}${r.stderr}`);
     assert.match(r.stdout, /packageManager/, 'the refusal names the field to set');
-    assert.equal(fs.existsSync(path.join(dir, '.github')), false, 'a refusal writes nothing');
+    assert.equal(treeOf(dir), before, 'a refusal writes nothing');
   }
 });
 
@@ -364,6 +369,18 @@ test('FI17: a pnpm app gets the default gate `npm test`; a gate typed as pnpm st
   const typed = planInit({ root: dir, name: 'rev4nchist/p', gates: ['pnpm test'] });
   assert.deepEqual(typed.gates.map((g) => [g.cmd, g.args]), [['pnpm', ['test']]]);
   assert.ok(typed.notes.some((l) => l.includes('pnpm test') && l.includes('Windows') && l.includes('npm test')), typed.notes.join('\n'));
+});
+
+test('FI18: a pnpm gate in an app that names no pnpm version is refused, typed or from a config that stays: the runner would have no pnpm', () => {
+  const typed = appWith(['package-lock.json']);
+  const before = treeOf(typed);
+  const r = cli(['--repo', typed, '--gate', 'pnpm test', '--apply']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /packageManager/);
+  assert.equal(treeOf(typed), before, 'a refusal writes nothing');
+  const kept = appWith(['package-lock.json']);
+  fs.writeFileSync(path.join(kept, 'review-router.config.json'), JSON.stringify({ pre_pr: { app_gates: [{ id: 'tests', cmd: 'pnpm', args: ['test'] }] } }));
+  assert.match(planInit({ root: kept, name: 'rev4nchist/k' }).refusal ?? '', /packageManager/);
 });
 
 /** Text that must never reach a new project's files: it is CCv3 workflow text, not the app's. */

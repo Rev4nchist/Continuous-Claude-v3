@@ -127,17 +127,18 @@ const PNPM_LOCK = 'pnpm-lock.yaml';
 /** An exact pnpm version, with an optional hash. The version goes into a `run:` line of the CI file, so nothing else may match. */
 const EXACT_PNPM = /^pnpm@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?:\+[0-9A-Za-z.]+)?$/;
 
-/** { version } of a pnpm app (version null: package.json names no exact one), or null for any other app. The packageManager field wins over the lock files. */
+/** { version } of a pnpm app (version null: package.json names no exact one), or null for any other app. A packageManager field that names a manager wins over the lock files. */
 export function pnpmOf(root) {
   const has = (f) => fs.existsSync(path.join(root, f));
   let field;
   try { field = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).packageManager; } catch { /* no package.json */ }
-  const isPnpm = typeof field === 'string' ? /^pnpm(@|$)/.test(field) : has(PNPM_LOCK) && !has('package-lock.json');
+  const isPnpm = /^[a-z]+(@|$)/.test(typeof field === 'string' ? field : '') ? /^pnpm(@|$)/.test(field) : has(PNPM_LOCK) && !has('package-lock.json');
   return isPnpm ? { version: EXACT_PNPM.exec(field ?? '')?.[1] ?? null } : null;
 }
 
-const pnpmRefusal = (pnpm) => (pnpm && pnpm.version === null
-  ? 'refusing: this is a pnpm app, and package.json names no exact pnpm version, so CI cannot install the same one. Set "packageManager": "pnpm@<x.y.z>". Nothing was written.'
+/** Why CI cannot get the right pnpm, or null: a pnpm app, or a gate that runs pnpm, needs one exact version. */
+const pnpmRefusal = (pnpm, gates) => ((pnpm ? pnpm.version === null : gates.some((g) => g.cmd === 'pnpm'))
+  ? 'refusing: this app needs pnpm, and package.json names no exact pnpm version, so CI cannot install the same one. Set "packageManager": "pnpm@<x.y.z>". Nothing was written.'
   : null);
 
 /** The install command CI needs before a gate: the frozen install with a lock file, a plain install with dependencies and none, else null (a dependency-free app). */
@@ -302,7 +303,7 @@ function printOnlySteps({ root, name, key, checks }) {
 export function planInit({ root, name, gates: given = [], git = realGit, force = false }) {
   const base = path.resolve(root);
   const pnpm = pnpmOf(base);
-  const refusal = refusalFor(base, git) ?? given.map(gateRefusal).find((r) => r !== null) ?? pnpmRefusal(pnpm);
+  const refusal = refusalFor(base, git) ?? given.map(gateRefusal).find((r) => r !== null) ?? null;
   const out = { root: base, name: name ?? 'OWNER/NAME', key: '', gates: [], notes: [], refusal, writes: [], gitConfig: [], printOnly: [] };
   if (refusal) return out;
   const slug = (out.name.split('/').pop() || path.basename(base)).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -327,7 +328,9 @@ export function planInit({ root, name, gates: given = [], git = realGit, force =
     out.gates = ciGates;
     out.notes.push('the existing review-router.config.json stays (no --force): CI follows its pre_pr.app_gates');
   }
-  for (const g of out.gates.filter((x) => x.cmd === 'pnpm')) out.notes.push(`the gate "${[g.cmd, ...g.args].join(' ')}" runs in CI, but the local check cannot start pnpm on Windows: use "npm test" or a node command`);
+  out.refusal = pnpmRefusal(pnpm, ciGates);
+  if (out.refusal) return out;
+  for (const g of ciGates.filter((x) => x.cmd === 'pnpm')) out.notes.push(`the gate "${[g.cmd, ...g.args].join(' ')}" runs in CI, but the local check cannot start pnpm on Windows: use "npm test" or a node command`);
   const wanted = {
     'review-router.config.json': wantedConfig,
     '.githooks/pre-commit': HOOK,

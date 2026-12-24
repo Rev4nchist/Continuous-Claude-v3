@@ -771,15 +771,17 @@ printf 'o\n' > "$REPO/.claude/rules-src/o.md"; commit t22-stale-tracking
 git -C "$REPO" push -q "$FORKBARE" main >/dev/null 2>&1   # the remote has it; refs/remotes/fork/main does not
 chk "(c) fixture: tracking ref is behind HEAD" "$( [ "$(git -C "$REPO" rev-parse refs/remotes/fork/main)" != "$(git -C "$REPO" rev-parse HEAD)" ] && echo 1 || echo 0)"
 # (c2) card factory-init-pnpm: in Git Bash, `timeout` ends a Windows program with everything that its parent number matches, also programs of
-# other sessions. So the sync never starts git under it: the ls-remote call carries git's own time limit. Both shims log and pass on.
+# other sessions. So the sync never starts git under it: the ls-remote call carries git's own time limit, and no login window may hold it.
+# Both shims log and pass on.
 SHIM22="$FIX/shim22"; mkdir -p "$SHIM22"; REALGIT22="$(command -v git)"
 printf '#!/bin/sh\necho "$*" >> "%s/timeout.log"\nshift\nexec "$@"\n' "$SHIM22" > "$SHIM22/timeout"
-printf '#!/bin/sh\necho "$*" >> "%s/git.log"\nexec "%s" "$@"\n' "$SHIM22" "$REALGIT22" > "$SHIM22/git"
+printf '#!/bin/sh\necho "GCM=$GCM_INTERACTIVE PROMPT=$GIT_TERMINAL_PROMPT $*" >> "%s/git.log"\nexec "%s" "$@"\n' "$SHIM22" "$REALGIT22" > "$SHIM22/git"
 chmod +x "$SHIM22/timeout" "$SHIM22/git"
 PATH="$SHIM22:$PATH" sync --changed >/dev/null
 chk "(c) HEAD equal to ls-remote main syncs although the tracking ref is stale" "$(has "$ACT/rules/o.md")"
 chk "(c2) the ls-remote call runs and is not under the Git Bash timeout command" "$( grep -q 'ls-remote fork' "$SHIM22/git.log" 2>/dev/null && [ ! -e "$SHIM22/timeout.log" ] && echo 1 || echo 0)"
-chk "(c2) the ls-remote call carries git's own time limit" "$( grep 'ls-remote fork' "$SHIM22/git.log" 2>/dev/null | grep -q 'http.lowSpeedTime=20' && echo 1 || echo 0)"
+chk "(c2) the ls-remote call carries both halves of git's own time limit" "$( grep 'ls-remote fork' "$SHIM22/git.log" 2>/dev/null | grep 'http.lowSpeedLimit=1000' | grep -q 'http.lowSpeedTime=20' && echo 1 || echo 0)"
+chk "(c2) the ls-remote call opens no prompt and no login window" "$( grep 'ls-remote fork' "$SHIM22/git.log" 2>/dev/null | grep 'GCM=never PROMPT=0' | grep -q 'credential.interactive=false' && echo 1 || echo 0)"
 git -C "$REPO" fetch -q fork >/dev/null 2>&1
 printf 'p\n' > "$REPO/.claude/rules-src/p.md"; commit t22-ahead-of-remote
 git -C "$REPO" rev-parse 'HEAD~1' > "$ACT/state/sync-cursor"
