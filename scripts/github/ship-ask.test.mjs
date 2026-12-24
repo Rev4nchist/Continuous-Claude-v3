@@ -1211,16 +1211,16 @@ test('SA16f: the summary lookup runs a bounded number of git calls however many 
 });
 
 // ---- the PR card on the Land question: oneTap "on" (card prflow-one-tap, PR 2). How it can fail, one row each ----
-//   SC1 the card is cut or stands beside the summary, or the offer does not name it                    -> landSpec, planOf
-//   SC2 a Recommended option stands on a card that must hold, or the yes stands first                  -> holdsFirst
-//   SC3 the real path shows a card with the value shadow, for another head or for another band         -> gatherLand
-//   SC5 a review pick whose card is gone gives "no question needed", and the land step refuses it: a dead end -> pickLand
-//   SC4 the built hook does not record the tap on such a question, or the tap has no card              -> the text differs from the offer, or the field is lost
+//   CQ1 the card is cut or stands beside the summary, or the offer does not name it                    -> landSpec, planOf
+//   CQ2 a Recommended option stands on a card that must hold, or the yes stands first                  -> holdsFirst
+//   CQ3 the real path shows a card with the value shadow, for another head or for another band         -> gatherLand
+//   CQ5 a review pick whose card is gone gives "no question needed", and the land step refuses it: a dead end -> pickLand
+//   CQ4 the built hook does not record the tap on such a question, or the tap has no card              -> the text differs from the offer, or the field is lost
 const CARD_TEXT = 'Approve and merge PR 349 at ccccccc?\nTitle, by the builder: x\nDoes: It prints one line.\nRisk LOW\nCard made by session 3917a095.';
 const cardData = (over = {}) => ({ text: CARD_TEXT, tree: `card:${'a'.repeat(64)}`, row: { hold: false, band: 'LOW' }, ...over });
 const LOW_BAND = { ...BAND, band: 'LOW', score: 0, G: 0, K: 0 };
 
-test('SC1: with a card, the question is the whole card, the State line and the last line, and the offer names the card; with none, both are as today', async () => {
+test('CQ1: with a card, the question is the whole card, the State line and the last line, and the offer names the card; with none, both are as today', async () => {
   const m = await load();
   const data = { ...LAND, band: LOW_BAND, summary: SUM, card: cardData() };
   const plan = m.planOf('land', data, { pr: 349 });
@@ -1235,7 +1235,7 @@ test('SC1: with a card, the question is the whole card, the State line and the l
   assert.equal(m.planOf('land', none, { pr: 349 }).tree, null);
 });
 
-test('SC2: a card that must hold puts Keep open first and recommends nothing: its own word, a high band now, an unknown band, or no word', async () => {
+test('CQ2: a card that must hold puts Keep open first and recommends nothing: its own word, a high band now, an unknown band, or no word', async () => {
   const m = await load();
   for (const [name, over] of [['the card says hold', { card: cardData({ row: { hold: true } }) }], ['HIGH now', { band: BAND }], ['no band', { band: null }], ['no word', { card: cardData({ row: {} }) }]]) {
     for (const ready of [true, false]) {
@@ -1254,7 +1254,7 @@ function landPlan(repo, head, store, oneTap) {
   return { ...JSON.parse(r.stdout), said: r.stderr };
 }
 
-test('SC3: the real land path shows the saved card only with the value on, for this head and this band; every other case is the question of today', async () => {
+test('CQ3: the real land path shows the saved card only with the value on, for this head and this band; every other case is the question of today', async () => {
   const { writeLiveCard } = await import(pathToFileURL(path.join(HERE, 'lib', 'live-card.mjs')).href);
   const { repo, head, b } = bandRepo();
   const store = path.join(temp('shipask-card-'), 'decisions.json');
@@ -1272,7 +1272,7 @@ test('SC3: the real land path shows the saved card only with the value on, for t
   old(landPlan(repo, head, store, 'on'));
 });
 
-test('SC5: a review pick on a card needs no Land question while the card holds; when the card is gone or changed, the question comes back', async () => {
+test('CQ5: a review pick on a card needs no Land question while the card holds; when the card is gone or changed, the question comes back', async () => {
   const d = await loadStore();
   const { cardTreeOf, writeLiveCard } = await import(pathToFileURL(path.join(HERE, 'lib', 'live-card.mjs')).href);
   const { repo, head } = bandRepo();
@@ -1288,7 +1288,7 @@ test('SC5: a review pick on a card needs no Land question while the card holds; 
   for (const oneTap of ['on', 'shadow']) assert.match(landPlan(repo, head, store, oneTap).spec?.question ?? '', /State: PR #349 is READY/, oneTap);
 });
 
-test('SC4: the built decision-ledger hook records the tap on a question with a card, below HIGH and at HIGH, and the tap names the card', async () => {
+test('CQ4: the built decision-ledger hook records the tap on a question with a card, below HIGH and at HIGH, and the tap names the card', async () => {
   const m = await load();
   const d = await loadStore();
   const hook = path.join(HERE, '..', '..', '.claude', 'hooks', 'dist', 'decision-ledger.mjs');
