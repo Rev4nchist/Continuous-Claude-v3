@@ -22,8 +22,12 @@ import pytest
 # Current directory must come BEFORE parent to import updated store_learning
 current_dir = os.path.dirname(__file__)
 parent_dir = os.path.join(current_dir, "..")
-# Remove any existing paths that might conflict
-sys.path = [p for p in sys.path if 'core' not in p or 'core\\core' in p or 'core/core' in p]
+# Put this folder and its parent first. Drop only their own old copies. The filter that stood here
+# removed every sys.path entry with 'core' in its
+# text (the scripts/core entry of opc/tests/conftest.py, a worktree folder named ...core..., any
+# other): card opc-pytest-core-collect, E2-03.
+_own = {os.path.abspath(current_dir), os.path.abspath(parent_dir)}
+sys.path[:] = [p for p in sys.path if os.path.abspath(p) not in _own]
 sys.path.insert(0, current_dir)
 sys.path.insert(1, parent_dir)
 

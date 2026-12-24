@@ -39,7 +39,7 @@ import { bandOf } from './review-router.mjs';
 import { CR_CENTS_PER_FILE, CR_RUN_LIMIT, carriesNewCode, crPaths, makeGit, runUsesSlot } from './pre-pr.mjs';
 import { SUMMARY_REL, changeOf, hashOf, summaryFieldsOf } from './lib/pr-summary.mjs';
 import { canonRepo, repoOfFolder } from './lib/repo-of-folder.mjs';
-import { readRows } from '../coordination/seat-facts.mjs';
+import { checkGo, readRows } from '../coordination/seat-facts.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
@@ -237,7 +237,8 @@ const WITHHELD = 'text withheld (it reads like the state line or an option). Rea
 
 // Control, format, private-use and lone surrogate characters, and the line and paragraph separators. None may reach the question:
 // a zero-width or bidi character can hide the start of a field, and a separator can add a line.
-const UNSAFE_CHARS = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}]/gu;
+// Also the blank-looking letters (braille blank, Hangul fillers) that draw as nothing and could pad a row (aegis minor 2, card land-tap-plain-description).
+const UNSAFE_CHARS = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}⠀ᅟᅠㅤﾠ]/gu;
 /** Text in one plain form: NFKC (full-width letters become ASCII), no unsafe character, one line, single spaces. */
 const plainOf = (text) => one(String(text ?? '').normalize('NFKC').replace(UNSAFE_CHARS, ' '));
 // READY or NOT READY as the first word, after any run of characters that are not letters or digits ("**READY**", "- NOT READY").
@@ -262,15 +263,58 @@ function summaryLine(text) {
   return poses ? WITHHELD : clipPoints(t, SUMMARY_MAX);
 }
 
+// Card land-tap-plain-description. A builder row that states a machine fact (band, mergeable, open thread) is withheld: the State line is the only place for them.
+const MACHINE_FACT = /\bband\b|\bmergeable\b|\bopen threads?\b/i;
+// A line of the review-pick screen itself: its recommendation, its slot line and its option labels (aegis minor 1).
+const PICK_LINE = /recommended\s*:|coderabbit\s+slot\s*:|\(recommended\)|keep as draft|land on ci|land when ready|coderabbit now|coderabbit review|coderabbit \+ greptile|may cost up to/i;
+/** summaryLine, and a row that holds a machine fact reads WITHHELD (it adds no line). A pick row also withholds text that poses as the pick screen. */
+function builderLine(text, forPick = false) {
+  const line = summaryLine(text);
+  const plain = plainOf(text);
+  return line && line !== WITHHELD && (MACHINE_FACT.test(plain) || (forPick && PICK_LINE.test(plain))) ? WITHHELD : line;
+}
+/** Not included: n/a, tbd and a dash read "not written"; "none" reads "nothing named."; any other text is a builder row. */
+function notIncludedLine(text, forPick = false) {
+  const t = plainOf(text);
+  if (!t) return null;
+  if (/^(?:n\/a|tbd|-)$/i.test(t)) return 'not written';
+  if (/^none\.?$/i.test(t)) return 'nothing named.';
+  return builderLine(text, forPick);
+}
+const LAND_ROWS = [['Why', 'problem'], ['What it does', 'change'], ['How you use it', 'youWillSee'], ['Impact', 'impact'], ['What it does not do', 'notIncluded']];
+const PICK_ROWS = LAND_ROWS.filter(([, key]) => key !== 'impact');
+/** The rows of the plain block, one line each, in order. A row with no text is not there. */
+function blockRows(summary, keys, forPick = false) {
+  const rows = keys.map(([label, key]) => {
+    const text = key === 'notIncluded' ? notIncludedLine(summary?.[key], forPick) : builderLine(summary?.[key], forPick);
+    return text ? `${label}: ${text}` : null;
+  });
+  return rows.filter(Boolean);
+}
+
 /**
- * The description lines of the Land question: Why, What it does, then Impact or You will see. Impact takes the third slot when the summary has it
- * (card land-screen-band-suggestions). With no field at all: the one NO_SUMMARY line.
+ * The description lines of the Land question: Why, What it does, How you use it, Impact, What it does not do (card land-tap-plain-description).
+ * At most five lines, so the State line and the last line make seven. With no field at all: the one NO_SUMMARY line.
  */
 function describeLines(summary) {
-  const third = summaryLine(summary?.impact) ? ['Impact', summary.impact] : ['You will see', summary?.youWillSee];
-  const rows = [['Why', summary?.problem], ['What it does', summary?.change], third];
-  const lines = rows.map(([label, text]) => [label, summaryLine(text)]).filter(([, text]) => text).map(([label, text]) => `${label}: ${text}`);
+  const lines = blockRows(summary, LAND_ROWS);
   return lines.length > 0 ? lines : [NO_SUMMARY];
+}
+
+/**
+ * The four rows of the review-pick question (Why, What it does, How you use it, What it does not do). With no summary, or none with text, the one NO_SUMMARY line:
+ * a HIGH or CRITICAL pick that skips the Land question must not read as silence (counsel T3).
+ */
+export function reviewBlockLines(summary) {
+  const lines = blockRows(summary, PICK_ROWS, true);
+  return lines.length > 0 ? lines : [NO_SUMMARY];
+}
+
+/** reviewBlockLines for a PR head and its branch, read from the checked pre-pr summary of this repo's checkouts. Never throws: any error is the NO_SUMMARY line. */
+export function reviewBlockFor(prHead, branch) {
+  try {
+    return reviewBlockLines(summaryOf(prHead, branch).summary);
+  } catch { return reviewBlockLines(null); }
 }
 
 // A file name goes on the State line only when it is made of plain path characters. The PR author picks file names (.githooks/** is a forced-HIGH path),
@@ -343,11 +387,11 @@ export function suggestionsOf(results) {
   return out;
 }
 
-/** land. data: { pr, head, ready, reasons, mergeable, unresolved, pathway, by, summary, band, suggestions }. summary is { problem, change, youWillSee, impact } of the pre-pr summary that binds to this head, or null. band is the bandOf result for the PR files, or null. suggestions is suggestionsOf of the stamp, or null. */
+/** land. data: { pr, head, ready, reasons, mergeable, unresolved, pathway, by, summary, band, suggestions }. summary is { problem, change, youWillSee, impact, notIncluded } of the pre-pr summary that binds to this exact head and branch, or null (the NO_SUMMARY line). band is the bandOf result for the PR files, or null. suggestions is suggestionsOf of the stamp, or null. */
 export function landSpec(d) {
   const state = d.ready ? 'READY' : 'NOT READY';
   const review = d.pathway ? `review ${d.pathway}${d.by ? `, recorded by ${d.by}` : ''}` : 'no review recorded';
-  // The description first, then the machine facts on one line that starts with "State:", then one last line: every blocker (never cut) or the suggestions. At most 5 lines.
+  // The description first, then the machine facts on one line that starts with "State:", then one last line: every blocker (never cut) or the suggestions. At most 7 lines.
   const blockers = [].concat(d.reasons ?? []).map(plainOf).filter(Boolean);
   const lines = [
     ...describeLines(d.summary),
@@ -392,7 +436,9 @@ function git(args, cwd) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
-const topOf = () => git(['rev-parse', '--show-toplevel'], process.cwd()) ?? ROOT;
+// One answer per folder: the question asks for the top folder many times, and each answer is a git call.
+const topCache = new Map();
+const topOf = () => { const cwd = process.cwd(); if (!topCache.has(cwd)) topCache.set(cwd, git(['rev-parse', '--show-toplevel'], cwd) ?? ROOT); return topCache.get(cwd); };
 
 /**
  * The head of branch B: refs/heads/B, else fork/B. `null` when neither exists.
@@ -510,6 +556,29 @@ function bindsTo(stampHead, prHead, cwd) {
   return gitText(['rev-list', '--no-merges', `${from}..${to}`, `^${main}`], cwd) === '';
 }
 
+/**
+ * The cheap test before any per-checkout git call (card land-tap-plain-description, timing run: 56 stamped worktrees cost 15 s of merge-base calls per question).
+ * A stamp can describe this PR only when its head is the PR head or one of the commits of the PR (reachable from the PR head, not from main). One rev-list, run
+ * once and only when a stamp needs it, gives that set. A stamp head that is on main, or that no ancestry line joins to the PR head, costs no call. Named limit: a
+ * stamp of work already on main never binds, even to a PR that holds only merge commits. A short stamp head keeps the old exact check.
+ */
+function stampFilter(prHead) {
+  const to = String(prHead ?? '').toLowerCase();
+  let commits = null;
+  return (stampHead) => {
+    const from = String(stampHead ?? '').toLowerCase();
+    if (!SHA.test(from) || !SHA.test(to)) return false;
+    if (from.length < 40 || from === to) return true;
+    if (commits === null) {
+      const here = topOf();
+      const main = ['refs/remotes/fork/main', 'refs/heads/main'].find((ref) => gitOk(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], here));
+      const listed = main ? gitText(['rev-list', to, `^${main}`], here) : null;
+      commits = new Set((listed ?? '').split(/\r?\n/).map((l) => l.trim().toLowerCase()).filter(Boolean));
+    }
+    return commits.has(from);
+  };
+}
+
 /** This checkout first, then every other worktree of the repo. */
 function checkoutRoots() {
   const here = topOf();
@@ -518,28 +587,54 @@ function checkoutRoots() {
   return [here, ...listed].filter((root) => { const k = path.resolve(root).toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
 }
 
-/** { problem, change, youWillSee } of the checked pre-pr summary whose stamp binds to prHead, or null. Never throws: any read error is null. */
-function readSummaryFor(prHead) {
+/**
+ * { summary } for a PR head and its branch: the checked summary whose stamp binds to this exact head and branch, else summary null (the NO_SUMMARY line).
+ * There is no older-summary path: a summary that pre-pr did not check at this head, or one written for another branch, is never shown (counsel T1, T5; Dave, 12-16).
+ */
+function summaryOf(prHead, branch) {
+  return { summary: readSummaryFor(prHead, branch, candidatesOf(prHead)) };
+}
+
+/** The checkouts whose stamp can describe prHead: [{ root, stamp }], read once and cut by stampFilter. Never throws: a read error is an empty list. */
+function candidatesOf(prHead) {
   try {
-    for (const root of checkoutRoots()) {
-      const stamp = readStamp(root);
-      const text = checkedSummaryText(stamp, root);
-      if (text && bindsTo(stamp.head, prHead, root)) return summaryFieldsOf(text);
-    }
+    const may = stampFilter(prHead);
+    return checkoutRoots().map((root) => ({ root, stamp: readStamp(root) })).filter(({ stamp }) => may(stamp?.head));
+  } catch { return []; }
+}
+
+/**
+ * The candidate whose stamp binds to prHead for this branch: { root, stamp }, or null. The stamp must name the PR's branch (a stamp with no branch field cannot show it
+ * was written for this one, and an unknown PR branch matches nothing: the lookup fails closed). Two passes, so the order of the worktrees cannot decide (counsel T2):
+ * first a stamp at exactly the PR head, then a stamp whose head is an ancestor with only merge commits after it (bindsTo).
+ */
+function boundCandidate(prHead, branch, cands) {
+  const own = typeof branch === 'string' && branch !== '' ? cands.filter(({ stamp }) => stamp && stamp.branch === branch) : [];
+  const to = String(prHead ?? '').toLowerCase();
+  const exact = own.find(({ stamp }) => String(stamp.head ?? '').toLowerCase() === to);
+  if (exact) return exact;
+  return own.find(({ root, stamp }) => bindsTo(stamp.head, prHead, root)) ?? null;
+}
+
+/** { problem, change, youWillSee, impact, notIncluded } of the checked pre-pr summary whose stamp binds to prHead and branch, or null. Never throws: any read error is null. */
+function readSummaryFor(prHead, branch, cands = candidatesOf(prHead)) {
+  try {
+    // The first candidate in order whose summary file passes the check; the pass order is exact head first, then merge-only ancestors.
+    const checked = cands.filter(({ root, stamp }) => checkedSummaryText(stamp, root));
+    const hit = boundCandidate(prHead, branch, checked);
+    return hit ? summaryFieldsOf(checkedSummaryText(hit.stamp, hit.root)) : null;
   } catch { /* the question shows the NO_SUMMARY line */ }
   return null;
 }
 
 /**
- * The suggestions of the stamp that binds to prHead: suggestionsOf of its result rows, or null when no checkout holds a stamp for that head.
+ * The suggestions of the stamp that binds to prHead and branch: suggestionsOf of its result rows, or null when no checkout holds a stamp for that head.
  * Never throws: a read error is null, and the screen says the suggestions were not read.
  */
-function readSuggestionsFor(prHead) {
+function readSuggestionsFor(prHead, branch) {
   try {
-    for (const root of checkoutRoots()) {
-      const stamp = readStamp(root);
-      if (stamp && bindsTo(stamp.head, prHead, root)) return suggestionsOf(stamp.results);
-    }
+    const hit = boundCandidate(prHead, branch, candidatesOf(prHead).filter(({ stamp }) => stamp));
+    if (hit) return suggestionsOf(hit.stamp.results);
   } catch { /* the screen says the suggestions were not read */ }
   return null;
 }
@@ -595,9 +690,20 @@ function readBandFor(prHead, labels) {
   return null;
 }
 
-/** True when a go or go-kept row of the seat is at exactly this head. Any read error is false: the question is then asked. */
-function goRowAt(head) {
-  try { return Boolean(head) && readRows({ head }).some(({ row }) => ['go', 'go-kept'].includes(row.kind) && row.result === 'PASS'); } catch { return false; }
+/** One line: why this open-pr question was asked (prflow-one-tap). Printed to stderr by main, never put in the question text. */
+function openPrWhy(data, args, stampOk) {
+  const h7 = (x) => String(x ?? '').slice(0, 7);
+  const reasons = [];
+  if (!data.stampHead) reasons.push('no pre-pr stamp in this folder');
+  else if (String(data.stampHead).toLowerCase() !== String(data.head).toLowerCase()) reasons.push(`stamp head ${h7(data.stampHead)} is not the branch head ${h7(data.head)}`);
+  else if (data.fails > 0) reasons.push(`the stamp has ${data.fails} failed row${data.fails === 1 ? '' : 's'}`);
+  if (stampOk) {
+    if (data.ccv3 !== true) reasons.push('this folder is not a CCv3 checkout (the standing yes is for CCv3 only)');
+    if (data.enforced !== true) reasons.push('decisions.enforce is off, so the gate only warns');
+    if (data.ccv3 === true && data.goRow !== true) reasons.push(`no seat GO row at ${h7(data.head)}${data.goWhy ? ` (${data.goWhy})` : ''}`);
+  }
+  if (args?.gateDenied === true) reasons.unshift('decision-gate denied the create');
+  return reasons.join('; ') || 'the standing yes did not apply (no reason found)';
 }
 
 /** True when decisions.enforce is true. With the flag false the gate only warns, so the question is then asked. */
@@ -610,7 +716,37 @@ function isCcv3Folder() {
   try { return canonRepo(repoOfFolder(process.cwd(), { ccv3Root: ROOT, defaultRepo: DEFAULT_REPO }), DEFAULT_REPO) === DEFAULT_REPO; } catch { return false; }
 }
 
-/** { branch, head, stampHead, stampAt, rows, fails, change, cliDetail, costUsd, capLeftUsd, now, ccv3, goRow, enforced } for open-pr. */
+const KEPT_WALK = 11; // V7.10 keeps a GO over at most 10 merges: the GO head is within 11 first-parent steps of the head.
+const gitOut = (cwd, args) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }); return r.status === 0 ? r.stdout.trim() : null; };
+
+const plain = (s, n) => String(s ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, n);
+
+/**
+ * A kept head (prflow-one-tap, seat ruling 12-17): the head is a stored GO head plus merges of fork/main. The proof is the seat's own check-go
+ * verb (seat-facts.mjs checkGo: same lane, the seat's file list, v710-check on each merge). On a pass it writes the go-kept row that decision-gate
+ * reads, so "no question" is said only when the gate will allow the create. No file the builder wrote counts: the go row is seat-written.
+ * `rows` are the store rows already read (one scan). { ok, lane, go, why } - why is set when it is not ok.
+ */
+export function keptGoOf(head, cwd = process.cwd(), rows = null) {
+  try {
+    const top = gitOut(cwd, ['rev-parse', '--show-toplevel']) ?? cwd;
+    if (gitOut(top, ['rev-parse', '--verify', '--quiet', 'refs/remotes/fork/main']) === null) return { ok: false, why: 'refs/remotes/fork/main is missing: run git fetch fork' };
+    const chain = (gitOut(top, ['rev-list', '--first-parent', '-n', String(KEPT_WALK), head]) ?? '').split(/\r?\n/).filter(Boolean).slice(1);
+    const all = rows ?? readRows({});
+    const found = chain.map((c) => all.find(({ row }) => row.head === c && row.kind === 'go' && row.result === 'PASS')).find(Boolean);
+    if (!found) return { ok: false, why: 'no seat GO row on the first 10 parents either' };
+    const { lane, head: go } = found.row;
+    const r = checkGo({ lane, head, cwd: top });
+    if (r.exitCode === 0) return { ok: true, lane, go };
+    const causes = r.lines.map((l) => String(l).trim()).filter((l) => l.startsWith('cause:'));
+    const cause = causes.find((l) => /FAIL/.test(l) && !l.startsWith('cause: row ')) ?? causes[0] ?? r.lines[0];
+    return { ok: false, lane, go, why: `V7.10 check-go against GO head ${go.slice(0, 7)} did not keep it: ${plain(String(cause).replace(/^cause:\s*/, ''), 170)}` };
+  } catch (err) {
+    return { ok: false, why: `V7.10 not checked: ${plain(String(err.message).split('\n')[0], 80)}` };
+  }
+}
+
+/** { branch, head, stampHead, stampAt, rows, fails, change, cliDetail, costUsd, capLeftUsd, now, ccv3, goRow, goVia, goWhy, enforced } for open-pr. */
 export async function gatherOpenPr({ branch }) {
   const t = branchTarget(branch, process.cwd());
   const stamp = readStamp();
@@ -618,11 +754,28 @@ export async function gatherOpenPr({ branch }) {
   const cli = results.find((r) => r.step === 'coderabbit');
   const left = await capLeft();
   const ccv3 = isCcv3Folder();
-  const goRow = ccv3 && stamp?.head === t.head && goRowAt(t.head); // the store scan is slow: only when the skip can happen
+  const canSkip = ccv3 && String(stamp?.head ?? '').toLowerCase() === String(t.head ?? '').toLowerCase(); // the store scan is slow: only when the skip can happen
+  let goRow = false;
+  let goVia = null;
+  let goWhy = null;
+  if (canSkip) {
+    let rows = null;
+    try { rows = readRows({}); } catch { goWhy = 'the seat GO store could not be read'; }
+    if (rows !== null) {
+      goRow = rows.some(({ row }) => row.head === t.head && ['go', 'go-kept'].includes(row.kind) && row.result === 'PASS');
+      if (goRow) goVia = 'row';
+      else {
+        const kept = keptGoOf(t.head, process.cwd(), rows);
+        goRow = kept.ok;
+        goVia = kept.ok ? 'v710' : null;
+        goWhy = kept.ok ? null : kept.why;
+      }
+    }
+  }
   return {
     branch: t.name, head: t.head, missing: t.missing === true, stampHead: stamp?.head ?? null, stampAt: stamp?.at ?? null,
     rows: results.length, fails: results.filter((r) => r.status === 'FAIL').length, change: readChange(stamp), cliDetail: cli?.detail ?? null, costUsd: costOfDetail(cli?.detail),
-    capLeftUsd: left.usd, capWhy: left.why, now: new Date().toISOString(), ccv3, goRow, enforced: isEnforced(),
+    capLeftUsd: left.usd, capWhy: left.why, now: new Date().toISOString(), ccv3, goRow, goVia, goWhy, enforced: isEnforced(),
   };
 }
 
@@ -757,8 +910,8 @@ export function gatherLand({ pr, repo }, env = process.env) {
   // The band and the stamp rows are CCv3 facts: another repo has no config or stamp here, so its screen says "Band unknown." and "not read".
   const labelNames = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean);
   const band = repoName === DEFAULT_REPO && isCcv3Folder() ? readBandFor(s.head, labelNames) : null;
-  const suggestions = repoName === DEFAULT_REPO ? readSuggestionsFor(s.head) : null;
-  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, summary: readSummaryFor(s.head), band, suggestions, pickLand, ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
+  const suggestions = repoName === DEFAULT_REPO ? readSuggestionsFor(s.head, s.branch) : null;
+  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, ...summaryOf(s.head, s.branch), band, suggestions, pickLand, ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
 }
 
 function readJson(file) {
@@ -788,9 +941,10 @@ export function planOf(step, data, args) {
     // The standing yes (Dave, 12-08): decision-gate allows the create with no tap. A question here would spend a tap it does not need.
     // This is no check: decision-gate stays the only judge, and after its deny --gate-denied asks the tap.
     if (ok && data.ccv3 === true && data.goRow === true && data.enforced === true && args?.gateDenied !== true) {
-      return { refuse: 'No question needed: run the draft create alone (the form is in "Standing yes for a draft open"). Ask only if decision-gate denies it, with ship-ask open-pr --gate-denied --json.' };
+      const kept = data.goVia === 'v710' ? ' The GO is kept: seat-facts check-go ran V7.10 against the stored GO head and wrote the go-kept row the gate reads.' : '';
+      return { refuse: `No question needed: run the draft create alone (the form is in "Standing yes for a draft open"). Ask only if decision-gate denies it, with ship-ask open-pr --gate-denied --json.${kept}` };
     }
-    return { spec: ok ? openPrSpec(data) : rerunPrePrSpec(data), key: decisionKey({ branch: data.branch }), head: data.head, tree: null };
+    return { spec: ok ? openPrSpec(data) : rerunPrePrSpec(data), key: decisionKey({ branch: data.branch }), head: data.head, tree: null, why: openPrWhy(data, args, ok) };
   }
   if (step === 'cli-skip') {
     const same = data.stampHead && data.head && String(data.stampHead).toLowerCase() === String(data.head).toLowerCase();
@@ -878,9 +1032,10 @@ async function main() {
     const plan = planOf(o.step, await dataOf(o), o);
     if (plan.refuse) { console.error(`ship-ask: no question: ${plan.refuse}`); process.exit(1); }
     if (!plan.head || !plan.key) { console.error('ship-ask: no question: the head or the branch could not be read.'); process.exit(1); }
-    if (o.text) { console.log(`${textOf(plan.spec)}\nship-ask: no offer was written and no tap can be recorded from this text. Ask with --json.`); return; }
+    if (o.text) { if (plan.why) console.error(`ship-ask: asked because: ${plan.why}`); console.log(`${textOf(plan.spec)}\nship-ask: no offer was written and no tap can be recorded from this text. Ask with --json.`); return; }
     const w = offerWrite({ step: STORE_STEP[o.step], key: plan.key, head: plan.head, spec: plan.spec, tree: plan.tree, cwd: process.cwd() });
     if (!w.ok) { console.error(`ship-ask: the offer was not written (${w.reason}). Do not ask.`); process.exit(1); }
+    if (plan.why) console.error(`ship-ask: asked because: ${plan.why}`);
     console.log(JSON.stringify(plan.spec));
   } catch (err) {
     console.error(`ship-ask: could not build the question (${String(err.message).split('\n')[0]})`);

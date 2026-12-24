@@ -217,7 +217,7 @@ export function loadV1(argv, root) {
       lanes = { checked: ids.length, export_at: exp.exportedAt, not_found: ids.filter((id) => !held.has(id)) };
     }
   } catch { /* an unreadable export reads not checked */ }
-  return { data, notes, counted: countTests(data, notes), tests: joinById(data, notes), url, progress: urlOf(PROGRESS_ARTIFACT_ID), lanes };
+  return { data, notes, counted: countTests(data, notes), tests: joinById(data, notes), url, progress: urlOf(PROGRESS_ARTIFACT_ID), lanes, written: notes.written?.evidence ?? null };
 }
 
 /**

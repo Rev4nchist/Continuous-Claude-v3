@@ -68,7 +68,6 @@ var HOT_PROGRAMS = [
   "lane-agent-tag",
   "lane-board-republish-reminder",
   "lane-context",
-  "mcp-activity-tracker",
   "msys-crash-capture",
   "package-install-guard",
   "periodic-extract",
@@ -496,6 +495,9 @@ function buildToolResponseKeys(toolResponse) {
   if (typeof toolResponse !== "object") return [];
   return Object.keys(toolResponse);
 }
+function isAgentTool(toolName) {
+  return toolName === "Task" || toolName === "Agent";
+}
 async function main() {
   try {
     const input = readFileSync2(0, "utf-8");
@@ -518,7 +520,7 @@ async function main() {
         logSkill(data.session_id, skillName);
       } catch {
       }
-    } else if (data.tool_name === "Task") {
+    } else if (isAgentTool(data.tool_name)) {
       const agentType = data.tool_input?.subagent_type || "unknown";
       const success = !detectToolError(data.tool_response);
       const toolResponseKeys = buildToolResponseKeys(data.tool_response);
@@ -544,5 +546,6 @@ if (!process.env.VITEST) {
   main();
 }
 export {
-  buildToolResponseKeys
+  buildToolResponseKeys,
+  isAgentTool
 };

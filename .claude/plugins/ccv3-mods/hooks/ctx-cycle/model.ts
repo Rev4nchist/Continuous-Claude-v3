@@ -2,13 +2,14 @@
 // The mod (index.ts) holds every engine call. The ask rule lives here. The old Stop-gate rule (handoff-ask.ts) was removed 12-12
 // at Dave's word; the case table decide-cases.ts pins this rule (test D1).
 
-export const ASK_PCT = 50
-export const SECOND_PCT = 70
-export const REARM_PCT = 40
+// Run 2 (12-17, Dave): the first ask moved from 50 to 40 percent, the second from 70 to 60, the re-arm line from 40 to 30.
+export const ASK_PCT = 40
+export const SECOND_PCT = 60
+export const REARM_PCT = 30
 export const DEFAULT_WINDOW = 1_000_000
 
-export type AskLevel = 0 | 50 | 70
-export type Decision = { action: 'none' } | { action: 'rearm' } | { action: 'ask'; level: 50 | 70; pct: number }
+export type AskLevel = 0 | 40 | 60
+export type Decision = { action: 'none' } | { action: 'rearm' } | { action: 'ask'; level: 40 | 60; pct: number }
 
 /** The window: CCV3_CONTEXT_WINDOW when it is a positive number, else 1M. */
 export const windowOf = (env: Record<string, string | undefined>): number => {
@@ -21,12 +22,12 @@ export const decide = ({ tokens, level, window = DEFAULT_WINDOW }: { tokens: num
   if (tokens === null || tokens === undefined || !Number.isFinite(tokens) || tokens <= 0) return { action: 'none' }
   const pct = (tokens / window) * 100
   if (pct < REARM_PCT) return level === 0 ? { action: 'none' } : { action: 'rearm' }
-  if (pct >= SECOND_PCT && level < SECOND_PCT) return { action: 'ask', level: 70, pct }
-  if (pct >= ASK_PCT && level < ASK_PCT) return { action: 'ask', level: 50, pct }
+  if (pct >= SECOND_PCT && level < SECOND_PCT) return { action: 'ask', level: SECOND_PCT, pct }
+  if (pct >= ASK_PCT && level < ASK_PCT) return { action: 'ask', level: ASK_PCT, pct }
   return { action: 'none' }
 }
 
-/** A re-arm needs a positive reading under 40 percent taken after a response that came after the last compact (tokens stay stale until then). */
+/** A re-arm needs a positive reading under 30 percent taken after a response that came after the last compact (tokens stay stale until then). */
 export const canRearm = ({ tokens, window, readAt, compactAt }: { tokens: number | null | undefined; window: number; readAt: number; compactAt: number | undefined }): boolean => {
   if (tokens === null || tokens === undefined || !Number.isFinite(tokens) || tokens <= 0) return false
   if ((tokens / window) * 100 >= REARM_PCT) return false
@@ -59,8 +60,27 @@ export type CycleRecord = {
   handoff?: { path: string; notionUrl: string | null; yamlPending: boolean }
   compactTries?: number
   compactAt?: number
+  /** The token count the engine still gave right after a compact. It holds that old count until the next response, so a reading equal to it decides nothing. */
+  compactedFrom?: number
   resumeSentAt?: number
   failReason?: string
+  /** The last reason the guard held the compact in ready (run 2). Cleared when the guard clears and at a new tap. The ready deadline names it. */
+  guardHold?: string
+  /** A run of guard deferrals (run 2): how many in a row, when the first came, and whether Dave was told. All three clear when the guard clears. */
+  deferCount?: number
+  deferSince?: number
+  deferNoticed?: boolean
+}
+
+/**
+ * State files written before run 2 hold level 50 or 70 (and prevLevel). Under 40 and 60 a stored 50 would stay silent from 40 to 60 and a stored 70
+ * would never ask, so the load maps 50 to 40 and 70 to 60. Any other level is left as it is.
+ */
+const newLevel = (n: AskLevel | undefined): AskLevel | undefined => ((n as number | undefined) === 50 ? 40 : (n as number | undefined) === 70 ? 60 : n)
+export const migrateRecord = (rec: CycleRecord): CycleRecord => {
+  const level = newLevel(rec.level) ?? 0
+  const prevLevel = newLevel(rec.prevLevel)
+  return level === rec.level && prevLevel === rec.prevLevel ? rec : { ...rec, level, ...(prevLevel === undefined ? {} : { prevLevel }) }
 }
 
 const MOVES: Readonly<Record<Phase, readonly Phase[]>> = {
@@ -93,15 +113,30 @@ export const onDeadline = (phase: ActivePhase): Phase => (phase === 'asking' ? '
 
 /**
  * A question nobody answered: the record goes to idle with the level it had before the question, so the next answer turn can ask again.
- * "Not now" is an answer and keeps the level (index.ts). Before this card the level stayed raised and the mod stayed silent until 70 percent.
+ * "Not now" is an answer and keeps the level (index.ts). Before this card the level stayed raised and the mod stayed silent until the second line (then 70 percent, now 60).
  */
 export const afterNoAnswer = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: rec.prevLevel ?? 0, prevLevel: undefined })
 
 /**
- * A failed record on a later answer turn: idle, the reason cleared, the level kept. Before this card only a session start ended a failed cycle,
- * so a failure at 12:39 left the mod silent at 71 percent until the next reload (findings of 12-15).
+ * A failed record on a later answer turn: idle, the reason cleared, the level reset. Before card ctx-cycle-failed-unmute only a session start ended a
+ * failed cycle. Run 2 (12-17) resets the level too: a cycle that failed at level 50 left a session at 55.8 percent silent for 5 hours, because the kept
+ * level was already at the first ask line. With level 0 the next reading decides at the current percent.
  */
-export const afterFailed = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, failReason: undefined })
+export const afterFailed = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: 0, prevLevel: undefined, failReason: undefined })
+
+/** The phases of a running cycle. A compact in one of them leaves the record alone: the end of the cycle resets the level (afterDone, afterFailed). */
+const IN_CYCLE: readonly Phase[] = ['handoff', 'ready', 'compacting', 'resuming']
+
+/**
+ * A compact that no cycle started: the level goes back to 0, so the next line asks again (card ctx-cycle-rearm-after-compact). Before, only a reading
+ * under 30 percent did that: on 12-23 a session rested at 31 percent, kept level 60, got no question and stopped at 97.7 percent. An open question is
+ * closed: its percent is no longer true, so a late Yes starts nothing. A failed record stays failed until a later turn. Null when the record must not move.
+ */
+export const afterCompact = (rec: CycleRecord, now: number, tokens: number | undefined): CycleRecord | null =>
+  IN_CYCLE.includes(rec.phase) ? null : { ...clearDefer(rec), phase: rec.phase === 'failed' ? 'failed' : 'idle', phaseAt: now, level: 0, prevLevel: undefined, compactedFrom: tokens }
+
+/** A finished cycle on a later answer turn: idle, the level reset. Only a completed compact leads to done, and the resume turn has given a new count. */
+export const afterDone = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: 0, prevLevel: undefined })
 
 export const STALE_MS = 30 * 60_000
 
@@ -173,6 +208,19 @@ export const verifyHandoff = (text: string, mtimeMs: number, ctx: { sessionId: s
   if (NOTION_URL_RE.test(f.notion_url ?? '')) return { ok: true, notionUrl: (f.notion_url ?? '').split(/[?#]/)[0] ?? null, yamlPending: false }
   if (f.notion === 'pending' && (f.notion_title ?? '') !== '') return { ok: true, notionUrl: null, yamlPending: true }
   return { ok: false, reason: 'no Notion URL and no pending push' }
+}
+
+const COMPACT_REASON_MAX = 160
+
+/** An engine or command error as one line for a log and a notice: no ids, no paths, no call prefix, at most 160 characters. */
+export const compactReason = (err: unknown): string => {
+  const text = (err instanceof Error ? err.message : String(err))
+    .replace(/^.*?\$\.(?:session\.compact|command\.run): /, '')
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<id>')
+    .replace(/(?:[A-Za-z]:)?[\\/][^\s'"]*[\\/][^\s'"]*/g, '<path>')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return text === '' ? 'no reason given' : text.slice(0, COMPACT_REASON_MAX)
 }
 
 // ---- the work summary on the question (Dave, 12-12) ----
@@ -267,15 +315,81 @@ export const askQuestion = (base: string, lines: string[]): string => {
 
 export type GuardRaw = { rejected?: boolean; timedOut?: boolean; exitCode?: number; stdout?: string } | null
 
-/** Fail closed: only a clean exit with {"deferred":false} is clear. A reject, a timeout, a non-zero exit or any other output is deferred. */
-export const guardDeferred = (raw: GuardRaw): boolean => {
-  if (raw === null || raw.rejected === true || raw.timedOut === true || raw.exitCode !== 0) return true
+/** The mod waits this long for the guard CLI. The guard's own lane-board read (ctx-cycle-guard.ts LANE_BOARD_TIMEOUT_MS, 10 s) must end well before it; a hooks test reads this line. */
+export const GUARD_RUN_TIMEOUT_MS = 20_000
+
+const REASONS_MAX = 4
+const REASON_UNKNOWN = 'guard reason unknown'
+
+/**
+ * The reasons ctx-cycle-guard.ts can give. A reason goes into a log line and a notice, so anything outside this set (a path, a session id, a new text)
+ * becomes REASON_UNKNOWN. A hooks test checks that every reason the guard can give is in this set.
+ */
+const KNOWN_GUARD_REASONS: readonly string[] = [
+  'run-lock live',
+  'run-lock unreadable',
+  'land-lock live',
+  'land-lock unreadable',
+  'publish-lock live',
+  'publish-lock unreadable',
+  'ship-ask offer pending',
+  'offers unreadable',
+  'start word without an end',
+  'lane board unreadable',
+  'lane-board read timed out',
+  'lane-board read failed',
+  'lane-board output unparsable',
+  'lane-board output too large',
+  'guard-error',
+  'no session id',
+]
+
+/**
+ * Why the guard did not clear, or null when it did. Fail closed: only a clean exit with {"deferred":false} is clear. A reject, a timeout, a non-zero
+ * exit or any other output is deferred, and each one names itself. The guard's own reasons pass through when they are in the known set; any other text is "guard reason unknown". Never raw stdout or an error text.
+ */
+export const guardReason = (raw: GuardRaw): string | null => {
+  if (raw === null || raw.rejected === true) return 'guard run rejected or timed out'
+  if (raw.timedOut === true) return 'guard timed out'
+  if (raw.exitCode !== 0) return `guard exit ${Number.isInteger(raw.exitCode) ? raw.exitCode : 'unknown'}`
+  let j: { deferred?: unknown; reasons?: unknown }
   try {
-    const j = JSON.parse(raw.stdout ?? '') as { deferred?: unknown }
-    return j.deferred !== false
+    j = JSON.parse(raw.stdout ?? '') as { deferred?: unknown; reasons?: unknown }
   } catch {
-    return true
+    return 'guard output unparsable'
   }
+  if (j === null || typeof j !== 'object') return 'guard output unparsable'
+  if (j.deferred === false) return null
+  if (j.deferred !== true) return 'guard output unexpected'
+  const given = Array.isArray(j.reasons) ? j.reasons.filter((x): x is string => typeof x === 'string' && x !== '') : []
+  const reasons = [...new Set(given.map(x => (KNOWN_GUARD_REASONS.includes(x) ? x : REASON_UNKNOWN)))].slice(0, REASONS_MAX)
+  return reasons.length === 0 ? 'guard deferred without a reason' : reasons.join('; ')
+}
+
+export const guardDeferred = (raw: GuardRaw): boolean => guardReason(raw) !== null
+
+// ---- a run of deferrals (run 2) ----
+// 99 deferrals against 11 questions in one night, and Dave heard of none. After this many in a row, or this long after the first, he is told once.
+
+export const DEFER_NOTICE_COUNT = 3
+export const DEFER_NOTICE_MS = 30 * 60_000
+
+/** One more deferral. The notice text is set once per run (the third in a row, or 30 minutes after the first), never twice. */
+export const deferStep = (rec: CycleRecord, reason: string, now: number): { rec: CycleRecord; notice: string | null } => {
+  const count = (rec.deferCount ?? 0) + 1
+  const since = rec.deferSince ?? now
+  const next: CycleRecord = { ...rec, deferCount: count, deferSince: since }
+  const due = count >= DEFER_NOTICE_COUNT || now - since >= DEFER_NOTICE_MS
+  if (rec.deferNoticed === true || !due) return { rec: next, notice: null }
+  const minutes = Math.max(0, Math.round((now - since) / 60_000))
+  return { rec: { ...next, deferNoticed: true }, notice: `Ctx handoff question held back ${count} times in ${minutes} min: ${reason}. It asks when the check clears.` }
+}
+
+/** The guard cleared, or the reading fell under the ask line: the run is over. */
+export const clearDefer = (rec: CycleRecord): CycleRecord => {
+  if (rec.deferCount === undefined && rec.deferSince === undefined && rec.deferNoticed === undefined) return rec
+  const { deferCount: _c, deferSince: _s, deferNoticed: _n, ...rest } = rec
+  return rest
 }
 
 // ---- the texts ----

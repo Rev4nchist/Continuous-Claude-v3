@@ -451,7 +451,8 @@ describe('C1: a create names its head and base in one known way, once', () => {
     // Since PR 592 (merged in at 35342a75) the create reader also finds this create (shared GH_OPT_PREFIX in PR_CREATE_RE), so its
     // head-unresolved text can come first; the flag-first text is the deny when no create reader sees the call (a merge, a gh path).
     const d = verdictOf(`gh -R ${REPO} pr create --fill`);
-    expect(d.action === 'deny' && d.reason).toMatch(/Put the flag after the subcommand: gh pr create -R <repo>|cannot be read as gh reads it/);
+    // narrow design: a create with -R before pr is an unread create, so its text is "could not read the create's ..." (the old texts stay for the other shapes).
+    expect(d.action === 'deny' && d.reason).toMatch(/Put the flag after the subcommand: gh pr create -R <repo>|cannot be read as gh reads it|could not read the create's/);
     const m = verdictOf(`gh -R ${REPO} pr merge 5 --squash --match-head-commit ${HEAD}`);
     expect(m.action === 'deny' && m.reason).toMatch(/Put the flag after the subcommand/);
     openTap('feat/x');
@@ -553,7 +554,8 @@ describe('C1: a create names its head and base in one known way, once', () => {
       `${API_CREATE} -f head=feat/x -f base=main -f title=t -F body=@b.md`,
       `gh api repos/${REPO}/pulls --method POST --raw-field=head=feat/x --field base=main -f title=t -F draft=true`,
       `gh api repos/{owner}/{repo}/pulls -X POST -f head=feat/x -f base=main -f title="a b" -f body='c $d'`,
-    ]) expect(verdictOf(c).action, c).toBe('allow');
+    // narrow design: the third form puts the body in a -f field (not -F body=@file), so the create is unread and refused even with the tap.
+    ]) expect(verdictOf(c).action, c).toBe(c.includes("-f body='c $d'") ? 'deny' : 'allow');
   });
 });
 

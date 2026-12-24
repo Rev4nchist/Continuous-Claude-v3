@@ -32,8 +32,11 @@
     "coderabbit.demoted.prepr_cli: a list of risk bands (DP1.15, Dave 2026-11-09). The empty list is off: pre-pr runs the CodeRabbit CLI for every band. Read by re-prepr-cli-consumer with the code fallback []. LOW has no effect in the list while the engine does not review LOW. coderabbit.demoted.critical: boolean, false is off. Read by re-demote-mechanism with the code fallback false. There is no coderabbit.demoted.high key: the HIGH gate is dropped. A flip PR changes only coderabbit.demoted.* and coderabbit.blind_sample_rate; a change to a paid cap is its own PR (scripts/github/review-router-flip.test.mjs).",
     "coderabbit.blind_sample_rate: a number from 0 to 1, the share of demoted PRs that still get one blind CodeRabbit sample. 0 is off. Read by re-gate-summary-sample with the code fallback 0.",
     "routing.calibrated_cutoff: boolean, false is off. Read by re-p7-calibrated-cutoff (deferred) with the code fallback false. The keys local_review.union_runs and local_review.hotfile_pass belong to re-p5-multirun: they change the reviewer-set hash (engine-version.mjs EXEMPT_LOCAL_REVIEW_KEYS), so they are not added here.",
-    "appRepos: the contract of a repo that is NOT the CCv3 repo (cards app-pr-ready-land and factory-repo-contract). A key is a lower case owner/name. Fields, all required, no other field: remote (git remote name of the app clone), required_checks (github-actions job names that must end success), reviewers (greptile or none), cli_review (boolean), migrations (none, or { dir, db_url_env, applied_table }). A missing entry or a bad field: READY and the land step refuse the repo (appContractOf). The reviewer rule alone falls back to greptile. Read by review-status.mjs from refs/heads/main of the primary checkout (appContractFromMain, appReviewersFromMain), never from the PR or a worktree. Writing none for a repo needs Dave's tap; the CCv3 repo never takes it. rev4nchist/factory-scratch-check: none, Dave's tap 2026-12-02 (a public scratch repo for the app land test, R5)."
+    "appRepos: the contract of a repo that is NOT the CCv3 repo (cards app-pr-ready-land and factory-repo-contract). A key is a lower case owner/name. Fields, all required, no other field: remote (git remote name of the app clone), required_checks (github-actions job names that must end success), reviewers (greptile or none), cli_review (boolean), migrations (none, or { dir, db_url_env, applied_table }). A missing entry or a bad field: READY and the land step refuse the repo (appContractOf). The reviewer rule alone falls back to greptile. Read by review-status.mjs from refs/heads/main of the primary checkout (appContractFromMain, appReviewersFromMain), never from the PR or a worktree. Writing none for a repo needs Dave's tap; the CCv3 repo never takes it. rev4nchist/factory-scratch-check: none, Dave's tap 2026-12-02 (a public scratch repo for the app land test, R5).",
+    "land.combined_check: the merged-tree check of the land step (card land-combined-check, pinned to enforce by card combined-check-all-surfaces, Dave 2026-12-17). enforce: a PR whose merged tree fails the fast checks is refused, and the sync waits for main CI. warn: the same findings print and the land goes on (rollback). off: no check. Read by Get-CombinedCheckMode in scripts/github/land-pr.ps1. The stricter of the two roots wins; a word that is not one of the three counts as enforce. Values match without case (Enforce is enforce). No key in either root means enforce. A root that cannot be read counts as enforce. The mode is read once, before the merge. A land with -NoSync, and a manual sync, do not wait for main CI. Setting it back to warn or off needs Dave's tap.",
+    "oneTap: the one-tap PR card (card prflow-one-tap, Dave 2026-12-17). off or shadow; every other value, also on, reads as off. shadow: scripts/github/pr-card.mjs may read GitHub and save cards for a judge. It asks nothing and gates nothing, and no other script reads the key. The on step is not built: Dave decides it from the shadow report."
   ],
+  "oneTap": "shadow",
   "appRepos": { "rev4nchist/factory-scratch-check": { "remote": "origin", "required_checks": ["checks", "gitleaks"], "reviewers": "none", "cli_review": false, "migrations": "none" } },
   "deep_enabled": false,
   "classes": {
@@ -110,6 +113,8 @@
       "scripts/github/land-recheck.mjs",
       "scripts/github/land-none-check.mjs",
       "scripts/github/land-none-core.mjs",
+      "scripts/github/land-combined-check.mjs",
+      "scripts/github/land-main-ci.mjs",
       ".claude/hooks/src/shared/checkpoint-shapes.ts",
       "scripts/github/pre-pr.mjs",
       "scripts/github/lib/answer-paths.mjs",
@@ -141,6 +146,9 @@
     "autoConfirm": true,
     "ledger": true
   },
+  "land": {
+    "combined_check": "enforce"
+  },
   "decisions": {
     "enforce": true
   },
@@ -155,6 +163,8 @@
       "scripts/github/land-recheck.mjs",
       "scripts/github/land-none-check.mjs",
       "scripts/github/land-none-core.mjs",
+      "scripts/github/land-combined-check.mjs",
+      "scripts/github/land-main-ci.mjs",
       ".claude/hooks/src/shared/checkpoint-shapes.ts",
       "scripts/github/pre-pr.mjs",
       "scripts/github/lib/answer-paths.mjs",

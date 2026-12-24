@@ -68,7 +68,6 @@ var HOT_PROGRAMS = [
   "lane-agent-tag",
   "lane-board-republish-reminder",
   "lane-context",
-  "mcp-activity-tracker",
   "msys-crash-capture",
   "package-install-guard",
   "periodic-extract",
@@ -385,9 +384,32 @@ var PENDING_TAP_MAX_AGE_MS = 2 * 60 * 60 * 1e3;
 var LAND_LOCK_MAX_AGE_MS = 30 * 60 * 1e3;
 var SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
 var MAX_RECORD_BYTES = 16 * 1024 * 1024;
-var START_WORD = /\b(PRE-PR|HOOK BUILD|HEAVY) START\b/i;
 var END_WORD = /\b(PRE-PR|HOOK BUILD|HEAVY) END\b/i;
 var VOID_WORD = /\bVOID\b/;
+var START_AT = String.raw`\b(?:PRE-PR|HOOK BUILD|HEAVY) START\b`;
+var NOT_WORD = String.raw`(?!\s{1,3}word\b)`;
+var CLOCK = String.raw`\b(?:[01]?\d|2[0-3]):[0-5]\d`;
+var START_SHAPES = [
+  // It opens a line, a sentence or a "|" part. A date, a clock time or "PR A" may lead it.
+  String.raw`(?:^[-* ]{0,3}|[.;!|]\s{1,3})(?:(?:\d{1,2}-\d{1,2}|${CLOCK}(?::\d{2})?|C[SD]T|PR [A-Z])[\s,:]{1,3}){0,4}${START_AT}${NOT_WORD}`,
+  // A clock time stands just after it in the same sentence,
+  String.raw`${START_AT}[^\n.;!|]{0,12}?${CLOCK}`,
+  // or before it in the same sentence,
+  String.raw`${CLOCK}[^\n.;!|]{0,45}?${START_AT}`
+].map((shape) => new RegExp(shape, "im"));
+var REPORT_SHAPES = [
+  // A head sha follows the word, at once or after "on", "at" or "head",
+  String.raw`${START_AT}${NOT_WORD}(?:[^\n.;,|]{0,40}?\b(?:on|at|head))?\s{1,3}(?=[a-f]{0,39}\d)[0-9a-f]{7,40}\b`,
+  // or a bracket after it names the head,
+  String.raw`${START_AT}${NOT_WORD}[^\n.;,(|]{0,40}?\([^\n.;)|]{0,60}?\bhead (?=[a-f]{0,39}\d)[0-9a-f]{7,40}\b`,
+  // or the run facts that rule V7.2 puts in a start note: free memory, load, the end time, a pid, the wait for the lock.
+  String.raw`${START_AT}${NOT_WORD}[^\n.;|]{0,60}?\b(?:(?:free|load)[ :=~]{1,3}\d|\d{1,3}(?:\.\d{1,2})? ?GB free|ends? (?:at )?\d{1,2}:\d{2}|pid \d|waiting for the lock)`
+].map((shape) => new RegExp(shape, "im"));
+var AWAITED = /((?:WAITS ON|NEXT):[^\n.;!|,]{0,60}?)\b(?:PRE-PR|HOOK BUILD|HEAVY) START\b/gi;
+function saysStart(note) {
+  const report = note.replace(AWAITED, "$1");
+  return START_SHAPES.some((shape) => shape.test(note)) || REPORT_SHAPES.some((shape) => shape.test(report));
+}
 function startWithoutEnd(board, sessionId) {
   const lanes = board?.lanes;
   if (!Array.isArray(lanes)) return null;
@@ -395,7 +417,7 @@ function startWithoutEnd(board, sessionId) {
     const lane = l;
     if (!lane || lane.owner_session_id !== sessionId || lane.state === "done") continue;
     const note = typeof lane.note === "string" ? lane.note : "";
-    if (START_WORD.test(note) && !END_WORD.test(note) && !VOID_WORD.test(note)) return true;
+    if (saysStart(note) && !END_WORD.test(note) && !VOID_WORD.test(note)) return true;
   }
   return false;
 }
@@ -446,6 +468,15 @@ function landLockLive(mtimeMs, nowMs) {
 }
 
 // src/ctx-cycle-guard.ts
+var LANE_BOARD_TIMEOUT_MS = 1e4;
+var GuardReasonError = class extends Error {
+  constructor(reason) {
+    super(reason);
+    this.reason = reason;
+    this.name = "GuardReasonError";
+  }
+  reason;
+};
 async function evaluateGuard(deps, args, now) {
   try {
     const sid8 = args.sessionId.slice(0, 8);
@@ -462,7 +493,15 @@ async function evaluateGuard(deps, args, now) {
     const offers = deps.offers(args.cwd ?? "", now);
     if (offers === "pending") reasons.push("ship-ask offer pending");
     else if (offers === "error") reasons.push("offers unreadable");
-    const start = await deps.startWithoutEnd(args.sessionId);
+    if (reasons.length > 0) return { deferred: true, reasons };
+    let start;
+    try {
+      start = await deps.startWithoutEnd(args.sessionId);
+    } catch (e) {
+      if (!(e instanceof GuardReasonError)) throw e;
+      reasons.push(e.reason);
+      return { deferred: true, reasons };
+    }
     if (start === true) reasons.push("start word without an end");
     else if (start === null) reasons.push("lane board unreadable");
     return { deferred: reasons.length > 0, reasons };
@@ -472,7 +511,7 @@ async function evaluateGuard(deps, args, now) {
 }
 var PUBLISH_LOCK_MAX_AGE_MS = 20 * 60 * 1e3;
 var isMissing = (e) => e?.code === "ENOENT";
-function realGuardDeps(home, env = process.env) {
+function realGuardDeps(home, env = process.env, laneTimeoutMs = LANE_BOARD_TIMEOUT_MS, laneMaxBuffer = 32 * 1024 * 1024) {
   const state = (...p) => path2.join(home, ".claude", "state", ...p);
   const laneCli = path2.join(home, ".claude", "scripts", "lane.mjs");
   return {
@@ -516,13 +555,22 @@ function realGuardDeps(home, env = process.env) {
       }
     },
     startWithoutEnd: (sessionId) => new Promise((resolve2, reject) => {
-      execFile("node", [laneCli, "board", "--json"], { timeout: 4e3, windowsHide: true, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, CLAUDE_CODE_SESSION_ID: sessionId } }, (err, stdout) => {
+      execFile("node", [laneCli, "mine", "--json"], { timeout: laneTimeoutMs, windowsHide: true, maxBuffer: laneMaxBuffer, env: { ...env, CLAUDE_CODE_SESSION_ID: sessionId } }, (err, stdout) => {
         if (err) {
-          reject(err);
+          const e = err;
+          const reason = e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "lane-board output too large" : e.killed === true ? "lane-board read timed out" : "lane-board read failed";
+          reject(new GuardReasonError(reason));
+          return;
+        }
+        let lanes;
+        try {
+          lanes = JSON.parse(stdout);
+        } catch {
+          reject(new GuardReasonError("lane-board output unparsable"));
           return;
         }
         try {
-          resolve2(startWithoutEnd(JSON.parse(stdout), sessionId));
+          resolve2(startWithoutEnd({ lanes }, sessionId));
         } catch (e) {
           reject(e);
         }
@@ -556,6 +604,8 @@ if (isMain) {
   });
 }
 export {
+  GuardReasonError,
+  LANE_BOARD_TIMEOUT_MS,
   evaluateGuard,
   main,
   realGuardDeps

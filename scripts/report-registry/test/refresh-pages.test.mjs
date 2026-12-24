@@ -129,6 +129,7 @@ test('buildCurrentRunBlocks: http artifact becomes a link; non-http path renders
 
 const CHILD = {
   'FourthOS Sponsor': '39576fd7-ac82-8187-91ca-f012ac9728a3',
+  'System Health': '39576fd7-ac82-8186-bed5-f2f096dcea47',
   'Team Dashboard': '39576fd7-ac82-810b-9fc8-c2d1f4f76fc3',
 };
 
@@ -138,13 +139,13 @@ const HUB_NOW = new Date(2026, 6, 16, 13, 0, 0); // Thursday 13:00
 test('buildHubLauncherBlocks -> a table (header + one row per type) + trailing overview link', () => {
   const blocks = buildHubLauncherBlocks({
     latestByType: {
-      'FourthOS Sponsor': { runDate: '2026-06-29', status: 'OK', artifactUrl: 'https://x/y' },
+      'System Health': { runDate: '2026-06-29', status: 'OK', artifactUrl: 'https://x/y' },
       'Team Dashboard': null, // no runs yet
     },
     childPages: CHILD,
     hubId: '38f76fd7ac8280478e50dd2956ba6e8a',
     overviewViewId: '39576fd7-ac82-81d6-be38-000ce9bbd794',
-    types: ['FourthOS Sponsor', 'Team Dashboard'],
+    types: ['System Health', 'Team Dashboard'],
     now: HUB_NOW,
   });
   const table = findTable(blocks);
@@ -158,14 +159,14 @@ test('buildHubLauncherBlocks -> a table (header + one row per type) + trailing o
     ['Report', 'Status', 'Run date', 'Artifact', 'Next expected', 'Log', 'Watchdog'],
   );
 
-  // FourthOS Sponsor row: name cell links to the child page url; status + date; http artifact link
+  // System Health row: name cell links to the child page url; status + date; http artifact link
   const vp = table.table.children[1].table_row.cells;
-  assert.equal(vp[0][0].text.link.url, notionPageUrl(CHILD['FourthOS Sponsor']));
-  assert.equal(flat(vp[0]), 'FourthOS Sponsor');
+  assert.equal(vp[0][0].text.link.url, notionPageUrl(CHILD['System Health']));
+  assert.equal(flat(vp[0]), 'System Health');
   assert.match(flat(vp[1]), /OK/);
   assert.match(flat(vp[2]), /2026-06-29/);
   assert.equal(vp[3][0].text.link.url, 'https://x/y');
-  // Date-format period (the retargeted type is FourthOS Sponsor; the ISO-week form
+  // Date-format period (the retargeted type is System Health; the ISO-week form
   // belonged to VP Weekly, retired 2026-07-25).
   assert.match(flat(vp[4]), /^2026-07-\d{2} \(by 2026-07-\d{2}\)$/); // next expected
   assert.notEqual(flat(vp[5]), '—'); // log hint present for a scheduled type
@@ -217,12 +218,12 @@ test('buildHubLauncherBlocks: artCell degrades to a dash only when the type has 
 test('buildHubLauncherBlocks: a watchdog miss-row summary yields verdict "missing"', () => {
   const blocks = buildHubLauncherBlocks({
     latestByType: {
-      'FourthOS Sponsor': {
-        runDate: HUB_NOW.toISOString(), status: 'Failed', summary: 'watchdog: no "FourthOS Sponsor" row found for period 2026-W29 by its deadline+grace',
+      'System Health': {
+        runDate: HUB_NOW.toISOString(), status: 'Failed', summary: 'watchdog: no "System Health" row found for period 2026-W29 by its deadline+grace',
       },
     },
     childPages: CHILD,
-    types: ['FourthOS Sponsor'],
+    types: ['System Health'],
     now: HUB_NOW,
   });
   const cells = findTable(blocks).table.children[1].table_row.cells;
@@ -231,9 +232,9 @@ test('buildHubLauncherBlocks: a watchdog miss-row summary yields verdict "missin
 
 test('buildHubLauncherBlocks: a fresh recent row yields verdict "present"', () => {
   const blocks = buildHubLauncherBlocks({
-    latestByType: { 'FourthOS Sponsor': { runDate: HUB_NOW.toISOString(), status: 'OK', summary: 'ok' } },
+    latestByType: { 'System Health': { runDate: HUB_NOW.toISOString(), status: 'OK', summary: 'ok' } },
     childPages: CHILD,
-    types: ['FourthOS Sponsor'],
+    types: ['System Health'],
     now: HUB_NOW,
   });
   const cells = findTable(blocks).table.children[1].table_row.cells;
@@ -243,26 +244,26 @@ test('buildHubLauncherBlocks: a fresh recent row yields verdict "present"', () =
 // --- period-precise watchdogVerdict (WS1: no flat-48h stale on healthy weeklies) ---
 
 test('watchdogVerdict: a WEEKLY type between runs reads "present" (period-precise, not flat-48h stale)', () => {
-  // Tuesday 2026-07-21, 5 days after the last scheduled Thursday (2026-07-16) run.
+  // Tuesday 2026-07-21, 4 days after the last scheduled Friday (2026-07-17) run.
   // A flat 48h threshold would call this stale; period-precise says the last expected
-  // Thursday period IS covered -> present.
+  // Friday period IS covered -> present.
   const now = new Date(2026, 6, 21, 10, 0, 0);
-  const run = { runDate: '2026-07-16', status: 'OK', summary: 'sponsor update 2026-07-16' };
-  assert.equal(watchdogVerdict('FourthOS Sponsor', run, { now }), 'present');
+  const run = { runDate: '2026-07-17', status: 'OK', summary: 'health check 2026-07-17' };
+  assert.equal(watchdogVerdict('System Health', run, { now }), 'present');
 });
 
 test('watchdogVerdict: a genuinely-missed WEEKLY (no row for the last expected period) reads "stale"', () => {
-  // Same Tuesday; the last expected period is Thursday 2026-07-16, but the newest row
-  // is from the PRIOR Thursday (2026-07-09) -> the expected period was missed -> stale.
+  // Same Tuesday; the last expected period is Friday 2026-07-17, but the newest row
+  // is from the PRIOR Friday (2026-07-10) -> the expected period was missed -> stale.
   const now = new Date(2026, 6, 21, 10, 0, 0);
-  const run = { runDate: '2026-07-09', status: 'OK', summary: 'sponsor update 2026-07-09' };
-  assert.equal(watchdogVerdict('FourthOS Sponsor', run, { now }), 'stale');
+  const run = { runDate: '2026-07-10', status: 'OK', summary: 'health check 2026-07-10' };
+  assert.equal(watchdogVerdict('System Health', run, { now }), 'stale');
 });
 
 test('watchdogVerdict: a watchdog: miss-row (even with today\'s date) reads "missing"', () => {
   const now = new Date(2026, 6, 21, 10, 0, 0);
-  const run = { runDate: now.toISOString(), status: 'Failed', summary: 'watchdog: no "FourthOS Sponsor" row found for period 2026-07-16 by its deadline+grace' };
-  assert.equal(watchdogVerdict('FourthOS Sponsor', run, { now }), 'missing');
+  const run = { runDate: now.toISOString(), status: 'Failed', summary: 'watchdog: no "System Health" row found for period 2026-07-17 by its deadline+grace' };
+  assert.equal(watchdogVerdict('System Health', run, { now }), 'missing');
 });
 
 test('buildHubLauncherBlocks: an unscheduled type degrades to dashes/unscheduled instead of throwing', () => {
@@ -479,10 +480,10 @@ test('refreshAll threads the hub lock through to refreshHub (acquired + released
 test('refreshAll is non-fatal per page: one child write failing still writes the others + the hub', () => {
   const d = mockDeps({
     rowsByType: {
-      'FourthOS Sponsor': [row({ runDate: '2026-06-29', status: 'OK' })],
+      'System Health': [row({ runDate: '2026-06-29', status: 'OK' })],
       'Self-Improvement': [row({ runDate: '2026-07-05', status: 'OK' })],
     },
-    failWriteFor: '39576fd7-ac82-8187-91ca-f012ac9728a3', // FourthOS Sponsor child id
+    failWriteFor: '39576fd7-ac82-8186-bed5-f2f096dcea47', // System Health child id
     hubHasSection: true,
   });
   const res = refreshAll({
@@ -492,8 +493,8 @@ test('refreshAll is non-fatal per page: one child write failing still writes the
       acquireHubLock: d.acquireHubLock, releaseHubLock: d.releaseHubLock,
     },
   });
-  // FourthOS Sponsor recorded an error but the run kept going; the hub still refreshed.
-  assert.ok(res.errors.some((e) => /FourthOS Sponsor/.test(e.scope)));
+  // System Health recorded an error but the run kept going; the hub still refreshed.
+  assert.ok(res.errors.some((e) => /System Health/.test(e.scope)));
   assert.ok(res.hub, 'hub still refreshed after a child failure');
   assert.equal(res.hub.action, 'replaced');
   // every ACTIVE type was queried — derived, not a hardcoded 6, so retiring a type
@@ -505,11 +506,11 @@ test('refreshAll is non-fatal per page: one child write failing still writes the
 
 test('refreshAll onlyType writes ONLY that type\'s child page, still queries all types, still refreshes the hub', () => {
   const d = mockDeps({
-    rowsByType: { 'FourthOS Sponsor': [row({ runDate: '2026-06-29', status: 'OK' })] },
+    rowsByType: { 'System Health': [row({ runDate: '2026-06-29', status: 'OK' })] },
     hubHasSection: true,
   });
   const res = refreshAll({
-    onlyType: 'FourthOS Sponsor',
+    onlyType: 'System Health',
     deps: {
       query: d.query, replaceSection: d.replaceSection,
       getBlocks: d.getBlocks, findSection: d.findSection, insertAfter: d.insertAfter,
@@ -521,7 +522,7 @@ test('refreshAll onlyType writes ONLY that type\'s child page, still queries all
   // exactly two section writes: the scoped child page + the hub launcher body
   assert.equal(d.calls.replaceSection.length, 2);
   const childWrite = d.calls.replaceSection.find((c) => c.heading === CURRENT_RUN_HEADING);
-  assert.equal(childWrite.pageId, REPORT_CHILD_PAGES['FourthOS Sponsor']);
+  assert.equal(childWrite.pageId, REPORT_CHILD_PAGES['System Health']);
   assert.ok(d.calls.replaceSection.some((c) => c.heading === HUB_LAUNCHER_HEADING));
   // every OTHER active child is recorded as a scoped skip, not a silent omission
   // (derived from ACTIVE_REPORT_TYPES so retiring a type can't leave a stale count)

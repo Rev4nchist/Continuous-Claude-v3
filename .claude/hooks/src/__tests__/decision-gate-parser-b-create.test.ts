@@ -104,7 +104,8 @@ describe('port step 3: create head and base from the parser words', () => {
     for (const c of [`${C} --head feat/x --base main --title t --body "$(cat notes.md)"`, `${C} --head feat/x --body="$(cat notes.md)"`, `gh api repos/${REPO}/pulls -X POST -f head=feat/x -f base=main -f body="$(cat notes.md)"`]) {
       const r = await both(c);
       expect(r.oldP, `old ${c}`).toBe('head-unresolved');
-      expect(r.newP, `new ${c}`).toBe('allow');
+      // narrow design: the api form with a body made by $( ) is an unread create (body in a -f field), so the old head-unresolved deny stays.
+      expect(r.newP, `new ${c}`).toBe(c.startsWith('gh api') ? 'head-unresolved' : 'allow');
     }
   });
   it('C4b: a $( ) body does not hide an untapped head: the head still decides', async () => {
@@ -127,8 +128,9 @@ describe('port step 3: create head and base from the parser words', () => {
   it('C7: two creates in one command each need their own tap, both ways', async () => {
     openTap('feat/x');
     const r = await both(`${C} --head feat/x --title a; ${C} --head feat/y --title b`);
-    expect(r.oldP).toBe('open-pr');
-    expect(r.newP).toBe('open-pr');
+    // narrow design: two creates in one command are refused as unread; the deny pattern is no longer open-pr.
+    expect(r.oldP).toBe('head-unresolved');
+    expect(r.newP).toBe('head-unresolved');
   });
   it('C8: a text the parser cannot read is a deny on both paths; the old path names head-unresolved, the new path parse-error (C1, F1)', async () => {
     openTap('feat/x');

@@ -127,7 +127,19 @@ describe('the committed lane-projects.json', () => {
       for (const id of p.ids) assert.equal(projectOf({ id, track: 'unsorted' }, rules), p.key, `ids ${id} -> ${p.key}`);
     }
     for (const id of ['prepr-coord', 'prepr-coord-x']) assert.equal(projectOf({ id, track: 'unsorted' }, rules), 'pr-flow', id);
-    assert.equal(projectOf({ id: 'prepr-stamp', track: 'unsorted' }, rules), 'review-engine');
+    assert.equal(projectOf({ id: 'prepr-stamp', track: 'unsorted' }, rules), 'pr-flow');
+  });
+
+  it('the pre-pr cards belong to PR flow, and the open cards that no rule matched have a goal', () => {
+    // Breaks if a rule edit leaves real cards unassigned again (card pages-v2-data-run-export, step 7).
+    const map = {
+      'prepr-worker-caps': 'pr-flow', 'pre-pr-run-lock': 'pr-flow', 'stamp-check-in-decision-gate': 'pr-flow', 'tap-spend-after-create': 'pr-flow',
+      'pages-v2-data-run-export': 'agentic-os-bridge', 'pages-update-mode': 'agentic-os-bridge',
+      'tla-ts-model-check-pilot': 'toolchain-gates', 'temp-reaper-apply-prep': 'toolchain-gates', 'tracker-hook-mcp-matcher': 'toolchain-gates', 'small-fixes-1223': 'toolchain-gates',
+      'prompts-opus-5-6-update': 'memory-and-skills', 'fourth-design-removal': 'memory-and-skills', 'unhobble-w0-baseline': 'memory-and-skills',
+      're-ready-enforce-flip': 'review-engine',
+    };
+    for (const [id, want] of Object.entries(map)) assert.equal(projectOf({ id, track: 'unsorted' }, rules), want, id);
   });
 
   it('guard ids still map after the idRe was anchored', () => {
@@ -193,5 +205,35 @@ describe('compileRules: next_goal (fleetops-category-expand)', () => {
     // Breaks if the rules reader drops next_goal: it never reaches projects.json.
     const r = compile([{ key: 'a', next_goal: 'Ship it.' }, { key: 'b', next_goal: 7 }, { key: 'c' }]);
     assert.deepEqual(r.projects.map((p) => p.next_goal), ['Ship it.', '', '']);
+  });
+});
+
+describe('dated rules in the one loader (counsel T2, card si-project-map)', () => {
+  const dated = [
+    { key: 'p', idRe: '^land-', until: '2026-06-01T00:00:00-05:00' },
+    { key: 'p', idRe: '^land-', since: '2026-06-01T00:00:00-05:00' },
+    { key: 'q', idRe: '^other-', since: '2026-03-01T00:00:00-06:00', until: '2026-04-01T00:00:00-06:00' },
+  ];
+
+  it('one key with two non-overlapping ranges compiles, and projectOf takes the time of the claim', () => {
+    // Breaks if compileRules throws duplicate key for dated rules, or ignores since and until.
+    const rules = compile(dated);
+    assert.equal(projectOf({ id: 'land-x' }, rules, Date.parse('2026-05-01T00:00:00-05:00')), 'p');
+    assert.equal(projectOf({ id: 'other-1' }, rules, Date.parse('2026-03-15T00:00:00-06:00')), 'q');
+    assert.equal(projectOf({ id: 'other-1' }, rules, Date.parse('2026-04-02T00:00:00-06:00')), UNASSIGNED);
+  });
+
+  it('overlapping ranges of one key, and a date with no offset, are refused', () => {
+    // Breaks if the loader skips the overlap check or reads a bare date as local time.
+    assert.throws(() => compile([{ key: 'p', idRe: '^a' }, { key: 'p', idRe: '^b' }]), /duplicate key/);
+    assert.throws(() => compile([{ key: 'p', idRe: '^a', until: '2026-06-01T00:00:00Z' }, { key: 'p', idRe: '^b', since: '2026-05-01T00:00:00Z' }]), /overlap/);
+    assert.throws(() => compile([{ key: 'p', idRe: '^a', since: '2026-06-01T00:00:00' }]), /offset/);
+  });
+
+  it('without a time, projects holds only the rules in force now, so the dashboard export never sees a duplicate key', () => {
+    // Breaks if rules.projects keeps every dated copy of a key.
+    const rules = compile(dated);
+    assert.equal(rules.projects.filter((p) => p.key === 'p').length, 1);
+    assert.equal(rules.projects.some((p) => p.key === 'q'), false);
   });
 });

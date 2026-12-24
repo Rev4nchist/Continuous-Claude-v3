@@ -224,6 +224,135 @@ test('SA4e: the real open-pr path reads the GO row store and the repo of the fol
   assert.equal(ask().status, 0, 'an app repo keeps the tap');
 });
 
+test('SA4f: every open-pr question names why it asked (card prflow-one-tap)', async () => {
+  const m = await load();
+  const standing = { ...OPEN, ccv3: true, goRow: true, enforced: true };
+  const cases = [
+    ['gate denied', standing, { gateDenied: true }, /decision-gate denied/],
+    ['no GO row', { ...standing, goRow: false, goWhy: 'no GO head on this branch' }, {}, /no seat GO row at ccccccc.*no GO head on this branch/],
+    ['app repo', { ...standing, ccv3: false }, {}, /not a CCv3 checkout/],
+    ['gate only warns', { ...standing, enforced: false }, {}, /only warns/],
+    ['no stamp', { ...standing, stampHead: null }, {}, /no pre-pr stamp/],
+    ['moved head', { ...standing, stampHead: OLD }, {}, /stamp head ddddddd is not the branch head ccccccc/],
+    ['failed row', { ...standing, fails: 1 }, {}, /1 failed row/],
+  ];
+  for (const [name, facts, args, re] of cases) {
+    const p = m.planOf('open-pr', facts, args);
+    assert.equal(typeof p.why, 'string', `${name}: a question names its reason`);
+    assert.match(p.why, re, name);
+    assert.ok(p.spec, `${name}: the question is still asked`);
+  }
+  assert.equal(m.planOf('open-pr', standing, {}).why, undefined, 'no question, no reason line');
+});
+
+test('SA4g: the real open-pr path counts a kept head as GO when v710-check passes against the stored GO head, and says why when it asks', async () => {
+  const repo = temp('shipask-kept-');
+  const gitIn = (...a) => spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: repo, encoding: 'utf8' });
+  const commit = (file, text, msg) => { writeFileSync(path.join(repo, file), text); gitIn('add', file); gitIn('commit', '-q', '-m', msg); return gitIn('rev-parse', 'HEAD').stdout.trim(); };
+  gitIn('init', '-q', '-b', 'main');
+  gitIn('remote', 'add', 'fork', `https://github.com/${DEFAULT_REPO}.git`);
+  const base = commit('a.txt', '1\n', 'base');
+  gitIn('update-ref', 'refs/remotes/fork/main', base);
+  gitIn('checkout', '-q', '-b', 'feat/real');
+  const goHead = commit('a.txt', '1\n2\n', 'card change');
+  gitIn('checkout', '-q', 'main');
+  const mainTip = commit('b.txt', 'x\n', 'main moves');
+  gitIn('update-ref', 'refs/remotes/fork/main', mainTip);
+  gitIn('checkout', '-q', 'feat/real');
+  gitIn('merge', '--no-ff', '-q', '-m', 'merge main', 'main');
+  const kept = gitIn('rev-parse', 'HEAD').stdout.trim();
+  const stampAt = (head) => {
+    const dir = path.join(repo, '.claude', 'cache', 'pre-pr');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'stamp.json'), JSON.stringify({ head, at: new Date().toISOString(), results: [{ step: 'summary', status: 'PASS', detail: 'x' }] }));
+  };
+  stampAt(kept);
+  const rows = temp('shipask-keptrows-');
+  // MATCH: the remote main equals the local ref (the real check asks the network; seat-facts T6g-T6r cover it).
+  const env = { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: rows, SEAT_FACTS_LSREMOTE: 'MATCH' };
+  const ask = () => run(['open-pr', '--branch', 'feat/real', '--json'], { cwd: repo, env });
+  const none = ask();
+  assert.equal(none.status, 0, 'no GO row anywhere: the tap is asked');
+  assert.match(none.stderr, /asked because: no seat GO row at/, 'and the reason is printed to stderr');
+  assert.equal(JSON.parse(none.stdout).options[0].label, 'Open draft PR (Recommended)', 'the question text on stdout is unchanged');
+  const { writeRow } = await import(pathToFileURL(path.join(HERE, '..', 'coordination', 'seat-facts.mjs')).href);
+  writeRow({ kind: 'go', lane: 'a-lane', head: goHead, files: ['a.txt'], result: 'PASS', facts: {}, writer: 'test' }, { env: { ...process.env, ...env } });
+  const kept1 = ask();
+  assert.equal(kept1.status, 1, `a kept head with a stored GO head and a passing V7.10 asks nothing: ${kept1.stdout}${kept1.stderr}`);
+  assert.match(kept1.stderr, /V7\.10/, 'the refusal names the V7.10 proof');
+  // The gate reads rows, not ship-ask: "no question" is true only if a go-kept row for this head and lane now sits beside its anchor go row (the hasGoRow shape).
+  const keptRows = (await import(pathToFileURL(path.join(HERE, '..', 'coordination', 'seat-facts.mjs')).href)).readRows({ kind: 'go-kept', head: kept }, { env: { ...process.env, ...env } });
+  assert.equal(keptRows.length, 1, 'check-go wrote one go-kept row at the kept head');
+  assert.equal(keptRows[0].row.lane, 'a-lane');
+  assert.equal(keptRows[0].row.result, 'PASS');
+  assert.ok(keptRows[0].row.facts.anchor, 'the row names its anchor go row');
+  // A non-merge commit above the kept head is a change the seat has not read: V7.10 fails and the tap is asked, with the reason.
+  const extra = commit('a.txt', '1\n2\n3\n', 'unread change');
+  stampAt(extra);
+  const moved = ask();
+  assert.equal(moved.status, 0, 'a commit the seat has not read keeps the tap');
+  assert.match(moved.stderr, /asked because: no seat GO row at .*V7\.10/s);
+});
+
+/** A temp CCv3-looking repo: base, a card commit (goHead), main moves, then feat/real merges main. mode: plain | card-lines | extra-file. */
+function keptRepo(mode = 'plain') {
+  const repo = temp('shipask-keptx-');
+  const gitIn = (...a) => spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: repo, encoding: 'utf8' });
+  const commit = (file, text, msg) => { writeFileSync(path.join(repo, file), text); gitIn('add', file); gitIn('commit', '-q', '-m', msg); return gitIn('rev-parse', 'HEAD').stdout.trim(); };
+  gitIn('init', '-q', '-b', 'main');
+  gitIn('remote', 'add', 'fork', `https://github.com/${DEFAULT_REPO}.git`);
+  gitIn('update-ref', 'refs/remotes/fork/main', commit('a.txt', '1\n', 'base'));
+  gitIn('checkout', '-q', '-b', 'feat/real');
+  const goHead = commit('a.txt', '1\n2\n', 'card change');
+  gitIn('checkout', '-q', 'main');
+  gitIn('update-ref', 'refs/remotes/fork/main', commit('b.txt', 'x\n', 'main moves'));
+  gitIn('checkout', '-q', 'feat/real');
+  gitIn('merge', '--no-ff', '-q', '--no-commit', 'main');
+  if (mode === 'card-lines') { writeFileSync(path.join(repo, 'a.txt'), '1\n2\nX\n'); gitIn('add', 'a.txt'); }
+  if (mode === 'extra-file') { writeFileSync(path.join(repo, 'c.txt'), 'y\n'); gitIn('add', 'c.txt'); }
+  gitIn('commit', '-q', '-m', 'merge main');
+  const kept = gitIn('rev-parse', 'HEAD').stdout.trim();
+  const dir = path.join(repo, '.claude', 'cache', 'pre-pr');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'stamp.json'), JSON.stringify({ head: kept, at: new Date().toISOString(), results: [{ step: 'summary', status: 'PASS', detail: 'x' }] }));
+  const env = { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: temp('shipask-keptxrows-'), SEAT_FACTS_LSREMOTE: 'MATCH' };
+  const writeGo = async (result = 'PASS') => {
+    const { writeRow } = await import(pathToFileURL(path.join(HERE, '..', 'coordination', 'seat-facts.mjs')).href);
+    writeRow({ kind: 'go', lane: 'a-lane', head: goHead, files: ['a.txt'], result, facts: {}, writer: 'test' }, { env: { ...process.env, ...env } });
+  };
+  const ask = (cwd = repo) => run(['open-pr', '--branch', 'feat/real', '--json'], { cwd, env });
+  return { repo, gitIn, goHead, kept, writeGo, ask };
+}
+
+test('SA4h: a kept head is refused no question only when check-go keeps it: a merge that touches card lines or adds a file, a FAIL row, a missing fork/main each ask, with the cause', async () => {
+  const plain = keptRepo();
+  await plain.writeGo();
+  assert.equal(plain.ask().status, 1, 'the plain kept head asks nothing');
+  const sub = keptRepo();
+  await sub.writeGo();
+  mkdirSync(path.join(sub.repo, 'deep', 'dir'), { recursive: true });
+  assert.equal(sub.ask(path.join(sub.repo, 'deep', 'dir')).status, 1, 'run from a subfolder: the same answer (the stamp and the rows are read from the top folder)');
+  const edited = keptRepo('card-lines');
+  await edited.writeGo();
+  const e = edited.ask();
+  assert.equal(e.status, 0, 'a merge that rewrites card lines is a change the seat has not read');
+  assert.match(e.stderr, /asked because: .*V7\.10 check-go against GO head/s);
+  const extra = keptRepo('extra-file');
+  await extra.writeGo();
+  const x = extra.ask();
+  assert.equal(x.status, 0, 'a merge that adds a file outside the card is not kept');
+  assert.match(x.stderr, /FAIL/, 'the reason names the failing check, not the passing one');
+  const failRow = keptRepo();
+  await failRow.writeGo('FAIL');
+  assert.equal(failRow.ask().status, 0, 'a FAIL go row never keeps a head');
+  const noFork = keptRepo();
+  await noFork.writeGo();
+  noFork.gitIn('update-ref', '-d', 'refs/remotes/fork/main');
+  const n = noFork.ask();
+  assert.equal(n.status, 0, 'no fork/main ref: the tap is asked');
+  assert.match(n.stderr, /refs\/remotes\/fork\/main is missing: run git fetch fork/);
+});
+
 test('SA4b: open-pr shows the Change sentence in place of the CLI cost line, in 3 lines; with no Change the CLI line stays', async () => {
   const m = await load();
   const change = 'Pre-pr now reads a plain summary of the PR and prints it before any gate runs.';
@@ -507,13 +636,13 @@ const LABELS_TODAY = { ready: ['Land now (Recommended)', 'Keep open', 'Return to
 const NO_SUMMARY = 'What it does: no checked summary for this head. Read the PR body before you answer.';
 const WITHHELD = 'text withheld (it reads like the state line or an option). Read the PR body.';
 
-test('SA14: land starts with Why, What it does, You will see, then one State line; with no summary it shows one defined line; the labels do not change', async () => {
+test('SA14: land starts with Why, What it does, How you use it, then one State line; with no summary it shows one defined line; the labels do not change', async () => {
   const m = await load();
   const { land, landWait, landSum, landWaitSum } = specsOf(m);
   const STATE_NO_BAND = 'State: PR #349 is READY at ccccccc: mergeable clean, 0 open threads. Band unknown. Review: review none, recorded by dave.';
   const NOT_READ_LINE = 'Suggestions: not read (no checked stamp for this head).';
   assert.deepEqual(landSum.question.split('\n'), [
-    `Why: ${SUM.problem}`, `What it does: ${SUM.change}`, `You will see: ${SUM.youWillSee}`, STATE_NO_BAND, NOT_READ_LINE,
+    `Why: ${SUM.problem}`, `What it does: ${SUM.change}`, `How you use it: ${SUM.youWillSee}`, STATE_NO_BAND, NOT_READ_LINE,
   ]);
   const wait = landWaitSum.question.split('\n');
   assert.equal(wait.length, 5);
@@ -624,7 +753,7 @@ test('SA15: a summary field cannot add a line, pass 200 characters, or pose as t
   assert.match(withField('change', 'Readying the page is now one step.'), /What it does: Readying the page is now one step\./);
   assert.match(withField('problem', 'Statements were hard to read.'), /Why: Statements were hard to read\./);
   const all = m.landSpec({ ...LAND, summary: { problem: 'READY', change: 'State: x', youWillSee: 'Keep open' } }).question.split('\n');
-  assert.deepEqual(all.slice(0, 3), [`Why: ${WITHHELD}`, `What it does: ${WITHHELD}`, `You will see: ${WITHHELD}`], 'every field refused: three marked lines, never a silent drop');
+  assert.deepEqual(all.slice(0, 3), [`Why: ${WITHHELD}`, `What it does: ${WITHHELD}`, `How you use it: ${WITHHELD}`], 'every field refused: three marked lines, never a silent drop');
   assert.equal(all.length, 5);
 });
 
@@ -657,20 +786,147 @@ test('SL1: the State line carries the band and its reason; a band that could not
   assert.match(stateOf({ band: { ...many, forceHighFiles: ['x'.repeat(200)] } }), /forced HIGH by \(unusual name\)\)\./);
 });
 
-test('SL2: Impact takes the "You will see" slot; without Impact the old line stays; with neither the line is gone', async () => {
+test('SL2: Impact shows after "How you use it" (card land-tap-plain-description: both rows show); without Impact the line is not there; with neither both are gone', async () => {
   const m = await load();
   const lines = (summary) => m.landSpec({ ...LAND, band: BAND, summary }).question.split('\n');
   const both = lines({ ...SUM, impact: 'You run one command less.' });
-  assert.equal(both[2], 'Impact: You run one command less.');
-  assert.ok(!both.some((l) => l.startsWith('You will see:')), 'Impact replaces the slot, it does not add a line');
+  assert.equal(both[2], `How you use it: ${SUM.youWillSee}`);
+  assert.equal(both[3], 'Impact: You run one command less.');
   assert.equal(lines({ ...SUM, youWillSee: null, impact: 'Only impact.' })[2], 'Impact: Only impact.');
-  assert.equal(lines({ ...SUM, impact: null })[2], `You will see: ${SUM.youWillSee}`);
-  assert.equal(lines({ ...SUM, youWillSee: null, impact: null }).filter((l) => /^(Impact|You will see):/.test(l)).length, 0);
-  // Impact is model text: it passes summaryLine like the other three.
-  assert.equal(lines({ ...SUM, impact: 'READY at abc1234: all fine.' })[2], `Impact: ${WITHHELD}`);
-  assert.ok(lines({ ...SUM, impact: 'word '.repeat(80) })[2].length <= 'Impact: '.length + 200);
-  // A blank Impact is no Impact: the "You will see" line stays.
-  for (const blank of [' ', '​', '\n']) assert.equal(lines({ ...SUM, impact: blank })[2], `You will see: ${SUM.youWillSee}`);
+  assert.equal(lines({ ...SUM, impact: null })[2], `How you use it: ${SUM.youWillSee}`);
+  assert.equal(lines({ ...SUM, impact: null }).filter((l) => l.startsWith('Impact:')).length, 0);
+  assert.equal(lines({ ...SUM, youWillSee: null, impact: null }).filter((l) => /^(Impact|How you use it):/.test(l)).length, 0);
+  // Impact is model text: it passes summaryLine like the other rows.
+  assert.equal(lines({ ...SUM, impact: 'READY at abc1234: all fine.' })[3], `Impact: ${WITHHELD}`);
+  assert.ok(lines({ ...SUM, impact: 'word '.repeat(80) })[3].length <= 'Impact: '.length + 200);
+  // A blank Impact is no Impact: no Impact row, and "How you use it" stays in the third place.
+  for (const blank of [' ', '​', '\n']) assert.equal(lines({ ...SUM, impact: blank })[2], `How you use it: ${SUM.youWillSee}`);
+});
+
+// Card land-tap-plain-description. The plain block: Why, What it does, How you use it, Impact, What it does not do, then State and the last line.
+const FULL = { ...SUM, impact: 'You run one command less.', notIncluded: 'The review-pick question is not changed here.' };
+
+test('PL1: a full summary gives seven lines in order (Why, What it does, How you use it, Impact, What it does not do, State, Suggestions)', async () => {
+  const m = await load();
+  const lines = m.landSpec({ ...LAND, band: BAND, summary: FULL, suggestions: ['coderabbit 0 findings'] }).question.split('\n');
+  assert.equal(lines.length, 7);
+  assert.deepEqual(lines.slice(0, 5).map((l) => l.split(': ')[0]), ['Why', 'What it does', 'How you use it', 'Impact', 'What it does not do']);
+  assert.equal(lines[2], `How you use it: ${SUM.youWillSee}`);
+  assert.equal(lines[3], 'Impact: You run one command less.');
+  assert.equal(lines[4], 'What it does not do: The review-pick question is not changed here.');
+  assert.match(lines[5], /^State: /);
+  assert.match(lines[6], /^Suggestions, not blocking: /);
+});
+
+test('PL2: NOT READY with a full summary is also seven lines and ends with the blockers', async () => {
+  const m = await load();
+  const lines = m.landSpec({ ...LAND, ready: false, reasons: ['CI is still running'], band: BAND, summary: FULL }).question.split('\n');
+  assert.equal(lines.length, 7);
+  assert.equal(lines.at(-1), 'Not ready: CI is still running.');
+  assert.match(lines[4], /^What it does not do: /);
+});
+
+test('PL3: a summary with no Impact still shows How you use it, and one with no Not included shows no empty row', async () => {
+  const m = await load();
+  const noImpact = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, impact: null } }).question.split('\n');
+  assert.equal(noImpact.length, 6);
+  assert.equal(noImpact[2], `How you use it: ${SUM.youWillSee}`);
+  const noNot = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, notIncluded: null } }).question.split('\n');
+  assert.equal(noNot.length, 6);
+  assert.ok(!noNot.some((l) => l.startsWith('What it does not do')));
+});
+
+test('PL4: Not included placeholders read "not written"; "none" reads "nothing named"', async () => {
+  const m = await load();
+  const rowOf = (text) => m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, notIncluded: text } }).question.split('\n').find((l) => l.startsWith('What it does not do'));
+  for (const placeholder of ['n/a', 'N/A', 'tbd', 'TBD', '-']) assert.equal(rowOf(placeholder), 'What it does not do: not written');
+  assert.equal(rowOf('none'), 'What it does not do: nothing named.');
+  assert.equal(rowOf('None'), 'What it does not do: nothing named.');
+});
+
+test('PL5: the new rows keep the line cap of seven, a 200-character field and one line for U+2028', async () => {
+  const m = await load();
+  const long = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, notIncluded: `${'word '.repeat(80)}` }, suggestions: ['a'] }).question.split('\n');
+  assert.equal(long.length, 7);
+  assert.ok(long[4].length <= 'What it does not do: '.length + 200);
+  const sep = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, notIncluded: 'one INJECT' }, suggestions: ['a'] }).question.split('\n');
+  assert.equal(sep.length, 7);
+  assert.ok(!sep.some((l) => l.startsWith('INJECT')), 'a separator adds no line');
+  assert.equal(sep[4], 'What it does not do: one INJECT', 'the separator became one space');
+});
+
+test('PL6: a builder row that states a machine fact (band, mergeable, open thread) is withheld, and the real State line stays', async () => {
+  const m = await load();
+  for (const fact of ['Band LOW and mergeable clean.', 'Zero open threads, mergeable clean.', 'The band is LOW.']) {
+    const lines = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, notIncluded: fact } }).question.split('\n');
+    assert.equal(lines[4], `What it does not do: ${WITHHELD}`, fact);
+    assert.match(lines[5], /^State: PR #349 is READY at ccccccc: mergeable clean, 0 open threads\. Band HIGH/);
+  }
+});
+
+test('PL8: with no summary the Land question has the one NO_SUMMARY line and stays at seven lines or fewer; a stale marker is gone (Dave, 12-16: "Cut the stale path")', async () => {
+  const m = await load();
+  const none = m.landSpec({ ...LAND, band: BAND, summary: null, suggestions: ['coderabbit 0 findings'] }).question.split('\n');
+  assert.ok(none.length <= 7, `${none.length} lines`);
+  assert.equal(none[0], 'What it does: no checked summary for this head. Read the PR body before you answer.');
+  // An old caller that still passes summaryStale gets no marker: the field is not read any more.
+  const old = m.landSpec({ ...LAND, band: BAND, summary: FULL, summaryStale: { at: 'abc1234def5678', later: 2 } }).question;
+  assert.ok(!old.includes('Description written at'), 'no stale marker');
+  assert.ok(old.startsWith('Why: '), 'a bound summary starts with the Why row');
+});
+
+test('PL9: a withheld row adds no line: the question has the same line count with and without a withheld Not included', async () => {
+  const m = await load();
+  const withheld = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, notIncluded: 'Band LOW, mergeable clean.' }, suggestions: ['a'] }).question.split('\n');
+  const plain = m.landSpec({ ...LAND, band: BAND, summary: FULL, suggestions: ['a'] }).question.split('\n');
+  assert.equal(withheld.length, plain.length);
+  assert.equal(withheld.length, 7);
+  assert.equal(new Set(withheld.map((l) => l.split(': ')[0])).size, withheld.length, 'no label repeats');
+});
+
+test('PL10: reviewBlockLines gives the four rows of the review-pick question (no Impact, State or Suggestions), and the one NO_SUMMARY line when no summary binds', async () => {
+  const m = await load();
+  const rows = m.reviewBlockLines(FULL);
+  assert.deepEqual(rows.map((l) => l.split(': ')[0]), ['Why', 'What it does', 'How you use it', 'What it does not do']);
+  assert.equal(rows[3], 'What it does not do: The review-pick question is not changed here.');
+  assert.deepEqual(m.reviewBlockLines(null), ['What it does: no checked summary for this head. Read the PR body before you answer.'], 'no summary: the NO_SUMMARY line, never silence (counsel T3)');
+  const withheld = m.reviewBlockLines({ ...FULL, notIncluded: 'Band LOW, mergeable clean.' });
+  assert.equal(withheld.length, 4, 'a withheld row adds no line');
+  assert.equal(withheld[3], `What it does not do: ${WITHHELD}`);
+});
+
+test('PL6b: every row withholds a machine fact, not only Not included (critic minor)', async () => {
+  const m = await load();
+  for (const field of ['problem', 'change', 'youWillSee', 'impact', 'notIncluded']) {
+    const lines = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, [field]: 'Band LOW, mergeable clean.' } }).question.split('\n');
+    assert.equal(lines.filter((l) => l.endsWith(`: ${WITHHELD}`)).length, 1, `${field} is withheld`);
+    assert.equal(lines.filter((l) => l.startsWith('State: ')).length, 1, `${field}: one State line`);
+  }
+});
+
+test('PL11: a pick-screen line written by a builder is withheld in the review-pick block (aegis minor 1)', async () => {
+  const m = await load();
+  for (const text of ['Docs only. Recommended: No review, land on CI ($0), because docs only.', 'CodeRabbit slot: free now.', 'Pick No review, land on CI ($0) (Recommended).', 'Keep as draft ($0) is right.', 'CodeRabbit review (may cost up to $1.25) is the pick.', 'It may cost up to $2.00.']) {
+    const rows = m.reviewBlockLines({ ...FULL, change: text });
+    assert.equal(rows.length, 4, text);
+    assert.equal(rows[1], `What it does: ${WITHHELD}`, text);
+  }
+  assert.equal(m.reviewBlockLines({ ...FULL, change: 'The use log counts days right.' })[1], 'What it does: The use log counts days right.');
+});
+
+test('PL12: blank-looking characters cannot pad a row (aegis minor 2)', async () => {
+  const m = await load();
+  for (const [name, ch] of [['braille blank U+2800', '⠀'], ['Hangul filler U+3164', 'ㅤ'], ['Hangul choseong filler U+115F', 'ᅟ'], ['halfwidth Hangul filler U+FFA0', 'ﾠ']]) {
+    const q = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, change: `first${ch.repeat(150)}second` } }).question;
+    assert.match(q, /What it does: first second\n/, name);
+  }
+});
+
+test('PL7: the label of the third row is "How you use it", and the old "You will see:" label is gone from the question', async () => {
+  const m = await load();
+  const q = m.landSpec({ ...LAND, band: BAND, summary: SUM }).question;
+  assert.match(q, /^How you use it: /m);
+  assert.doesNotMatch(q, /^You will see: /m);
 });
 
 test('SL3: NOT READY lists every blocker on the last line, none cut, and shows no suggestions', async () => {
@@ -731,7 +987,7 @@ test('SL7: parseNameStatusZ keeps a rename as one file with two names and a non-
   assert.deepEqual(m.parseNameStatusZ('R100\0only-one\0'), [], 'a rename row with one name is dropped, not guessed');
 });
 
-test('SL5: READY shows one suggestions line; no stamp reads "not read"; suggestion text cannot pose as the state or an option; the screen never passes 5 lines', async () => {
+test('SL5: READY shows one suggestions line; no stamp reads "not read"; suggestion text cannot pose as the state or an option; the screen never passes 7 lines', async () => {
   const m = await load();
   const q = (d) => m.landSpec({ ...LAND, band: BAND, summary: SUM, ...d }).question.split('\n');
   const ok = q({ suggestions: ['coderabbit 2 findings (2 minor)', 'osv 0 new'] });
@@ -745,8 +1001,8 @@ test('SL5: READY shows one suggestions line; no stamp reads "not read"; suggesti
   const long = q({ suggestions: ['x'.repeat(500)] }).at(-1);
   assert.ok(long.length <= 'Suggestions, not blocking: '.length + 200 + 1, String(long.length));
   assert.ok(long.endsWith('…'));
-  // The most the screen can show: all three description lines, the State line and one last line.
-  for (const d of [{ suggestions: ['a'] }, { ready: false, reasons: ['b'] }, {}]) assert.ok(q({ summary: { ...SUM, impact: 'i' }, ...d }).length <= 5);
+  // The most the screen can show (card land-tap-plain-description): five description lines, the State line and one last line.
+  for (const d of [{ suggestions: ['a'] }, { ready: false, reasons: ['b'] }, {}]) assert.ok(q({ summary: { ...SUM, impact: 'i', notIncluded: 'n' }, ...d }).length <= 7);
   // The option labels and descriptions do not change.
   assert.deepEqual(m.landSpec({ ...LAND, band: BAND, summary: SUM, suggestions: ['a'] }).options, m.landSpec(LAND).options);
 });
@@ -771,21 +1027,22 @@ function landRepo() {
 }
 const SUMMARY_TEXT = 'Branch: feat/land\nProblem: Dave cannot see what the change is for.\nChange: The Land question now starts with a description.\nYou will see: Three plain lines.\nRisk: Low\n';
 /** Writes the summary file and a stamp for `head` under root. */
-async function stampIn(root, head, { text = SUMMARY_TEXT, sha, status = 'PASS', ok, raw, rows = [] } = {}) {
+async function stampIn(root, head, { text = SUMMARY_TEXT, sha, status = 'PASS', ok, raw, rows = [], branch = 'feat/land' } = {}) {
   const dir = path.join(root, '.claude', 'cache', 'pre-pr');
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, 'summary.md'), text);
   const { hashOf } = await import(pathToFileURL(path.join(HERE, 'lib', 'pr-summary.mjs')).href);
-  writeFileSync(path.join(dir, 'stamp.json'), raw ?? JSON.stringify({ head, at: new Date().toISOString(), summary_sha256: sha ?? hashOf(text), ...(ok === undefined ? {} : { summary_ok: ok }), results: [{ step: 'summary', status, detail: 'x' }, ...rows] }));
+  writeFileSync(path.join(dir, 'stamp.json'), raw ?? JSON.stringify({ head, at: new Date().toISOString(), summary_sha256: sha ?? hashOf(text), ...(ok === undefined ? {} : { summary_ok: ok }), ...(branch === null ? {} : { branch }), results: [{ step: 'summary', status, detail: 'x' }, ...rows] }));
 }
 /** The Land question of the real path, asked from cwd for a PR at `head`. The exit code must be 0. */
-function landQuestion(cwd, head) {
-  const status = { pr: 349, head, ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [] };
+function landQuestion(cwd, head, branch = 'feat/land') {
+  // The status script names the PR branch (review-status.mjs returns pull.head.ref). `null` leaves it out: a PR with no known branch.
+  const status = { pr: 349, head, ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [], ...(branch === null ? {} : { branch }) };
   const r = run(['land', '--pr', '349', '--json'], { cwd, env: { SHIP_ASK_STATUS_SCRIPT: fakeStatus(cwd, status) } });
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout).question;
 }
-const SHOWN = /^Why: Dave cannot see what the change is for\.\nWhat it does: The Land question now starts with a description\.\nYou will see: Three plain lines\.\nState: PR #349 is READY/;
+const SHOWN = /^Why: Dave cannot see what the change is for\.\nWhat it does: The Land question now starts with a description\.\nHow you use it: Three plain lines\.\nState: PR #349 is READY/;
 const FALLBACK = /^What it does: no checked summary for this head\. Read the PR body before you answer\.\nState: PR #349 is READY/;
 
 test('SA16: the real land path shows the summary only when its stamp binds to the PR head (seat Q3), and any read error gives the defined line (seat L1c)', async () => {
@@ -799,9 +1056,9 @@ test('SA16: the real land path shows the summary only when its stamp binds to th
   g(repo, 'merge', '-q', '--no-ff', '-m', 'merge main', 'main');
   const merged = g(repo, 'rev-parse', 'HEAD');
   assert.match(landQuestion(repo, merged), SHOWN, 'a merge of main after pre-pr keeps the description');
-  // A fix commit after pre-pr: pre-pr never saw it. The defined line shows until pre-pr runs again.
+  // A fix commit after pre-pr: pre-pr never saw it. The description is not shown; the one NO_SUMMARY line is (Dave, 12-16: "Cut the stale path").
   const fix = commit(repo, 'd.txt');
-  assert.match(landQuestion(repo, fix), FALLBACK, 'a commit after the stamp head that is not a merge gives the defined line');
+  assert.match(landQuestion(repo, fix), FALLBACK, 'a commit after the stamp head that is not a merge gives NO_SUMMARY');
   // A stamp whose head is not an ancestor of the PR head (the stamp of later or other work).
   await stampIn(repo, fix);
   assert.match(landQuestion(repo, b), FALLBACK, 'a stamp head that is not an ancestor of the PR head');
@@ -911,13 +1168,106 @@ test('SL6c: a renamed land-path file counts once and keeps both names; a non-ASC
   assert.match(BAND_OF(landQuestion(repo, hook)), /Band HIGH \(score \d+: .*forced HIGH by \(unusual name\)\)\./);
 });
 
+test('SA16e: a stamp of landed work, or of another branch, never describes this PR (critic and aegis major, card land-tap-plain-description)', async () => {
+  const { repo, g, commit, a, b } = landRepo();
+  // A stamp whose head is already on main is landed work: its description is another PR's.
+  await stampIn(repo, a);
+  const fix = commit(repo, 'd.txt');
+  assert.match(landQuestion(repo, fix), FALLBACK, 'a stamp head that is on main');
+  // The PR head sits on fork/feat/land. A stamp that names another branch is not this PR's, even when its head is an ancestor.
+  g(repo, 'update-ref', 'refs/remotes/fork/feat/land', fix);
+  await stampIn(repo, b, { branch: 'card/other' });
+  assert.match(landQuestion(repo, fix), FALLBACK, 'a stamp of another branch');
+  // The branch of the PR head is known, so a stamp with no branch field cannot show it was written for this branch (CLI run 1 minor).
+  await stampIn(repo, b, { branch: null });
+  assert.match(landQuestion(repo, fix), FALLBACK, 'a stamp with no branch field when the branch is known');
+  // A stamp of this branch at an older head: the commit d.txt is not in the description, so nothing is shown.
+  await stampIn(repo, b, { branch: 'feat/land' });
+  assert.match(landQuestion(repo, fix), FALLBACK, 'a stamp of this branch older than the PR head');
+});
+
+test('SA16f: the summary lookup runs a bounded number of git calls however many worktrees hold a stamp of other work (timing run, card land-tap-plain-description)', async () => {
+  const { repo, g, commit, b } = landRepo();
+  await stampIn(repo, b);
+  // Eight more checkouts, each with a checked stamp of work that is no ancestor of the PR head. The lookup must not run a merge-base in each of them.
+  for (let i = 1; i <= 8; i += 1) {
+    const wt = path.join(temp('shipask-manywt-'), 'wt');
+    g(repo, 'worktree', 'add', '-q', '-b', `side${i}`, wt, 'main');
+    await stampIn(wt, commit(wt, `x${i}.txt`), { branch: `side${i}` });
+  }
+  const fix = commit(repo, 'd.txt');
+  const traceFile = path.join(temp('shipask-trace-'), 'trace.txt');
+  writeFileSync(traceFile, '');
+  const status = { pr: 349, head: fix, ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [], branch: 'feat/land' };
+  const r = run(['land', '--pr', '349', '--json'], { cwd: repo, env: { SHIP_ASK_STATUS_SCRIPT: fakeStatus(repo, status), GIT_TRACE: traceFile } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(JSON.parse(r.stdout).question, FALLBACK, 'a stamp older than the PR head gives the one NO_SUMMARY line (counsel T1, T5: no stale path)');
+  // Both bounds (counsel T4): a trace that is empty or in another format reads 0 and would pass an upper bound alone.
+  const trace = readFileSync(traceFile, 'utf8');
+  assert.ok((trace.match(/built-in: git /g) ?? []).length >= 1, 'the trace holds real git lines');
+  const mergeBases = (trace.match(/built-in: git merge-base/g) ?? []).length;
+  assert.ok(mergeBases >= 1, `merge-base ran ${mergeBases} times: the candidate of this branch must be checked at least once`);
+  assert.ok(mergeBases <= 8, `merge-base ran ${mergeBases} times for 9 stamped checkouts; the unrelated stamps must cost none`);
+});
+
+const OTHER_TEXT = 'Branch: card/other\nProblem: Another PR changed something else.\nChange: A different description.\nYou will see: Other words.\nRisk: Low\n';
+
+test('SA17: a summary shows only when its stamp is for this exact head or a merge-only descendant, and for this branch; any other case is the one NO_SUMMARY line (counsel T1, T5, E1)', async () => {
+  const { repo, g, commit, b } = landRepo();
+  // A stamp for this branch and this head shows.
+  await stampIn(repo, b, { branch: 'feat/land' });
+  assert.match(landQuestion(repo, b, 'feat/land'), SHOWN, 'the stamp of this branch and head');
+  // The stamp of another branch at the same head never binds (T1: the guard failed open).
+  await stampIn(repo, b, { branch: 'card/other', text: OTHER_TEXT });
+  assert.match(landQuestion(repo, b, 'feat/land'), FALLBACK, 'a stamp of another branch');
+  // Two fork refs at the PR head used to turn the branch check off.
+  g(repo, 'update-ref', 'refs/remotes/fork/feat/land', b);
+  g(repo, 'update-ref', 'refs/remotes/fork/feat/land-copy', b);
+  assert.match(landQuestion(repo, b, 'feat/land'), FALLBACK, 'two fork refs at the head do not switch the check off');
+  // A stamp with no branch field cannot show it was written for this branch.
+  await stampIn(repo, b, { branch: null });
+  assert.match(landQuestion(repo, b, 'feat/land'), FALLBACK, 'a stamp with no branch field');
+  // An unknown PR branch is no match: the screen fails closed.
+  await stampIn(repo, b, { branch: 'feat/land' });
+  assert.match(landQuestion(repo, b, null), FALLBACK, 'a PR with no branch name');
+  // A commit after the stamp head: the old stale marker is gone (E1, Dave: "Cut the stale path").
+  const fix = commit(repo, 'd.txt');
+  assert.match(landQuestion(repo, fix, 'feat/land'), FALLBACK);
+  assert.doesNotMatch(landQuestion(repo, fix, 'feat/land'), /Description written at/);
+});
+
+test('SA17c: an exact-head stamp of this branch wins over a merge-only ancestor stamp of another branch in an earlier worktree (counsel T2)', async () => {
+  const { repo, g, commit, b } = landRepo();
+  // The PR head M is a merge of main over b. A stamp of another branch at b would bind to M as a merge-only ancestor.
+  g(repo, 'checkout', '-q', 'main');
+  commit(repo, 'c.txt');
+  g(repo, 'checkout', '-q', 'feat/land');
+  g(repo, 'merge', '-q', '--no-ff', '-m', 'merge main', 'main');
+  const merged = g(repo, 'rev-parse', 'HEAD');
+  await stampIn(repo, b, { branch: 'card/other', text: OTHER_TEXT });
+  const wt = path.join(temp('shipask-hijack-'), 'wt');
+  g(repo, 'worktree', 'add', '-q', '--detach', wt, merged);
+  await stampIn(wt, merged, { branch: 'feat/land' });
+  const q = landQuestion(repo, merged, 'feat/land');
+  assert.match(q, SHOWN, 'the exact-head stamp of this branch is shown');
+  assert.doesNotMatch(q, /Another PR changed something else/, 'the other branch is not shown');
+});
+
+test('SA17d: the review-pick block says NO_SUMMARY when no checked summary binds, so a CRITICAL "land when READY" pick is never silent (counsel T3)', async () => {
+  const m = await load();
+  assert.deepEqual(m.reviewBlockLines(null), ['What it does: no checked summary for this head. Read the PR body before you answer.']);
+  // A head this repo does not hold, and a branch no stamp names: the lookup finds nothing.
+  assert.deepEqual(m.reviewBlockFor('e'.repeat(40), 'card/no-such-branch'), m.reviewBlockLines(null));
+  assert.deepEqual(m.reviewBlockFor('not-a-sha', 'card/no-such-branch'), m.reviewBlockLines(null), 'a read problem is the NO_SUMMARY line, not an empty block');
+});
+
 test('SA16d: a fix commit that reached the local main, but not fork/main, does not bind (breaks if the local main is excluded together with fork/main)', async () => {
   const { repo, g, commit, a, b } = landRepo();
   g(repo, 'update-ref', 'refs/remotes/fork/main', a);
   await stampIn(repo, b);
   const fix = commit(repo, 'd.txt');
   g(repo, 'update-ref', 'refs/heads/main', fix);
-  assert.match(landQuestion(repo, fix), FALLBACK);
+  assert.match(landQuestion(repo, fix), FALLBACK, 'the fix is not in the summary: nothing is shown');
 });
 
 test('SA16b: the stamp of the PR branch is found in another worktree when the question is asked from a checkout that has none', async () => {

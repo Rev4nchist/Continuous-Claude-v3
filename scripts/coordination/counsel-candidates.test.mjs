@@ -146,6 +146,40 @@ test('C13: a git failure makes the collector exit 2, print nothing on stdout and
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// C16 (card counsel-packet-newest-go): the list must name the same head as the packet. Breaks when the collector takes the branch tip of a lane
+// whose newest GO head is elsewhere: the sent pass never matches, so the lane stays a candidate.
+test('C16: a lane with a GO row is listed on its newest GO head, once', async () => {
+  const { copyFileSync } = await import('node:fs');
+  const { gatherCards } = await import('./counsel-candidates.mjs');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'counsel-c16-'));
+  const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir, encoding: 'utf8' }).stdout.trim();
+  const commit = (branch, file) => {
+    git('checkout', '-q', '-b', branch, 'main');
+    writeFileSync(path.join(dir, file), `${file}\n`);
+    git('add', file);
+    git('commit', '-q', '-m', file);
+    return git('rev-parse', 'HEAD');
+  };
+  try {
+    git('init', '-q', '-b', 'main');
+    copyFileSync(path.join(HERE, '..', '..', 'review-router.config.json'), path.join(dir, 'review-router.config.json'));
+    git('add', '.');
+    git('commit', '-q', '-m', 'base');
+    git('update-ref', 'refs/remotes/fork/main', 'main');
+    git('update-ref', 'refs/remotes/fork/card/zed', commit('card/zed', 'old.mjs'));
+    const newer = commit('card/other', 'new.mjs');
+    git('update-ref', 'refs/remotes/fork/card/other', newer);
+    const goRows = [{ lane: 'zed', head: newer, at: new Date().toISOString() }];
+    const cards = await gatherCards(0, { repo: dir, goRows });
+    assert.deepEqual(cards.map((c) => c.id), ['zed'], 'one entry for the head, under the lane of the GO row');
+    assert.equal(cards[0].head, newer);
+    assert.deepEqual(cards[0].files, ['new.mjs']);
+    assert.equal(cards[0].go, true);
+    const sent = [{ at: new Date().toISOString(), state: 'sent', cards: ['zed'], heads: { zed: newer } }];
+    assert.deepEqual(rankCards(cards, { sends: sent }), [], 'a sent pass on the GO head clears the lane');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('C14: the repo .gitignore ignores the counsel packets and not the plan files', async () => {
   const { readFileSync } = await import('node:fs');
   const lines = readFileSync(path.join(HERE, '..', '..', '.gitignore'), 'utf8').split('\n').map((l) => l.trim());

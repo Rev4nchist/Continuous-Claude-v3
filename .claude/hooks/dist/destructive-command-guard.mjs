@@ -8,7 +8,7 @@ import { basename, join as join2, resolve, sep } from "path";
 import { syncBuiltinESMExports } from "module";
 
 // src/shared/guard-log.ts
-import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "fs";
+import { appendFileSync, mkdirSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
 var COMMAND_HEAD_CHARS = 80;
@@ -129,8 +129,6 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
       source: guardSource(env)
     };
     if (agent) entry.agent_id = agent;
-    const toolUseId = pathText(input?.tool_use_id, 80);
-    if (toolUseId) entry.tool_use_id = toolUseId;
     const cwd = maskedPath(input?.cwd);
     if (cwd) entry.cwd = cwd;
     const mode = pathText(input?.permission_mode, 40);
@@ -191,7 +189,6 @@ var HOT_PROGRAMS = [
   "lane-agent-tag",
   "lane-board-republish-reminder",
   "lane-context",
-  "mcp-activity-tracker",
   "msys-crash-capture",
   "package-install-guard",
   "periodic-extract",
@@ -820,7 +817,7 @@ function blankDocHeredocBody(command) {
 
 // src/shared/destructive-classifier.ts
 import { Script } from "node:vm";
-import { readFileSync, statSync as statSync2 } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 var abbrev = (word, min) => word.slice(0, min) + [...word.slice(min)].reduceRight((rest, c) => `(?:${c}${rest})?`, "");
 var gitFlag = (sub, flags) => new RegExp(String.raw`\bgit\s+${sub}\b[^;&|\n]*\s(?:${flags})`, "i");
@@ -1923,7 +1920,7 @@ function dbFileAsks(arg, afterCd, budget) {
     if (budget.names.has(file)) return false;
     budget.names.add(file);
     if (budget.names.size > DB_FILES_MAX) return true;
-    const info = statSync2(file);
+    const info = statSync(file);
     budget.bytes += info.size;
     if (!info.isFile() || info.size > DB_FILE_MAX || budget.bytes > 2 * DB_FILE_MAX) return true;
     const bytes = readFileSync(file);
@@ -2358,7 +2355,7 @@ var OVERRIDE_IGNORED_NOTE = "A typed SKIP_ override is ignored in an unattended 
 
 // src/shared/scoped-cleanup.ts
 import { execFileSync } from "child_process";
-import { lstatSync, readdirSync, readFileSync as readFileSync2, realpathSync, statSync as statSync3 } from "fs";
+import { lstatSync, readdirSync, readFileSync as readFileSync2, realpathSync, statSync as statSync2 } from "fs";
 import { tmpdir } from "os";
 import * as nodePath from "path";
 var BASH_RM = /^rm[ \t]+(?:-rf|-fr|-r[ \t]+-f|-f[ \t]+-r)[ \t]+(?:'([^']*)'|"([^"]*)"|([^\s'"]+))$/;
@@ -2522,7 +2519,7 @@ function realOf(p, ctx) {
 function readSmall(p) {
   if (kindOf(p) !== "file") return null;
   try {
-    if (statSync3(p).size > 4096) return null;
+    if (statSync2(p).size > 4096) return null;
     const text = readFileSync2(p, "utf8");
     return text.includes("\0") ? null : text;
   } catch {

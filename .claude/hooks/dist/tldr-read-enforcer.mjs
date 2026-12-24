@@ -7,7 +7,7 @@ import { basename, join as join2, resolve, sep } from "path";
 import { syncBuiltinESMExports } from "module";
 
 // src/shared/guard-log.ts
-import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "fs";
+import { appendFileSync, mkdirSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
 var COMMAND_HEAD_CHARS = 80;
@@ -128,8 +128,6 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
       source: guardSource(env)
     };
     if (agent) entry.agent_id = agent;
-    const toolUseId = pathText(input?.tool_use_id, 80);
-    if (toolUseId) entry.tool_use_id = toolUseId;
     const cwd = maskedPath(input?.cwd);
     if (cwd) entry.cwd = cwd;
     const mode = pathText(input?.permission_mode, 40);
@@ -159,7 +157,6 @@ var HOT_PROGRAMS = [
   "lane-agent-tag",
   "lane-board-republish-reminder",
   "lane-context",
-  "mcp-activity-tracker",
   "msys-crash-capture",
   "package-install-guard",
   "periodic-extract",
@@ -463,7 +460,7 @@ function bootTrace(env = process.env, _bootCall) {
 if (!Object.hasOwn(process.env, "VITEST")) bootTrace(process.env, "__CCV3_HOOK_TRACE_BOOT_V1__");
 
 // src/tldr-read-enforcer.ts
-import { readFileSync as readFileSync2, existsSync as existsSync2, statSync as statSync2, unlinkSync as unlinkSync2, appendFileSync as appendFileSync2, mkdirSync as mkdirSync3, renameSync } from "fs";
+import { readFileSync as readFileSync2, existsSync as existsSync2, statSync, unlinkSync as unlinkSync2, appendFileSync as appendFileSync2, mkdirSync as mkdirSync3, renameSync } from "fs";
 import { basename as basename2, extname, join as join5 } from "path";
 
 // src/lib/daemon-client.ts
@@ -1208,7 +1205,7 @@ function aggregateJournal(text) {
 }
 function appendLogRows(logFile, rowObjs, maxBytes = LOG_MAX_BYTES) {
   try {
-    if (statSync2(logFile).size >= maxBytes) renameSync(logFile, logFile + ".1");
+    if (statSync(logFile).size >= maxBytes) renameSync(logFile, logFile + ".1");
   } catch {
   }
   appendFileSync2(logFile, rowObjs.map((r) => JSON.stringify(r) + "\n").join(""));
@@ -1243,7 +1240,7 @@ function recordRead(projectDir, ev) {
     const journal = join5(statsDir, JOURNAL_FILE);
     appendFileSync2(journal, `${ev.outcome}|${ev.reason}|${cleanMs(ev.duration_ms)}
 `);
-    if (statSync2(journal).size >= JOURNAL_ROLLUP_BYTES) rollupJournal(statsDir, logFile);
+    if (statSync(journal).size >= JOURNAL_ROLLUP_BYTES) rollupJournal(statsDir, logFile);
   } catch {
   }
 }
@@ -1278,7 +1275,7 @@ async function main() {
   }
   let rawBytes = 0;
   try {
-    const stats = statSync2(filePath);
+    const stats = statSync(filePath);
     rawBytes = stats.size;
     if (stats.size < MIN_INTERCEPT_BYTES) return allow("below_threshold", "below_threshold");
   } catch {

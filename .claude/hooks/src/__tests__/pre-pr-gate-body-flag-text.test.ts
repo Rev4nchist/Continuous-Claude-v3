@@ -76,28 +76,42 @@ const denied = (input: object, label: string): void => {
 };
 
 const CREATE = `gh pr create --draft --title t --body-file ${B}`;
+// narrow design: the one accepted form (explicit head, base main, one body file). The allow control rows run this; the old CREATE stays for the deny rows.
+const CREATE_OK = `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f base=main -f title=t -F draft=true -F body=@${B}`;
+/** narrow design: a chain before or after the create is refused whatever the stamp says (create-unread). */
+const unread = (input: object, label: string): void => {
+  expect(verdict(input), label).toMatch(/^deny: .*could not read the create/);
+};
 
 describe('G1 quoted flag words of an earlier command are text, not a body flag (the gap)', () => {
   it('a: the plain create with the stamped --body-file is allowed (control: passes today)', () => {
-    allowed(bash(CREATE), 'plain create');
+    // narrow design: the plain stamped create is the accepted gh api form. It runs as PowerShell: the Bash reader refuses a body path that starts with a slash
+    // (Git Bash rewrites it), and on Linux CI the fixture path /work/body.md is such a path (CodeRabbit CLI run 1, finding 2).
+    allowed(pwsh(CREATE_OK), 'plain create');
   });
   it("b: echo 'note --body here' ; create", () => {
-    allowed(bash(`echo 'note --body here' ; ${CREATE}`), 'single-quoted --body');
+    // narrow design: a second command before the create is a chain, refused (create-unread)
+    unread(bash(`echo 'note --body here' ; ${CREATE_OK}`), 'single-quoted --body');
   });
   it('c: echo "note --body here" ; create', () => {
-    allowed(bash(`echo "note --body here" ; ${CREATE}`), 'double-quoted --body');
+    // narrow design: a second command before the create is a chain, refused (create-unread)
+    unread(bash(`echo "note --body here" ; ${CREATE_OK}`), 'double-quoted --body');
   });
   it('d: git commit -m "see --body here" ; create', () => {
-    allowed(bash(`git commit -m "see --body here" ; ${CREATE}`), 'commit message with --body');
+    // narrow design: a second command before the create is a chain, refused (create-unread)
+    unread(bash(`git commit -m "see --body here" ; ${CREATE_OK}`), 'commit message with --body');
   });
   it("e: echo 'note -b here' ; create", () => {
-    allowed(bash(`echo 'note -b here' ; ${CREATE}`), 'single-quoted -b');
+    // narrow design: a second command before the create is a chain, refused (create-unread)
+    unread(bash(`echo 'note -b here' ; ${CREATE_OK}`), 'single-quoted -b');
   });
   it("f: echo 'note --body-file x' ; create", () => {
-    allowed(bash(`echo 'note --body-file x' ; ${CREATE}`), 'single-quoted --body-file after a word');
+    // narrow design: a second command before the create is a chain, refused (create-unread)
+    unread(bash(`echo 'note --body-file x' ; ${CREATE_OK}`), 'single-quoted --body-file after a word');
   });
   it("b2: the same text joined with && (echo 'note --body here' && create)", () => {
-    allowed(bash(`echo 'note --body here' && ${CREATE}`), 'joined with &&');
+    // narrow design: a second command before the create is a chain, refused (create-unread)
+    unread(bash(`echo 'note --body here' && ${CREATE_OK}`), 'joined with &&');
   });
 });
 
@@ -154,10 +168,12 @@ describe('G3 a text-only head that is not echo or commit is not read as inert (k
 
 describe('G4 PowerShell and Desktop Commander readings', () => {
   it("k: PowerShell, echo 'note --body here' ; create (the gap, as b)", () => {
-    allowed(pwsh(`echo 'note --body here' ; ${CREATE}`), 'PowerShell single-quoted --body');
+    // narrow design: a second command before the create is a chain, refused (create-unread)
+    unread(pwsh(`echo 'note --body here' ; ${CREATE_OK}`), 'PowerShell single-quoted --body');
   });
   it('k2: PowerShell, a plain stamped create (control: passes today)', () => {
-    allowed(pwsh(CREATE), 'PowerShell plain create');
+    // narrow design: the plain stamped create is the accepted gh api form
+    allowed(pwsh(CREATE_OK), 'PowerShell plain create');
   });
   it('k3: PowerShell, real inline --body "text" and no file (as g) stays denied', () => {
     denied(pwsh('gh pr create --draft --title t --body "text"'), 'PowerShell inline body');
@@ -185,6 +201,7 @@ describe('G4 PowerShell and Desktop Commander readings', () => {
     denied(dc(`echo 'a & gh pr create --draft --title t --body "evil"' ; ${CREATE}`), 'DC echo-wrapped create then a stamped create');
   });
   it('l5: Desktop Commander cmd, a plain stamped create is allowed (control: passes today)', () => {
-    allowed(dc(CREATE), 'DC plain create');
+    // narrow design: the plain stamped create is the accepted gh api form
+    allowed(dc(CREATE_OK), 'DC plain create');
   });
 });

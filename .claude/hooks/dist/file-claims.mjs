@@ -44,7 +44,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 
 // src/shared/guard-log.ts
-import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "fs";
+import { appendFileSync, mkdirSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
 function guardLogPath(env = process.env) {
@@ -114,8 +114,6 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
       source: guardSource(env)
     };
     if (agent) entry.agent_id = agent;
-    const toolUseId = pathText(input?.tool_use_id, 80);
-    if (toolUseId) entry.tool_use_id = toolUseId;
     const cwd = maskedPath(input?.cwd);
     if (cwd) entry.cwd = cwd;
     const mode = pathText(input?.permission_mode, 40);
@@ -465,7 +463,6 @@ var init_trace_boot = __esm({
       "lane-agent-tag",
       "lane-board-republish-reminder",
       "lane-context",
-      "mcp-activity-tracker",
       "msys-crash-capture",
       "package-install-guard",
       "periodic-extract",
@@ -6950,7 +6947,7 @@ function isEngineHost(input) {
 
 // src/shared/claim-warned.ts
 init_trace_boot();
-import { appendFileSync as appendFileSync2, existsSync as existsSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync3, readdirSync as readdirSync2, statSync as statSync2, unlinkSync } from "fs";
+import { appendFileSync as appendFileSync2, existsSync as existsSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync3, readdirSync as readdirSync2, statSync, unlinkSync } from "fs";
 import { homedir as homedir4 } from "os";
 import { join as join5 } from "path";
 var PRUNE_MS = 7 * 24 * 3600 * 1e3;
@@ -6964,7 +6961,7 @@ function prune(dir) {
     for (const name of readdirSync2(dir)) {
       const file = join5(dir, name);
       try {
-        if (statSync2(file).mtimeMs < cutoff) unlinkSync(file);
+        if (statSync(file).mtimeMs < cutoff) unlinkSync(file);
       } catch {
       }
     }
@@ -7000,7 +6997,7 @@ init_guard_log();
 
 // src/shared/payload-log.ts
 init_trace_boot();
-import { appendFileSync as appendFileSync3, existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync4, statSync as statSync3 } from "fs";
+import { appendFileSync as appendFileSync3, existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync4, statSync as statSync2 } from "fs";
 import { homedir as homedir5 } from "os";
 import { join as join6 } from "path";
 var PAYLOAD_LOG_CAP = 200;
@@ -7043,7 +7040,7 @@ function logUnknownAgentType(rawInput) {
     const path = join6(dir, "agent-types-seen.jsonl");
     let size = 0;
     try {
-      size = statSync3(path).size;
+      size = statSync2(path).size;
     } catch {
       size = 0;
     }
@@ -7067,14 +7064,14 @@ function logPayloadIfMarked(rawInput) {
   try {
     const dir = join6(userHome(), ".claude", "state");
     const flag = join6(dir, "payload-log.flag");
-    if (!existsSync3(flag) || statSync3(flag).size > MAX_FLAG_BYTES) return;
+    if (!existsSync3(flag) || statSync2(flag).size > MAX_FLAG_BYTES) return;
     const marker = readFileSync4(flag, "utf8").trim();
     if (!MARKER_RE.test(marker) || fixedText().includes(marker)) return;
     if (rawInput === null || typeof rawInput !== "object") return;
     const input = rawInput;
     if (!JSON.stringify(input.tool_input ?? null).includes(marker)) return;
     const path = join6(dir, "payload-log.jsonl");
-    if (existsSync3(path) && statSync3(path).size > MAX_LOG_BYTES) return;
+    if (existsSync3(path) && statSync2(path).size > MAX_LOG_BYTES) return;
     const have = existsSync3(path) ? readFileSync4(path, "utf8").split("\n").filter(Boolean).length : 0;
     if (have >= PAYLOAD_LOG_CAP) return;
     const tool = typeof input.tool_name === "string" && TOOL_RE.test(input.tool_name) ? input.tool_name : "other";

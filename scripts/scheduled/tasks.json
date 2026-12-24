@@ -46,6 +46,18 @@
       "wake": false
     },
     {
+      "name": "CCv3-Memory-Audit",
+      "script": ".claude/scripts/scheduled/scheduled-memory-audit.ps1",
+      "trigger": "weekly Monday 09:35",
+      "execLimitMin": 5,
+      "allowedExit": [0],
+      "maxAgeHours": 240,
+      "llm": false,
+      "battery": true,
+      "hidden": true,
+      "wake": false
+    },
+    {
       "name": "CCv3-Reminder-Tick",
       "script": ".claude/scripts/scheduled/scheduled-reminder-tick.ps1",
       "trigger": "every 5m",
@@ -131,6 +143,19 @@
       "allowedExit": [0],
       "warnExit": [10],
       "maxAgeHours": 3,
+      "llm": false,
+      "battery": true,
+      "hidden": true,
+      "wake": false
+    },
+    {
+      "name": "CCv3-Temp-Reaper",
+      "script": ".claude/scripts/scheduled/scheduled-temp-reaper.ps1",
+      "trigger": "every 240m",
+      "execLimitMin": 10,
+      "allowedExit": [0],
+      "warnExit": [10],
+      "maxAgeHours": 9,
       "llm": false,
       "battery": true,
       "hidden": true,

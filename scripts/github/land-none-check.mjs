@@ -17,7 +17,7 @@
  * The files and labels come from the live PR; the band config comes from the base ref through the contents API, never the local checkout.
  * The band CODE (bandOf and the files it imports) is the code of the checkout that runs this script. baseCodeProblem() refuses when that code differs
  * from the base branch tip after a fresh fetch (card force-high-land-path, aegis on PR 669): a PR must not lower its own bar by editing bandOf and then
- * being landed from its own worktree. Known limit: this entry file and land-pr.ps1 are themselves the checkout's copy; both are on FORCE_HIGH_FILES, so an
+ * being landed from its own worktree. Known limit: this entry file and land-pr.ps1 are themselves the checkout's copy; both are on TRUST_BOUNDARY.tap, so an
  * edit to either needs Dave's recorded pick.
  * This file is the ENTRY and imports only node: built-ins (card coord-force-high-followups, aegis F2 on PR 673): the band code loads by import() of
  * land-none-core.mjs after the check passed, so the top-level code of a PR's band code cannot run before the check has refused it. land-none-base-code.test.mjs

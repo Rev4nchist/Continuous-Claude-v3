@@ -4,7 +4,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
-import { dayBounds, pickDay, boardFacts, landRows, collect, stuckFrom } from './collect-facts.mjs';
+import { execFileSync } from 'node:child_process';
+import { makeTempDir } from '../lib/temp-tracker.mjs';
+import { dayBounds, pickDay, boardFacts, landRows, collect, stuckFrom, landsFromGit, pairRuns } from './collect-facts.mjs';
 
 test('a Chicago day in standard time starts at 06:00 UTC', () => {
   const b = dayBounds('2026-11-30');
@@ -41,6 +43,100 @@ test('boardFacts counts asks on open lanes only and the blocked lanes with no as
   assert.deepEqual(b.asks.rows.map((r) => [r.id, r.age_days]), [[undefined, 10]]);
   assert.equal(b.blocked_no_ask, 1);
   assert.equal(b.open, 3);
+});
+
+// Card pages-v2-data-run-export, step 4: Today counts the same lanes as Lane Progress.
+test('boardFacts counts one base: reminders out, parked apart, the master card apart, and the asks keep every lane', () => {
+  const now = Date.parse('2026-12-01T12:00:00Z');
+  const live = '2026-12-01T20:00:00Z';
+  const held = (id, o = {}) => ({ id, state: 'active', track: 'ops', held: true, lease_expires_at: live, ...o });
+  const rows = [
+    { id: 'flag', state: 'blocked', track: 'ops', later: true }, { id: 'mapped', state: 'blocked', track: 'ops' }, { id: 'stuck', state: 'blocked', track: 'ops' },
+    { id: 'reminder', state: 'blocked', track: 'reminders', later: true, dave_ask_at: '2026-11-30T00:00:00Z' },
+    held('re-program', { last_work_at: '2026-11-20T00:00:00Z' }), held('quiet', { parked: true, last_work_at: '2026-11-20T00:00:00Z' }),
+  ];
+  const b = boardFacts(rows, now, new Set(['mapped']));
+  assert.deepEqual([b.lanes, b.open, b.done], [5, 5, 0]);
+  assert.equal(b.asks.count, 1, 'the ask of a reminder lane stays on the list');
+  assert.deepEqual([b.blocked_no_ask, b.parked], [1, 2]);
+  assert.deepEqual(b.sessions.map((s) => [s.lane, s.apart === true, s.parked_note === true]), [['re-program', true, false], ['quiet', false, true]]);
+  assert.deepEqual(stuckFrom(b, null).map((s) => s.kind), ['blocked-no-ask'], 'the master card and a lane its holder parked are not idle');
+});
+
+test('a lease is judged at the export time, the time Lane Progress uses', () => {
+  const rows = [{ id: 'a', state: 'active', held: true, lease_expires_at: '2026-12-01T12:00:15Z' }];
+  const clock = Date.parse('2026-12-01T12:00:00Z');
+  assert.equal(boardFacts(rows, clock).sessions[0].lapsed, false);
+  assert.equal(boardFacts(rows, clock, new Set(), Date.parse('2026-12-01T12:00:30Z')).sessions[0].lapsed, true);
+});
+
+// Card pages-v2-data-run-export, step 8: a squash land is a land.
+test('landsFromGit counts a merge and a squash land of the first parent, and no other commit', () => {
+  const dir = makeTempDir('lands-');
+  const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' });
+  const commit = (text) => git('commit', '-q', '--allow-empty', '-m', text);
+  execFileSync('git', ['init', '-q', '-b', 'main', dir]);
+  git('config', 'core.hooksPath', 'no-hooks');
+  commit('start');
+  git('checkout', '-q', '-b', 'side');
+  commit('work (#99)');
+  git('checkout', '-q', 'main');
+  git('merge', '-q', '--no-ff', '-m', 'Merge pull request #5 from o/side', 'side');
+  commit('feat: a squash land (#7)');
+  commit('chore: a direct commit, see #8');
+  const lands = landsFromGit(dir, 'main', Date.now() - 3_600_000, Date.now() + 3_600_000);
+  assert.deepEqual(lands.map((l) => l.pr).sort((a, b) => a - b), [5, 7]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('landsFromGit: a merge from another owner, or of a branch, is not a land, as on Lane Progress', () => {
+  const dir = makeTempDir('lands-owner-');
+  const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' });
+  execFileSync('git', ['init', '-q', '-b', 'main', dir]);
+  git('config', 'core.hooksPath', 'no-hooks');
+  git('remote', 'add', 'fork', 'https://github.com/ours/repo.git');
+  git('commit', '-q', '--allow-empty', '-m', 'start');
+  for (const [n, owner] of [[5, 'ours'], [6, 'other']]) {
+    git('checkout', '-q', '-b', `b${n}`);
+    git('commit', '-q', '--allow-empty', '-m', 'work');
+    git('checkout', '-q', 'main');
+    git('merge', '-q', '--no-ff', '-m', `Merge pull request #${n} from ${owner}/b${n}`, `b${n}`);
+  }
+  git('checkout', '-q', '-b', 'side');
+  git('commit', '-q', '--allow-empty', '-m', 'work');
+  git('checkout', '-q', 'main');
+  git('merge', '-q', '--no-ff', '-m', 'Merge branch side', 'side');
+  const lands = landsFromGit(dir, 'main', Date.now() - 3_600_000, Date.now() + 3_600_000);
+  assert.deepEqual(lands.map((l) => l.pr), [5]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a lapsed lease of a row that the held count leaves out is not stuck', () => {
+  const board = boardFacts([], Date.parse('2026-12-01T12:00:00Z'));
+  board.sessions.push({ lapsed: true, apart: true, idle_hours: null });
+  assert.deepEqual(stuckFrom(board, null), []);
+  board.sessions.push({ lapsed: true, apart: false, idle_hours: null });
+  assert.deepEqual(stuckFrom(board, null), [{ kind: 'lapsed-lease', n: 1 }]);
+});
+
+test('the fail-rate alert counts the same runs as the pre-pr line', () => {
+  const board = boardFacts([], Date.parse('2026-12-01T12:00:00Z'));
+  const runs = { fail: 4, ends: 10, pair: { pass: 9, fail: 1, error: 0 } };
+  assert.deepEqual(stuckFrom(board, runs), [], '1 of the 10 runs of the day failed');
+  assert.deepEqual(stuckFrom(board, { ...runs, pair: { pass: 1, fail: 1, error: 0 } }), [{ kind: 'fail-rate', n: 50 }]);
+});
+
+test('pre-pr runs are paired by process: a run still on is not lost, and an end from before the day stands apart', () => {
+  const day = Date.parse('2026-12-23T06:00:00Z'), now = day + 8 * 3_600_000;
+  const start = (pid, at) => ({ ts: at, event: 'start', kind: 'pre-pr', pid });
+  const end = (pid, at, fail = false) => ({ ts: at, event: 'end', kind: 'pre-pr', pid, error: false, fail });
+  const rows = [
+    start(1, day - 3_600_000), end(1, day + 100), // began the day before
+    start(2, day + 200), end(2, day + 300), start(3, day + 400), end(3, day + 500, true),
+    start(4, day + 600), start(5, day + 700), // 4 still has its process, 5 has none
+    { ts: day + 800, event: 'start', kind: 'hook-build', pid: 6 },
+  ];
+  assert.deepEqual(pairRuns(rows, day, now, new Set(['pre-pr:4'])), { starts: 4, pass: 1, fail: 1, error: 0, running: 1, lost: 1, carried: 1 });
 });
 
 test('landRows joins a land tap to its card by the lane field and ignores other steps and days', () => {
@@ -143,6 +239,19 @@ test('(c) collect marks an old export stale in its source row and adds an export
     assert.equal(src.stale, true);
     assert.ok(r.facts.stuck.some((s) => s.kind === 'export-stale'));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('(d) a park map that cannot be read gives no lane facts, never an empty park list', (t) => {
+  const dir = makeTempDir('pch-nomap-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lane = path.join(dir, 'lane-dash');
+  fs.mkdirSync(lane);
+  fs.writeFileSync(path.join(lane, 'lanes-all.json'), JSON.stringify({ exportedAt: '2026-12-01T19:00:00Z', rows: [] }));
+  const repo = path.join(dir, 'no-map');
+  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  const r = collect(['--no-gh', '--day', '2026-11-30', '--now', '2026-12-01T20:00:00Z', '--lane-dash', lane, '--state', path.join(dir, 'state'), '--repo', repo]);
+  assert.equal(r.facts.sources.find((s) => s.name === 'lane-export').ok, false);
+  assert.ok(!r.facts.board, 'no board is built from an unknown park list');
 });
 
 test('(a) collect no longer reads projects.json: no projects source row and no finish facts, with the file present', () => {
@@ -268,6 +377,8 @@ test('E6 session rows carry the goal and the holder name of the export, and the 
   assert.equal(b.sessions[0].goal, 'GOAL: ship it');
   assert.equal(b.sessions[1].holder, 'Other #ef012345', 'falls back to the label');
   assert.equal(b.sessions[1].goal, null, 'an empty goal is no goal');
+  const full = boardFacts([row({ holder: 'Lane board hando', holder_name: 'Lane board handoff plan', state: 'review' })], now).sessions[0];
+  assert.deepEqual([full.holder, full.state], ['Lane board handoff plan', 'review']);
 });
 
 test('E8 a command that ends in --export (no folder) is a usage error naming --export, not a read of the older export', (t) => {
@@ -353,4 +464,40 @@ test('E14 the session row carries has_next of the export, and null when the expo
   const row = (id, over) => ({ id, title: 't', state: 'active', held: true, lease_expires_at: '2026-12-02T00:00:00Z', ...over });
   const s = boardFacts([row('a', { has_next: true }), row('b', { has_next: false }), row('c', {}), row('d', { has_next: 'true' })], Date.parse('2026-12-01T20:00:00Z')).sessions;
   assert.deepEqual(s.map((x) => x.has_next), [true, false, null, null]);
+});
+
+// Card pages-v2-data-run-export (step 2a): the exporter adds today's row to the snapshot rows of its --out folder, so the run folder needs the old rows first.
+test('E15 --export copies the live snapshot rows into the run folder before the exporter starts', (t) => {
+  const g = exportRig(t);
+  const rows = JSON.stringify({ rows: [{ day: '2026-11-30', blocked: 7 }] });
+  fs.writeFileSync(path.join(g.live, 'snapshots.json'), rows);
+  fs.appendFileSync(g.stub, "\nfs.writeFileSync(path.join(out, 'seen.txt'), fs.existsSync(path.join(out, 'snapshots.json')) ? fs.readFileSync(path.join(out, 'snapshots.json'), 'utf8') : 'none');");
+  const r = collect(g.argv('--export', g.scratch, '--exporter', g.stub), g.env);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(fs.readFileSync(path.join(g.scratch, 'seen.txt'), 'utf8'), rows);
+  assert.equal(fs.readFileSync(path.join(g.live, 'snapshots.json'), 'utf8'), rows, 'the live file is only read');
+});
+
+test('E17 the facts name the commit they read, so the build and the recount read the same one', (t) => {
+  const g = exportRig(t);
+  const tip = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const r = collect(g.argv('--ref', 'HEAD'), g.env);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.facts.ref, 'HEAD');
+  assert.equal(r.facts.ref_sha, tip);
+});
+
+test('E18 a ref that does not resolve leaves no sha and marks git as not ok', (t) => {
+  const g = exportRig(t);
+  const r = collect(g.argv('--ref', 'no/such-ref'), g.env);
+  assert.equal(r.facts.ref_sha, null);
+  assert.equal(r.facts.sources.find((s) => s.name === 'git').ok, false);
+});
+
+test('E16 with no live snapshot rows the run folder gets none and the export still runs', (t) => {
+  const g = exportRig(t);
+  fs.appendFileSync(g.stub, "\nfs.writeFileSync(path.join(out, 'seen.txt'), fs.existsSync(path.join(out, 'snapshots.json')) ? 'rows' : 'none');");
+  const r = collect(g.argv('--export', g.scratch, '--exporter', g.stub), g.env);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(fs.readFileSync(path.join(g.scratch, 'seen.txt'), 'utf8'), 'none');
 });

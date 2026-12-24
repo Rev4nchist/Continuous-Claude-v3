@@ -7,7 +7,7 @@ import { basename, join as join2, resolve, sep } from "path";
 import { syncBuiltinESMExports } from "module";
 
 // src/shared/guard-log.ts
-import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "fs";
+import { appendFileSync, mkdirSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
 var COMMAND_HEAD_CHARS = 80;
@@ -128,8 +128,6 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
       source: guardSource(env)
     };
     if (agent) entry.agent_id = agent;
-    const toolUseId = pathText(input?.tool_use_id, 80);
-    if (toolUseId) entry.tool_use_id = toolUseId;
     const cwd = maskedPath(input?.cwd);
     if (cwd) entry.cwd = cwd;
     const mode = pathText(input?.permission_mode, 40);
@@ -190,7 +188,6 @@ var HOT_PROGRAMS = [
   "lane-agent-tag",
   "lane-board-republish-reminder",
   "lane-context",
-  "mcp-activity-tracker",
   "msys-crash-capture",
   "package-install-guard",
   "periodic-extract",

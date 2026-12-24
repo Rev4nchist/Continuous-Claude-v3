@@ -68,7 +68,6 @@ var HOT_PROGRAMS = [
   "lane-agent-tag",
   "lane-board-republish-reminder",
   "lane-context",
-  "mcp-activity-tracker",
   "msys-crash-capture",
   "package-install-guard",
   "periodic-extract",
@@ -496,7 +495,7 @@ var require2 = createRequire(import.meta.url);
 
 // ../../scripts/github/lib/decisions.mjs
 var DECISIONS_ENV = "CCV3_DECISIONS_FILE";
-var STEPS = Object.freeze(["ship", "open-pr", "review", "land", "paid-round", "cli-skip", "ready"]);
+var STEPS = Object.freeze(["ship", "open-pr", "review", "land", "paid-round", "cli-skip", "ready", "t3-brief"]);
 var MAX_REASKS = 2;
 var MAX_AGE_MS = 7 * 24 * 3600 * 1e3;
 var MISS_TTL_MS = 60 * 60 * 1e3;
@@ -508,7 +507,11 @@ var accountHome = () => {
     return os.homedir();
   }
 };
-var decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path2.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
+var decisionsPath = (env = process.env) => {
+  if (env[DECISIONS_ENV]) return env[DECISIONS_ENV];
+  if (env.VITEST) throw new Error(`decisions store: ${DECISIONS_ENV} is not set in a vitest run. Refusing to use the live store file.`);
+  return path2.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
+};
 var DECISION_LOG_ENV = "CCV3_DECISION_LOG_FILE";
 var DECISION_LOG_MAX_ENV = "CCV3_DECISION_LOG_MAX_BYTES";
 var LOG_MAX_BYTES = 5 * 1024 * 1024;
@@ -647,7 +650,7 @@ function update(fn, { strict = false, lockWaitMs = null } = {}) {
   });
   return locked;
 }
-function decisionRecord({ step, key, head, label, entry, audit }) {
+function decisionRecord({ step, key, head, label, entry, audit, session }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: "no-open-offer" };
   let logged = { ok: true };
   const result = update((store) => {
@@ -671,7 +674,7 @@ function decisionRecord({ step, key, head, label, entry, audit }) {
       ...cleanAudit(audit),
       tree: isText(offer.tree) ? offer.tree : null
     });
-    store.decisions[id] = { label, at, tapAt: at, entry: isText(entry) ? entry : null, tree: offer.tree, nonce: offer.nonce };
+    store.decisions[id] = { label, at, tapAt: at, entry: isText(entry) ? entry : null, tree: offer.tree, nonce: offer.nonce, ...isText(session) && session !== "" ? { sessionId: session } : {} };
     offer.open = false;
     delete store.misses[id];
     return { ok: true };
@@ -742,7 +745,8 @@ var STOP_TAIL = {
   review: "The PR stays a draft.",
   "paid-round": "Nothing paid runs.",
   "cli-skip": "The CLI review skip stays refused.",
-  ready: "The PR stays a draft."
+  ready: "The PR stays a draft.",
+  "t3-brief": "The brief gets no disposition."
 };
 function missText(o) {
   const triple = { step: o.step, key: o.key, head: o.head };
@@ -785,7 +789,7 @@ function auditFacts(env = process.env, cwd, sessionId) {
   }
   return { session, lane };
 }
-function noteFor(q, answers, offers, getAudit) {
+function noteFor(q, answers, offers, getAudit, sessionId) {
   if (!isText2(q.question) || !isText2(q.header)) return null;
   const sameHeader = offers.filter((o2) => o2.spec?.header === q.header);
   if (sameHeader.length === 0) return null;
@@ -795,7 +799,7 @@ function noteFor(q, answers, offers, getAudit) {
   const o = hits[0];
   const answer = answers[q.question];
   if (!isText2(answer) || !o.labels.includes(answer)) return missText(o);
-  const r = decisionRecord2({ step: o.step, key: o.key, head: o.head, label: answer, entry: process.env.CLAUDE_CODE_ENTRYPOINT ?? null, audit: getAudit() });
+  const r = decisionRecord2({ step: o.step, key: o.key, head: o.head, label: answer, entry: process.env.CLAUDE_CODE_ENTRYPOINT ?? null, audit: getAudit(), session: sessionId === "" ? null : sessionId });
   if (r.ok) return `Recorded "${answer}" for the ${o.step} question (${o.key}).${r.log?.ok === false ? ` The decision log was NOT written (${r.log.reason}): the tap is recorded, the audit line is missing. Tell Dave.` : ""}`;
   return r.reason === "lock" ? `Not recorded: the decision store was busy. Ask the same question again.` : null;
 }
@@ -809,7 +813,7 @@ function handle(raw, getAuditFor = (id) => auditFacts(process.env, void 0, id)) 
     const questions = Array.isArray(asked) ? asked : [];
     const answers = parseAnswers(input.tool_response, questions);
     const offers = offerList2();
-    const notes = questions.map((q) => noteFor(q, answers, offers, getAudit)).filter(isText2);
+    const notes = questions.map((q) => noteFor(q, answers, offers, getAudit, sessionId)).filter(isText2);
     if (notes.length === 0) return "{}";
     return JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: notes.join("\n") } });
   } catch {

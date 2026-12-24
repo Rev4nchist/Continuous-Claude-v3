@@ -11,6 +11,7 @@
 // replace the file by a rename. Reads take no lock and never throw: a missing or corrupt file reads as empty (fail closed: no decision).
 // Corrupt includes a section that is not a plain object (an array, a string, null): the whole store reads as empty and the next write repairs it.
 // Entries older than a week are dropped at the next write.
+// One exception to "never throw": in a vitest run with no CCV3_DECISIONS_FILE every reader and writer throws on purpose (decisionsPath).
 //
 // THE DECISION LOG (card decision-append-log, design note .claudedocs/e2e-decision-append-log/01-design-note.md): the store above forgets a tap when it is
 // used, replaced, dropped or aged out. decisionRecord therefore appends ONE line to decision-log.jsonl (beside the store file) for every tap that matches an
@@ -27,7 +28,7 @@ import { carryPrepare, localForkMain, seamsOf, STAMP_MAX_AGE_MS, voidMarkerOf, w
 
 /** The env var that moves the store (tests). */
 export const DECISIONS_ENV = 'CCV3_DECISIONS_FILE';
-export const STEPS = Object.freeze(['ship', 'open-pr', 'review', 'land', 'paid-round', 'cli-skip', 'ready']);
+export const STEPS = Object.freeze(['ship', 'open-pr', 'review', 'land', 'paid-round', 'cli-skip', 'ready', 't3-brief']);
 /** Dave may be asked again this many times after a miss. Miss 1 and 2 re-ask; miss 3 stops (missBump returns 3). */
 export const MAX_REASKS = 2;
 const REPO = 'Rev4nchist/Continuous-Claude-v3';
@@ -44,8 +45,16 @@ export const accountHome = () => {
   try { return os.userInfo().homedir || os.homedir(); } catch { return os.homedir(); }
 };
 
-/** The store file: $CCV3_DECISIONS_FILE, else <account home>/.claude/state/ccv3-mods/decisions.json. */
-export const decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.join(accountHome(), '.claude', 'state', 'ccv3-mods', 'decisions.json');
+/**
+ * The store file: $CCV3_DECISIONS_FILE, else <account home>/.claude/state/ccv3-mods/decisions.json.
+ * Card decision-store-test-leak, part 2: a vitest run (VITEST set) with no store override must never name Dave's live file. It throws, so a test that forgot the
+ * override fails loud and writes nothing. The vitest setup file sets the override (part 1); this is the second lock behind it.
+ */
+export const decisionsPath = (env = process.env) => {
+  if (env[DECISIONS_ENV]) return env[DECISIONS_ENV];
+  if (env.VITEST) throw new Error(`decisions store: ${DECISIONS_ENV} is not set in a vitest run. Refusing to use the live store file.`);
+  return path.join(accountHome(), '.claude', 'state', 'ccv3-mods', 'decisions.json');
+};
 
 /**
  * One spelling of a repo for a key (card pick-ledger-key-repo, finding c of PR 1057): GitHub reads owner/name in any case as one repo. The CCv3 repo keeps its
@@ -322,11 +331,11 @@ export function offerWrite({ step, key, head, spec, tree, cwd }) {
 }
 
 /**
- * decisionRecord({ step, key, head, label }) -> { ok: true } | { ok: false, reason }.
+ * decisionRecord({ step, key, head, label, entry?, audit?, session? }) -> { ok: true } | { ok: false, reason }. `session` is the full id of the recording session (stored as sessionId).
  * Records only an EXACT label of the open offer for the triple, then closes the offer. Reasons: no-open-offer, no-match, lock.
  * A label that ends the question (such as "Keep open") is still a decision: the reader decides what a label means.
  */
-export function decisionRecord({ step, key, head, label, entry, audit }) {
+export function decisionRecord({ step, key, head, label, entry, audit, session }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: 'no-open-offer' };
   let logged = { ok: true };
   const result = update((store) => {
@@ -344,7 +353,9 @@ export function decisionRecord({ step, key, head, label, entry, audit }) {
       v: LOG_VERSION, kind: 'tap', id: randomUUID(), at, step, key, ...parseKey(key), head: headLower, label,
       entry: isText(entry) ? entry : null, ...cleanAudit(audit), tree: isText(offer.tree) ? offer.tree : null,
     });
-    store.decisions[id] = { label, at, tapAt: at, entry: isText(entry) ? entry : null, tree: offer.tree, nonce: offer.nonce };
+    // sessionId (design note E3, design counsel T1): the FULL id of the session whose hook recorded the tap, kept only when it is a non-empty text.
+    // A row with none has no sessionId key, so an old call shape is unchanged and a seat check (t3-brief-accept) fails closed on it.
+    store.decisions[id] = { label, at, tapAt: at, entry: isText(entry) ? entry : null, tree: offer.tree, nonce: offer.nonce, ...(isText(session) && session !== '' ? { sessionId: session } : {}) };
     offer.open = false;
     delete store.misses[id];
     return { ok: true };
@@ -363,11 +374,14 @@ export function decisionRead({ step, key, head }) {
 /** The label, the row time, the tap time and the entry stamp of a stored row. A missing or non-text tapAt or entry is null (never defaulted). */
 const stampedRow = (d) => ({ label: d.label, at: d.at, tapAt: isText(d.tapAt) ? d.tapAt : null, entry: isText(d.entry) ? d.entry : null });
 
-/** decisionRowRead({ step, key, head }) -> { label, at, tapAt, entry } | null. Like decisionRead, with the stamp. No lock; any read error is null. */
+/**
+ * decisionRowRead({ step, key, head }) -> { label, at, tapAt, entry, sessionId } | null. Like decisionRead, with the stamp and the recording session.
+ * `sessionId` is the full id that decisionRecord stored, or null (never defaulted). No lock; any read error is null.
+ */
 export function decisionRowRead({ step, key, head }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return null;
   const d = readStore(decisionsPath()).decisions[idOf({ step, key, head })];
-  return d && typeof d.label === 'string' ? stampedRow(d) : null;
+  return d && typeof d.label === 'string' ? { ...stampedRow(d), sessionId: isText(d.sessionId) && d.sessionId !== '' ? d.sessionId : null } : null;
 }
 
 /** The cap in whole cents that a label names with "up to $X" (up to 2 decimals), or null: a label with no price is no paid yes. Only a positive price counts. */
@@ -403,10 +417,11 @@ export function paidRoundWrite({ key, head, label, tapAt, entry }) {
  * `paidRound` (card prflow-paid-run-guard, seat option A): in the SAME lock that uses the tap up, the paid-round row of the same key and head is written from the used
  * row (its label, tapAt and entry stamp). The tap and its paid row are one step: a drop of the taps before the use leaves no tap and so no row; a drop after it removes the
  * row. The result then carries `paid`: { ok: true } or { ok: false, reason } (no price, no stamp: the tap is still used up and no row is written).
+ * `keepOfferOnMiss` (step 2, item 5): with no row, return `no-decision` and keep the open offer. One call in one lock replaces a read followed by a use.
  * `landRow` (card high-pick-land-when-ready): the same for the land decision of the pick "No review, land when READY": step `land`, label LAND_PICK_LABEL, the tap's stamp;
  * the result carries `land`. A review use WITHOUT landRow removes an earlier pick land row of the same key and head in the same lock; a Land-screen tap stays.
  */
-export function decisionUse({ step, key, head, label, at, check, returnRow = false, paidRound = false, landRow = false }) {
+export function decisionUse({ step, key, head, label, at, check, returnRow = false, paidRound = false, landRow = false, keepOfferOnMiss = false }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: 'no-decision' };
   return update((store) => {
     const id = idOf({ step, key, head });
@@ -414,6 +429,8 @@ export function decisionUse({ step, key, head, label, at, check, returnRow = fal
     if (typeof at === 'string' && store.decisions[id] && store.decisions[id].at !== at) return { ok: false, reason: 'tap-changed' };
     if (typeof check === 'function' && store.decisions[id] && check(store.decisions[id]) !== true) return { ok: false, reason: 'slot-changed' };
     const row = store.decisions[id];
+    // `keepOfferOnMiss` (step 2, item 5): with no tap recorded, leave the open offer alone, so Dave's later tap still records. The default closes it (other callers).
+    if (!row && keepOfferOnMiss === true) return { ok: false, reason: 'no-decision' };
     delete store.decisions[id];
     delete store.offers[id];
     delete store.misses[id];

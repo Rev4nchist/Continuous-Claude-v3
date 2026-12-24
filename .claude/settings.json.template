@@ -79,22 +79,6 @@
             "command": "node",
             "timeout": 5,
             "args": [
-              "{{CLAUDE_HOME}}/hooks/dist/navigator-validate.mjs"
-            ]
-          },
-          {
-            "type": "command",
-            "command": "node",
-            "timeout": 5,
-            "args": [
-              "{{CLAUDE_HOME}}/hooks/dist/task-router.mjs"
-            ]
-          },
-          {
-            "type": "command",
-            "command": "node",
-            "timeout": 5,
-            "args": [
               "{{CLAUDE_HOME}}/hooks/dist/pre-tool-knowledge.mjs"
             ]
           },
@@ -607,17 +591,22 @@
             "type": "command",
             "command": "node",
             "args": [
-              "{{CLAUDE_HOME}}/hooks/dist/mcp-activity-tracker.mjs"
+              "{{CLAUDE_HOME}}/hooks/dist/periodic-extract.mjs"
             ],
-            "timeout": 3
-          },
+            "timeout": 2
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
           {
             "type": "command",
             "command": "node",
             "args": [
-              "{{CLAUDE_HOME}}/hooks/dist/periodic-extract.mjs"
+              "{{CLAUDE_HOME}}/hooks/dist/mcp-activity-tracker.mjs"
             ],
-            "timeout": 2
+            "timeout": 3
           }
         ]
       },
@@ -928,7 +917,6 @@
   "allowedTools": [],
   "warningLevel": "medium",
   "effortLevel": "high",
-  "advisorModel": "fable",
   "skillOverrides": {
     "anthropic-skills:frontend-design": "off",
     "anthropic-skills:frontend-slides": "off",

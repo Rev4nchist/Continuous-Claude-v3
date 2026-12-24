@@ -63,11 +63,31 @@
  *   5. Every candidate inside its 10 minutes: approve, files unmarked. The change is asked at a later Stop.
  *      Known limit: with one session on a board, that is the session's next Stop after the window.
  *
+ * Database ask (card board-publish-signal-db; askFromDatabase below, shared/board-change-read.ts). When the pending files give no block,
+ * main() asks the lane database whether a board has a visible change that its page does not show. This finds a lane command that ran
+ * through a shell variable, and a change from another surface. The boards are the one of payload.cwd, then each board that this session
+ * changed (its pending files, also with no ask verb): so a `band` on another board, or from a folder with no board, asks too. The first
+ * board with a change gets the ask. All boards share one time budget. The limits are the ones above: no read inside 10 minutes
+ * of a publish or an ask, none at the day's cap, never for a headless run (opted in or not) or a session id that is not a uuid.
+ * A change counts when it is 10 minutes old or more, under 24 h old, newer than the last publish minus 120 s, and newer than the last ask
+ * minus 10 minutes. That last start is where the range of the last database ask ended: this ask names each change one time, also when
+ * nobody published. An ask from a pending file has no age limit. So a change under 10 minutes old at that ask can be asked once more here.
+ * The budget is read again after the database read: another session can ask or publish in that time.
+ * The question is "is there ANY such change", not "how old is the newest": on a busy board the newest change is always young.
+ * Known limits. The gate knows when a page was published, not when it was rendered:
+ *   - Repeat: a change in the 120 s before a publish can be on the page already. It then costs one more ask, 10 minutes later.
+ *   - Hole: a publish more than 120 s after its render misses a change that came between them, up to 120 s before the publish. No ask
+ *     comes for that change. The next visible change repairs the page. Accepted (seat, 2026-12-22): it needs no new store.
+ * One more limit: the reminder hook does not track `remind`, so that verb leaves no pending file. A reminder change is asked at a Stop in
+ * a folder of its board, not at the Stop of a session that made it from another folder.
+ * The read has 500 ms. A slow read, any error or a failed stamp: no block, no output.
+ *
  * Wait nudge (card comms-latency, part 2; shared/wait-nudge.ts and shared/wait-nudge-run.ts). When the publish gate gives no block, main()
  * reads the notes of the session's active lanes (one query, 500 ms in all, shared/pg-client.ts). A note with a real WAITS ON and no live
  * wake-watch heartbeat, or WAITS ON nothing with a NEXT step, blocks ONCE for that session and note text (state file
  * ~/.claude/state/wait-nudge/<session>.json). stop_hook_active, a headless run, a slow read, any error or a failed record write: no block.
- * This is the one place where this hook reads the database, so `pg` is now in the Stop bundle.
+ * It runs after the database ask, and also when that ask blocks: both lines then go in one block, because the continuation Stop runs no
+ * nudge. These two are the only database reads of this hook. Both modules load on demand.
  *
  * Approve (no output: no stdout, no stderr, exit 0) when:
  *   - stop_hook_active is true (Claude Code is already continuing because of a Stop hook)
@@ -112,6 +132,8 @@ import { MAX_BYTES, fleetopsLine } from './shared/lane-dash-refresh.js';
 import {
   listPending, pendingDir, pendingFile, readPending, sweepStalePending, type Pending, type PendingEntry,
 } from './shared/lane-board-pending.js';
+import { withBudget } from './shared/with-budget.js';
+import type { ChangeDeps } from './shared/board-change-read.js';
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object';
 const isPlain = (v: unknown): v is Record<string, unknown> => isObj(v) && !Array.isArray(v);
@@ -130,6 +152,8 @@ export const ASK_WINDOW_MS = 10 * 60_000;
 export const DAY_CAP = 150;
 /** A change this close before a publish may be missing from the page (render, then publish). */
 export const COVER_MARGIN_MS = 120_000;
+/** The database ask looks back this far: the same 24 h after which a pending file is swept. */
+const LOOKBACK_MS = 24 * 3_600_000;
 /** A budget file not written for this long is deleted. */
 export const BUDGET_MAX_AGE_MS = 48 * 3_600_000;
 /** Two hook processes read their clocks at different times. A stamp this far ahead of `now` is still good. */
@@ -405,11 +429,20 @@ interface Candidate {
   foreign: boolean;
 }
 
+/** Who changed the lane DB: this session, another session's pending file, or a change that only the database knows. */
+export type ChangedBy = 'own' | 'foreign' | 'database';
+
+const WHY: Record<ChangedBy, (board: string) => string> = {
+  own: (board) => `The lane board page for board ${board} is out of date: this session changed the lane DB and has not republished it. `,
+  foreign: (board) => `Another session changed the lane DB and did not publish. The lane board page for board ${board} is out of date. `,
+  database: (board) => `The lane database holds a change that the lane board page for board ${board} does not show. `,
+};
+
 /**
  * The block text. The retry sentence leaves out the daily limit: read alone, "if the publish is refused,
  * publish again" would tell the session to publish again after a daily-limit refusal too.
  */
-export function blockReason(board: string, env: Env = process.env, foreign: boolean = false): string {
+export function blockReason(board: string, env: Env = process.env, by: ChangedBy = 'own'): string {
   const a = boardArtifact(board, { env });
   if (!a) {
     // The default board with a bad artifacts.json entry: no publish steps. Many sessions editing one shared file is
@@ -421,11 +454,8 @@ export function blockReason(board: string, env: Env = process.env, foreign: bool
       `Tell the seat (or Dave): the agentic-os-lane-board entry of ${primaryRepo(env)}/.claude/artifacts.json needs a fix.`
     );
   }
-  const why = foreign
-    ? `Another session changed the lane DB and did not publish. The lane board page for board ${board} is out of date. `
-    : `The lane board page for board ${board} is out of date: this session changed the lane DB and has not republished it. `;
   return (
-    why +
+    WHY[by](board) +
     `Other sessions update this page all day, so your held copy is old. In this order: ` +
     `1. Read the live page with the Artifact tool, action read, url ${a.url}, without path (a read with path does not count). Do not open or paste the saved file. ` +
     `2. Run ${renderBoardCmd(board, env)}. ` +
@@ -532,7 +562,7 @@ export function decideStop(payload: unknown, env: Env, entries: StopEntry[], ctx
   if (!candidates.length || view.limit || view.total >= DAY_CAP) return approve;
   const due = candidates.find((c) => now - lastTouch(view, c.pageId) >= ASK_WINDOW_MS);
   if (!due) return approve;
-  return { action: 'block', reason: blockReason(due.board, env, due.foreign), board: due.board, pageId: due.pageId, foreign: due.foreign };
+  return { action: 'block', reason: blockReason(due.board, env, due.foreign ? 'foreign' : 'own'), board: due.board, pageId: due.pageId, foreign: due.foreign };
 }
 
 // ---- thin IO ----
@@ -658,6 +688,51 @@ export function stopGate(payload: unknown, env: Env = process.env, now: number =
   return { output: { decision: 'block', reason: line ? `${d.reason}\n${line}` : d.reason } };
 }
 
+/** The boards a database ask looks at: the board of the cwd, then each board this session changed (its pending files). Only boards with a page. */
+function pagedBoards(payload: Record<string, unknown> & { session_id: string }, env: Env): { board: string; pageId: string }[] {
+  const keys = new Set([cwdBoard(payload, env), ...listPending(payload.session_id, env).map((e) => e.board)]);
+  return [...keys].flatMap((board) => {
+    const page = board ? boardArtifact(board, { env }) : null;
+    return board && page ? [{ board, pageId: page.id }] : [];
+  });
+}
+
+/** The ask that needs no ask verb in a pending file: the lane database holds a change that the page of a board does not show. Never throws. */
+export async function askFromDatabase(payload: unknown, env: Env, deps: ChangeDeps, now: number = Date.now()): Promise<{ output: object | null }> {
+  const none = { output: null };
+  try {
+    if (!mayAsk(payload, env) || isSdk(env) || !isUuid(payload.session_id)) return none;
+    const boards = pagedBoards(payload, env);
+    if (!boards.length) return none;
+    const closed = (v: BudgetView, pageId: string): boolean => v.limit || v.total >= DAY_CAP || now - lastTouch(v, pageId) < ASK_WINDOW_MS;
+    const view = readBudgets(env, now);
+    let over = false;
+    const firstChanged = async (): Promise<{ board: string; pageId: string } | null> => {
+      for (const b of boards) {
+        if (over) break;
+        if (closed(view, b.pageId)) continue;
+        const since = Math.max(
+          now - LOOKBACK_MS,
+          (view.lastPublish.get(b.pageId) ?? -Infinity) - COVER_MARGIN_MS,
+          (view.lastAsk.get(b.pageId) ?? -Infinity) - ASK_WINDOW_MS,
+        );
+        if (await deps.changed(b.board, since, now - ASK_WINDOW_MS)) return b;
+      }
+      return null;
+    };
+    // One time budget for all boards. `over` stops the loop after it: withBudget only stops the wait. A read that fails ends the ask.
+    const due = await withBudget(firstChanged(), deps.budgetMs ?? 500).finally(() => { over = true; });
+    if (!due || closed(readBudgets(env, now), due.pageId)) return none;
+    // The stamp comes before the block: a block with no stamp would repeat at the next Stop of every session.
+    if (!updateBudget(payload.session_id, env, now, (b) => { b.asked[due.pageId] = now; })) return none;
+    const text = blockReason(due.board, env, 'database');
+    const line = fleetopsLine(env, now);
+    return { output: { decision: 'block', reason: line ? `${text}\n${line}` : text } };
+  } catch {
+    return none;
+  }
+}
+
 async function readStdin(): Promise<string> {
   return new Promise((resolve) => {
     let data = '';
@@ -673,11 +748,14 @@ async function main(): Promise<void> {
   const payload: unknown = JSON.parse(input);
   const { output } = stopGate(payload);
   if (output) { console.log(JSON.stringify(output)); return; }
-  // Card comms-latency part 2: after the publish gate gave no block, a holder whose lane note waits on something with no live wake-watch
+  const { realChangeDeps } = await import('./shared/board-change-read.js');
+  const ask = await askFromDatabase(payload, process.env, realChangeDeps());
+  // Card comms-latency part 2: after the pending-file gate gave no block, a holder whose lane note waits on something with no live wake-watch
   // (or names a NEXT step and nothing it waits on) gets one block per note text. Fail open: a slow read or any error gives no block.
   const { stopWaitNudge, realDeps } = await import('./shared/wait-nudge-run.js');
   const nudge = await stopWaitNudge(payload, process.env, realDeps());
-  if (nudge.output) { console.log(JSON.stringify(nudge.output)); return; }
+  const reasons = [ask.output, nudge.output].flatMap((o) => (isObj(o) && typeof o.reason === 'string' ? [o.reason] : []));
+  if (reasons.length) console.log(JSON.stringify({ decision: 'block', reason: reasons.join('\n') }));
 }
 
 // Basename check, not only VITEST: the reminder hook imports this file, and its bundle must not run this

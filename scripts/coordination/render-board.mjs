@@ -15,9 +15,10 @@
  *
  * One page per board. The board comes from --project <key>, else LANE_PROJECT, else the registry entry that holds the cwd.
  * A cwd with no board exits 1 with the register hint. continuous-claude writes <repo>/lane-board.html (the phone page);
- * every other board writes <repo>/lane-board-<key>.html, read-only. It shows a static Priorities section (By band, and the six
- * columns drawn from lane state and priority, the first a read-only Scheduled and reminders, the last a read-only Done) and carries no kanban script and no db: the save is keyed by lane id, and the page
- * db is one document that only the published continuous-claude artifact can open. The lane, session and event queries are
+ * every other board writes <repo>/lane-board-<key>.html, read-only. Both show a Priorities section: By band, and the seven columns of
+ * board-columns.mjs (In progress, Next, Waiting on Dave, Blocked, Later, plus a read-only Scheduled and reminders and a read-only Done).
+ * The columns come from the lane database and the run order (lane.mjs order); nothing on the page moves a card. The read-only page carries
+ * no kanban script and no db: the page db is one document that only a board's own published artifact can open. The lane, session and event queries are
  * filtered to the board. The file-claim and
  * coordination_event sections are machine-wide and say so on the page. The page carries a stamp
  * (<meta name="lane-board">: board, template hash, generated time) and a "generated N min ago" badge.
@@ -31,19 +32,20 @@ import { fileURLToPath } from 'node:url';
 import { requireDep } from '../lib/resolve-deps.mjs';
 import { stripClientComments } from './kanban-strip.mjs';
 import {
-  placeLanes, stampMs, isPending, syncState, fnv1a, hashFields, cardBase, cardDiff, plainPrompt,
-  boardMismatch, boardWriteKind, mergeUnknownColumns, bandAhead, doneChip,
+  stampMs, isPending, syncState, fnv1a, hashFields, cardBase, cardDiff, plainPrompt, boardMismatch, boardWriteKind, doneChip,
 } from './kanban-place.mjs';
+import { BOARD_COLUMNS, ORDER_SQL, blockedReasonSql, isClaimable, orderFromEvent, orderLine, placeBoard } from './board-columns.mjs';
 import { DEFAULT_BOARD, boardArtifact, boardRoots, laneCliCmd, loadRegistry, renderBoardCmd, resolveBoard } from './lane-board.mjs';
 import { finishPage, maskLaneRows, readIdList } from './board-mask.mjs';
 import { boardStamp, defaultOut, parseRenderArgs, templateHash, writeAtomic } from './render-board-args.mjs';
 import { processMatchSummary } from './process-match.mjs';
 import { compareLanes, laneOrderSql } from './lane-sort.mjs';
 import { BAND_CAP, BAND_GROUPS, bandChipHtml, bandKey, capState, groupByBand } from './board-band-view.mjs';
-import { tickMarker } from './tick-marker.mjs';
+import { PARK_ABOVE_MINUTES, tickMarker } from './tick-marker.mjs';
 import { DONE_DAYS, DONE_SQL, clockText, cutNote, dayLabel, pickDone } from './board-done-view.mjs';
 import { dueChip, splitScheduled } from './board-scheduled-view.mjs';
 import { waitsOnSql } from './lane-dep.mjs';
+import { label } from './session-label.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..', '..');
@@ -163,10 +165,13 @@ const lanes = (await c.query(`
               WHERE s.id = l.owner_session_id
                 AND GREATEST(s.last_heartbeat, s.last_activity_at) > now() - interval '${STALE_MINUTES} minutes'
             )
-         )) AS held_now${HAS_DEP ? `, ${waitsOnSql('l')} AS waits_on` : ''}
+         )) AS held_now, ${blockedReasonSql('l')} AS blocked_reason${HAS_DEP ? `, ${waitsOnSql('l')} AS waits_on` : ''}
     FROM agentic_os.lane l
    WHERE l.project_key = $1::text
    ORDER BY l.track, ${laneOrderSql('l')}`, [KEY])).rows;
+
+// The run order the seat set (lane.mjs order), or null.
+const ORDER = orderFromEvent((await c.query(ORDER_SQL, [KEY])).rows[0]);
 
 // When each lane was marked done (DONE_SQL, board-done-view.mjs). Its own query on purpose: the lanes query above is counted by liveness-predicate-guard.
 const doneAt = new Map((await c.query(DONE_SQL, [KEY])).rows.map((r) => [r.id, r.done_at]));
@@ -237,7 +242,6 @@ const maskedAtSource = maskLaneRows({ lanes, sessions, events }, sourceIds);
 // ------------------------------------------------------------------ derive
 
 const open = lanes.filter((l) => l.state !== 'done');
-const byState = (s) => open.filter((l) => l.state === s).length;
 const held = open.filter((l) => l.held_now).length;
 const tracks = [...new Set(lanes.map((l) => l.track))];
 // Position of a lane in the shared sort order (done lanes included) and in the page order of the Lanes list. The page script
@@ -250,8 +254,9 @@ const waitsOf = (l) => (l.state !== 'done' && Array.isArray(l.waits_on) ? l.wait
 const waitFront = (l) => { const w = waitsOf(l); return w.length ? `waits on: ${w.slice(0, 2).map(esc).join(', ')}${w.length > 2 ? ` +${w.length - 2} more` : ''}` : ''; };
 const waitSpan = (l, cls) => (waitsOf(l).length ? `<span class="${cls} mono">${waitFront(l)}</span>` : '');
 const waitDt = (l) => (waitsOf(l).length ? `<dt>waits on</dt><dd>${waitsOf(l).map(esc).join(', ')}</dd>` : '');
-// A ready lane counts as claimable only with no open dependency (claim refuses it otherwise). Without table lane_dep the gate is off and every ready lane counts.
-const claimable = open.filter((l) => l.state === 'ready' && waitsOf(l).length === 0).length;
+// The rule of lane.mjs next (board-columns.mjs). Without table lane_dep no lane has a known dependency, so none is left out for one.
+const claimable = open.filter((l) => isClaimable(l, GENERATED_AT.getTime()));
+const claimIds = new Set(claimable.map((l) => l.id));
 
 const STRIPE = {
   active: 's-ok', ready: 's-info', blocked: 's-crit',
@@ -273,7 +278,7 @@ const laneRow = (l, i) => {
     ? Math.round((new Date(l.lease_expires_at) - Date.now()) / 60000) : null;
   const detailId = `d${i}`;
   return `
-  <button class="lane${l.held_now ? ' is-held' : ''}" aria-expanded="false" aria-controls="${detailId}" data-state="${esc(l.state)}" data-track="${esc(l.track)}" data-held="${l.held_now ? '1' : '0'}"${waitsOf(l).length ? ' data-waits="1"' : ''} data-band="${bandKey(l)}" data-ord="${ordOf.get(l.id)}" data-seq="${seqOf.get(l.id)}">
+  <button class="lane${l.held_now ? ' is-held' : ''}" aria-expanded="false" aria-controls="${detailId}" data-state="${esc(l.state)}" data-track="${esc(l.track)}" data-held="${l.held_now ? '1' : '0'}"${claimIds.has(l.id) ? ' data-claim="1"' : ''}${PUT_ASIDE[factOf(l)?.deferred ? 'deferred' : factOf(l)?.column] || ''} data-band="${bandKey(l)}" data-ord="${ordOf.get(l.id)}" data-seq="${seqOf.get(l.id)}">
     <span class="stripe ${STRIPE[l.state] || 's-idle'}"></span>
     <span class="nm">${bandChipHtml(l)}${esc(l.id)}<small>${esc(l.title)}</small></span>
     <span class="state-c"><span class="pill ${PILL[l.state] || 'p-idle'}">${esc(l.state)}</span></span>
@@ -299,77 +304,82 @@ const laneRow = (l, i) => {
 };
 
 // ------------------------------------------------------------ priorities kanban
-// Server-side first frame: every open lane in its default column, so the page is
-// complete with no script. kanban-client.js re-places the cards from the saved
-// order. One placement function (kanban-place.mjs) serves both.
+// Every open lane in its column (board-columns.mjs), placed here once. The page script moves nothing: a new order needs a new render.
 
 // Later shows this many cards on the phone, then "Show N more". The client reads it as a global (kbScript) and the phone CSS counts from it.
 // PR-M2 phone CSS (no comments in the CSS: the page is near its size ratchet). The By band row rule sits in the phone block because the touch block loses on
-// source order. The state word takes row 2 of the Lanes grid under the title (the stripe spans both rows). Waiting goes above Later by CSS order, never by
-// markup order (pinned, and it keeps the tab order); the selector is .kcol[data-col] because cards carry data-col too. The footer rule has :not(.kb-collapsed)
+// source order. The state word takes row 2 of the Lanes grid under the title (the stripe spans both rows). The footer rule has :not(.kb-collapsed)
 // because the collapsed rule ties on specificity.
 const LATER_CAP = 15;
-const KB_COLS = [
-  ['next', 'Next'], ['later', 'Later'], ['waiting', 'Waiting on Dave'],
-];
 const kbPrio = (l) => (l.priority != null && Number.isFinite(Number(l.priority)) ? Number(l.priority) : null);
-// The Scheduled and reminders column takes its lanes out first (board-scheduled-view.mjs, `now` is the render time). They are in no movable column
-// and not in kb-data, so the browser never places one twice. Read-only, never saved, no rank.
+// The Scheduled and reminders column takes its lanes out first (board-scheduled-view.mjs, `now` is the render time). They are in no other column and not in kb-data.
 const SPLIT = splitScheduled(lanes, GENERATED_AT);
-const kbLanes = SPLIT.rest.map((l) => ({ id: l.id, state: l.state, priority: kbPrio(l), band: l.band ?? null }));
-const kbPlaced = placeLanes(null, kbLanes);
+const PLACED = placeBoard(SPLIT.rest, ORDER);
+const factOf = (l) => PLACED.facts.get(l.id);
+/** The flag of a lane row that the blocked and deferred filter chips read, so each chip shows the lanes it counts. */
+const PUT_ASIDE = { blocked: ' data-aside="blocked"', deferred: ' data-aside="deferred"' };
 const kbById = new Map(lanes.map((l) => [l.id, l]));
-// The Done column: done lanes of this board from the last 7 days, newest first, at most 30 (board-done-view.mjs). Read-only, never saved, no rank.
+// The Done column: done lanes of this board from the last 7 days, newest first, at most 30 (board-done-view.mjs). Read-only.
 const DONE = pickDone(lanes, doneAt, GENERATED_AT);
-// The page also needs each lane's facts for the Plain English prompt. placeLanes
-// reads only id, state and priority, so the extra keys are inert there.
-// The read-only page has no kb-data block, so it builds none. kbLanes comes from SPLIT.rest, so map over SPLIT.rest too (same index).
-const kbJson = KANBAN ? JSON.stringify(SPLIT.rest.map((l, i) => ({
-  ...kbLanes[i], title: l.title || '', track: l.track || '', holder: short(l.owner_session_id),
+// What the page script needs of each open card: its state and band (the form baseline) and the facts of the Plain English prompt. No done lane: the script has no use for one.
+const kbJson = KANBAN ? JSON.stringify(SPLIT.rest.filter((l) => l.state !== 'done').map((l) => ({
+  id: l.id, state: l.state, priority: kbPrio(l), band: l.band ?? null, title: l.title || '', track: l.track || '', holder: short(l.owner_session_id),
   scope: l.scope || '', note: l.note || '',
 }))).replace(/</g, '\\u003c') : '';
-// The scheduled lanes as id, state and band only. The page reads them for "lanes ahead" and nothing else; they are not placed or saved.
-const kbSchedJson = KANBAN ? JSON.stringify(SPLIT.scheduled.map(({ lane: l }) => ({ id: l.id, state: l.state, band: l.band ?? null }))).replace(/</g, '\\u003c') : '';
-const KB_STATUS =['backlog', 'ready', 'blocked', 'done'];
+const KB_STATUS = ['backlog', 'ready', 'blocked', 'done'];
 // Hash of what a Plain English answer was written from. Computed here, read from
 // data-hash by the page, so the page never rebuilds it from DOM text.
 const kbHash = (l) => hashFields([l.title, l.scope, l.state, l.note]);
 let kbSeq = 0;
 
-// The holder line of an In progress card: who holds it and how long the lease has left.
+// The holder line: who holds the card and how long the lease has left. A parked card shows when its park ends.
 // ro: the read-only page has no script to refresh a countdown, so it shows the lease end as a clock time.
 const kbLeaseEnd = (iso) => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+/** `park` makes the lease the park, so a lease longer than one lease length is a park. The same test as laneLine in lane.mjs. */
+const parkedNow = (l) => l.state === 'review' && Boolean(l.owner_session_id)
+  && Math.round((new Date(l.lease_expires_at) - GENERATED_AT) / 60000) > PARK_ABOVE_MINUTES;
 const kbHolder = (l, ro = false) => {
   const owner = l.owner_session_id;
   const leaseMin = l.lease_expires_at
     ? Math.round((new Date(l.lease_expires_at) - Date.now()) / 60000) : null;
+  if (parkedNow(l)) {
+    return `<div class="kb-holder"><span class="kb-who mono">${esc(label(owner))}</span><span class="kb-lease mono">parked until ${esc(kbLeaseEnd(l.lease_expires_at))}</span></div>`;
+  }
   if (ro) {
     const end = l.lease_expires_at ? kbLeaseEnd(l.lease_expires_at) : '';
     return `<div class="kb-holder">${owner
-      ? `<span class="kb-who mono">${esc(short(owner))}</span>${leaseMin !== null && leaseMin <= 0
+      ? `<span class="kb-who mono">${esc(label(owner))}</span>${leaseMin !== null && leaseMin <= 0
         ? `<span class="pill p-warn">LAPSED</span><span class="kb-lease mono">lease ended ${esc(end)}</span>`
         : leaseMin !== null ? `<span class="kb-lease mono">lease ends ${esc(end)}</span>` : ''}${tickPill(l)}`
       : '<span class="kb-lease mono">unclaimed</span>'}</div>`;
   }
   return `<div class="kb-holder">${owner
-    ? `<span class="kb-who mono">${esc(short(owner))}</span>${leaseMin !== null && leaseMin <= 0
+    ? `<span class="kb-who mono">${esc(label(owner))}</span>${leaseMin !== null && leaseMin <= 0
       ? '<span class="pill p-warn">LAPSED</span>' : leaseMin !== null ? `<span class="kb-lease mono">${leaseMin}m left</span>` : ''}${tickPill(l)}`
     : '<span class="kb-lease mono">unclaimed</span>'}</div>`;
 };
 
 // ro = the read-only page of a board other than continuous-claude: no controls, no hidden panels, no script. The default
 // page never passes ro, so its strings stay byte-identical.
-const kbCard = (l, movable, rank, col, ro = false) => {
+const kbCard = (l, ro = false) => {
   const n = kbSeq++;
-  // rank = lane.priority, the drag order inside a band. The round number in the card top is the position in the column: a different thing.
+  const f = factOf(l);
+  const active = l.state === 'active';
+  // rank = lane.priority, the order inside a band. The round number in the card top is the place in the run order: a different thing.
   const prio = kbPrio(l) !== null ? `<span class="kb-prio mono" title="Rank inside the band (lane.priority)">rank ${kbPrio(l)}</span>` : '';
   const band = bandChipHtml(l, 'kb-band');
+  const place = f.place ? `<span class="kb-rank mono" title="Place in the run order">${f.place}</span>` : '';
+  const state = f.deferred ? '<span class="pill p-idle">deferred</span>' : `<span class="pill ${PILL[l.state] || 'p-idle'}">${parkedNow(l) ? 'parked' : esc(l.state)}</span>`;
+  // An open dependency already shows as "waits on" in the same card.
+  const reason = f.why && !(f.column === 'blocked' && waitsOf(l).length) ? `<p class="kb-reason">${esc(f.why)}</p>` : '';
+  const holder = active || l.owner_session_id ? kbHolder(l, ro) : '';
+  const def = f.deferred ? ' data-def="1"' : '';
   if (ro) {
-    return `<li class="card kb-card kb-ro" data-id="${esc(l.id)}" data-state="${esc(l.state)}" data-hash="${esc(kbHash(l))}">
-      <div class="kb-top">${movable ? `<span class="kb-rank mono" title="Priority order (not a saved order)">${rank}</span>` : ''}<span class="kb-id mono">${esc(l.id)}</span></div>
-      <p class="kb-title">${esc(l.title)}</p>
-      <div class="kb-meta"><span class="pill ${PILL[l.state] || 'p-idle'}">${esc(l.state)}</span><span class="kb-track mono">${esc(l.track)}</span>${band}${prio}${waitSpan(l, 'kb-wait')}</div>
-      ${movable ? '' : kbHolder(l, true)}
+    return `<li class="card kb-card kb-ro" data-id="${esc(l.id)}" data-state="${esc(l.state)}"${def} data-hash="${esc(kbHash(l))}">
+      <div class="kb-top">${place}<span class="kb-id mono">${esc(l.id)}</span></div>
+      <p class="kb-title">${esc(l.title)}</p>${reason}
+      <div class="kb-meta">${state}<span class="kb-track mono">${esc(l.track)}</span>${band}${prio}${waitSpan(l, 'kb-wait')}</div>
+      ${holder}
       <details class="kb-ro-detail"><summary>Details<span class="sr"> for ${esc(l.id)}</span></summary>
         <dl class="kb-dl">
           <dt>scope</dt><dd>${esc(l.scope || 'none set')}</dd>
@@ -378,14 +388,14 @@ const kbCard = (l, movable, rank, col, ro = false) => {
       </details>
     </li>`;
   }
-  const statusOpts = movable
+  const statusOpts = !active
     ? `${KB_STATUS.includes(l.state) ? '' : `<option value="" selected>Keep current (${esc(l.state)})</option>`}${KB_STATUS.map((st) => `<option value="${st}"${st === l.state ? ' selected' : ''}>${st}</option>`).join('')}`
     : '<option value="" selected>Active: a session holds it</option>';
-  return `<li class="card kb-card" data-id="${esc(l.id)}" data-state="${esc(l.state)}" data-hash="${esc(kbHash(l))}">
-      <div class="kb-top">${movable ? `<span class="kb-rank mono" title="Rank in this column">${rank}</span>` : ''}<span class="kb-id mono">${esc(l.id)}</span>${movable ? '<span class="kb-grip" title="Drag to move" aria-hidden="true">&#8942;&#8942;</span>' : ''}</div>
-      <p class="kb-title">${esc(l.title)}</p>
-      <div class="kb-meta"><span class="pill ${PILL[l.state] || 'p-idle'}">${esc(l.state)}</span><span class="kb-track mono">${esc(l.track)}</span>${band}${prio}${waitSpan(l, 'kb-wait')}<span class="kb-sync" hidden></span></div>
-      ${movable ? '' : kbHolder(l)}
+  return `<li class="card kb-card" data-id="${esc(l.id)}" data-state="${esc(l.state)}"${def} data-hash="${esc(kbHash(l))}">
+      <div class="kb-top">${place}<span class="kb-id mono">${esc(l.id)}</span></div>
+      <p class="kb-title">${esc(l.title)}</p>${reason}
+      <div class="kb-meta">${state}<span class="kb-track mono">${esc(l.track)}</span>${band}${prio}${waitSpan(l, 'kb-wait')}<span class="kb-sync" hidden></span></div>
+      ${holder}
       <button class="kb-btn kb-plain" type="button" hidden aria-expanded="false" aria-controls="kb-p${n}">Plain English</button>
       <p class="kb-plain-out" id="kb-p${n}" role="status" hidden></p>
       <button class="kb-more" type="button" aria-expanded="false" aria-controls="kb-d${n}">Details</button>
@@ -403,11 +413,7 @@ const kbCard = (l, movable, rank, col, ro = false) => {
           <p class="kb-why"></p>
         </div>
       </div>
-      ${movable ? `<div class="kb-ctl">
-        <button class="kb-btn kb-next" type="button" aria-label="Do next: ${esc(l.id)}" disabled>Do next</button>
-        <button class="kb-btn kb-done" type="button" aria-label="Mark ${esc(l.id)} done" disabled>Done</button>
-        <label class="kb-mv">Move to <select class="kb-to" aria-label="Move ${esc(l.id)} to" disabled><option value="" selected>Move to…</option></select></label>
-      </div>` : ''}
+      ${active ? '' : `<div class="kb-ctl"><button class="kb-btn kb-done" type="button" aria-label="Mark ${esc(l.id)} done" disabled>Done</button></div>`}
     </li>`;
 };
 
@@ -429,7 +435,7 @@ const kbSchedCard = ({ lane: l, dueMs }) => {
   return `<li class="card kb-done-card"><div class="kb-top"><span class="kb-id mono">${esc(l.id)}</span></div><p class="kb-title">${esc(l.title)}</p><div class="kb-meta"><span class="kb-track mono">${esc(l.track)}</span><span class="sc-chip mono${due ? ' sc-due' : ''}">${dueChip(dueMs, GENERATED_AT.getTime())}</span></div><details class="kb-ro-detail"><summary>Details<span class="sr"> for ${esc(l.id)}</span></summary><dl class="kb-dl"><dt>scope</dt><dd>${esc(l.scope || 'none set')}</dd><dt>last note</dt><dd>${esc(cutNote(l.note) || 'none')}</dd><dt>due</dt><dd>${dayLabel(d, GENERATED_AT)} ${clockText(d)}</dd>${waitDt(l)}</dl></details></li>`;
 };
 
-// The first column. Fixed like Done: data-col is "scheduled", so the client finds it (colEls) but does not move cards in it. It needs a .kb-head (syncHeads).
+// Read-only like Done. It needs a .kb-head (syncHeads).
 // Empty: the read-only page has a line; the editable page draws it in CSS, like every other empty column.
 const kbScheduledColumn = (ro = false) => {
   const n = SPLIT.scheduled.length;
@@ -450,8 +456,7 @@ const kbDoneList = () => {
   }).join('');
 };
 
-// The sixth column. Fixed like In progress: data-col is "done" (not "progress", which would replace In progress in the client's column map),
-// the saved order has no Done and no rank. The count reads shown/total. The footer sits after the list, outside the scroll area.
+// The last column. The count reads shown/total. The footer sits after the list, outside the scroll area.
 const kbDoneColumn = (ro = false) => {
   const n = DONE.shown.length;
   const foot = DONE.total
@@ -464,13 +469,21 @@ const kbDoneColumn = (ro = false) => {
   </div>`;
 };
 
-const kbColumn = (key, name, ids, movable, ro = false) => `<div class="kcol"${movable ? ` data-col="${key}"` : ' data-col="progress" data-fixed="1"'} data-n="${ids.length}">
+// The line under a heading: what the column holds. Next names the run order it follows; Later counts what can start and what is put aside.
+const ORDER_LINE = orderLine(ORDER, GENERATED_AT.getTime(), ORDER?.by ? label(ORDER.by) : 'a session');
+const KB_SUB = {
+  next: `<p class="kb-sub${ORDER_LINE.stale ? ' is-old' : ''}">${esc(ORDER_LINE.text)}</p>`,
+  later: `<p class="kb-sub">${PLACED.columns.later.filter((id) => claimIds.has(id)).length} can start, ${PLACED.deferred} deferred</p>`,
+};
+
+const kbColumn = (key, name, ids, ro = false) => `<div class="kcol" data-col="${key}" data-n="${ids.length}">
     ${kbHead(key, name, ids.length, ro)}
-    ${movable || ro ? '' : '<p class="kb-sub">Held by a session. Not reorderable.</p>'}
+    ${KB_SUB[key] || ''}
     <ul class="kb-list" id="kb-list-${key}">${ids.length === 0 && ro
-    ? `<li class="kb-empty">${KB_RO_EMPTY[key] || 'Nothing here'}</li>`
-    : ids.map((id, i) => kbCard(kbById.get(id), movable, i + 1, key, ro)).join('')}</ul>${key === 'later' && movable && !ro ? '<p class="dn-foot lt-foot"><button class="lt-more" type="button"></button></p>' : ''}
+    ? '<li class="kb-empty">Nothing here</li>'
+    : ids.map((id) => kbCard(kbById.get(id), ro)).join('')}</ul>${key === 'later' && !ro ? '<p class="dn-foot lt-foot"><button class="lt-more" type="button"></button></p>' : ''}
   </div>`;
+const kbColumns = (ro = false) => BOARD_COLUMNS.map(([k, name]) => kbColumn(k, name, PLACED.columns[k], ro)).join('') + kbScheduledColumn(ro) + kbDoneColumn(ro);
 
 // ------------------------------------------------------------ By band
 // Static and server-rendered on every page, the read-only one too. Open lanes only (state <> 'done'), from this board's own rows.
@@ -497,14 +510,11 @@ const BB_HTML = `<div class="bb" id="bb">
             -- the cap of ${BAND_CAP} is soft: the page warns above it and blocks nothing.</span></div>
   </div><!-- /bb -->`;
 
-// By band is built when the page is rendered. A drag saves to the page db, and a session copies it to the lane DB at the next sync.
-const BB_NOTE = 'From the last render; a drag shows here after the next sync.';
-
 // One line at the top of Priorities when the database has no table lane_dep: the page cannot say which lanes wait. Empty with the table, so a 0006 page is unchanged.
 const DEP_UNK = HAS_DEP ? '' : '<p class="dep-unk" role="note">Dependencies unknown: migration 0006 (lane_dep) is not applied.</p>';
-const VIEW_BAR = `<div class="vt-bar" role="group" aria-label="Priorities view"><button class="vt" type="button" data-g="view" data-v="band" aria-pressed="true">By band</button><button class="vt" type="button" data-g="view" data-v="columns" aria-pressed="false">Columns</button></div>`;
+const VIEW_BAR = `<div class="vt-bar" role="group" aria-label="Priorities view"><button class="vt" type="button" data-g="view" data-v="columns" aria-pressed="true">Columns</button><button class="vt" type="button" data-g="view" data-v="band" aria-pressed="false">By band</button></div>`;
 
-// The client script is plain ES5 text: placeLanes' own source, then the page code.
+// The client script is plain ES5 text: the source of the kanban-place.mjs helpers, then the page code.
 // Only the default board's page carries the kanban client and its script. Another board's page has a static Priorities section
 // (kbColumn with ro) and no script: Details uses <details>, the columns do not collapse, nothing saves.
 const kbClientSource = KANBAN ? readFileSync(join(HERE, 'kanban-client.js'), 'utf8') : '';
@@ -512,8 +522,8 @@ if (/<\/script/i.test(kbClientSource)) throw new Error('kanban-client.js must no
 // The page carries the code, not its comments (about 7 KB of the file): the page is near its size ratchet.
 // kanban-strip.mjs removes whole-line comments only and throws when anything is left that could hide a comment marker.
 const kbClient = KANBAN ? stripClientComments(kbClientSource) : '';
-// KB_BOARD names the board that owns this page: the client stamps it on every save and refuses a saved order stamped with another.
-const kbScript = KANBAN ? `${[placeLanes, stampMs, isPending, syncState, fnv1a, hashFields, cardBase, cardDiff, plainPrompt, boardMismatch, boardWriteKind, mergeUnknownColumns, bandAhead, doneChip].map((f) => f.toString()).join('\n')}
+// KB_BOARD names the board that owns this page: the client stamps the page db with it before its first save and refuses a db stamped with another.
+const kbScript = KANBAN ? `${[stampMs, isPending, syncState, fnv1a, hashFields, cardBase, cardDiff, plainPrompt, boardMismatch, boardWriteKind, doneChip].map((f) => f.toString()).join('\n')}
 var LATER_CAP = ${LATER_CAP};
 var KB_BOARD = ${JSON.stringify(KEY).replace(/</g, '\\u003c')};
 ${kbClient}` : '';
@@ -524,11 +534,9 @@ const TEMPLATE_HASH = templateHash(HERE);
 const STAMP = boardStamp({ board: KEY, template: TEMPLATE_HASH, generated: GENERATED_AT.toISOString() });
 const PAGE_TITLE = KEY === DEFAULT_BOARD ? 'Agentic OS — Lane Board' : `Agentic OS — Lane Board (${KEY})`;
 
-const KB_RO_INTRO = 'Read-only snapshot from the last render. By band lists open lanes by importance, P0 first. Columns come from lane state and priority; Scheduled and reminders lists lanes with a due time; Done lists the lanes finished in the last 7 days. Lease times are clock times, not countdowns.';
-const KB_RO_NO_ORDER = 'Nothing is saved here: this board has no saved order.';
-// An empty read-only column says why. Waiting on Dave is only filled from a saved order, and this board has none.
-// (The editable page draws "Nothing here" in CSS for an empty column.)
-const KB_RO_EMPTY = { scheduled: 'Nothing scheduled', waiting: KB_RO_NO_ORDER, done: 'Nothing done in the last 7 days.' };
+const KB_INTRO = 'Columns shows what sessions work on now, what waits for its turn, what needs Dave, and what is put aside. By band lists open lanes by importance, P0 first. Scheduled and reminders lists lanes with a due time; Done lists the lanes finished in the last 7 days. The seat sets the order of Next. Open a card to write a note, set a band or mark it done.';
+const KB_RO_INTRO = 'Read-only snapshot from the last render. Columns come from the lane database and the run order. By band lists open lanes by importance, P0 first. Scheduled and reminders lists lanes with a due time; Done lists the lanes finished in the last 7 days. Lease times are clock times, not countdowns.';
+const KB_RO_EMPTY = { scheduled: 'Nothing scheduled', done: 'Nothing done in the last 7 days.' };
 // CSS for the read-only section only. Emitted when !KANBAN, so the default page's CSS bytes do not change.
 // Small text uses --muted here, not --faint: --faint is below 4.5:1 on the card and column backgrounds.
 const KB_RO_CSS = `
@@ -591,7 +599,7 @@ const html = `${STAMP}
 
   * { box-sizing:border-box; }
   body { margin:0; background:var(--ground); color:var(--ink); font:14px/1.55 var(--sans); -webkit-font-smoothing:antialiased; }
-  /* One cap for the header and the page: 2200px. The six Priorities columns start at 1360px. Below 1360px the viewport is already
+  /* One cap for the header and the page: 2200px. The seven Priorities columns start at 1360px. Below 1360px the viewport is already
      narrower than the old 1840px width, so 100% gives the same page there and no media query is needed. */
   :root { --page-w:min(2200px,100%); }
   /* Height of the pinned phone row (10px padding twice, the 44px theme button, 1px border). The phone rules use it twice. */
@@ -634,8 +642,6 @@ const html = `${STAMP}
   .sess::before { content:''; position:absolute; left:0; top:12px; bottom:12px; width:3px; border-radius:0 3px 3px 0; background:var(--live); }
   .sess .sid { font:600 13px/1 var(--mono); display:flex; align-items:center; gap:8px; }
   .dot { width:7px; height:7px; border-radius:50%; background:var(--live); box-shadow:0 0 0 4px var(--live-halo); }
-  @media (prefers-reduced-motion: no-preference) { .dot { animation:pulse 2.6s ease-in-out infinite; } }
-  @keyframes pulse { 0%,100% { box-shadow:0 0 0 3px var(--live-halo); } 50% { box-shadow:0 0 0 6px var(--live-halo); } }
   .sess .doing { margin:7px 0 10px; color:var(--muted); font-size:12px; }
   .sess ul { margin:0; padding-left:0; list-style:none; display:flex; flex-direction:column; gap:7px; }
   .sess li { border-top:1px solid var(--line-soft); padding-top:7px; }
@@ -722,13 +728,13 @@ const html = `${STAMP}
   .kb-status[data-k="crit"] { color:var(--crit); }
   .kb-board { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; align-items:start; }
   .kcol { min-width:0; padding:8px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel-2); }
-  .kcol.kb-over { border-color:var(--ok); background:var(--ok-bg); }
   .kb-h { margin:0; font:inherit; }
   .kb-head { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%; padding:6px 4px; border:0; background:none;
     color:var(--ink); font:600 12px/1.2 var(--mono); letter-spacing:.04em; text-align:left; cursor:default; }
   .kb-count { min-width:22px; padding:3px 7px; border:1px solid var(--line); border-radius:999px; background:var(--panel); color:var(--muted);
     font:600 10.5px/1.2 var(--mono); text-align:center; }
-  .kb-sub { margin:0 4px 6px; color:var(--faint); font:400 10.5px/1.4 var(--mono); }
+  .kb-sub { margin:0 4px 6px; color:var(--muted); font:400 10.5px/1.4 var(--mono); }
+  .kb-sub.is-old { color:var(--warn); }
   .kb-list { display:flex; flex-direction:column; gap:8px; min-height:56px; margin:0; padding:0; list-style:none; }
   .kcol[data-n="0"] .kb-list::after { content:'Nothing here'; display:block; padding:14px 10px; border:1px dashed var(--line); border-radius:var(--r);
     color:var(--faint); font:400 11px/1.4 var(--mono); text-align:center; }
@@ -737,17 +743,15 @@ const html = `${STAMP}
   .kb-card[data-state="ready"] { border-left-color:var(--info); }
   .kb-card[data-state="blocked"] { border-left-color:var(--crit); }
   .kb-card[data-state="review"] { border-left-color:var(--warn); }
-  .kb-card.kb-dragging { opacity:.4; }
-  .kb-ph { height:44px; border:2px dashed var(--ok); border-radius:var(--r); background:var(--ok-bg); list-style:none; }
+  .kb-card[data-def] { border-left-color:var(--line); }
   .kb-top { display:flex; align-items:center; gap:8px; }
   .kb-rank { flex:none; display:grid; place-items:center; min-width:22px; height:22px; padding:0 5px; border-radius:999px;
     background:var(--ink); color:var(--ground); font:700 11px/1 var(--mono); }
   .kb-id { flex:1; min-width:0; font:600 12.5px/1.3 var(--mono); letter-spacing:-.01em; overflow-wrap:anywhere; }
-  .kb-grip { flex:none; padding:2px 6px; color:var(--faint); font:700 14px/1 var(--mono); letter-spacing:-2px; cursor:grab; user-select:none; touch-action:none; }
-  .kb-board:not(.kb-on) .kb-grip { display:none; }
   .kb-title { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; line-clamp:3; overflow:hidden; overflow-wrap:anywhere;
     margin:6px 0 0; color:var(--muted); font:400 12px/1.45 var(--sans); }
   .kb-open .kb-title { display:block; overflow:visible; }
+  .kb-reason { margin:7px 0 0; padding-left:8px; border-left:2px solid var(--line); color:var(--ink); font:400 12px/1.45 var(--sans); overflow-wrap:anywhere; }
   .kb-meta, .kb-holder { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:8px; }
   .kb-track, .kb-prio, .kb-lease { color:var(--muted); font:500 10.5px/1.4 var(--mono); overflow-wrap:anywhere; }
   .kb-who { color:var(--live); font:600 11px/1.4 var(--mono); }
@@ -777,10 +781,10 @@ const html = `${STAMP}
   .kb-ro-detail > summary { padding:4px 0; color:var(--info); font:500 11px/1.4 var(--mono); cursor:pointer; list-style-position:inside; }
   .kb-ro-detail > summary:hover { text-decoration:underline; }
   .kb-ro-detail[open] > summary { margin-bottom:8px; }
-  .kb-chip, .kb-sync { display:inline-flex; max-width:100%; padding:3px 8px; border:1px solid var(--line); border-radius:999px; background:var(--panel-2);
+  .kb-sync { display:inline-flex; max-width:100%; padding:3px 8px; border:1px solid var(--line); border-radius:999px; background:var(--panel-2);
     color:var(--muted); font:600 10px/1.4 var(--mono); letter-spacing:.03em; overflow-wrap:anywhere; }
-  .kb-chip[hidden], .kb-sync[hidden] { display:none; }
-  .kb-chip[data-k="pending"], .kb-sync[data-k="pending"] { color:var(--warn); background:var(--warn-bg); border-color:color-mix(in srgb,var(--warn) 30%,transparent); }
+  .kb-sync[hidden] { display:none; }
+  .kb-sync[data-k="pending"] { color:var(--warn); background:var(--warn-bg); border-color:color-mix(in srgb,var(--warn) 30%,transparent); }
   .kb-sync[data-k="synced"] { color:var(--ok); background:var(--ok-bg); border-color:color-mix(in srgb,var(--ok) 30%,transparent); }
   .kb-plain { margin-top:8px; }
   .kb-plain[hidden], .kb-plain-out[hidden] { display:none; }
@@ -802,18 +806,16 @@ const html = `${STAMP}
   .kb-why { margin:0; color:var(--muted); font:400 10.5px/1.4 var(--mono); }
   .kb-why:empty { display:none; }
   .kb-ctl { display:flex; flex-wrap:wrap; align-items:flex-end; gap:6px; margin-top:9px; }
-  .kb-btn, .kb-to { min-height:30px; padding:6px 10px; border:1px solid var(--line); border-radius:6px; background:var(--panel);
+  .kb-btn { min-height:30px; padding:6px 10px; border:1px solid var(--line); border-radius:6px; background:var(--panel);
     color:var(--ink); font:500 11px/1 var(--mono); cursor:pointer; }
-  .kb-btn:hover:not(:disabled), .kb-to:hover:not(:disabled) { border-color:var(--muted); }
-  .kb-btn:disabled, .kb-to:disabled { color:var(--faint); cursor:not-allowed; opacity:.6; }
-  .kb-mv { display:flex; flex-direction:column; align-items:stretch; gap:4px; flex:1 1 110px; min-width:0; color:var(--muted); font:500 10.5px/1 var(--mono); }
-  .kb-to { width:100%; min-width:0; }
-  /* The flag above the buttons: Done chip with Undo, a failed write, or the note of the last move. Made by the page script. */
+  .kb-btn:hover:not(:disabled) { border-color:var(--muted); }
+  .kb-btn:disabled { color:var(--faint); cursor:not-allowed; opacity:.6; }
+  /* The flag above the buttons: Done chip with Undo, or a failed write. Made by the page script. */
   .kb-flag { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; margin-top:9px; color:var(--muted); font:500 11px/1.4 var(--mono); overflow-wrap:anywhere; }
   .kb-flag[hidden], .kb-undo[hidden] { display:none; }
   .kb-flag[data-k="crit"] { color:var(--crit); }
-  /* Columns: 1 up to 720px, 3 (two rows) from 721px, 6 from 1360px. */
-  @media (min-width:1360px) { .kb-board { grid-template-columns:repeat(6,minmax(0,1fr)); } }
+  /* Columns: 1 up to 720px, 3 (three rows) from 721px, 7 from 1360px. */
+  @media (min-width:1360px) { .kb-board { grid-template-columns:repeat(7,minmax(0,1fr)); } }
   /* From 721px each column scrolls inside itself. The head is outside the list, so it stays in view. The phone scrolls the page. */
   @media (min-width:721px) { .kb-list { max-height:calc(100vh - 190px); overflow-y:auto; } }
   /* Desktop (a mouse, over 720px): one board that scrolls sideways. Use .kb-board, not the id: By band must still hide it. */
@@ -827,13 +829,11 @@ const html = `${STAMP}
     .kcol[data-col="scheduled"][data-n="0"] { flex-basis:220px; }
     .kb-list { flex:1 1 0; min-height:0; max-height:none; margin:0 -4px; padding:2px 4px 8px; position:relative; scrollbar-gutter:stable; }
     .kb-h { margin-bottom:17px; }
-    .kb-sub { margin:-17px 4px 2px; color:var(--muted); }
+    .kb-sub { margin:-17px 4px 2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .kcol[data-n="0"] .kb-list::after { color:var(--muted); }
     .kcol[data-col="waiting"]:not([data-n="0"]) .kb-count { border-color:var(--warn); background:var(--warn-bg); color:var(--warn); }
     .kb-id { font-size:11.5px; color:var(--muted); }
     .kb-title { margin-top:4px; color:var(--ink); font-size:13px; }
-    .kb-ctl { flex-wrap:nowrap; }
-    .kb-mv { flex:1 1 96px; font-size:0; gap:0; }
     /* Scrollbars: no scrollbar-width or scrollbar-color for Edge (Chromium 121+ then ignores ::-webkit-scrollbar). Firefox gets them in the @supports. */
     .kb-board { --sb:color-mix(in srgb,var(--muted) 80%,var(--panel-2)); }
     :is(.kb-board,.kb-list)::-webkit-scrollbar { width:10px; height:10px; }
@@ -853,6 +853,7 @@ const html = `${STAMP}
     .kb-card[data-state="ready"] { --sc:var(--info); }
     .kb-card[data-state="blocked"] { --sc:var(--crit); }
     .kb-card[data-state="review"] { --sc:var(--warn); }
+    .kb-card[data-def] { --sc:transparent; }
     .kb-card:hover, .kb-done-card:hover { border-color:color-mix(in srgb,var(--muted) 45%,var(--line)); }
     .kb-count { background:transparent; }
     .kb-rank { background:var(--panel-2); color:var(--ink); box-shadow:inset 0 0 0 1px var(--line); }
@@ -860,8 +861,6 @@ const html = `${STAMP}
     .kb-ctl { margin-top:8px; }
     .kb-btn:active:not(:disabled) { background:var(--panel-2); }
     .kb-btn:disabled { opacity:1; background:transparent; }
-    .kb-grip { padding:4px 6px; }
-    .kb-card:hover .kb-grip { color:var(--muted); }
     .kb-head:focus-visible { outline-offset:-2px; }
   }
   @media (max-width:720px) {
@@ -874,21 +873,17 @@ const html = `${STAMP}
   @media (pointer:coarse), (max-width:720px) {
     .kb-ro-detail > summary { min-height:44px; box-sizing:border-box; padding:4px 0; }
     .dn-all, .lt-more { min-height:44px; }
-    .kb-head, .kb-more, .kb-btn, .kb-to, .kb-st, .kb-bd { min-height:44px; }
+    .kb-head, .kb-more, .kb-btn, .kb-st, .kb-bd { min-height:44px; }
     .kb-btn { min-width:44px; }
     .kb-more { padding:4px 10px 4px 0; }
     .vt, .chip, .themebtn { min-height:44px; }
     button, select, .vt, .chip { touch-action:manipulation; }
     /* 16px stops iOS zooming into a focused field or select. font-size only: the mono family stays. */
-    .kb-st, .kb-bd, .kb-note, .kb-q, .kb-to { font-size:16px; }
+    .kb-st, .kb-bd, .kb-note, .kb-q { font-size:16px; }
     .kb-title { font-size:14px; }
+    .kb-reason { font-size:14px; }
     .kb-track, .kb-prio, .kb-lease, .kb-dl dd { font-size:12px; }
     .kb-btn { font-size:13px; }
-    /* The Move to word is a bare text node; the select has its own aria-label and its own 16px. */
-    .kb-mv { font-size:0; gap:0; }
-  }
-  @media (pointer:coarse) {
-    .kb-grip { display:none; }
   }
 
   /* Band. P0 is filled, P1 and P2 are outlined, Unsorted is dashed. Small text uses --muted: --faint is below 4.5:1 here.
@@ -928,8 +923,7 @@ const html = `${STAMP}
   .kb-wait { flex-basis:100%; }
   .bb-empty { margin:0; padding:14px 10px; border:1px dashed var(--line); border-radius:var(--r); color:var(--muted); font:400 11px/1.4 var(--mono); text-align:center; }
   .bb-q { grid-column:1 / -1; }
-  .bb-note, .dep-unk { margin:0 0 10px; color:var(--muted); font:400 11.5px/1.4 var(--mono); }
-  [data-view="columns"] .bb-note { display:none; }
+  .dep-unk { margin:0 0 10px; color:var(--muted); font:400 11.5px/1.4 var(--mono); }
 
   @media (max-width:1080px) { .lane { grid-template-columns:3px minmax(160px,1.4fr) 92px 130px 56px; } .lane .scope { display:none; } }
   @media (max-width:720px) { .lane { grid-template-columns:3px 1fr 56px; } .lane .own { display:none; } }
@@ -948,7 +942,7 @@ const html = `${STAMP}
     .counters { margin:0; padding:12px 20px 0; width:100%; }
     /* Keep open lanes, held now and blocked: children 1, 2 and 4 of .counters. This is order-bound; a test reads the markup order. */
     .counters .ctr:nth-child(3), .counters .ctr:nth-child(n+5) { display:none; }
-    #priorities .sec-head p, .bb-note { display:none; }
+    #priorities .sec-head p { display:none; }
     [data-view="band"] .kb-status[data-k="idle"], [data-view="band"] .kb-status[data-k="ok"] { display:none; }
     .kb-bar:has(.kb-status[data-k="crit"]) { position:sticky; top:var(--top-h); z-index:20; padding:6px 0; background:var(--ground); }
     html { scroll-padding-top:calc(var(--top-h) + var(--bar-h,0px) + 8px); }
@@ -958,8 +952,6 @@ const html = `${STAMP}
     .bb-row { cursor:pointer; touch-action:manipulation; }
     .stripe { grid-row:1/3; }
     .lane .state-c { grid-area:2/2; padding:0 13px 10px; }
-    .kcol[data-col="later"] { order:1; }
-    .kcol[data-col="progress"], .kcol[data-col="done"] { order:2; }
     .kcol.kb-capped .kb-list > :nth-child(n+${LATER_CAP + 1}) { display:none; }
     .kcol.kb-capped:not(.kb-collapsed) .lt-foot { display:block; }
   }
@@ -978,8 +970,9 @@ const html = `${STAMP}
     <div class="counters">
       <span class="ctr"><b>${open.length}</b><span>open lanes</span></span>
       <span class="ctr is-ok"><b>${held}</b><span>held now</span></span>
-      <span class="ctr"><b>${claimable}</b><span>claimable</span></span>
-      <span class="ctr${byState('blocked') ? ' is-crit' : ''}"><b>${byState('blocked')}</b><span>blocked</span></span>
+      <span class="ctr"><b>${claimable.length}</b><span>claimable</span></span>
+      <span class="ctr${PLACED.columns.blocked.length ? ' is-crit' : ''}"><b>${PLACED.columns.blocked.length}</b><span>blocked</span></span>
+      <span class="ctr"><b>${PLACED.deferred}</b><span>deferred</span></span>
       <span class="ctr is-ok"><b>${sessions.length}</b><span>active (${STALE_MINUTES} min)</span></span>
       <span class="ctr"><b>${quietCount}</b><span>open, quiet</span></span>
 ${procSummary ? `      <span class="ctr${procSummary.unmatchedPids.length ? ' is-crit' : ''}" title="claude.exe processes on this machine whose start time matches a live session${procSummary.unmatchedPids.length ? `; no session for pid ${procSummary.unmatchedPids.join(', ')}` : ''}"><b>${procSummary.matched}/${procSummary.total}</b><span>claude.exe matched</span></span>
@@ -989,28 +982,22 @@ ${procSummary ? `      <span class="ctr${procSummary.unmatchedPids.length ? ' is
 
 <div class="wrap">
 
-  ${KANBAN ? `<section id="priorities" aria-labelledby="kb-title" data-view="band">
+  ${KANBAN ? `<section id="priorities" aria-labelledby="kb-title" data-view="columns">
     <div class="sec-head">
       <h2 id="kb-title">Priorities</h2>
-      <p>By band lists open lanes by importance, P0 first. Columns is the drag board, with read-only Scheduled and reminders and Done columns. Drag, or use Do next and Move to, to reorder. Your order saves to this board and Claude reads it.</p>
+      <p>${KB_INTRO}</p>
     </div>
     ${VIEW_BAR}${DEP_UNK}
     <div class="kb-bar">
-      <p class="kb-status" id="kb-status" role="status" data-k="idle">Default order. Saved order not loaded yet.</p>
-      <span class="kb-chip" id="kb-order" data-k="pending" hidden>Order not yet synced to sessions</span>
+      <p class="kb-status" id="kb-status" role="status" data-k="idle">Card notes not loaded yet.</p>
     </div>
-    <p class="bb-note">${BB_NOTE}</p>
     ${BB_HTML}
     <div class="sr" id="kb-live" aria-live="polite"></div>
     <div class="kb-board" id="kb-board" role="region" aria-label="Priorities columns">
-      ${kbScheduledColumn()}
-      ${KB_COLS.map(([k, name]) => kbColumn(k, name, kbPlaced[k], true)).join('')}
-      ${kbColumn('progress', 'In progress', kbPlaced.inProgress, false)}
-      ${kbDoneColumn()}
+      ${kbColumns()}
     </div>
     <script type="application/json" id="kb-data">${kbJson}</script>
-    <script type="application/json" id="kb-sched">${kbSchedJson}</script>
-  </section>` :`<section id="priorities" class="kb-ro" aria-labelledby="kb-title" data-view="band">
+  </section>` :`<section id="priorities" class="kb-ro" aria-labelledby="kb-title" data-view="columns">
     <div class="sec-head">
       <h2 id="kb-title">Priorities</h2>
       <p>${KB_RO_INTRO}</p>
@@ -1018,10 +1005,7 @@ ${procSummary ? `      <span class="ctr${procSummary.unmatchedPids.length ? ' is
     ${VIEW_BAR}${DEP_UNK}
     ${BB_HTML}
     <div class="kb-board" id="kb-board" role="region" aria-label="Priorities columns">
-      ${kbScheduledColumn(true)}
-      ${KB_COLS.map(([k, name]) => kbColumn(k, name, kbPlaced[k], true, true)).join('')}
-      ${kbColumn('progress', 'In progress', kbPlaced.inProgress, false, true)}
-      ${kbDoneColumn(true)}
+      ${kbColumns(true)}
     </div>
   </section>`}
 
@@ -1063,9 +1047,10 @@ ${procSummary ? `      <span class="ctr${procSummary.unmatchedPids.length ? ' is
     </div>
     <div class="filters" role="group" aria-label="Filter lanes by state">
       <button class="chip" data-g="state" data-f="open" aria-pressed="true">open ${open.length}</button>
-      <button class="chip" data-g="state" data-f="ready" aria-pressed="false">claimable ${claimable}</button>
+      <button class="chip" data-g="state" data-f="claim" aria-pressed="false">claimable ${claimable.length}</button>
       <button class="chip" data-g="state" data-f="held" aria-pressed="false">held ${held}</button>
-      <button class="chip" data-g="state" data-f="blocked" aria-pressed="false">blocked ${byState('blocked')}</button>
+      <button class="chip" data-g="state" data-f="blocked" aria-pressed="false">blocked ${PLACED.columns.blocked.length}</button>
+      <button class="chip" data-g="state" data-f="deferred" aria-pressed="false">deferred ${PLACED.deferred}</button>
       <button class="chip" data-g="state" data-f="all" aria-pressed="false">all ${lanes.length}</button>
     </div>
     <div class="filters" role="group" aria-label="Filter lanes by band">
@@ -1155,7 +1140,7 @@ ${procSummary ? `      <span class="ctr${procSummary.unmatchedPids.length ? ' is
       try { window.localStorage.setItem(k, v); } catch (e) { }
     }
 
-    // Priorities: By band (default) or Columns.
+    // Priorities: Columns (default) or By band.
     var pri = document.getElementById('priorities');
     function setView(v, save) {
       if (!pri) return;
@@ -1179,7 +1164,7 @@ ${procSummary ? `      <span class="ctr${procSummary.unmatchedPids.length ? ' is
     all('.vt[data-g="view"]').forEach(function (b) {
       b.addEventListener('click', function () { setView(b.dataset.v, true); });
     });
-    setView(lsGet('lb-view', ['band', 'columns']) || 'band', false);
+    setView(lsGet('lb-view', ['band', 'columns']) || 'columns', false);
     window.addEventListener('resize', fitBoard);
     if (window.ResizeObserver) {
       var fro = new ResizeObserver(fitBoard);
@@ -1192,7 +1177,7 @@ ${procSummary ? `      <span class="ctr${procSummary.unmatchedPids.length ? ' is
     var fBand = null;
     function stateMatch(f, lane) {
       var st = lane.dataset.state, held = lane.dataset.held === '1';
-      return f === 'all' ? true : f === 'open' ? st !== 'done' : f === 'held' ? held : st === f && !(f === 'ready' && lane.dataset.waits);
+      return f === 'all' ? true : f === 'open' ? st !== 'done' : f === 'held' ? held : f === 'claim' ? lane.dataset.claim === '1' : lane.dataset.aside === f;
     }
     // Group headings: "N open / M" counted from the lanes now inside each group. A group with nothing visible is noise, not structure.
     function recount() {

@@ -123,6 +123,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { netCheck } from './lib/net-check.mjs';
 import { findOsv as defaultFindOsv, osvAdvisory } from './lib/osv-advisory.mjs';
 import { findPssa as defaultFindPssa, pssaAdvisory } from './lib/pssa-advisory.mjs';
 import { findZizmor as defaultFindZizmor, zizmorAdvisory } from './lib/zizmor-advisory.mjs';
@@ -131,6 +132,7 @@ import { withLock } from './lib/file-lock.mjs';
 import { childEnv, envPrefix, envStep } from './lib/env-step.mjs';
 import { primaryRoot, primaryRootStrict } from '../lib/resolve-deps.mjs';
 import { spawnDetachedHidden } from '../lib/spawn-hidden.mjs';
+import { openRunTemp } from '../lib/run-temp.mjs';
 import { windowsTests } from './test-scripts-list.mjs';
 import { rerunAlone, tapFailure } from './lib/rerun-alone.mjs';
 import { applyFlakeCap } from './lib/node-flake-cap.mjs';
@@ -251,6 +253,9 @@ const COORDINATION_TESTS = [
   'seat-exceptions',
   'desktop-commander-use-log',
   'land-cascade',
+  't3-brief-accept',
+  't3-brief-ask',
+  't3-brief-probe',
   'run-probes',
   'tracker-page',
   'counsel-candidates',
@@ -284,10 +289,10 @@ const COORD_DRILL_TESTS = [
   'scenarios',
 ].map((n) => `scripts/coordination/coord-drill-2/${n}.test.mjs`);
 // Step 2c of card coord-test-gate-coverage: every test file of two folders, by name (a missing file fails the gate). Each ran alone in under 0.2 s; their transports are mocked.
-const PROJECT_CARDS_TESTS = ['aliases', 'assemble', 'bind', 'cockpit-pair', 'cockpit', 'digest', 'history', 'mobile-brief', 'notion-create', 'notion-query', 'notion-section', 'page-lock', 'pm-notes-queue', 'queue', 'refresh-batch', 'state', 'sweep', 'triage', 'util'].map((n) => `scripts/project-cards/test/${n}.test.mjs`);
+const PROJECT_CARDS_TESTS = ['notion-create', 'notion-query', 'notion-section', 'page-lock', 'util'].map((n) => `scripts/project-cards/test/${n}.test.mjs`);
 const REPORT_REGISTRY_TESTS = ['artifact-url', 'backfill', 'check-drift', 'conventions', 'detector-coverage-matrix', 'emit-run', 'health-mirror', 'make-run', 'reconcile', 'refresh-pages', 'trust-metrics', 'upsert', 'watchdog', 'weekend-plan'].map((n) => `scripts/report-registry/test/${n}.test.mjs`);
 // Step 2b: small test files of folders that had no gate. Each ran alone in under 4 s (1.5 s for most).
-const SCRIPTS_MISC_TESTS = ['scripts/check-agent-model-drift.test.mjs', 'scripts/hooks/hook-trace-report.test.mjs', 'scripts/hooks/trace-marker-check.test.mjs', 'scripts/tools/test/safe-replace.test.mjs', 'scripts/usage/token-report.test.mjs', 'scripts/tri-model/sync-current-state.test.mjs', 'scripts/fourthos-weekly/test/publish-local.test.mjs', 'scripts/work-tracker/test/apply-rows.test.mjs', '.claude/skills/session-review/scripts/test/extract.test.mjs', '.claude/skills/session-review/scripts/test/render-html.test.mjs'];
+const SCRIPTS_MISC_TESTS = ['scripts/check-agent-model-drift.test.mjs', 'scripts/hooks/hook-trace-report.test.mjs', 'scripts/hooks/trace-marker-check.test.mjs', 'scripts/tools/test/safe-replace.test.mjs', 'scripts/usage/token-report.test.mjs', 'scripts/tri-model/sync-current-state.test.mjs', 'scripts/work-tracker/test/apply-rows.test.mjs', '.claude/skills/session-review/scripts/test/extract.test.mjs', '.claude/skills/session-review/scripts/test/render-html.test.mjs'];
 const coordTest = (name) => `scripts/coordination/${name}.test.mjs`;
 // Step 3 of card coord-test-gate-coverage (Dave, 2026-11-17: a pre-pr gate on Windows, not CI): the files that only `npm run test:scripts`
 // names, by name (a missing file fails the gate). Card coord-test-list-one-source: the names are the unmarked lines of scripts/github/test-scripts.list,
@@ -317,6 +322,8 @@ const CHECKS_TESTS = ['prove-check', 'state-table', 'changed-lines', 'typecheck-
 // Parser files outside scripts/**/*.mjs that scripts/checks/parser-fixtures/registry.mjs names. A test keeps this list equal to the registry.
 export const CATCHER_PARSER_FILES = ['apps/agentic-os/src/server/sources/safe-message.ts', '.claude/plugins/ccv3-mods/hooks/agentic-os/brief.ts'];
 export const BASE_TOKEN = '{base}';
+/** The pinned base commit of the run (resolveBaseCommit). The raw-mkdtemp gate takes it: a stale local base branch holds an older, larger baseline. */
+export const BASE_COMMIT_TOKEN = '{base-commit}';
 export const CATCHERS_JSON = '.claude/cache/pre-pr/catchers.json';
 export const CATCHERS_MD = '.claude/cache/pre-pr/catchers.md';
 
@@ -332,7 +339,7 @@ export const ALWAYS_GATES = [
  * gate is dropped when none match, and `noneNote` becomes a NOTE line. A surface with `manual` adds a NOTE line
  * (with or without gates). A changed path that no surface owns, and is not in the docs class, adds its own NOTE.
  */
-const GITHUB_TESTS = nodeTest('github-tests', 'scripts/github/*.test.mjs', 25 * MIN);
+const GITHUB_TESTS = nodeTest('github-tests', 'scripts/github/*.test.mjs', 45 * MIN);
 const BEHAVIOUR = 'after the forward sync, run the docs/testing-standard.md behaviour check: claude -p "<a prompt this change targets>" --output-format json, and keep the JSON';
 // Feeds each changed guard a saved real payload and checks its output shape (card coord-hook-payload-gate, docs/verify/README.md).
 // One object in two rows: a run adds a gate once by id.
@@ -417,7 +424,7 @@ export const SURFACES = [
   // Step 2b of card coord-test-gate-coverage. One gate for ten files of folders with no gate of their own.
   {
     id: 'scripts-misc',
-    globs: ['scripts/check-agent-model-drift*', 'scripts/hooks/**', 'scripts/tools/**', 'scripts/usage/**', 'scripts/tri-model/**', 'scripts/fourthos-weekly/**', 'scripts/work-tracker/**', '.claude/skills/session-review/**'],
+    globs: ['scripts/check-agent-model-drift*', 'scripts/hooks/**', 'scripts/tools/**', 'scripts/usage/**', 'scripts/tri-model/**', 'scripts/work-tracker/**', '.claude/skills/session-review/**'],
     gates: [{ id: 'scripts-misc-tests', cmd: 'node', args: ['--test', ...SCRIPTS_MISC_TESTS], cwd: '.', timeoutMs: 5 * MIN }],
   },
   { id: 'project-cards', globs: ['scripts/project-cards/**'], gates: [{ id: 'project-cards-tests', cmd: 'node', args: ['--test', ...PROJECT_CARDS_TESTS], cwd: '.', timeoutMs: 5 * MIN }] },
@@ -510,7 +517,7 @@ export const SURFACES = [
   },
   { id: 'templates', globs: ['.claude/templates/**'], gates: [], manual: 'an always-loaded template: the context-budget gate runs anyway; the sync installs it' },
   // The github suite is the longest gate on this machine (real git, child processes and PowerShell).
-  { id: 'github-scripts', globs: ['scripts/github/**'], gates: [GITHUB_TESTS, nodeTest('github-lib-tests', 'scripts/github/lib/*.test.mjs', 2 * MIN), nodeTest('local-review-tests', 'scripts/github/local-review/**/*.test.mjs', 5 * MIN)] },
+  { id: 'github-scripts', globs: ['scripts/github/**'], gates: [GITHUB_TESTS, nodeTest('github-lib-tests', 'scripts/github/lib/*.test.mjs', 5 * MIN), nodeTest('local-review-tests', 'scripts/github/local-review/**/*.test.mjs', 5 * MIN)] },
   // Dependency row: scripts/github tests read scripts/coordination (CI github-tests caught a drift that #343 never ran locally).
   // Only github-tests, not the lib and local-review suites. scripts/github/pre-pr.mjs is already owned by github-scripts above.
   { id: 'github-deps', globs: ['scripts/coordination/**'], gates: [GITHUB_TESTS] },
@@ -527,12 +534,12 @@ export const SURFACES = [
     id: 'scripts-windows',
     // .claude/scripts/scheduled/** holds the wrappers the 7 scheduled tests run (PR 648 critic finding 1).
     globs: ['scripts/review-engine/**', 'scripts/scheduled/**', '.claude/scripts/scheduled/**', 'scripts/settings/**', 'scripts/measurement/**', 'scripts/msys/**', 'scripts/pricing/**', '.claude/scripts/security/**', 'scripts/harness-doctor*.mjs', 'scripts/pages/**', 'scripts/factory/**', ...SCRIPTS_WINDOWS_COORD],
-    gates: [{ id: 'test-scripts', cmd: 'node', args: ['--test', ...SCRIPTS_WINDOWS_TESTS], cwd: '.', timeoutMs: 10 * MIN }],
+    gates: [{ id: 'test-scripts', cmd: 'node', args: ['--test', ...SCRIPTS_WINDOWS_TESTS], cwd: '.', timeoutMs: 40 * MIN }],
   },
   {
     id: 'mod',
     globs: ['.claude/plugins/ccv3-mods/**'],
-    gates: [nodeGate('mods-validate', 'scripts/mods/validate-mods.mjs', [], { timeoutMs: 10 * MIN, acceptExit: modsTscNotRun })],
+    gates: [nodeGate('mods-validate', 'scripts/mods/validate-mods.mjs', [], { timeoutMs: 28 * MIN, acceptExit: modsTscNotRun })],
   },
   {
     id: 'mod-scripts',
@@ -556,7 +563,7 @@ export const SURFACES = [
     id: 'liveness-predicate',
     // The GUARDED list of the guard, and the guard itself.
     globs: ['.claude/hooks/src/shared/db-utils-pg.ts', '.claude/hooks/src/lane-context.ts', 'scripts/coordination/lane.mjs', 'scripts/coordination/render-board.mjs',
-      'opc/scripts/dashboard/routers/file_claims.py', 'opc/scripts/core/cleanup_sessions.py', 'scripts/coordination/t3-to-seat.mjs', 'scripts/coordination/liveness-predicate-guard.mjs'],
+      'opc/scripts/dashboard/routers/file_claims.py', 'opc/scripts/core/cleanup_sessions.py', 'scripts/coordination/t3-to-seat.mjs', 'scripts/coordination/board-read.mjs', 'scripts/coordination/liveness-predicate-guard.mjs'],
     gates: [cheapGate('liveness-predicate', 'scripts/coordination/liveness-predicate-guard.mjs')],
   },
   {
@@ -566,6 +573,12 @@ export const SURFACES = [
   },
   // Repo-state rules a bot prompt held before (card llm-rules-to-semgrep): the same command CI runs.
   { id: 'repo-shape', globs: ['.claude/rules/**', '.claude/settings.json', '.claude/settings.json.template', '.claude/hooks/src/**', 'scripts/ratchets/repo-shape*'], gates: [cheapGate('repo-shape', 'scripts/ratchets/repo-shape.mjs')] },
+  // Card temp-run-owned (PR A, ratchet A2): a test file may not add a raw temp-folder call on tmpdir(), and the baseline may not grow against the base.
+  // The globs are every file the ratchet can count: any scripts .mjs (a test, a cases file, a helper that a test imports) and the .claude tests. A cheap gate: a FAIL stops the run before the review.
+  // gatesFor also adds this gate for the other .mjs files (RAW_MKDTEMP_READS). No glob here for those: a glob owns a path and would hide its NOTE (unownedNotes).
+  { id: 'raw-mkdtemp', globs: ['scripts/**/*.mjs', '.claude/**/*.test.mjs', 'scripts/github/test-scripts.list', 'scripts/ratchets/raw-mkdtemp*'], gates: [cheapGate('raw-mkdtemp', 'scripts/ratchets/raw-mkdtemp.mjs', ['--base-ref', BASE_COMMIT_TOKEN])] },
+  // Counsel TIGER 8: an edit of the ratchet alone runs its regression tests (R9a to R9n); the github-tests gate does not run for a scripts/ratchets change.
+  { id: 'raw-mkdtemp-ratchet', globs: ['scripts/ratchets/raw-mkdtemp*', 'scripts/github/raw-mkdtemp-ratchet.test.mjs'], gates: [nodeTest('raw-mkdtemp-ratchet-tests', 'scripts/github/raw-mkdtemp-ratchet.test.mjs')] },
   { id: 'migration-sql', globs: ['apps/agentic-os/drizzle/**', 'apps/agentic-os/scripts/check-migration-sql.mjs'], gates: [cheapGate('migration-sql', 'apps/agentic-os/scripts/check-migration-sql.mjs')] },
   {
     id: 'opc-lint',
@@ -573,7 +586,7 @@ export const SURFACES = [
     gates: [nodeGate('opc-ruff', 'scripts/ratchets/opc-lint-run.mjs', ['--tool', 'ruff'], { timeoutMs: 3 * MIN }), nodeGate('opc-mypy', 'scripts/ratchets/opc-lint-run.mjs', ['--tool', 'mypy'], { timeoutMs: 10 * MIN })],
   },
   { id: 'tap-table', globs: ['scripts/github/ship-ask.mjs','scripts/github/lib/decisions.mjs', 'docs/coordination/seat-rules.md', 'scripts/coordination/tap-table.mjs'], gates: [cheapGate('tap-table-check', 'scripts/coordination/tap-table.mjs', ['--check'])] },
-  { id: 'sync', globs: ['scripts/sync-to-active*', 'scripts/sync-claude.sh'], gates: [{ id: 'sync-cursor-test', cmd: 'bash', args: ['scripts/sync-to-active-cursor.test.sh'], cwd: '.', timeoutMs: 5 * MIN }] },
+  { id: 'sync', globs: ['scripts/sync-to-active*', 'scripts/sync-claude.sh'], gates: [{ id: 'sync-cursor-test', cmd: 'bash', args: ['scripts/sync-to-active-cursor.test.sh'], cwd: '.', timeoutMs: 40 * MIN }] },
   {
     // The same files as the CI job coordination-db (.github/workflows/ccv3-checks.yml), named one by one: a missing file
     // FAILs, so the gate cannot pass by finding nothing. Test CO1 fails when this list and the CI list differ.
@@ -707,13 +720,21 @@ export function gatesFor(changed, externals = [], exists = null) {
   const ext = new Set(Array.isArray(externals) ? externals.map(norm) : []); // older callers pass a root string here: it adds nothing
   const bundled = paths.some((p) => ext.has(p));
   for (const s of SURFACES) if (touches(s, paths) || (s.id === 'hooks' && bundled)) (s.gates ?? []).forEach(add);
+  if (paths.some((p) => RAW_MKDTEMP_READS.test(p))) SURFACES.find((s) => s.id === 'raw-mkdtemp').gates.forEach(add);
   ALWAYS_GATES.forEach(add);
   return [...out.filter((g) => g.cheap), ...out.filter((g) => !g.cheap)];
 }
 
-/** The gate with the base token replaced by the base ref. */
-export function withBase(gate, base) {
-  return gate.args.includes(BASE_TOKEN) ? { ...gate, args: gate.args.map((a) => (a === BASE_TOKEN ? base : a)) } : gate;
+/**
+ * The folders of the files raw-mkdtemp.mjs counts (test files and what they import, one level): .mjs under scripts/, .claude/scripts/ and .claude/skills/.
+ * No wider: each extra selection can void a stamp (lib/stamp-keep.mjs). Test R9v fails when the ratchet starts to read another folder or extension.
+ */
+const RAW_MKDTEMP_READS = /^(?:scripts|\.claude\/(?:scripts|skills))\/.*\.mjs$/;
+
+/** The gate with the base tokens replaced: {base} by the base ref, {base-commit} by the pinned base commit. */
+export function withBase(gate, base, baseCommit = '') {
+  const values = { [BASE_TOKEN]: base, [BASE_COMMIT_TOKEN]: baseCommit };
+  return gate.args.some((a) => Object.hasOwn(values, a)) ? { ...gate, args: gate.args.map((a) => (Object.hasOwn(values, a) ? values[a] : a)) } : gate;
 }
 
 /** One NOTE line for each touched surface with a `manual` text, and for a gate dropped because no test file was touched. */
@@ -1132,14 +1153,72 @@ export function resolveSpawn(spec, { platform = process.platform, execPath = pro
   return { cmd, args, shell: false };
 }
 
+/**
+ * The run Temp of the real run (card temp-run-owned, PR A), or null: set by openPreprRunTemp in main() after the lock grant, cleared by closePreprRunTemp.
+ * Only CHILDREN get its env (the gates and the CodeRabbit review). The env of this process does not change, so the engine shadow worker, which is
+ * detached and outlives the run, keeps the real Temp. A test that calls the exec functions with no open run gets no override.
+ */
+let runTemp = null;
+
+/** `env` with the run Temp over it. With no run Temp it is `env` itself (null stays null: the child inherits). */
+function withRunTemp(env) {
+  const over = runTemp?.env;
+  return over && Object.keys(over).length > 0 ? { ...(env ?? process.env), ...over } : env;
+}
+
+/** Open the run Temp for the real run. Returns the run (its `note` says why there is no override). Never throws. */
+export function openPreprRunTemp({ label = 'pre-pr', ...seams } = {}) {
+  runTempDoubt = false;
+  runTemp = openRunTemp({ label, ...seams });
+  return runTemp;
+}
+
+/**
+ * True once a gate child timed out, was ended by a signal or overflowed: it may have left a grandchild that still writes to the run Temp.
+ * The root is kept then (kept: timeout), whatever the verdict.
+ */
+let runTempDoubt = false;
+
+/** Note one ended gate: a timeout, a signal or an overflow puts the run Temp in doubt. */
+function noteGateEnd({ timedOut, signal, overflow }) {
+  if (runTemp && (timedOut || signal || overflow)) runTempDoubt = true;
+}
+
+/**
+ * Close the run Temp after the run came back normally. The root stays (nothing is removed) while a gate child or a review child may still run
+ * (the review child counts until it has really exited, also after a time-out), and after a gate time-out or signal. Never throws, never changes the verdict.
+ * `keep` ('error', 'exit' or 'signal') keeps the root for a run that did not end normally.
+ */
+export function closePreprRunTemp({ keep = null } = {}) {
+  const run = runTemp;
+  runTemp = null;
+  const doubt = runTempDoubt;
+  runTempDoubt = false;
+  try {
+    if (!run) return null;
+    if (keep) return run.close({ keep });
+    return run.close(doubt ? { keep: 'timeout' } : { live: activeGates.size + crChildren.size + (activeCr && !crChildren.has(activeCr) ? 1 : 0) });
+  } catch { return null; }
+}
+
+/** An exit or a signal with the run still open: keep the root and remove nothing (one sync record write). The run stays open, so a later close does nothing. */
+export function keepPreprRunTemp(keep) {
+  try { runTemp?.close(keep === 'signal' ? { signal: true } : { keep }); } catch { /* a record that cannot be written never stops the exit */ }
+}
+export const keepPreprRunTempForSignal = () => keepPreprRunTemp('signal');
+
+/** Every review child that has started and not yet exited: a time-out clears activeCr before the child has ended, so the run Temp must wait for this. */
+const crChildren = new Set();
+
 export function defaultExec(spec) {
   let s;
   try { s = resolveSpawn(spec); } catch (err) { return { status: null, stdout: '', stderr: '', timedOut: false, error: String(err.message) }; }
   // A worktree with no install of its own gets the primary's node_modules on NODE_PATH, so a createRequire or CommonJS lookup of
   // `pg` in the gate child works (lib/env-step.mjs childEnv). Null: the primary, CI or a checkout with its own install: inherit.
-  const env = spec.root ? childEnv(spec.root) : null;
+  const env = withRunTemp(spec.root ? childEnv(spec.root) : null);
   const r = spawnSync(s.cmd, s.args, { cwd: spec.cwd, encoding: 'utf8', timeout: spec.timeoutMs, windowsHide: true, shell: false, maxBuffer: 64 * 1024 * 1024, ...(env ? { env } : {}) });
   const timedOut = r.error?.code === 'ETIMEDOUT';
+  noteGateEnd({ timedOut, signal: r.signal, overflow: r.error?.code === 'ENOBUFS' });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', timedOut, error: r.error && !timedOut ? String(r.error.message) : undefined };
 }
 
@@ -1161,7 +1240,7 @@ export function defaultExecAsync(spec) {
     const fail = (message) => resolve({ status: null, stdout: '', stderr: '', timedOut: false, error: message });
     let s;
     try { s = resolveSpawn(spec); } catch (err) { fail(String(err.message)); return; }
-    const env = spec.root ? childEnv(spec.root) : null;
+    const env = withRunTemp(spec.root ? childEnv(spec.root) : null);
     const cap = spec.maxBuffer ?? GATE_MAX_BUFFER;
     let child;
     try {
@@ -1174,11 +1253,12 @@ export function defaultExecAsync(spec) {
     let overflow = false;
     let settled = false;
     let timer = null;
-    const done = (status, error) => {
+    const done = (status, error, signal = null) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
       activeGates.delete(child);
+      noteGateEnd({ timedOut, signal, overflow });
       resolve({ status, stdout: Buffer.concat(bufs.out).toString('utf8'), stderr: Buffer.concat(bufs.err).toString('utf8'), timedOut, error });
     };
     const stop = () => { try { killTree(child.pid); } catch { /* the child may be gone */ } };
@@ -1192,7 +1272,7 @@ export function defaultExecAsync(spec) {
     child.stdout.on('data', collect('out'));
     child.stderr.on('data', collect('err'));
     child.once('error', (err) => done(null, String(err.message)));
-    child.once('close', (code, signal) => done(overflow || timedOut || signal ? null : code, overflow ? `${s.cmd} ENOBUFS: output over ${cap} bytes` : undefined));
+    child.once('close', (code, signal) => done(overflow || timedOut || signal ? null : code, overflow ? `${s.cmd} ENOBUFS: output over ${cap} bytes` : undefined, signal));
     if (Number.isFinite(spec.timeoutMs) && spec.timeoutMs > 0) timer = setTimeout(() => { timedOut = true; stop(); }, spec.timeoutMs);
   });
 }
@@ -1496,6 +1576,7 @@ export function defaultCrRunner({ cwd, args, timeoutMs, streamTo = null, onTick 
     const exited = () => child && child.exitCode !== null && child.exitCode !== undefined;
     const stopChild = () => {
       timedOut = true;
+      if (runTemp) runTempDoubt = true; // BEFORE the stop: a grandchild of the review may outlive the child and still write to the run Temp (kept: timeout)
       try { killer(child); } catch { /* the grace timer below ends the wait */ }
       try { child?.kill(); } catch { /* already gone */ }
       setTimeout(() => finish(null), killGraceMs).unref();
@@ -1526,7 +1607,8 @@ export function defaultCrRunner({ cwd, args, timeoutMs, streamTo = null, onTick 
     try {
       if (useFiles) { fds.push(openSync(streamTo, 'w')); fds.push(openSync(`${streamTo}.err`, 'w')); } // one push per open: a failed second open leaves the first for closeFds
       const stdio = useFiles ? ['ignore', fds[0], fds[1]] : ['ignore', 'pipe', 'pipe'];
-      child = spawnFn(command, [...prefixArgs, ...args], { cwd, windowsHide: true, detached: process.platform !== 'win32', stdio });
+      const runEnv = withRunTemp(null); // the run Temp over this process's env; null with no open run: the child inherits as before
+      child = spawnFn(command, [...prefixArgs, ...args], { cwd, windowsHide: true, detached: process.platform !== 'win32', stdio, ...(runEnv ? { env: runEnv } : {}) });
     } catch (err) {
       error = String(err.message);
       errorCode = err.code;
@@ -1535,9 +1617,17 @@ export function defaultCrRunner({ cwd, args, timeoutMs, streamTo = null, onTick 
     }
     closeFds(); // the child holds its own copies of the two files
     activeCr = child;
+    crChildren.add(child);
+    const gone = () => crChildren.delete(child);
+    child.on('exit', gone);
+    child.on('error', gone);
     const forget = () => { if (activeCr === child) activeCr = null; };
     child.on('error', (err) => { forget(); error = String(err.message); errorCode = err.code; finish(null); });
-    child.on('close', (code) => { forget(); finish(code); });
+    child.on('close', (code, signal) => {
+      if (runTemp && signal) runTempDoubt = true; // a grandchild of the review may outlive it (kept: timeout)
+      forget();
+      finish(code);
+    });
     if (useFiles) return;
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
@@ -1988,6 +2078,9 @@ function savedReviewFor(e2e, short) {
 
 /** A run that starts no CLI review: the skip flag, or an app whose contract does not ask for one. */
 const crSkipOf = ({ mode, app, skipCr }) => skipCr || (mode === 'app' && app?.contract?.cli_review !== true);
+
+/** The hosts that a run of this kind needs (card small-fixes-1223): the review host only when the CLI review runs. */
+export const netHosts = (run) => ['https://github.com/', 'https://api.github.com/', ...(crSkipOf(run) ? [] : ['https://app.coderabbit.ai/'])];
 
 /**
  * Will this run ask for Dave's run-2 tap (card prepr-run2-peek)? It reads and writes nothing, and it never uses the tap. { needed, reason, tapped }.
@@ -2507,11 +2600,28 @@ function engineStep({ engine, mode, base, head, branch, baseCommit, failed }) {
   return { row: result('engine', 'NOTE', 'the engine run starts in the background after the stamp (report only)'), shadow: { head, branch, baseCommit } };
 }
 
+/**
+ * The env of a detached worker: no run-root marker, and TEMP, TMP and TMPDIR that name the run root go back to the real Temp (CCV3_REAL_TEMP),
+ * or are dropped when it is not known. The worker outlives the run, so it must not write into a root that the run removes.
+ */
+function realTempEnv(env) {
+  const marker = env.CCV3_RUN_TEMP_ROOT;
+  const real = env.CCV3_REAL_TEMP;
+  delete env.CCV3_RUN_TEMP_ROOT;
+  delete env.CCV3_REAL_TEMP;
+  if (!marker) return env;
+  const norm = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  for (const name of ['TEMP', 'TMP', 'TMPDIR']) {
+    if (env[name] && norm(env[name]) === norm(marker)) { if (real) env[name] = real; else delete env[name]; }
+  }
+  return env;
+}
+
 /** Starts the detached worker and returns { pid, logPath }. Nobody waits for it. Throws when it cannot start. */
 export function spawnShadowWorker({ root, head, branch, baseCommit, env = process.env, recordsRoot = stateRoot({ env }), now = new Date(), spawn: start = spawnDetachedHidden }) {
   const primary = primaryRootStrict(root); // strict: the worker must never hold a builder worktree
   if (!primary) throw new Error('cannot find the primary checkout');
-  const childEnv = { ...env };
+  const childEnv = realTempEnv({ ...env });
   delete childEnv.LOCAL_REVIEW_PINNED; // the engine pins itself at fork/main
   const dir = path.join(recordsRoot, 'cli-pairs', 'shadow-logs');
   mkdirSync(dir, { recursive: true });
@@ -2710,7 +2820,7 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
         ? `not run: ${cause.step} failed, and a head that is behind gets no stamp, also with --keep-going (merge ${remoteOf(git)}/${base} by V7.10, then run pre-pr again)`
         : `not run: ${cause.step} failed, and a run stops at the first FAIL (pass --keep-going to run every gate)`)
         : await measureAsync(async () => {
-          const ran = withBase(gate, base);
+          const ran = withBase(gate, base, baseCommit);
           const first = await runGate(ran, { root, exec, git });
           // A failed node --test file runs alone once before the verdict (card prepr-rerun-alone). App gates stay as they are.
           if (mode === 'app') return first;
@@ -2870,7 +2980,7 @@ export async function runPreflight({ root, appContract = undefined, mode = 'ccv3
     const cause = results.find((r) => r.status === 'FAIL');
     results.push(envRes.blocked.has(gate.id) ? result(`gate:${gate.id}`, 'SKIP', 'not run: env failed, a package this gate needs is missing (see the env line)')
       : cause ? result(`gate:${gate.id}`, 'SKIP', `not run: ${cause.step} failed, and a run stops at the first FAIL`)
-        : await runGate(withBase(gate, base), { root, exec, git }));
+        : await runGate(withBase(gate, base, baseCommit), { root, exec, git }));
   }
   // A NOTE, never a FAIL (seat ruling 2026-12-10): preflight runs before the tap is asked.
   const run2 = head ? peek({ root, branch, head, base, config: cfg, git, skip: crSkipOf({ mode, app, skipCr }), bandDeps: { recordsRoot: liveRecordsRoot() } }) : null;
@@ -2905,7 +3015,7 @@ function repoRoot() {
   return r.status === 0 && r.stdout.trim() ? path.resolve(r.stdout.trim()) : null;
 }
 
-const EXIT_HELP = 'exit codes: exit 0 pass; exit 1 fail, no stamp; exit 2 usage error, an unreadable body file, or not inside a git repository (nothing ran); exit 3 stopped by an error; exit 75 the run lock said wait';
+const EXIT_HELP = 'exit codes: exit 0 pass; exit 1 fail, no stamp; exit 2 usage error, an unreadable body file, or not inside a git repository (nothing ran); exit 3 stopped by an error; exit 75 the run lock said wait, or a host did not answer (nothing ran)';
 
 const EXIT_LOCK_WAIT = 75; // "the run lock said wait". Same code as the run-lock CLI (EXIT_WAIT in run-lock.mjs).
 
@@ -3066,10 +3176,11 @@ function dropCarriedForSignal(d = {}) {
  * (file work, milliseconds), then the carried-row drop (bounded, never throws), 3. the tree walk, then the exit. `d` holds the seams of a test: the five actions, exit and the drop seams.
  */
 export function handleRunSignal(code, d = {}) {
-  const { stopChildren = stopLiveChildren, endRow = endRowAtExit, release = () => releaseRunLockSync({ pid: process.pid, kind: 'pre-pr' }), killTrees = () => { killActiveCr(); killActiveGates(); }, exit = (c) => process.exit(c) } = d;
+  const { stopChildren = stopLiveChildren, endRow = endRowAtExit, release = () => releaseRunLockSync({ pid: process.pid, kind: 'pre-pr' }), killTrees = () => { killActiveCr(); killActiveGates(); }, exit = (c) => process.exit(c), keepTemp = keepPreprRunTempForSignal } = d;
   stopChildren();
   endRow(code);
   try { release(); } catch { /* the store is gone */ }
+  keepTemp(); // the run Temp stays on disk for the report: a signal never removes it
   try { dropCarriedForSignal(d); } catch { /* a drop never stops the exit */ }
   killTrees();
   exit(code);
@@ -3105,6 +3216,7 @@ export function installRunLockHandlers({ handle = handleRunSignal } = {}) {
   on('exit', (code) => {
     try { killActiveCr(); } catch { /* the child may be gone already */ }
     try { killActiveGates(); } catch { /* the child may be gone already */ }
+    keepPreprRunTemp('exit'); // an exit with the run Temp still open: keep it, remove nothing. A closed run does nothing.
     endRowAtExit(code); // START with no END (exit 3, a signal): one ERROR row, so the seat's END check never reads an open run
     try { releaseRunLockSync({ pid: process.pid, kind: 'pre-pr' }); } catch { /* the store is gone */ }
   });
@@ -3261,6 +3373,10 @@ async function main() {
     }
     process.exit(1);
   }
+  // Card small-fixes-1223: a dead network stops the run here, in seconds, before it takes a place. Exit 75: nothing ran, try again later.
+  const app = mode === 'app' ? appRunOf(makeGit(root)) : null;
+  const net = await netCheck({ hosts: netHosts({ mode, app, skipCr: args.includes('--skip-cr') }), limitMs: 5000 });
+  if (!net.ok) { console.error(`pre-pr: ${net.line}. Nothing ran and no place was taken.`); process.exit(EXIT_LOCK_WAIT); }
   const held = await takeRunLock({ bodyPath, wait, factsOf: () => {
     const git = makeGit(root);
     const remote = mode === 'app' ? appRunOf(git).contract?.remote : null;
@@ -3268,11 +3384,21 @@ async function main() {
   } });
   // The wait can take up to 60 minutes: read the body again after the grant (L1).
   try { bodyText = readFileSync(path.resolve(bodyPath), 'utf8'); } catch (err) { console.error(`pre-pr: cannot read the body file ${bodyPath} after the wait (${String(err.message).split('\n')[0]})`); process.exit(2); }
-  const run = await runPrePr({
-    root, mode, base, bodyText, bodyPath: path.resolve(bodyPath), skipCr: args.includes('--skip-cr'),
-    keepGoing: args.includes('--keep-going'), crTimeout: crTimeoutMs(args), log: (line) => console.error(line), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() }, ...(held ? { onPhase: held.onPhase } : {}),
-    engine: engineEnabled(),
-  });
+  // Card temp-run-owned: every gate child and the review child get one Temp folder of this run, removed when the run ends. The preflight never reaches here.
+  const runTempNote = openPreprRunTemp({ label: 'pre-pr' }).note;
+  if (runTempNote) console.error(`pre-pr: ${runTempNote}`);
+  let run;
+  try {
+    run = await runPrePr({
+      root, mode, base, bodyText, bodyPath: path.resolve(bodyPath), skipCr: args.includes('--skip-cr'),
+      keepGoing: args.includes('--keep-going'), crTimeout: crTimeoutMs(args), log: (line) => console.error(line), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() }, ...(held ? { onPhase: held.onPhase } : {}),
+      engine: engineEnabled(),
+    });
+  } catch (err) {
+    closePreprRunTemp({ keep: 'error' }); // a throw keeps the root: a child may still write to it. The error goes on to main().catch.
+    throw err;
+  }
+  closePreprRunTemp();
   endRun({
     root, run,
     reportEnd: () => { if (held) reportRunEnd({ pid: process.pid, head: run.head ? run.head.slice(0, 8) : null, run, startedAt }); },

@@ -94,14 +94,14 @@ const LAND_STEP = 'scripts/github/' + ['land', 'pr'].join('-') + '.ps1';
  *    strip, buildAgentEnv secret strip, prepareReview); backends/** joined 2026-11-17 (card engine-backend-trust-band). local-review/*.mjs joined
  *    (card re-cr-trustlist, D4), so prompt.mjs and context.mjs now force CRITICAL too. scripts/eval/review-eval/** stays out (DP1.3: no PR bot on a re- PR; it is on checkpoint.critical
  *    and matrix.control_plane only). lib/** also holds the decision store.
- *  - tap: forces no CRITICAL. Four of them (FORCE_HIGH_FILES, below) force HIGH at least; the rest force no band. These files are meant to keep Dave's tap at every risk band (D1): the named guard hooks (Dave 2026-11-17:
+ *  - tap: forces HIGH at least, never CRITICAL (card tap-files-force-high), so a review:none pick on one of these files meets Dave's tap at every
+ *    score (D1): the named guard hooks (Dave 2026-11-17:
  *    only the named guards, not every hook) with the built dist that runs, the decision gate and ledger, the land step and the scripts
  *    it runs, hook registration and its removal, the review router, its config, READY, the review-pick record and its question screen,
  *    paid review spend, the settings render with its machine overlay and overlay chooser, the paid run path with its queue rules and
  *    pay question model, the review bot configs (CodeRabbit, Greptile) and the reviewer agents and files. They do not force CRITICAL: CRITICAL plus a trust file earns a paid CodeRabbit review (pr-checkpoint.mjs crTrigger), and
  *    Dave's 2026-11-04 rule keeps CodeRabbit scarce (seat ruling 2026-11-17, option A).
- *  bandOf reports both parts in tapFiles. NOT IN FORCE YET: no code reads tapFiles; the prflow cards will. Until then the tap part
- *  changes nothing. checkpoint.critical stays the aegis + critic floor. */
+ *  bandOf reports both parts in tapFiles. checkpoint.critical stays the aegis + critic floor. A constant, not a config key. */
 export const TRUST_BOUNDARY = Object.freeze({
   engine: Object.freeze([
     'scripts/github/local-review.mjs', 'scripts/github/cursor-review.mjs', 'scripts/github/local-review/record.mjs', 'scripts/github/review-filter.mjs',
@@ -118,6 +118,10 @@ export const TRUST_BOUNDARY = Object.freeze({
     // land step and the scripts it runs: the land-tap check, the migration gate, the push wrapper
     LAND_STEP, 'scripts/github/land-recheck.mjs', 'scripts/github/land-none-check.mjs', 'scripts/github/land-decision.mjs',
     'scripts/github/migration-gate.mjs', 'scripts/git-safe.ps1',
+    // card prflow-tap-list-land-helpers (Dave 2026-12-22): the combined check and the main CI gate that the land step runs
+    'scripts/github/land-combined-check.mjs', 'scripts/github/land-main-ci.mjs',
+    // card prflow-one-tap (Dave 2026-12-22, "Yes, HIGH"): the writer of the one-tap PR card and its lint
+    'scripts/github/pr-card.mjs', 'scripts/github/pr-card-lint.mjs',
     // code that runs inside the land check or the land hook (card force-high-land-path, aegis on PR 669)
     'scripts/ratchets/lib/review-md.mjs', 'scripts/lib/resolve-deps.mjs',
     // card coord-force-high-followups (seat word 2026-11-22): the core of the none check, which the entry loads after the base-code check, and the git hooks of the checkout
@@ -139,33 +143,25 @@ export const TRUST_BOUNDARY = Object.freeze({
     'scripts/settings/machine-profile.mjs', 'scripts/settings/remove-registrations.mjs',
     'scripts/github/slot-queue-model.mjs', '.claude/plugins/*/hooks/pr-loop/slot-model.ts',
     '.greptile/**', '.claude/agents/principal-reviewer.md', 'REVIEW.md', '.claude/skills/security/SKILL.md', '.claude/rules-ondemand/pr-review-loop.md',
+    // card tap-files-force-high (Dave 2026-12-18 and 12-20): the CI workflows, the ratchet baselines that CI compares against, and the
+    // scheduled-task wrappers with their task list. An edit to one of these weakens a check or changes what runs unattended.
+    '.github/workflows/**', 'scripts/ratchets/trivy-baseline.json', 'scripts/hooks/suite-baseline.json',
+    '.claude/scripts/scheduled/*.ps1', 'scripts/scheduled/tasks.json',
+    // Dave 2026-12-21 (aegis on 53dc962e5): the .bat wrappers that tasks.json registers and the gate script of the blocklist job
+    '.claude/scripts/scheduled/*.bat', '.claude/scripts/scheduled/*.mjs',
   ]),
 });
 /** The engine part: the files that force CRITICAL. The name stays for its importers. */
 export const CRITICAL_TRUST_BOUNDARY = TRUST_BOUNDARY.engine;
-
-/** The files that force risk band HIGH at least, besides every matrix.security_tier file (card force-high-security-tier, Dave 2026-11-22: "Wide: 102 of 651";
- *  card force-high-land-path, Dave 2026-11-22: "17 of 654: all 11 files").
- *  They are the router, its config, READY and the whole land path: a PR that edits one of them can weaken the land gate, so a review:none pick must meet Dave's tap.
- *  A subset of TRUST_BOUNDARY.tap, named here in one place. They force no CRITICAL. A constant, not a config key, so the config stays with re-cr-keys. */
-export const FORCE_HIGH_FILES = Object.freeze([
-  'scripts/github/review-router.mjs', 'review-router.config.json', 'scripts/github/review-status.mjs', LAND_STEP,
-  // the land path: the tap check, the migration gate, the push wrapper, the decision gate and ledger (source and built hook), the question script, the recheck
-  'scripts/github/land-decision.mjs', 'scripts/github/migration-gate.mjs', 'scripts/git-safe.ps1', '.claude/hooks/src/decision-gate.ts', 'scripts/github/ship-ask.mjs',
-  'scripts/github/land-recheck.mjs', 'scripts/ratchets/lib/review-md.mjs',
-  '.claude/hooks/src/decision-ledger.ts', 'scripts/lib/resolve-deps.mjs', '.claude/hooks/dist/decision-gate.mjs', '.claude/hooks/dist/decision-ledger.mjs',
-  // card coord-force-high-followups: the core of the none check and the git hooks of the checkout (a hook runs when the land path runs git)
-  'scripts/github/land-none-core.mjs', '.githooks/**',
-]);
 
 /** Case-blind: the Windows checkout is, so a path that differs from a listed glob only in case is the same file (aegis on PR 669; lib/answer-key.mjs does the same). */
 const anyGlob = (globs = []) => { const res = globs.map((g) => globToRegExp(g.toLowerCase())); return (p) => { const q = p.toLowerCase(); return res.some((re) => re.test(q)); }; };
 
 /**
  * bandOf(files, config, { labels, r }) -> { band, score, G, C, K, L, labelHigh, trustFiles, tapFiles, gateFiles, securityTier, forceHighFiles, forcedHigh } | null
- *   forceHighFiles: the non-test files on FORCE_HIGH_FILES, same rename rule. forcedHigh: true when a security_tier file or a forceHighFiles file
+ *   forceHighFiles: the non-test files on TRUST_BOUNDARY.tap, same rename rule. forcedHigh: true when a security_tier file or a forceHighFiles file
  *   raised the band to HIGH (it was below HIGH by score). CRITICAL stays CRITICAL.
- *   tapFiles: the non-test files on either part of TRUST_BOUNDARY (engine or tap), same rename rule. It changes no band.
+ *   tapFiles: the non-test files on either part of TRUST_BOUNDARY (engine or tap), same rename rule.
  *   files: path strings or { filename, previous_filename? } objects. A rename is ONE changed file with two names: it counts once,
  *   and a gate / config / logic test looks at both names (a rename into or out of the control plane counts).
  *   G gate files: non-test files on matrix.control_plane, any extension. C: a non-test review, merge or reviewer config file changed.
@@ -198,15 +194,18 @@ export function bandOf(files, config, { labels = [], r = 0 } = {}) {
   const K = entries.some((names) => hit(names, isLogic)) ? 1 : 0;
   const labelHigh = labels.includes('risk:high');
   const trustFiles = entries.map((names) => hit(names, inTrust)).filter(Boolean);
+  // GitHub, git and Task Scheduler run these by location, so a test marker in the name does not make one a test (aegis on 53dc962e5).
+  const runsByPlace = anyGlob(['.github/workflows/*', '.githooks/*', '.claude/scripts/scheduled/*', 'scripts/scheduled/tasks.json']);
+  const hitTap = (names, match) => names.find((p) => (!isTest(p) || runsByPlace(p)) && match(p));
   const inTap = anyGlob([...TRUST_BOUNDARY.engine, ...TRUST_BOUNDARY.tap]);
-  const tapFiles = entries.map((names) => hit(names, inTap)).filter(Boolean);
+  const tapFiles = entries.map((names) => hitTap(names, inTap)).filter(Boolean);
   const L = labelHigh || classify(entries.flat(), config).class === 'r3' || trustFiles.length > 0;
   const gate = m.gate_score.reduce((best, [min, score]) => (G >= min && score > best ? score : best), 0);
   const score = gate + m.weights.config * C + m.weights.code * K + (Number.isFinite(r) && r > 0 ? r : 0);
   const byScore = L ? 'CRITICAL' : score >= m.bands.high ? 'HIGH' : score >= m.bands.elevated ? 'ELEVATED' : score >= m.bands.mid ? 'MID' : 'LOW';
-  // A PR cannot weaken the land gate by its own score: a security_tier file or a gate-edit file is HIGH at least.
-  const inForce = anyGlob(FORCE_HIGH_FILES);
-  const forceHighFiles = entries.map((names) => hit(names, inForce)).filter(Boolean);
+  // A PR cannot weaken a gate by its own score: a security_tier file or a tap file is HIGH at least.
+  const inForce = anyGlob(TRUST_BOUNDARY.tap);
+  const forceHighFiles = entries.map((names) => hitTap(names, inForce)).filter(Boolean);
   const forcedHigh = (securityTier.length > 0 || forceHighFiles.length > 0) && ['LOW', 'MID', 'ELEVATED'].includes(byScore);
   const band = forcedHigh ? 'HIGH' : byScore;
   return { band, score, G, C, K, L, labelHigh, trustFiles, tapFiles, gateFiles, securityTier, forceHighFiles, forcedHigh };

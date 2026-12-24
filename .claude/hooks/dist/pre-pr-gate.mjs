@@ -8,7 +8,7 @@ import { basename, join as join2, resolve, sep } from "path";
 import { syncBuiltinESMExports } from "module";
 
 // src/shared/guard-log.ts
-import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "fs";
+import { appendFileSync, mkdirSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
 var COMMAND_HEAD_CHARS = 80;
@@ -129,8 +129,6 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
       source: guardSource(env)
     };
     if (agent) entry.agent_id = agent;
-    const toolUseId = pathText(input?.tool_use_id, 80);
-    if (toolUseId) entry.tool_use_id = toolUseId;
     const cwd = maskedPath(input?.cwd);
     if (cwd) entry.cwd = cwd;
     const mode = pathText(input?.permission_mode, 40);
@@ -142,33 +140,6 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
     mkdirSync(dirname(path3), { recursive: true, mode: 448 });
     appendFileSync(path3, JSON.stringify(entry) + "\n", { mode: 384 });
   } catch {
-  }
-}
-var DENIED_TAIL_BYTES = 262144;
-function guardDeniedFor(toolUseId, env = process.env) {
-  if (!toolUseId) return false;
-  try {
-    const path3 = guardLogPath(env);
-    const size = statSync(path3).size;
-    const len = Math.min(size, DENIED_TAIL_BYTES);
-    const buf = Buffer.alloc(len);
-    const fd = openSync(path3, "r");
-    try {
-      readSync(fd, buf, 0, len, size - len);
-    } finally {
-      closeSync(fd);
-    }
-    return buf.toString("utf8").split("\n").some((line) => {
-      if (!line.includes(toolUseId)) return false;
-      try {
-        const row = JSON.parse(line);
-        return row.tool_use_id === toolUseId && row.decision === "deny";
-      } catch {
-        return false;
-      }
-    });
-  } catch {
-    return false;
   }
 }
 var ERROR_FIELD_CHARS = 200;
@@ -218,7 +189,6 @@ var HOT_PROGRAMS = [
   "lane-agent-tag",
   "lane-board-republish-reminder",
   "lane-context",
-  "mcp-activity-tracker",
   "msys-crash-capture",
   "package-install-guard",
   "periodic-extract",
@@ -524,8 +494,8 @@ if (!Object.hasOwn(process.env, "VITEST")) bootTrace(process.env, "__CCV3_HOOK_T
 // src/pre-pr-gate.ts
 import { spawnSync } from "child_process";
 import { createHash } from "crypto";
-import { accessSync, appendFileSync as appendFileSync3, constants, existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync5, statSync as statSync4 } from "fs";
-import { dirname as dirname4, isAbsolute, join as join6, posix, resolve as resolve2, win32 } from "path";
+import { accessSync, appendFileSync as appendFileSync3, constants, existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync4, statSync as statSync3 } from "fs";
+import { dirname as dirname3, isAbsolute, join as join5, posix, resolve as resolve2, win32 } from "path";
 
 // src/shared/gh-open-prefix.ts
 var GH_OPT_PREFIX = String.raw`(?:[^\S\r\n]+[\w.\/:=@-]+){1,6}?`;
@@ -1033,14 +1003,14 @@ function blankInertQuotesAround(command, tool, openHead) {
 }
 
 // ../../scripts/github/lib/decisions.mjs
-import { appendFileSync as appendFileSync2, closeSync as closeSync3, existsSync as existsSync2, mkdirSync as mkdirSync3, openSync as openSync3, readFileSync as readFileSync3, readSync as readSync2, readdirSync, renameSync, statSync as statSync3, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
+import { appendFileSync as appendFileSync2, closeSync as closeSync2, existsSync as existsSync2, mkdirSync as mkdirSync3, openSync as openSync2, readFileSync as readFileSync3, readSync, readdirSync, renameSync, statSync as statSync2, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 import os from "node:os";
 import path2 from "node:path";
 
 // ../../scripts/github/lib/file-lock.mjs
 import { randomUUID } from "node:crypto";
-import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync2, statSync as statSync2, unlinkSync as unlinkSync2, writeSync } from "node:fs";
+import { closeSync, openSync, readFileSync as readFileSync2, statSync, unlinkSync as unlinkSync2, writeSync } from "node:fs";
 var MUTEX_STALE_MS = 2e3;
 var HELD_CODES = /* @__PURE__ */ new Set(["EEXIST", "EPERM", "EACCES"]);
 var sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -1061,7 +1031,7 @@ function pidAlive(pid) {
   }
 }
 function staleContent(lock, lockStaleMs) {
-  const st = statSync2(lock);
+  const st = statSync(lock);
   if (Date.now() - st.mtimeMs <= lockStaleMs) return null;
   if (!st.isFile()) return null;
   const content = readLock(lock);
@@ -1070,11 +1040,11 @@ function staleContent(lock, lockStaleMs) {
   return pidAlive(pid) ? null : content;
 }
 function createExclusive(path3, token) {
-  const fd = openSync2(path3, "wx");
+  const fd = openSync(path3, "wx");
   try {
     writeSync(fd, token);
   } finally {
-    closeSync2(fd);
+    closeSync(fd);
   }
 }
 function clearDeadMutex(mutex) {
@@ -1151,7 +1121,7 @@ var require2 = createRequire(import.meta.url);
 
 // ../../scripts/github/lib/decisions.mjs
 var DECISIONS_ENV = "CCV3_DECISIONS_FILE";
-var STEPS = Object.freeze(["ship", "open-pr", "review", "land", "paid-round", "cli-skip", "ready"]);
+var STEPS = Object.freeze(["ship", "open-pr", "review", "land", "paid-round", "cli-skip", "ready", "t3-brief"]);
 var REPO = "Rev4nchist/Continuous-Claude-v3";
 var MAX_AGE_MS = 7 * 24 * 3600 * 1e3;
 var MISS_TTL_MS = 60 * 60 * 1e3;
@@ -1162,7 +1132,11 @@ var accountHome = () => {
     return os.homedir();
   }
 };
-var decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path2.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
+var decisionsPath = (env = process.env) => {
+  if (env[DECISIONS_ENV]) return env[DECISIONS_ENV];
+  if (env.VITEST) throw new Error(`decisions store: ${DECISIONS_ENV} is not set in a vitest run. Refusing to use the live store file.`);
+  return path2.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
+};
 var PLAIN_OWNER_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 var repoSpelling = (repo) => {
   if (repo === null || repo === "") return REPO;
@@ -1263,7 +1237,7 @@ function capCentsOfLabel(label) {
   const cents = m ? Math.round(Number(m[1]) * 100) : 0;
   return cents > 0 ? cents : null;
 }
-function decisionUse({ step, key, head, label, at, check, returnRow = false, paidRound = false, landRow = false }) {
+function decisionUse({ step, key, head, label, at, check, returnRow = false, paidRound = false, landRow = false, keepOfferOnMiss = false }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: "no-decision" };
   return update((store) => {
     const id = idOf({ step, key, head });
@@ -1271,6 +1245,7 @@ function decisionUse({ step, key, head, label, at, check, returnRow = false, pai
     if (typeof at === "string" && store.decisions[id] && store.decisions[id].at !== at) return { ok: false, reason: "tap-changed" };
     if (typeof check === "function" && store.decisions[id] && check(store.decisions[id]) !== true) return { ok: false, reason: "slot-changed" };
     const row = store.decisions[id];
+    if (!row && keepOfferOnMiss === true) return { ok: false, reason: "no-decision" };
     delete store.decisions[id];
     delete store.offers[id];
     delete store.misses[id];
@@ -1313,80 +1288,588 @@ var CARRY_MAX_AGE_MS = 24 * 3600 * 1e3;
 var decisionRead2 = decisionRead;
 var decisionUse2 = decisionUse;
 var decisionKey2 = decisionKey;
-var decisionsPath2 = decisionsPath;
 
-// src/shared/cli-skip-reserve.ts
-import { dirname as dirname3, join as join5 } from "path";
-import { readFileSync as readFileSync4, renameSync as renameSync2, writeFileSync as writeFileSync3 } from "fs";
-var RESERVE_TTL_MS = 10 * 6e4;
-var LOCK_WAIT_MS = 1500;
-var reservePath = (env = process.env) => join5(dirname3(decisionsPath2(env)), "cli-skip-reservations.json");
-var idOf2 = (t) => `${t.step}
-${t.key}
-${t.head.toLowerCase()}`;
-function readRows(file) {
-  let text;
-  try {
-    text = readFileSync4(file, "utf8");
-  } catch (err) {
-    if (err.code === "ENOENT") return {};
-    throw err;
+// src/shared/create-reader.ts
+var FORK_OWNER = "Rev4nchist";
+var PLAIN_FORM = "gh api repos/<owner>/<repo>/pulls -X POST -f head=<branch> -f base=main -f title=<title> -F draft=true -F body=@<file>";
+var FIELD_ORDER = ["command", "shell", "repo", "head", "body"];
+function shellOf(tool) {
+  if (tool === "PowerShell") return "powershell";
+  if (/desktop-commander/i.test(tool)) return "cmd";
+  return "bash";
+}
+function createRefusal(reads) {
+  const use = `Run it alone, as one plain command (only \`cd <dir> &&\` may come first): ${PLAIN_FORM}`;
+  const bad = reads.find((r) => r.verdict === "unread");
+  if (bad !== void 0 && bad.verdict === "unread") return `could not read the create's ${bad.field}: ${bad.cause}. ${use}`;
+  if (reads.length > 1) return `this is more than one create in one command, so one tap and one stamp cannot be tied to it. ${use}`;
+  if (reads.length === 0) return `could not read the create's command: the reader found no plain gh create in this text. ${use}`;
+  return null;
+}
+var Unread = class {
+  constructor(field, cause) {
+    this.field = field;
+    this.cause = cause;
   }
-  const parsed = JSON.parse(text);
-  const rows = parsed?.rows;
-  if (typeof rows !== "object" || rows === null || Array.isArray(rows)) throw new Error("reservation file is corrupt");
-  return rows;
-}
-function writeRows(file, rows) {
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync3(tmp, JSON.stringify({ rows }), { mode: 384 });
-  renameSync2(tmp, file);
-}
-function decisionReserve(a) {
-  const file = reservePath(a.env);
-  try {
-    const out = withLock(file, { lockWaitMs: LOCK_WAIT_MS }, () => {
-      const rows = readRows(file);
-      const id = idOf2(a);
-      if (decisionRead2({ step: a.step, key: a.key, head: a.head }) === null) return { ok: false, reason: "no-decision" };
-      const held = rows[id];
-      if (held && held.toolUseId !== a.toolUseId && a.now - held.at < RESERVE_TTL_MS && !(a.voidIf?.(held.toolUseId) ?? false)) return { ok: false, reason: "reserved" };
-      rows[id] = { toolUseId: a.toolUseId, at: a.now, step: a.step, key: a.key, head: a.head, ...a.label ? { label: a.label } : {} };
-      writeRows(file, rows);
-      return { ok: true };
-    });
-    return out.ok === true ? { ok: true } : { ok: false, reason: out.reason ?? "lock" };
-  } catch {
-    return { ok: false, reason: "store" };
-  }
-}
-function decisionSettle(a) {
-  const file = reservePath();
-  try {
-    const out = withLock(file, { lockWaitMs: LOCK_WAIT_MS }, () => {
-      const rows = readRows(file);
-      const hit = Object.entries(rows).find(([, r]) => r.toolUseId === a.toolUseId);
-      if (!hit) return { ok: false, reason: "no-reservation" };
-      const [id, row] = hit;
-      if (a.outcome === "spend") {
-        const used = decisionUse2({ step: row.step, key: row.key, head: row.head, ...row.label ? { label: row.label } : {} });
-        if (used.ok !== true) return { ok: false, reason: "no-decision" };
+  field;
+  cause;
+};
+var unread = (field, cause) => ({ verdict: "unread", field, cause });
+var BARE_OK = /^[A-Za-z0-9 \t\-_./=:@{},+]$/;
+var QUOTED_OK = /^[\x20-\x7E\n]$/;
+var squash = (s) => s.replace(/["'`]/g, "");
+function splitSegments(text, shell) {
+  const out = [];
+  let q = "";
+  let cur = "";
+  let sub2 = false;
+  let lone = false;
+  let before = "";
+  const push = (after) => {
+    out.push({ text: cur, before, after, sub: sub2, lone });
+    cur = "";
+    sub2 = false;
+    lone = false;
+    before = after;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      cur += ch;
+      if (ch === q) q = "";
+      continue;
+    }
+    if (ch === "'" && shell !== "cmd") {
+      q = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '"') {
+      q = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === ";" && shell !== "cmd" || ch === "\n") {
+      push(ch === ";" ? ";" : "\n");
+      continue;
+    }
+    if (ch === "&" && text[i + 1] === "&") {
+      push("&&");
+      i++;
+      continue;
+    }
+    if (ch === "|" && text[i + 1] === "|") {
+      push("||");
+      i++;
+      continue;
+    }
+    if (ch === "|") {
+      push("|");
+      continue;
+    }
+    if (ch === "&") {
+      if (text[i - 1] === ">" && /\d/.test(text[i + 1] ?? "")) {
+        cur += ch;
+        continue;
       }
-      delete rows[id];
-      writeRows(file, rows);
-      return { ok: true };
-    });
-    return out.ok === true ? { ok: true } : { ok: false, reason: out.reason ?? "lock" };
+      if (shell === "cmd") {
+        push("&");
+        continue;
+      }
+      lone = true;
+      cur += ch;
+      continue;
+    }
+    if (ch === "(" || ch === ")" || ch === "`" || ch === "{" && text[i - 1] === "$") sub2 = true;
+    cur += ch;
+  }
+  push("");
+  return out.filter((s) => s.text.trim() !== "" || s.before !== "");
+}
+function tokenize(seg, shell) {
+  const text = seg.replace(/(^|\s)2>&1(?=\s|$)/g, "$1").replace(/\s\d?>>?\s*[^\s"'<>|&;]+\s*$/, "");
+  const words = [];
+  let pieces = [];
+  let bare = "";
+  const flushBare = () => {
+    if (bare !== "") {
+      pieces.push({ kind: "bare", text: bare });
+      bare = "";
+    }
+  };
+  const endWord = () => {
+    flushBare();
+    const open = pieces.filter((p) => p.kind === "bare").map((p) => p.text).join("");
+    if (shell !== "powershell" && open.includes("{") && /,|\.\./.test(open)) throw new Unread("command", "bash expands a brace list into more words");
+    if (pieces.length === 0) return;
+    const quoted = pieces.filter((p) => p.kind !== "bare").length;
+    const valueQuote = pieces.length === 2 && pieces[0].kind === "bare" && pieces[0].text.endsWith("=") && pieces[1].kind !== "bare";
+    words.push({ text: pieces.map((p) => p.text).join(""), pieces, glued: pieces.length > 1 && !valueQuote && quoted > 0, subst: pieces.some((p) => p.kind === "double" && /\$(?!\d)/.test(p.text)), pos: pieces.some((p) => p.kind === "double" && /\$\d/.test(p.text)) });
+    pieces = [];
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === " " || ch === "	") {
+      endWord();
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      flushBare();
+      const end = text.indexOf(ch, i + 1);
+      if (end < 0) throw new Unread("command", "a quote in the command is not closed");
+      const inner = text.slice(i + 1, end);
+      for (const c of inner) {
+        if (!QUOTED_OK.test(c)) throw new Unread("command", "the command holds a character the reader does not model inside quotes");
+        if (ch === '"' && (c === "`" || c === "\\" && shell === "bash")) throw new Unread("command", "the command holds a backtick or an escape inside double quotes");
+      }
+      pieces.push({ kind: ch === "'" ? "single" : "double", text: inner });
+      i = end;
+      continue;
+    }
+    if (ch === "\\" && shell === "powershell") {
+      bare += ch;
+      continue;
+    }
+    if (!BARE_OK.test(ch)) throw new Unread("command", `the command holds a character the reader does not model (${JSON.stringify(ch)})`);
+    if (shell !== "bash" && (ch === "," || ch === "@" && bare === "" && pieces.length === 0)) throw new Unread("command", "PowerShell splits a bare comma and splats a word that starts with an at sign");
+    bare += ch;
+  }
+  endWord();
+  return words;
+}
+var newDraft = () => ({ heads: [], headBad: null, bodyFiles: [], bodyOther: null, base: "", draft: false, repo: "", problems: [] });
+function takeHead(d, value, word) {
+  if (word !== null && (word.subst || word.pos)) {
+    d.headBad = d.headBad ?? "the head holds a variable the hook cannot expand";
+    return;
+  }
+  if (/\{branch\}|\{[a-z]+\}/i.test(value)) {
+    d.headBad = d.headBad ?? "the head is a {placeholder} that gh fills in";
+    return;
+  }
+  if (value === "" || value.startsWith("@")) {
+    d.headBad = d.headBad ?? "the head is empty or comes from a file";
+    return;
+  }
+  d.heads.push(value);
+}
+function parseApi(words, shell, d) {
+  let endpoint = "";
+  let method = "";
+  let hasField = false;
+  let sawInput = false;
+  let methods = 0;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const t = w.text;
+    const next = words[i + 1];
+    if (/^(?:-X|--method(?:=|$))/.test(t) && (++methods > 1 || t.startsWith("-X="))) d.problems.push(new Unread("command", "the api method is written twice or with an equals sign"));
+    const field = (kv, word, typed) => {
+      hasField = true;
+      const eq = kv.indexOf("=");
+      if (eq < 0) {
+        d.problems.push(new Unread("command", "an api field with no key=value"));
+        return;
+      }
+      const k = kv.slice(0, eq);
+      const v = kv.slice(eq + 1);
+      if (k.includes("$")) {
+        d.headBad = d.headBad ?? "an api field name holds a variable";
+        return;
+      }
+      if (k === "head") takeHead(d, v, word);
+      else if (k === "body") {
+        if (typed && v === "@-") d.bodyOther = d.bodyOther ?? "the body comes from stdin, not a file the stamp checked";
+        else if (typed && v.startsWith("@") && v.length > 1 && word?.subst !== true && word?.pos !== true) d.bodyFiles.push(v.slice(1));
+        else d.bodyOther = d.bodyOther ?? (v.startsWith("@") && !typed ? "a raw -f body is literal text: gh reads a body file only through -F" : "the body is inline text, not a file the stamp checked");
+      } else if (k === "base") d.base = v;
+      else if (k === "title") {
+      } else if (k === "draft") d.draft = typed && v === "true";
+      else d.problems.push(new Unread("command", `the api call sets a field the reader does not know (${k.slice(0, 40)})`));
+    };
+    if (t === "--input" || t.startsWith("--input=")) {
+      sawInput = true;
+      d.headBad = d.headBad ?? "the head and body come from an --input file the reader cannot see";
+      if (t === "--input") i++;
+      continue;
+    }
+    if (t === "-f" || t === "-F" || t === "--field" || t === "--raw-field") {
+      if (next === void 0) {
+        d.problems.push(new Unread("command", `${t} has no value`));
+        continue;
+      }
+      field(next.text, next, t === "-F" || t === "--field");
+      i++;
+      continue;
+    }
+    if (/^--(?:field|raw-field)=/.test(t)) {
+      field(t.slice(t.indexOf("=") + 1), w, t.startsWith("--field="));
+      continue;
+    }
+    if (/^-[fF][^=\s-]/.test(t)) {
+      if (shell === "powershell" && t.includes(".")) {
+        d.headBad = d.headBad ?? "PowerShell splits a short flag value at a dot";
+        continue;
+      }
+      field(t.slice(2), w, t[1] === "F");
+      continue;
+    }
+    if (t === "--hostname" || t.startsWith("--hostname=")) {
+      d.problems.push(new Unread("repo", "the api call names a --hostname, so the repo is not the github.com one the path names"));
+      if (t === "--hostname") i++;
+      continue;
+    }
+    if (t === "-X" || t === "--method") {
+      if (next === void 0) {
+        d.problems.push(new Unread("command", `${t} has no value`));
+        continue;
+      }
+      method = next.text.toUpperCase();
+      i++;
+      continue;
+    }
+    if (/^--method=/.test(t)) {
+      method = t.slice(9).toUpperCase();
+      continue;
+    }
+    if (/^-X./.test(t)) {
+      method = t.slice(2).toUpperCase();
+      continue;
+    }
+    if (t === "-H" || t === "--header" || t === "-q" || t === "--jq" || t === "-t" || t === "--template" || t === "--cache" || t === "-p" || t === "--preview") {
+      if (next === void 0) {
+        d.problems.push(new Unread("command", `${t} has no value`));
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (/^--(?:header|jq|template|cache|preview)=/.test(t) || ["--paginate", "--slurp", "--silent", "--verbose", "-i", "--include"].includes(t)) continue;
+    if (!t.startsWith("-") && endpoint === "") {
+      if (w.subst || w.pos) d.problems.push(new Unread("repo", "the api path holds a variable or a positional parameter"));
+      endpoint = t;
+      continue;
+    }
+    d.problems.push(new Unread("command", `a word the reader does not know on the api call (${t})`));
+  }
+  const m = /^\/?repos\/([^/]+)\/([^/]+)\/pulls$/.exec(endpoint);
+  const placeholder = /\{owner\}|\{repo\}/.test(endpoint);
+  const isPulls = m !== null || placeholder && /\/pulls$/.test(endpoint);
+  const post = method === "POST" || method === "" && (hasField || sawInput);
+  if (placeholder && post) d.problems.push(new Unread("repo", "the repo in the api path is a {placeholder} that gh fills from its default repo"));
+  return { isCreate: isPulls && post, repoFromUrl: m !== null ? `${m[1]}/${m[2]}` : "" };
+}
+function bodyProblem(path3, shell) {
+  if (/:/.test(path3.replace(/^[A-Za-z]:(?=[\\/])/, ""))) return "the body path holds a colon that is not a drive letter";
+  if (shell === "bash" && process.platform === "win32" && /^[\\/]/.test(path3) && !/^\/[A-Za-z]\//.test(path3)) return "Git Bash rewrites a body path that starts with a slash before gh sees it";
+  return null;
+}
+function firstProblem(list) {
+  for (const f of FIELD_ORDER) {
+    const hit = list.find((p) => p.field === f);
+    if (hit) return hit;
+  }
+  return null;
+}
+var PR_CREATE = /(?:^|[^\w.-])gh(?:\.exe)?(?:\s+-\S*(?:\s+(?!pr\b)[^-\s]\S*)?)*\s+pr(?:\s+-\S*(?:\s+(?!(?:create|new)\b)[^-\s]\S*)?)*\s+(?:create|new)(?![\w-])/i;
+var GH_API2 = /(?:^|[^\w.-])gh(?:\.exe)?(?:\s+\S+)?\s+api(?![\w-])/i;
+var GH_API_ANY = /(?:^|[^\w.-])gh(?:\.exe)?\s[^;&|\n]{0,200}?\bapi(?![\w-])/i;
+var PULLS = /repos\/[^\s/]+\/[^\s/]+\/pulls(?![\w-]|\/[^\s/?#])/i;
+var METHOD = /(?:^|\s)(?:-[A-Za-z]*X|--method)[ \t=]*(\S*)/g;
+var FIELD = /(?:^|\s)(?:-[A-Za-z]*[fF]|--field|--raw-field|--input)/;
+var EXPANDS = /(?:^|\s)[$@][A-Za-z_{]/;
+var REDIRECT_TEXT = /(^|\s)(?:\d|\*|&)?(?:>>?|<{1,3})(?!\()[ \t]*(?:"[^"]*"|'[^']*'|[^\s<>|&;"'])*/g;
+var REDIRECT = /^(?:\d|\*|&)?(?:>>?|<{1,3})(?!\()/;
+var REDIRECT_ALONE = /^(?:\d|\*|&)?(?:>>?|<{1,3})$/;
+var ALIAS = /(?:^|[^\w.-])gh(?:\.exe)?\s+alias\s+(?:set|import)(?![\w-])/i;
+function withoutRedirects(raw) {
+  if (/\\["']|`["']/.test(raw) || (raw.match(/"[^"]*"|'[^']*'/g) ?? []).some((quoted) => /[<>]/.test(quoted))) return raw;
+  return raw.replace(REDIRECT_TEXT, "$1");
+}
+function writes(segment, words) {
+  const methods = [...segment.matchAll(METHOD)].map((m) => m[1].toUpperCase());
+  if (methods.length > 0) return methods.length > 1 || methods[0] !== "GET";
+  return FIELD.test(segment) || EXPANDS.test(words);
+}
+function looseWords(seg) {
+  const out = [];
+  let q = "";
+  let plain = "";
+  let raw = "";
+  let active = false;
+  let lit = "";
+  let last = -1;
+  let started = false;
+  const mark = () => {
+    if (!active) {
+      active = true;
+      lit = plain;
+    }
+    last = plain.length;
+  };
+  const end = () => {
+    if (started) out.push({ plain, active, lit: active ? lit : plain, raw, last });
+    plain = "";
+    raw = "";
+    active = false;
+    lit = "";
+    last = -1;
+    started = false;
+  };
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i];
+    if (q === "'") {
+      raw += ch;
+      if (ch === "'") q = "";
+      else plain += ch;
+      continue;
+    }
+    if (q === '"') {
+      raw += ch;
+      if (ch === '"') q = "";
+      else {
+        if (ch === "$" || ch === "`") mark();
+        plain += ch;
+      }
+      continue;
+    }
+    if (ch === " " || ch === "	" || ch === "\r" || ch === "\n") {
+      end();
+      continue;
+    }
+    started = true;
+    raw += ch;
+    if (ch === "'" || ch === '"') {
+      q = ch;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < seg.length && seg[i + 1] !== "\n") {
+      i++;
+      raw += seg[i];
+      plain += seg[i];
+      continue;
+    }
+    if ("$`{(?*[%".includes(ch) || ch === "@" && plain === "" && raw.length === 1) mark();
+    plain += ch;
+  }
+  end();
+  return out;
+}
+var GH_PROGRAM = /(?:^|[\\/])gh(?:\.exe)?$/i;
+var COMMAND_PREFIX = /^(?:[A-Za-z_]\w*=.*|&|\.|call|env|command|exec|sudo|time|nohup)$/i;
+var API_VALUE_FLAGS = /* @__PURE__ */ new Set(["-H", "--header", "--hostname", "-q", "--jq", "-t", "--template", "--cache", "-p", "--preview"]);
+var API_FIELD_FLAGS = /* @__PURE__ */ new Set(["-f", "-F", "--field", "--raw-field"]);
+var QUERY_FILE = /^(?:-[A-Za-z]*[Ff]=?|--field=|--raw-field=)?query=@/;
+function endpointKind(path3) {
+  const bare = path3.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, "").split(/[?#]/)[0];
+  const segs = bare.split("/").filter((s) => s !== "" && s !== ".");
+  if (segs.includes("..")) return "unknown";
+  const head = (segs[0] ?? "").toLowerCase();
+  if (head === "graphql") return "graphql";
+  const at = head === "repos" ? 3 : head === "repositories" ? 2 : -1;
+  if (at < 0) return head === "" ? "unknown" : "other";
+  if ((segs[at] ?? "").toLowerCase() === "pulls") return segs.length === at + 1 ? "create" : "other";
+  return "other";
+}
+function otherCallBeforeExpansion(w) {
+  const cut = w.plain.replace(/\$\{[^}]*\}|\$\([^)]*\)|\$[?#]/g, (x) => "$".repeat(x.length)).search(/[?#]/);
+  const path3 = cut < 0 ? w.plain : w.plain.slice(0, cut);
+  if (/(?:^|\/)(?:\.|%2e){2}(?:\/|$)/i.test(path3)) return false;
+  const segStart = path3.lastIndexOf("/") + 1;
+  const tail = path3.slice(segStart);
+  if (tail !== "" && w.last < segStart && !/^pulls$/i.test(tail) && /^\/?(?:repos|repositories)\//i.test(path3.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, ""))) return true;
+  const m = /^\/?repos\/[\w.-]+\/[\w.-]+\/([\w.-]+)\/(.*)$/s.exec(w.lit);
+  if (m === null || w.lit.length === w.plain.length) return false;
+  if (m[1].toLowerCase() !== "pulls") return true;
+  return /\/[A-Za-z]/.test(path3.slice(w.lit.length));
+}
+function dropRedirects(words) {
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    if (!REDIRECT.test(words[i].raw)) out.push(words[i]);
+    else if (REDIRECT_ALONE.test(words[i].raw)) i++;
+  }
+  return out;
+}
+function apiMayCreate(after) {
+  const rest = dropRedirects(after);
+  const methods = [];
+  let fields = false;
+  let endpoint = null;
+  let flagsActive = false;
+  for (let j = 0; j < rest.length; j++) {
+    const w = rest[j];
+    const p = w.plain;
+    if (p === "-X" || p === "--method") {
+      if (rest[j + 1]) {
+        methods.push(rest[j + 1].plain.toUpperCase());
+        if (rest[j + 1].active) flagsActive = true;
+        j++;
+      }
+      continue;
+    }
+    if (/^-X./.test(p)) {
+      methods.push(p.slice(2).toUpperCase());
+      continue;
+    }
+    if (/^--method=/i.test(p)) {
+      methods.push(p.slice(9).toUpperCase());
+      continue;
+    }
+    if (API_FIELD_FLAGS.has(p)) {
+      fields = true;
+      j++;
+      continue;
+    }
+    if (/^(?:-[fF]|--field=|--raw-field=)./.test(p)) {
+      fields = true;
+      continue;
+    }
+    if (p === "--input" || p.startsWith("--input=")) {
+      fields = true;
+      if (p === "--input") j++;
+      continue;
+    }
+    if (API_VALUE_FLAGS.has(p)) {
+      j++;
+      continue;
+    }
+    if (!p.startsWith("-") || w.active) {
+      if (endpoint === null && !p.startsWith("-")) {
+        endpoint = w;
+        continue;
+      }
+      if (w.active) flagsActive = true;
+    }
+  }
+  const nonGet = methods.some((m) => m !== "GET");
+  const canWrite = nonGet || methods.length === 0 && fields || flagsActive;
+  if (endpoint === null) return canWrite;
+  if (endpoint.active) return canWrite && !otherCallBeforeExpansion(endpoint);
+  const kind = endpointKind(endpoint.plain);
+  if (kind === "graphql") {
+    return rest.some((w) => w.active || QUERY_FILE.test(w.plain) || w.plain === "--input" || w.plain.startsWith("--input="));
+  }
+  return canWrite && (kind === "create" || kind === "unknown");
+}
+var MAX_API_WORDS = 400;
+function ghCallMayOpen(words, from) {
+  let at = from;
+  const free = [];
+  while (at < words.length && free.length < 2 && at < from + 16) {
+    const a = words[at];
+    if (a.plain === "-R" || a.plain === "--repo") {
+      at += 2;
+      continue;
+    }
+    if (a.plain.startsWith("-") && !a.active) {
+      at++;
+      continue;
+    }
+    free.push(at);
+    at++;
+  }
+  if (words[free[0]]?.active) return true;
+  const sub2 = (words[free[0]]?.plain ?? "").toLowerCase();
+  if (sub2 === "api") {
+    if (words.length - free[0] > MAX_API_WORDS) return true;
+    return apiMayCreate(words.slice(free[0] + 1));
+  }
+  if (sub2 === "pr") return words[free[1]]?.active === true || /^(?:create|new)$/i.test(words[free[1]]?.plain ?? "");
+  return false;
+}
+function segmentMayOpen(seg) {
+  const words = looseWords(seg);
+  let prefixOnly = true;
+  for (let g = 0; g < words.length; g++) {
+    const w = words[g];
+    const program = GH_PROGRAM.test(w.plain);
+    const viaVariable = prefixOnly && w.active && /^[$&]/.test(w.raw) && /^(?:api|pr)$/i.test(words[g + 1]?.plain ?? "");
+    if ((program || viaVariable) && ghCallMayOpen(words, g + 1)) return true;
+    prefixOnly = prefixOnly && COMMAND_PREFIX.test(w.plain);
+  }
+  return false;
+}
+var WRAPPER = /(?:^|[^\w.-])(?:bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?(?:\s[^|;&]*?)?\s(?:-c|-Command|\/c)(?![\w-])/i;
+var NO_CREATE_CALL = String.raw`gh(?:\.exe)?(?:[ \t]+(?:-R|--repo)[ \t]+[\w./:-]+)?[ \t]+pr[ \t]+(?:checkout|checks|close|comment|diff|edit|list|merge|ready|reopen|review|status|view)(?![\w-])(?:[ \t]+[\w./:=,-]+)*`;
+var WRAPPED_NO_CREATE = new RegExp(String.raw`^\s*(?:bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?(?:[ \t]+-[A-Za-z]+)*[ \t]+(?:-c|-Command|/c)[ \t]+(["'])[ \t]*${NO_CREATE_CALL}(?:[ \t]*(?:;|&&)[ \t]*${NO_CREATE_CALL})*[ \t]*\1(?:[ \t]+2>&1)?\s*$`, "i");
+function mayOpenPr(command) {
+  try {
+    const raw = String(command ?? "");
+    for (const joined of /* @__PURE__ */ new Set([raw.replace(/[\\`^]\r?\n/g, " "), raw.replace(/[\\`^]\r?\n/g, "")])) {
+      const plain = squash(joined);
+      const views = [.../* @__PURE__ */ new Set([plain, plain.replace(/[\\`^]/g, "")])];
+      if (views.some((v) => /createPullRequest/i.test(v) && GH_API_ANY.test(v))) return true;
+      for (const shell of ["bash", "cmd"]) {
+        for (const seg of splitSegments(joined, shell)) {
+          if (segmentMayOpen(seg.text)) return true;
+          const text = squash(seg.text);
+          const words = squash(withoutRedirects(seg.text));
+          for (const [v, bare] of [[text, words], [text.replace(/[\\`^]/g, ""), words.replace(/[\\`^]/g, "")]]) {
+            if (PR_CREATE.test(v) || ALIAS.test(v)) return true;
+            if (PULLS.test(v) && (GH_API2.test(v) || GH_API_ANY.test(v)) && writes(v, bare)) return true;
+            if (WRAPPER.test(v) && /(?:^|[^\w.-])gh(?:\.exe)?(?![\w-])/i.test(v) && /(?:^|[\s(])(?:api|pr)(?![\w-])/i.test(v) && (/[\r\n]/.test(raw) || !WRAPPED_NO_CREATE.test(seg.text))) return true;
+          }
+        }
+      }
+    }
+    return false;
   } catch {
-    return { ok: false, reason: "store" };
+    return true;
   }
 }
-
-// src/pre-pr-gate.ts
-import { homedir as homedir4 } from "os";
-
-// src/shared/open-pr-label.ts
-var OPEN_PR_LABEL = /^Open draft PR(?: \(Recommended\))?$/;
+var OVERRIDE = /^(?:SKIP_PRE_PR_GATE=1\s+|\$[Ee][Nn][Vv]:SKIP_PRE_PR_GATE\s*=\s*(['"]?)1\1\s*;\s*)/;
+var CD = /^cd[ \t]+(?:"[^"$`]*"|'[^']*'|[^\s;&|<>()$`"']+)[ \t]*&&[ \t]*/;
+var REDIRECT_END = /\s\d?>>?\s*[^\s"'<>|&;]+\s*$/;
+function accept(command, shell) {
+  let text = String(command ?? "").trim().replace(OVERRIDE, "").replace(CD, "").replace(/[ \t]+2>&1$/, "");
+  if (/[\r\n`]/.test(text)) throw new Unread("command", "the command holds a line end or a backtick");
+  if (shell === "cmd" && (/['^%]/.test(text) || /\\"/.test(text) || /""/.test(text))) throw new Unread("shell", "cmd.exe reads a quote, ^ or % in another way than this reader");
+  if (REDIRECT_END.test(text)) throw new Unread("command", "the command writes to a file");
+  const words = tokenize(text, shell);
+  if (!/^gh(?:\.exe)?$/.test(words[0]?.text ?? "") || words[0].glued) throw new Unread("command", "something comes before gh, or the create is not the only command");
+  if (words.some((w) => w.subst)) throw new Unread("command", "the command holds a variable or a substitution");
+  const head = words.slice(1);
+  const d = newDraft();
+  let urlRepo = "";
+  if (head[0]?.text === "api" && !head[0].glued) {
+    const r = parseApi(head.slice(1), shell, d);
+    if (!r.isCreate) throw new Unread("command", "the api call is not a POST to the plain path repos/<owner>/<repo>/pulls");
+    urlRepo = r.repoFromUrl;
+  } else throw new Unread("command", "gh pr create is not accepted here (it hangs on this machine and takes too many forms), so use the gh api form");
+  if (shell === "powershell" && head.some((w) => w.glued)) d.headBad = d.headBad ?? "PowerShell splits a word where a quote is glued to it";
+  const list = [...d.problems];
+  if (d.headBad !== null) list.push(new Unread("head", d.headBad));
+  if (d.heads.length !== 1) list.push(new Unread("head", d.heads.length === 0 ? "the command names no head" : "the command names the head more than once"));
+  let owner = "";
+  let headName = d.heads[0] ?? "";
+  if (headName.includes(":")) {
+    owner = headName.slice(0, headName.indexOf(":"));
+    headName = headName.slice(headName.indexOf(":") + 1);
+    if (owner.toLowerCase() !== FORK_OWNER.toLowerCase()) list.push(new Unread("head", `the head names the owner ${owner}, and only ${FORK_OWNER} is read`));
+  }
+  if (d.heads.length === 1 && (headName === "" || headName.includes(":") || headName.startsWith("-"))) list.push(new Unread("head", "the head is not a branch or one owner:branch"));
+  const bodyPath = d.bodyFiles.length === 1 ? d.bodyFiles[0] : "";
+  if (d.bodyOther !== null) list.push(new Unread("body", d.bodyOther));
+  else if (d.bodyFiles.length !== 1) list.push(new Unread("body", d.bodyFiles.length === 0 ? "the command names no body file" : "the command names two body flags"));
+  else {
+    const bp = bodyProblem(bodyPath, shell);
+    if (bp !== null) list.push(new Unread("body", bp));
+  }
+  const hit = firstProblem(list);
+  if (hit !== null) throw hit;
+  if (d.base !== "main") throw new Unread("command", "the base is not the literal main, so ask the seat before you open this pull request");
+  return { verdict: "read", head: headName, owner, repo: d.repo || urlRepo, base: d.base, draft: d.draft, bodyPath, bodySource: "file", shell };
+}
+function readCreates(command, tool) {
+  if (!mayOpenPr(command)) return [];
+  try {
+    return [accept(command, shellOf(tool))];
+  } catch (e) {
+    if (e instanceof Unread) return [unread(e.field, e.cause)];
+    return [unread("command", "the reader could not read this command")];
+  }
+}
 
 // src/shared/shell-tools.ts
 var BOTH = ["Bash", "PowerShell"];
@@ -1507,96 +1990,9 @@ var commandOf = (input) => {
   return c.kind === "command" ? c.text : "";
 };
 var isDesktopCommander = (input) => (input.tool_name || input.tool || "").startsWith(DC);
-var SEP = "\0";
-function shellWords(command) {
-  const out = [];
-  let cur = "";
-  let open = false;
-  let quote = null;
-  const flush = () => {
-    if (open) out.push(cur);
-    cur = "";
-    open = false;
-  };
-  for (let i = 0; i < command.length; i++) {
-    const c = command[i];
-    if (quote) {
-      if (c === quote) quote = null;
-      else cur += c;
-      continue;
-    }
-    if (c === '"' || c === "'") {
-      quote = c;
-      open = true;
-      continue;
-    }
-    if (c === " " || c === "	" || c === "\r") {
-      flush();
-      continue;
-    }
-    if (c === "\n" || c === ";") {
-      flush();
-      out.push(SEP);
-      continue;
-    }
-    if (c === "&" || c === "|") {
-      flush();
-      while (command[i + 1] === c) i++;
-      out.push(SEP);
-      continue;
-    }
-    cur += c;
-    open = true;
-  }
-  flush();
-  return out;
-}
-var CREATE_BOOL_SHORT = /* @__PURE__ */ new Set(["d", "f", "w", "e"]);
-function createHeadsOf(command) {
-  const words = shellWords(command);
-  const segments = [[]];
-  for (const w of words) {
-    if (w === SEP) segments.push([]);
-    else segments[segments.length - 1].push(w);
-  }
-  const isCreate = (s) => s.some((w, i) => w === "pr" && s[i + 1] === "create");
-  const isApi = (s) => s.includes("api") && s.some((w) => /\/pulls\/?$/.test(w));
-  const seg = segments.find(isCreate) ?? segments.find(isApi) ?? words.filter((w) => w !== SEP);
-  const create = isCreate(seg);
-  const heads = [];
-  const add = (v) => {
-    if (v) heads.push(v.replace(/^[^:\s]+:/, ""));
-  };
-  const fieldHead = (v) => {
-    if (v !== void 0 && v.startsWith("head=")) add(v.slice(5));
-  };
-  for (let i = 0; i < seg.length; i++) {
-    const w = seg[i];
-    if (w === "--head") add(seg[i + 1]);
-    else if (w.startsWith("--head=")) add(w.slice(7));
-    else if (w === "--field" || w === "--raw-field") fieldHead(seg[i + 1]);
-    else if (w.startsWith("--field=")) fieldHead(w.slice(8));
-    else if (w.startsWith("--raw-field=")) fieldHead(w.slice(12));
-    else if (/^-[A-Za-z]/.test(w) && !w.startsWith("--")) {
-      for (let k = 1; k < w.length; k++) {
-        const letter = w[k];
-        if (create && CREATE_BOOL_SHORT.has(letter)) continue;
-        if (!create && letter !== "f" && letter !== "F") break;
-        const rest = w.slice(k + 1);
-        const value = rest !== "" ? rest : seg[i + 1];
-        if (create && letter === "H") add(value);
-        if (!create) fieldHead(value);
-        break;
-      }
-    }
-  }
-  return [...new Set(heads)];
-}
 function headBranchOf(command) {
-  return createHeadsOf(command)[0] ?? null;
-}
-function headCountOf(command) {
-  return createHeadsOf(command).length;
+  const m = /(?:^|\s)(?:-[fF]|--(?:raw-)?field)\s*["']?head=["']?([^\s"';&|]+)/.exec(command) ?? (/\bgh\s+pr\s+create\b/i.test(command) ? /(?:^|\s)(?:--head(?:\s+|=)|-H\s*)["']?([^\s"';&|]+)/.exec(command) : null);
+  return m ? m[1].replace(/^[^:\s]+:/, "").replace(/["']+$/, "") : null;
 }
 function isCcv3Remote(url) {
   const m = /github\.com[:/]+([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(url.trim());
@@ -1638,6 +2034,7 @@ function hasUnexpandedPart(target) {
   return /[$`*?[]/.test(t) || /%[^%\s]+%/.test(t) || t.startsWith("~") || /^[(@]/.test(t);
 }
 var CD_UNEXPANDED = "CD_UNEXPANDED";
+var NOT_A_REPO = "NOT_A_REPO";
 var DIR_NOT_FOUND = "DIR_NOT_FOUND";
 function gatedStart(masked, raw) {
   let found = null;
@@ -1769,7 +2166,10 @@ Run this from the repo root, then open the PR again:
 }
 function isCcv3Checkout(deps, dir) {
   const r = deps.git(dir, ["remote", "-v"]);
-  if (r.status !== 0) throw new Error(`git remote -v failed in ${dir} (exit ${r.status})`);
+  if (r.status !== 0) {
+    const noRepo = r.status === 128 && /not a git repository/i.test(r.stderr ?? "");
+    throw Object.assign(new Error(`git remote -v failed in ${dir} (exit ${r.status})`), noRepo ? { code: NOT_A_REPO } : {});
+  }
   return r.stdout.split(/\r?\n/).some((line) => {
     const url = line.split(/\s+/)[1];
     return url !== void 0 && isCcv3Remote(url);
@@ -1855,14 +2255,14 @@ function pushedProblem(deps, root, branch, head) {
   if (pushed.toLowerCase() === head.toLowerCase()) return null;
   return `the pushed head fork/${name} is ${pushed.slice(0, 7)}, not the stamped head ${head.slice(0, 7)}. Push the stamped commit, or run pre-pr.mjs again`;
 }
-var shellOf = (input) => (input.tool_name || input.tool) === "PowerShell" ? "pwsh" : "bash";
+var shellOf2 = (input) => (input.tool_name || input.tool) === "PowerShell" ? "pwsh" : "bash";
 var once = (f) => {
   let box;
   return () => (box ??= { v: f() }).v;
 };
 function makeCtx(input, command, deps, shapes, plan, bodyView) {
   const cwd = input.cwd || process.cwd();
-  const shell = shellOf(input);
+  const shell = shellOf2(input);
   const named = namedRepo(command, deps.env);
   const tops = /* @__PURE__ */ new Map();
   const top = (d) => {
@@ -1908,7 +2308,7 @@ function makeCtx(input, command, deps, shapes, plan, bodyView) {
   };
 }
 function enforceIn(deps, top) {
-  const text = top === null ? null : deps.readFile(join6(top, CONFIG_REL2));
+  const text = top === null ? null : deps.readFile(join5(top, CONFIG_REL2));
   if (top === null || text === null) return null;
   let branch;
   try {
@@ -1923,22 +2323,45 @@ function decide(input, deps) {
   const text = commandOf(input);
   const realName = input.tool_name || input.tool;
   const runs = [];
-  for (const shell of ["Bash", "PowerShell"]) runs.push(decideAs({ ...input, tool_name: shell }, deps, text));
+  for (const shell of ["Bash", "PowerShell"]) runs.push(decideAs({ ...input, tool_name: shell }, deps, text, shell, realName));
   for (const shell of ["Bash", "PowerShell"]) {
     const base = normalizeGh(joinContinuations(text, shell === "PowerShell" ? "pwsh" : "bash"));
-    if (blankInertQuotes(text, shell) !== text || bodyViewOf(base, shell) !== base) runs.push(decideAs({ ...input, tool_name: shell }, deps, text, realName));
+    if (blankInertQuotes(text, shell) !== text || bodyViewOf(base, shell) !== base) runs.push(decideAs({ ...input, tool_name: shell }, deps, text, realName, null));
   }
   return runs.find((d) => d.action === "deny") ?? runs.find((d) => d.action === "override") ?? runs.find((d) => d.action === "allow" && d.warn) ?? runs[0];
 }
-function decideAs(input, deps, text, quoteTool = input.tool_name || input.tool) {
+function decideAs(input, deps, text, quoteTool = input.tool_name || input.tool, realTool = input.tool_name || input.tool) {
   const raw = text ?? commandOf(input);
-  const command = normalizeGh(joinContinuations(blankInertQuotes(raw, quoteTool), shellOf(input)));
+  const command = normalizeGh(joinContinuations(blankInertQuotes(raw, quoteTool), shellOf2(input)));
   const shapes = shapesOf(command);
-  if (!isGated(shapes)) return { action: "allow" };
-  const plan = planRun(command, input.cwd || process.cwd(), shellOf(input), deps.env);
+  const reads = realTool === null ? [] : readCreates(isDesktopCommander({ ...input, tool_name: realTool }) ? raw : blankInertQuotes(raw, quoteTool), realTool ?? "Bash");
+  if (!isGated(shapes) && reads.length === 0) return { action: "allow" };
+  const plan = planRun(command, input.cwd || process.cwd(), shellOf2(input), deps.env);
   deps = guardUnexpandedCd(deps, plan);
   const ctx = makeCtx(input, command, deps, shapes, plan, bodyViewOf(command, quoteTool));
-  const d = judge(command, deps, ctx, shapes);
+  const old = isGated(shapes) ? judge(command, deps, ctx, shapes) : { action: "allow" };
+  const first = settle(old, command, deps, ctx, input);
+  if (realTool === null || !(shapes.create || reads.length > 0)) return first;
+  const refusal = createRefusal(reads);
+  if (first.action === "deny") {
+    if (first.pattern !== "head-unresolved" || !reads.some((r) => r.verdict === "unread") || !ctx.ccv3()) return first;
+    return { ...first, reason: `BLOCKED (pre-pr-gate): ${refusal}${first.overrideIgnored ? `
+
+${OVERRIDE_IGNORED_NOTE}` : ""}` };
+  }
+  if (!ctx.ccv3()) return first;
+  const only = reads[0];
+  if (refusal !== null) return { action: "deny", pattern: "create-unread", reason: `BLOCKED (pre-pr-gate): ${refusal}` };
+  const read = only;
+  let done = first;
+  let used = ctx;
+  if (!(shapes.create && read.head === headBranchOf(command) && read.bodyPath === oldBodyPath(ctx) && (read.repo === "" || read.repo.toLowerCase() === CCV3_REPO.toLowerCase()))) {
+    used = { ...ctx, read, cliSkipUsed: void 0 };
+    done = settle(judge(command, deps, used, { ...shapes, create: true }), command, deps, used, input);
+  }
+  return !read.draft && done.action !== "deny" ? settle(soft("non-draft", DRAFT_WHY), command, deps, used, input) : done;
+}
+function settle(d, command, deps, ctx, input) {
   const used = ctx.cliSkipUsed ? { usedCliSkip: ctx.cliSkipUsed } : {};
   if (d.action !== "deny") return d.action === "allow" ? { ...d, ...used } : d;
   if (hasOverride(command, deps.env, input)) return { action: "override" };
@@ -1988,31 +2411,10 @@ function cliSkipLabelOf(deps, key, head) {
     return null;
   }
 }
-function openPrDecided(deps, key, head) {
-  try {
-    const d = deps.decisionRead?.({ step: "open-pr", key, head }) ?? null;
-    return d !== null && typeof d.label === "string" && OPEN_PR_LABEL.test(d.label);
-  } catch {
-    return false;
-  }
+function oldBodyPath(ctx) {
+  const whole = singleBodyFile(ctx.bodyView);
+  return whole !== null && whole === singleBodyFile(openSegmentOf(ctx.bodyView, ctx.shell)) ? whole : null;
 }
-function spendAfterCreate(deps, cwd) {
-  try {
-    const home = deps.env.USERPROFILE || deps.env.HOME || homedir4();
-    return routerFlag(cwd || ".", deps.readFile, home, "decisions", "spendAfterCreate");
-  } catch {
-    return false;
-  }
-}
-function decisionsEnforced(deps, dir) {
-  try {
-    const home = deps.env.USERPROFILE || deps.env.HOME || homedir4();
-    return routerFlag(dir, deps.readFile, home, "decisions", "enforce");
-  } catch {
-    return true;
-  }
-}
-var heldTapText = (branch) => `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. This create also needs his open-pr tap, because decision-gate refuses it without that tap. Ask it with node scripts/github/ship-ask.mjs open-pr --branch ${branch} --gate-denied --json, pass the question to AskUserQuestion word for word, then run the create alone. Do not run pre-pr.mjs again: the stamp is fine`;
 function stampDenyIn(command, deps, ctx, dir) {
   const { named, shell } = ctx;
   const rule = (pattern, why) => deny(pattern, ctx.dirs.length > 1 ? `${why}. The command can run in more than one folder. A cd joined by ; or || or a line end can fail. The shell then stays in its folder. This check is for ${dir}. Join the cd to the PR command with && to name one folder` : why);
@@ -2020,38 +2422,29 @@ function stampDenyIn(command, deps, ctx, dir) {
   const top = ctx.top(dir);
   if (top === null) return rule("no-checkout", `this command opens a PR in ${CCV3_REPO}, but ${dir} is not a git checkout, so no pre-PR stamp can be found`);
   if (named !== null && !ctx.isCcv3At(dir)) return rule("repo-identity", `this command names ${CCV3_REPO}, but ${dir} is not a CCv3 checkout, so its stamp does not count`);
-  const whole = singleBodyFile(ctx.bodyView);
-  const bodyPath = whole !== null && whole === singleBodyFile(openSegmentOf(ctx.bodyView, shell)) ? whole : null;
+  if (ctx.read && ctx.read.repo !== "" && ctx.read.repo.toLowerCase() !== CCV3_REPO.toLowerCase()) return rule("repo-identity", `this command opens a PR in ${ctx.read.repo}, so the stamp of this ${CCV3_REPO} checkout does not count`);
+  const bodyPath = ctx.read?.bodyPath ?? oldBodyPath(ctx);
   if (bodyPath === null) return rule("body", BODY_UNVERIFIABLE);
-  const branch = headBranchOf(command);
-  if (headCountOf(command) > 1) return rule("two-heads", "this create names more than one head. Name one head: decision-gate refuses it too");
+  const branch = ctx.read ? ctx.read.head : headBranchOf(command);
   const headRun = deps.git(top, ["rev-parse", branch ? `${branch}^{commit}` : "HEAD"]);
   if (headRun.status !== 0) return rule("head-unresolved", `cannot resolve the head ${branch ?? "HEAD"} in ${top}`);
   const head = headRun.stdout.trim();
   const body = { path: bodyPath, sha: sha256Of(deps.readFile(resolve2(dir, shell === "bash" ? fromGitBashPath(bodyPath) : bodyPath))) };
   const checks = stampRoots(deps, dir, top, branch).map((r) => {
     let relied = null;
-    let held = null;
     const decided = () => {
       const key = cliSkipKey(deps, top, branch);
       const label = key === null ? null : cliSkipLabelOf(deps, key, head);
-      if (key === null || label === null) return false;
-      if (decisionsEnforced(deps, dir) && !openPrDecided(deps, key, head)) {
-        held = heldTapText(key.slice(key.indexOf("@") + 1));
-        return false;
+      if (key !== null && label !== null) {
+        relied = { key, head, label };
+        return true;
       }
-      relied = { key, head, label };
-      return true;
+      return false;
     };
-    const problem = stampProblem(deps.readFile(join6(r, STAMP_REL)), head, deps.now(), body, decided, deps.readFile(`${join6(r, STAMP_REL)}.void`));
-    return { problem: problem !== null && held !== null ? held : problem, held: held !== null, relied };
+    return { problem: stampProblem(deps.readFile(join5(r, STAMP_REL)), head, deps.now(), body, decided, deps.readFile(`${join5(r, STAMP_REL)}.void`)), relied };
   });
   const passed = checks.find((c) => c.problem === null);
-  if (!passed) {
-    const heldCheck = checks.find((c) => c.held);
-    if (heldCheck?.problem) return { action: "deny", pattern: "held-tap", reason: `BLOCKED (pre-pr-gate): ${heldCheck.problem}` };
-    return rule("stamp", checks[0]?.problem ?? "no stamp");
-  }
+  if (!passed) return rule("stamp", checks[0]?.problem ?? "no stamp");
   if (passed.relied) ctx.cliSkipUsed = passed.relied;
   const pushed = pushedProblem(deps, top, branch, head);
   return pushed ? rule("pushed-head", pushed) : null;
@@ -2079,7 +2472,7 @@ function labelAllowed(label, deps, ctx) {
 }
 function pathwayLabel(deps, ctx, dir) {
   const top = ctx.top(dir);
-  const text = top === null ? null : deps.readFile(join6(top, PATHWAY_REL));
+  const text = top === null ? null : deps.readFile(join5(top, PATHWAY_REL));
   const head = top === null ? null : deps.git(top, ["rev-parse", "HEAD"]);
   if (text === null || head === null || head.status !== 0) return null;
   let p;
@@ -2098,7 +2491,7 @@ function errorContext(err, input) {
   return { ...typeof code === "string" && code ? { code } : {}, ...typeof cwd === "string" && cwd ? { cwd } : {} };
 }
 function isGatedCall(input, seen, tool) {
-  return isPrOpenCommand(seen) || ["bash", "pwsh"].some((s) => isGated(shapesOf(joinContinuations(seen, isDesktopCommander(input) ? s : shellOf(input)))));
+  return mayOpenPr(seen) || isPrOpenCommand(seen) || ["bash", "pwsh"].some((s) => isGated(shapesOf(joinContinuations(seen, isDesktopCommander(input) ? s : shellOf2(input)))));
 }
 var LATE_CHECK_MS = 1e3;
 function answerAtDeadline(raw) {
@@ -2114,6 +2507,24 @@ function answerAtDeadline(raw) {
   });
   if (gated === null || gated.value) answerLate("pre-pr-gate", input, "deny");
   console.log("{}");
+}
+function anyCcv3Candidate(command, input, deps) {
+  try {
+    const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd();
+    const shell = shellOf2(input);
+    const plan = planRun(command, cwd, shell, deps.env);
+    const dirs = /* @__PURE__ */ new Set([...candidateDirs(command, cwd, shell), ...plan.dirs, ...plan.states, plan.final]);
+    return [...dirs].some((d) => {
+      try {
+        return isCcv3Checkout(deps, d);
+      } catch (err) {
+        const code = err?.code;
+        return code !== NOT_A_REPO && code !== DIR_NOT_FOUND;
+      }
+    });
+  } catch {
+    return true;
+  }
 }
 function handle(raw, deps) {
   let input = {};
@@ -2146,16 +2557,10 @@ The stamp comes from: ${RUN}`;
     if (d.action === "deny" && d.overrideIgnored) logGuardDecision(HOOK, input, "warn", "override-ignored: SKIP_PRE_PR_GATE", { command });
     if (d.action === "allow" && d.warn) logGuardDecision(HOOK, input, "warn", d.warn, { command });
     if (d.action === "allow" && d.usedCliSkip) {
-      const toolUseId = typeof input.tool_use_id === "string" ? input.tool_use_id : "";
-      const reserve = deps.decisionReserve;
-      const tap = { step: "cli-skip", key: d.usedCliSkip.key, head: d.usedCliSkip.head, label: d.usedCliSkip.label };
-      const after = reserve !== void 0 && spendAfterCreate(deps, typeof input.cwd === "string" ? input.cwd : "");
-      const used = after ? toolUseId ? reserve({ ...tap, toolUseId, now: deps.now(), voidIf: deps.guardDenied }) : { ok: false, reason: "no-tool-use-id" } : deps.decisionUse?.(tap);
+      const used = deps.decisionUse?.({ step: "cli-skip", key: d.usedCliSkip.key, head: d.usedCliSkip.head, label: d.usedCliSkip.label });
       if (used?.ok !== true) {
-        const reason = used?.reason;
-        logGuardDecision(HOOK, input, "deny", reason === "reserved" ? "cli-skip-reserved" : "cli-skip-not-used", { command });
-        const why = reason === "reserved" ? "another create holds Dave's cli-skip tap for this branch and head. Wait for it to end, or run this command again after 10 minutes. The tap is not used up and needs no new question" : "Dave's cli-skip decision for this branch and head could not be used up (the decision store was busy or the decision is gone). Run the command again. If it keeps failing, ask Dave with node scripts/github/ship-ask.mjs cli-skip --branch <branch> --json";
-        return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `BLOCKED (pre-pr-gate): ${why}.` } });
+        logGuardDecision(HOOK, input, "deny", "cli-skip-not-used", { command });
+        return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "BLOCKED (pre-pr-gate): Dave's cli-skip decision for this branch and head could not be used up (the decision store was busy or the decision is gone). Run the command again. If it keeps failing, ask Dave with node scripts/github/ship-ask.mjs cli-skip --branch <branch> --json." } });
       }
     }
     if (d.action !== "deny") return "{}";
@@ -2171,11 +2576,14 @@ The stamp comes from: ${RUN}`;
       }
     }
     if (!gated) return "{}";
-    if (hasOverride(joinContinuations(command, shellOf(input)), deps.env, input)) {
+    const found = readCreates(command, input.tool_name || input.tool || "Bash");
+    const opens = found.length > 0 || isPrOpenCommand(command);
+    const noRepo = err?.code === NOT_A_REPO && !anyCcv3Candidate(command, input, deps);
+    if (hasOverride(joinContinuations(command, shellOf2(input)), deps.env, input) && (!opens || noRepo || createRefusal(found) === null)) {
       logGuardDecision(HOOK, input, "override", "SKIP_PRE_PR_GATE", { command });
       return "{}";
     }
-    const ignoredNote = overrideWasIgnored(joinContinuations(command, shellOf(input)), deps.env, input) ? `
+    const ignoredNote = overrideWasIgnored(joinContinuations(command, shellOf2(input)), deps.env, input) ? `
 
 ${OVERRIDE_IGNORED_NOTE}` : "";
     if (ignoredNote) logGuardDecision(HOOK, input, "warn", "override-ignored: SKIP_PRE_PR_GATE", { command });
@@ -2210,7 +2618,7 @@ function gitNotFound(detail) {
 }
 function runnableFile(path3, platform = process.platform) {
   try {
-    if (!statSync4(path3).isFile()) return false;
+    if (!statSync3(path3).isFile()) return false;
     if (platform !== "win32") accessSync(path3, constants.X_OK);
     return true;
   } catch {
@@ -2258,14 +2666,14 @@ function makeGit2(spawn = spawnSync, env = process.env, gitPath, left) {
       }
       throw r.error;
     }
-    return { status: r.status ?? 1, stdout: r.stdout ?? "" };
+    return { status: r.status ?? 1, stdout: r.stdout ?? "", ...typeof r.stderr === "string" && r.stderr !== "" ? { stderr: r.stderr } : {} };
   };
 }
 function makeErrorLogger(env = process.env) {
   return (message, ctx = {}) => {
     if (!shouldWrite(env)) return;
-    const file = join6(dirname4(guardLogPath(env)), "pre-pr-gate-errors.jsonl");
-    mkdirSync4(dirname4(file), { recursive: true, mode: 448 });
+    const file = join5(dirname3(guardLogPath(env)), "pre-pr-gate-errors.jsonl");
+    mkdirSync4(dirname3(file), { recursive: true, mode: 448 });
     const cwd = ctx.cwd ?? null;
     let cwdExists = false;
     try {
@@ -2277,53 +2685,12 @@ function makeErrorLogger(env = process.env) {
 `, { mode: 384 });
   };
 }
-function isPostEvent(raw) {
-  try {
-    const name = JSON.parse(raw.trim() || "{}")?.hook_event_name;
-    return name === "PostToolUse" || name === "PostToolUseFailure";
-  } catch {
-    return false;
-  }
-}
-var PR_URL2 = /https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+/;
-function responseText2(response) {
-  if (typeof response === "string") return response;
-  if (typeof response !== "object" || response === null) return "";
-  return Object.values(response).filter((v) => typeof v === "string").join("\n");
-}
-function exitFailed(response) {
-  if (typeof response !== "object" || response === null) return false;
-  const r = response;
-  const code = r.exit_code ?? r.exitCode ?? r.returncode;
-  return typeof code === "number" && code !== 0;
-}
-function handlePost(raw, deps) {
-  try {
-    const input = JSON.parse(raw.trim() || "{}");
-    const tool = input.tool_name || input.tool || "";
-    const id = typeof input.tool_use_id === "string" ? input.tool_use_id : "";
-    if (!COMMAND_TOOLS2.has(tool) || !id || !deps.decisionSettle) return "{}";
-    if (!isPrOpenCommand(blankInertQuotes(commandOf(input), tool))) return "{}";
-    const failed = input.hook_event_name === "PostToolUseFailure" || exitFailed(input.tool_response);
-    const text = `${responseText2(input.tool_response)}
-${typeof input.error === "string" ? input.error : ""}`;
-    const made = PR_URL2.test(text) && !/already exists/i.test(text);
-    const settled = deps.decisionSettle({ toolUseId: id, outcome: made || !failed ? "spend" : "release" });
-    if (settled && settled.ok !== true && settled.reason !== "no-reservation") deps.logError?.(`cli-skip settle failed: ${settled.reason ?? "unknown"}`, errorContext(null, input));
-  } catch (err) {
-    try {
-      deps.logError?.(String(err?.message ?? err), errorContext(err, null));
-    } catch {
-    }
-  }
-  return "{}";
-}
 function realDeps() {
   return {
     git: makeGit2(void 0, process.env, void 0, () => leftMs("pre-pr-gate")),
     readFile: (p) => {
       try {
-        return readFileSync5(p, "utf8");
+        return readFileSync4(p, "utf8");
       } catch {
         return null;
       }
@@ -2332,10 +2699,7 @@ function realDeps() {
     env: process.env,
     logError: makeErrorLogger(process.env),
     decisionRead: decisionRead2,
-    decisionUse: decisionUse2,
-    decisionReserve: (t) => decisionReserve(t),
-    decisionSettle: (t) => decisionSettle(t),
-    guardDenied: (id) => guardDeniedFor(id)
+    decisionUse: decisionUse2
   };
 }
 async function main2() {
@@ -2343,25 +2707,13 @@ async function main2() {
   for await (const chunk of process.stdin) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString("utf-8");
   const deps = realDeps();
-  if (isPostEvent(raw)) {
-    console.log(handlePost(raw, deps));
-    return;
-  }
   const use = deps.decisionUse;
-  const reserve = deps.decisionReserve;
   let tapUsed = false;
   if (use) {
     deps.decisionUse = (args) => {
       const used = use(args);
       if (used?.ok === true) tapUsed = true;
       return used;
-    };
-  }
-  if (reserve) {
-    deps.decisionReserve = (args) => {
-      const reserved = reserve(args);
-      if (reserved?.ok === true) tapUsed = true;
-      return reserved;
     };
   }
   decideInTime("pre-pr-gate", () => console.log(handle(raw, deps)), () => tapUsed ? console.log("{}") : answerAtDeadline(raw));
@@ -2381,21 +2733,17 @@ export {
   GIT_NOT_FOUND,
   GIT_TIMEOUT_MS,
   MAX_STAMP_AGE_MS,
-  OPEN_PR_LABEL,
+  NOT_A_REPO,
   PATHWAY_REL,
   STAMP_REL,
   bodyFileOf,
-  createHeadsOf,
   decide,
   fromGitBashPath,
   handle,
-  handlePost,
   hasOverride,
   hasUnexpandedPart,
   headBranchOf,
-  headCountOf,
   isCcv3Remote,
-  isPostEvent,
   makeErrorLogger,
   makeGit2 as makeGit,
   namedRepo,

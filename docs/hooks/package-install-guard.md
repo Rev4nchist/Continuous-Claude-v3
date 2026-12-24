@@ -29,6 +29,26 @@ malicious-packages.json` (the blocklist), `scripts/update-blocklist.mjs` (the up
 - pip global options before `install` (`-q`, `--proxy URL`), interpreter flags before `-m`
   (`-I`, `-X utf8`), any letter case (`Python`, `PIP`) and `sudo` / `time` leaders are matched.
   A literal heredoc or here-string that only writes text is not an install.
+- npm version blocks (deny): when the blocklist names bad versions of an npm package (`blocked_versions`
+  without `blocked_all`), an npm, npx, pnpm, yarn or bun command that names it needs an exact version that
+  is not listed. A bare name, a tag or a range is denied, with no network request. The deny names the listed
+  versions and the record's reason, and asks for `install --save-exact <pkg>@<version>`. The guard counts
+  a version as exact with at most one leading `=` and a small `v`: `=1.2.5` and `v1.2.5` pin 1.2.5. It
+  does not count `V1.2.5` (npm reads a tag) or `==1.2.5` (npm accepts it, the guard does not). A bare
+  `npm install` from a manifest is not covered by this rule.
+- Forms that install through another word are read too: a manager run by a runner (`npx npm i x`,
+  `pnpm dlx yarn add x`, `corepack pnpm@9 add x`), `npm link x`, `--package` before the command word, and
+  an alias `name@npm:x`. A removal before a runner in the same command (`npm uninstall x && npx x`) drops
+  the local-bin skip. The bin is then read against the blocklist only, with no typosquat or age check, so
+  `rm -rf coverage && npx jest` still runs. `CCV3_GUARD_REMOVAL_DISTRUST=0` turns this rule off and trusts the
+  local bin again.
+- After a runner word (`npx`, `npm exec`, `pnpm dlx`, `yarn dlx`, `bunx`, `corepack`, with a path, `.cmd`, `.exe`
+  or `@version`), the guard scans the rest of the text for an install. A hit that it cannot read gives an ask.
+  It does not copy each manager's flag parser.
+  Limits: a command run by another tool (`npx cross-env X=1 npm i x`) now asks, because the scan finds the
+  install in the text. A bare `npm install` from a manifest and transitive ranges are not scanned.
+  `npm link <local-name>` asks when the name is not on the public registry. `npm_config_package=x npx cmd` and
+  a removal by a script (`node -e`, `git stash -a`) are not read.
 - Order: typosquat, blocklist, pin, then the network checks (OSV, age).
 
 ---
@@ -118,6 +138,9 @@ A late verdict is therefore an allow. The guard handles this in three ways:
 
 Known limit: a fast network error still reads as clean, so offline gives no verdict from OSV or the registry for a
 package that is not on the local list.
+
+The age check reads the version npm installs: `pkg@1.2.5+x` and `pkg@01.2.5` are aged as 1.2.5 (rows in
+`package-install-guard-parser-gaps.test.ts`).
 
 ## Override
 

@@ -29,11 +29,11 @@ export function changeOf(text) {
   return parseFields(text).get('Change')?.[0] || null;
 }
 
-/** { problem, change, youWillSee, impact } of a summary text: the first value of each label, or null. The Land dialog shows them. */
+/** { problem, change, youWillSee, impact, notIncluded } of a summary text: the first value of each label, or null. The Land and review-pick questions show them. */
 export function summaryFieldsOf(text) {
   const fields = typeof text === 'string' ? parseFields(text) : new Map();
   const first = (label) => fields.get(label)?.[0] || null;
-  return { problem: first('Problem'), change: first('Change'), youWillSee: first('You will see'), impact: first(OPTIONAL_LABEL) };
+  return { problem: first('Problem'), change: first('Change'), youWillSee: first('You will see'), impact: first(OPTIONAL_LABEL), notIncluded: first('Not included') };
 }
 
 // "Label: text", also written as a markdown bullet ("- Label: text") or in bold ("**Label:** text").

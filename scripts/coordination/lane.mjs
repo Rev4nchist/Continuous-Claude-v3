@@ -50,6 +50,12 @@
  *                                                       # --by priority: one flat list of open lanes, band shown before each id
  *   node scripts/coordination/lane.mjs next             # first claimable lane in the shared order (band, due_at, priority, id)
  *   node scripts/coordination/lane.mjs mine             # my lanes + lease time left
+ *   node scripts/coordination/lane.mjs order            # the run order: what runs now, then the Next column of the board page
+ *   node scripts/coordination/lane.mjs order set [--now <id>[,<id>]] <id> <id> ... [--reason "..."]
+ *                                                       # replaces the whole order. Only the holder of re-program (on a board with no re-program: any session).
+ *                                                       # A held lane may be in it. An id that is unknown, done, blocked or listed twice refuses the whole set
+ *                                                       # (`REFUSED order set [bad-ids]`, exit 4). A lane that is done or blocked later leaves Next by itself.
+ *   node scripts/coordination/lane.mjs order clear      # no run order: Next shows the parked and ready lanes
  *   node scripts/coordination/lane.mjs claim <id> [--note "..."] [--dep-override --reason "..."]
  *                                                       # a rule refusal prints `REFUSED claim <id> [token] -- text` and exits 4; a lane held by a live session exits 3
  *   node scripts/coordination/lane.mjs note  <id> "status line"   # refused ([not-holder], exit 4) only on a lane that a live session other than you holds
@@ -130,6 +136,8 @@ import { requireDep } from '../lib/resolve-deps.mjs';
 import { repoPath, userHome } from './canon-home.mjs';
 import { DEFAULT_BOARD, boardRoots, laneCliCmd, loadRegistry, normalizeRoot, resolveBoard, wmKey } from './lane-board.mjs';
 import { hasAfterFlag, parseWaitFlags, pollMs, waitForEvent } from './lane-inbox-wait.mjs';
+import { ORDER_SQL, blockedReasonSql, orderFromEvent, placeBoard } from './board-columns.mjs';
+import { splitScheduled } from './board-scheduled-view.mjs';
 import { planKanban } from './kanban-apply.mjs';
 import { parseBand, parseExpect, parseP0List, parsePriority } from './lane-band.mjs';
 import { landedShaSql, laneMetSql, openDepSql, waitsOnSql } from './lane-dep.mjs';
@@ -139,6 +147,7 @@ import { bandTag, laneOrderSql } from './lane-sort.mjs';
 import { tickMarker } from './tick-marker.mjs';
 import { sayWarning } from './lane-say-warn.mjs';
 import { processMatchSummary } from './process-match.mjs';
+import { stampForClaim } from './work-project.mjs';
 import {
   assertFuture, fmtCT, isDbUnreachable, overdueLabel, parseAction, parseDue, parseFor, remindDetail, resolvePri,
 } from './reminder-core.mjs';
@@ -652,6 +661,53 @@ function ownerWhere(p, { holderOnly = false, unownedBlockedFree = false, ifState
          OR (${RECLAIMABLE} AND (${p.reason}::text IS NOT NULL OR (l.owner_session_id IS NULL${unownedBlockedFree ? '' : " AND l.state <> 'blocked'"})))
          OR (${p.override}::boolean AND ${overrideAllowedSql(p.me)}))`;
   return `AND ${open}${ifState ? ` AND (${p.ifState}::text IS NULL OR l.state = ${p.ifState}::text)` : ''}`;
+}
+
+// ---------------------------------------------------------------- the run order and the columns (card board-columns-run-order)
+
+/** What the column rule (board-columns.mjs) needs besides the lane row: is the holder still there, and why was the lane blocked. */
+const COLUMN_FIELDS_SQL = `, (l.owner_session_id IS NOT NULL AND NOT ${RECLAIMABLE}) AS held_now, ${blockedReasonSql('l')} AS blocked_reason`;
+const runOrder = async (c, key) => orderFromEvent((await c.query(ORDER_SQL, [key])).rows[0]);
+
+/** The rows of ONE board with the column the board page draws them in. The same functions as render-board.mjs, so the two cannot differ. */
+function withColumns(rows, order) {
+  const { scheduled, rest } = splitScheduled(rows, new Date());
+  const due = new Set(scheduled.map((e) => e.lane.id));
+  const { facts } = placeBoard(rest, order);
+  return rows.map((l) => {
+    const f = facts.get(l.id);
+    const column = l.state === 'done' ? 'done' : due.has(l.id) ? 'scheduled' : f.column;
+    return { ...l, column, column_why: f?.why ?? '', order_place: column === 'next' ? f.place : null, deferred: f?.deferred ?? false };
+  });
+}
+
+const ORDER_USAGE = 'usage: lane.mjs order | order set [--now <id>[,<id>]] <id> <id> ... [--reason "<text>"] | order clear (an empty list is `order clear`; nothing was run)';
+const ORDER_FLAGS = new Set(['now', 'reason', 'json', 'as', 'project']);
+
+/** The seat test and the write of one run order, in one transaction. `ids` empty = clear. */
+async function writeOrder(c, { board, myId, now, next, reason }) {
+  const clear = !now.length && !next.length;
+  const verb = clear ? 'clear' : 'set';
+  return inLaneTx(c, async () => {
+    const master = (await c.query(`SELECT owner_session_id AS owner FROM agentic_os.lane WHERE id=$1 AND project_key=$2 FOR UPDATE`, [MASTER_CARD, board.key])).rows[0];
+    if (master && master.owner !== myId) {
+      throw refusal('order', verb, 'not-seat', `only the holder of ${MASTER_CARD} sets the run order of board ${board.key}`,
+        master.owner ? `Ask the seat: ${laneCliCmd()} say "..." --to '${master.owner.slice(0, 8)}'.` : `No session holds ${MASTER_CARD}.`, { holder: master.owner ?? null });
+    }
+    const all = [...now, ...next];
+    const states = new Map((await c.query(`SELECT id, state FROM agentic_os.lane WHERE project_key=$1 AND id = ANY($2::text[])`, [board.key, all])).rows.map((x) => [x.id, x.state]));
+    const bad = [...new Set(all)].flatMap((id) => {
+      const st = states.get(id);
+      if (all.filter((x) => x === id).length > 1) return [`${id}: listed twice`];
+      if (st === undefined) return [`${id}: not on board ${board.key}`];
+      return st === 'done' || st === 'blocked' ? [`${id}: ${st}`] : [];
+    });
+    if (bad.length) throw refusal('order', verb, 'bad-ids', bad.join('; '), 'Nothing was written. Send the whole order again without these ids.', { ids: bad });
+    const text = [now.length ? `now ${now.join(', ')}` : '', next.length ? `next ${next.map((id, i) => `${i + 1} ${id}`).join(', ')}` : ''].filter(Boolean).join(' | ');
+    const body = `RUN ORDER ${clear ? 'cleared' : text}${reason ? ` | ${reason}` : ''}`;
+    await insertEvent(c, { id: null, kind: 'order', myId, body, detail: { now, order: next, reason, ...(clear ? { cleared: true } : {}) } });
+    return { value: body };
+  });
 }
 
 /** One transaction. `fn` returns { value, commit = true }; commit false rolls back (nothing was written) and still returns the value. Any throw rolls back. */
@@ -1872,7 +1928,7 @@ const commands = {
     const flat = flags.by === 'priority';
     const waits = (await depGate(c)) ? `, ${waitsOnSql('l')} AS waits_on` : '';
     const { rows } = await c.query(
-      `SELECT l.*${waits} FROM agentic_os.lane l
+      `SELECT l.*${waits}${JSON_OUT ? COLUMN_FIELDS_SQL : ''} FROM agentic_os.lane l
        WHERE ${flat ? `l.state <> 'done' AND ($1::boolean OR l.project_key = $2::text)` : `$1::boolean OR (l.project_key = $2::text AND l.state <> 'done')`}
        ORDER BY l.project_key, ${flat ? '' : 'l.track, '}${laneOrderSql('l')}`,
       [all, board ? board.key : null],
@@ -1883,9 +1939,19 @@ const commands = {
     const procs = await processMatchSummary(c);
 
     if (JSON_OUT) {
+      // Contract of this answer: a key is only added, never renamed or removed. `version` goes up when a key changes its meaning.
+      const orders = new Map();
+      const placed = [];
+      for (const key of new Set(rows.map((l) => l.project_key))) {
+        orders.set(key, await runOrder(c, key));
+        placed.push(...withColumns(rows.filter((l) => l.project_key === key), orders.get(key)));
+      }
       return {
+        version: 1,
+        as_of: new Date().toISOString(),
+        order: all ? null : orders.get(board.key) ?? await runOrder(c, board.key),
         board: all ? '*' : board.key,
-        lanes: rows.map((l) => ({ ...l, owner_name: l.owner_session_id ? nameOf(l.owner_session_id) : null })),
+        lanes: placed.map((l) => ({ ...l, owner_name: l.owner_session_id ? nameOf(l.owner_session_id) : null })),
         peers,
         quiet,
         processes: procs,
@@ -2056,6 +2122,41 @@ const commands = {
     return rows.map((l) => laneLine(l, myId)).join('\n');
   },
 
+  /**
+   * The run order of the board: what the seat runs now and what comes next. One lane_event of kind `order` holds the whole list; the newest one counts.
+   * It changes no lane row, so claim, next and every lease stay as they are. The board page and `board --json` draw their columns from it.
+   */
+  async order(c) {
+    const sub = positional[1];
+    const extra = Object.keys(flags).find((k) => !ORDER_FLAGS.has(k));
+    const now = typeof flags.now === 'string' ? flags.now.split(',').map((x) => x.trim()).filter(Boolean) : [];
+    const next = positional.slice(2);
+    if (extra || ![undefined, 'set', 'clear'].includes(sub)
+      || (sub !== 'set' && (flags.now !== undefined || next.length))
+      || (sub === 'set' && (flags.now !== undefined && !now.length || !(now.length + next.length)))) throw new Error(ORDER_USAGE);
+    const board = projectOf();
+    if (sub) {
+      const { reason } = ownerFlags();
+      const body = await writeOrder(c, { board, myId: me(), now, next: sub === 'set' ? next : [], reason });
+      return JSON_OUT ? await runOrder(c, board.key) : `${body}\n  board ${board.key}. The page follows it at its next publish.`;
+    }
+    const order = await runOrder(c, board.key);
+    if (JSON_OUT) return order;
+    const waits = (await depGate(c)) ? `, ${waitsOnSql('l')} AS waits_on` : '';
+    const { rows } = await c.query(`SELECT l.*${waits}${COLUMN_FIELDS_SQL} FROM agentic_os.lane l WHERE l.project_key=$1 AND l.state <> 'done' ORDER BY ${laneOrderSql('l')}`, [board.key]);
+    const { columns, facts } = placeBoard(splitScheduled(rows, new Date()).rest, order);
+    const by = new Map(rows.map((l) => [l.id, l]));
+    const line = (tag, id) => `  ${tag.padEnd(4)} ${id.padEnd(36)} ${by.get(id).state.padEnd(8)} ${by.get(id).owner_session_id ? L(by.get(id).owner_session_id) : '-'}`;
+    const listed = order ? [...order.now, ...order.next] : [];
+    const gone = listed.filter((id) => !columns.next.includes(id) && !(order.now.includes(id) && columns.progress.includes(id)));
+    return [
+      order ? `RUN ORDER   board ${board.key}   by ${L(order.by)}, ${fmtCT(order.at)}${order.reason ? `   ${order.reason}` : ''}` : `no run order set on board ${board.key}; Next shows the parked and ready lanes`,
+      ...(order ? order.now.filter((id) => columns.progress.includes(id)).map((id) => line('now', id)) : []),
+      ...columns.next.map((id) => line(facts.get(id).place === null ? '-' : String(facts.get(id).place), id)),
+      ...(gone.length ? [`  not in Next any more: ${gone.map((id) => `${id} (${facts.has(id) ? facts.get(id).column : by.has(id) ? 'scheduled' : 'done'})`).join(', ')}`] : []),
+    ].join('\n');
+  },
+
   async mine(c) {
     const myId = me();
     const { rows } = await c.query(
@@ -2088,7 +2189,8 @@ const commands = {
       await logEvent(c, {
         laneId: id, kind: 'claimed', sessionId: myId,
         body: typeof flags.note === 'string' ? flags.note : null,
-        detail: { fence: l.fence, state: l.state },
+        // Card si-project-map: the work project at claim time, so a later rule edit changes no old answer.
+        detail: { fence: l.fence, state: l.state, ...stampForClaim(l, board.key, { at: l.claimed_at }) },
       });
       return JSON_OUT ? l
         : `CLAIMED ${id} (fence ${l.fence}, lease ${LEASE_MINUTES}m)\n  ${l.title}\n  scope: ${l.scope || '(undeclared -- set one)'}`;
@@ -2931,7 +3033,7 @@ const FOREIGN_FLAGS = {
 /** Verbs that only read: `--as <id>` stays open for them (the /os pane runs `board --json --as <sid>` with no session env). */
 const READ_VERBS = new Set(['board', 'peers', 'whoami', 'next', 'mine']);
 /** `inbox` reads only with --peek, --id or --wait; a plain `inbox` moves the read cursor of the session it acts as, so it is a write. */
-const isReadVerb = (verb) => READ_VERBS.has(verb) || (verb === 'inbox' && (flags.peek === true || flags.id !== undefined || flags.wait !== undefined));
+const isReadVerb = (verb) => READ_VERBS.has(verb) || (verb === 'order' && positional[1] === undefined) || (verb === 'inbox' && (flags.peek === true || flags.id !== undefined || flags.wait !== undefined));
 
 /**
  * Gap 4, rule L2.10: a write verb run `--as <id>` that is not the caller's own session id (CLAUDE_CODE_SESSION_ID, unset counts as no

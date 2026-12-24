@@ -7,9 +7,6 @@
   "gitBash": "C:/Program Files/Git/bin/bash.exe",
   "powershellProfile": "C:/Users/dkhay/OneDrive/Documents/PowerShell/Microsoft.PowerShell_profile.ps1",
   "skipSkills": [
-    "fourth-brand-guidelines",
-    "fourth-presentation-suite",
-    "fourthos-weekly",
     "weekly-report",
     "fabric",
     "kusto-cli"

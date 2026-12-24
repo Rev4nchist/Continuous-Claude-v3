@@ -68,13 +68,13 @@ Decisions:
 358d6156-55ff-49e1-8afb-7c0260c6c5e6,plan-1776088137734,PROJECT,,"Planning: Fourth Marketing Brain: FastMCP v3 Upgrade & CTO Demo Proposal
 
 Decisions:
-- Problem: The Marketing Brain MCP server is built on FastMCP v2 (`>=2.0.0,<3`). Christian's PerformanceOS vision e",2026-04-13 13:48:57.133649+00
+- Problem: The Marketing Brain MCP server is built on FastMCP v2 (`>=2.0.0,<3`). CTO's PerformanceOS vision e",2026-04-13 13:48:57.133649+00
 03e06dad-0f21-477f-8005-6d411798e25c,c2731c4e-aca3-443b-be05-3897ec4b63ed,PROJECT,,"Mid-session checkpoint at 150 tool uses. Recent activity: Read(11), Bash(9), mcp__playwright__browser_snapshot(8), mcp__playwright__browser_navigate(7), mcp__playwright__browser_take_screenshot(3). Se",2026-04-09 23:06:33.892221+00
 990ead98-f8c1-4f4c-b640-6ed1bfc5e9f4,plan-1775757629638,PROJECT,,"Planning: Production QA Test Accounts + Testing Documentation
 
 Decisions:
 - We need the org ID to assign test users to the correct organization
-- `qa-admin@fourth.com` — role: `admin`, orgId from Step",2026-04-09 18:01:59.688697+00
+- `user1@example.com` — role: `admin`, orgId from Step",2026-04-09 18:01:59.688697+00
 d6e2ab64-fdaa-4972-8293-c0c329ded7cf,c2731c4e-aca3-443b-be05-3897ec4b63ed,PROJECT,,"Mid-session checkpoint at 50 tool uses. Recent activity: Read(24), Glob(10), Bash(5), Grep(5), Agent(3). Session c2731c4e-aca3-443b-be05-3897ec4b63ed.",2026-04-09 18:01:59.688627+00
 e628c9e0-f622-4c99-9471-0fc1a11e5daf,plan-1775611069138,PROJECT,,"Planning: CodeRabbit PR #3 — 6 Critical Security Fixes
 

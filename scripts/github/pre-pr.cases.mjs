@@ -79,6 +79,7 @@ import { REGISTRY } from '../checks/parser-fixtures/registry.mjs';
 import { MARKER } from './lib/pssa-advisory.mjs';
 import { cliCapOf } from './cr-paid.mjs';
 import { envStep } from './lib/env-step.mjs';
+import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
 import { bandOf } from './review-router.mjs';
 import { writeRecord } from './local-review/record.mjs';
 import {
@@ -118,7 +119,8 @@ process.env.LOCAL_REVIEW_STATE_DIR = mkdtempSync(path.join(os.tmpdir(), 'prepr-r
 const FX_STATE = mkdtempSync(path.join(os.tmpdir(), 'prepr-cursor-env-'));
 process.env.CURSOR_REVIEW_LEDGER = path.join(FX_STATE, 'cursor-review-ledger.jsonl');
 process.env.CCV3_GROK_SLOTS_FILE = path.join(FX_STATE, 'grok-slots.json');
-const LOCK_SAMPLES_ENV ={ ...process.env, RUN_LOCK_TEST_SAMPLES: JSON.stringify({ free: [8, 8, 8], load: [10, 10, 10] }) };
+registerTempCleanup(); // card temp-run-owned: the PFL9 case below makes its folders with makeTempDir; they go when the file ends
+const LOCK_SAMPLES_ENV ={ ...process.env, PRE_PR_NET_CHECK: 'off', RUN_LOCK_TEST_SAMPLES: JSON.stringify({ free: [8, 8, 8], load: [10, 10, 10] }) };
 const tempLedger = () =>path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-ledger-')), 'coderabbit-paid.jsonl');
 
 const HEAD = 'a'.repeat(40);
@@ -1745,8 +1747,10 @@ function hookVerdict(repoDir, command) {
   if (command === undefined) {
     const bodyFile = path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-hookbody-')), 'body.md');
     writeFileSync(bodyFile, STAMPED_BODY);
-    // A draft create: a CCv3 create that is not a draft is denied for that reason first, which these checks do not test.
-    command = `gh pr create --draft --body-file "${bodyFile.replace(/\\/g, '/')}"`;
+    // The one create form the guard accepts: gh api, the checked-out branch as head, base main, a typed draft, a body file.
+    // A draft: a create that is not a draft is denied for that reason first, which these checks do not test.
+    const head = git(repoDir, 'rev-parse', '--abbrev-ref', 'HEAD');
+    command = `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=${head} -f base=main -f title=t -F draft=true -F "body=@${bodyFile.replace(/\\/g, '/')}"`;
   }
   const log = path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-hooklog-')), 'g.jsonl');
   // A busy machine (the full suite runs files in parallel) can pass the hook's 2 s git limit; a git timeout on a PR
@@ -1754,7 +1758,11 @@ function hookVerdict(repoDir, command) {
   const env = { ...process.env, CCV3_GUARD_DECISIONS_LOG: log, SKIP_PRE_PR_GATE: '', PRE_PR_GATE_GIT_TIMEOUT_MS: '10000' };
   const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: repoDir, session_id: 't' }), encoding: 'utf8', windowsHide: true, env });
   assert.equal(r.status, 0, r.stderr);
-  return r.stdout.trim() === '{}' ? { allow: true } : { allow: false, reason: JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason };
+  if (r.stdout.trim() === '{}') return { allow: true };
+  const reason = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason;
+  // Breaks when: the guard refuses the form itself. A check that expects a deny would then pass without testing its stamp rule.
+  assert.doesNotMatch(reason, /is not accepted here/);
+  return { allow: false, reason };
 }
 const withFork = (repo) => { git(repo.dir, 'remote', 'add', 'fork', 'https://github.com/Rev4nchist/Continuous-Claude-v3.git'); return repo; };
 
@@ -1787,7 +1795,9 @@ test('B1k: an answer-key stamp written by pre-pr is allowed by the built hook on
     assert.equal(v.allow, false, JSON.stringify(over));
     assert.match(v.reason, /answer-key/, JSON.stringify(over));
   }
-  assert.equal(denied({ cr_skip_reason: 'flag' }).allow, false, 'the fields do not excuse flag');
+  const flagged = denied({ cr_skip_reason: 'flag' });
+  assert.equal(flagged.allow, false, 'the fields do not excuse flag');
+  assert.match(flagged.reason, /skipped the CodeRabbit CLI review/);
 });
 
 test('B2: the same run with the cap reached, or a known rate-limit wait, or no CLI, is allowed by the built hook; a review that ran is allowed', async () => {
@@ -3218,7 +3228,7 @@ test('FB3: --keep-going on a behind head starts no zizmor advisory and no CLI re
 
 test('FF3: cheap gates come before the costly ones, in every change set', () => {
   const got = ids(gatesFor(['.claude/hooks/src/a.ts', '.claude/rules-src/a.md', '.claude/skills/x/SKILL.md', '.claude/agents/a.md', 'scripts/github/x.mjs']));
-  const cheap = ['context-budget', 'ondemand-index', 'audit-skills', 'agent-model-drift', 'agent-body', 'no-pg-lookup', 'system-map-check', 'hook-contract', 'lane-path', 'repo-shape'];
+  const cheap = ['context-budget', 'ondemand-index', 'audit-skills', 'agent-model-drift', 'agent-body', 'no-pg-lookup', 'system-map-check', 'hook-contract', 'lane-path', 'repo-shape', 'raw-mkdtemp'];
   for (const id of cheap) assert.ok(got.includes(id), id);
   const lastCheap = Math.max(...cheap.map((id) => got.indexOf(id)));
   const firstCostly = Math.min(...got.map((id, i) => (cheap.includes(id) ? Infinity : i)));
@@ -5480,13 +5490,13 @@ test('PFL9: the built --preflight runs to a PASS: exit 0, PREFLIGHT PASS, no loc
     'Risk: Low. This is a test repo.',
     'Not included: everything else.',
   ].join('\n') + '\n');
-  const lockDir = mkdtempSync(path.join(os.tmpdir(), 'prepr-pf9-lock-'));
-  const gateLog = path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-pf9-log-')), 'pre-pr-gates.jsonl');
-  const body = path.join(repo.dir, '..', `pf9-body-${Date.now()}.md`);
+  const lockDir = makeTempDir('prepr-pf9-lock-');
+  const gateLog = path.join(makeTempDir('prepr-pf9-log-'), 'pre-pr-gates.jsonl');
+  const body = path.join(makeTempDir('prepr-pf9-body-'), 'pf9-body.md'); // the body file sits outside the repo, in a folder that goes with the rest
   writeFileSync(body, 'Proof type: docs\n');
   // An app needs a contract on main of the clone that holds the script (card factory-prepr-app-mode). So the CLI runs from a copy of scripts/ in a
   // temp harness repo that has one. The app's origin names that repo; GIT_ALLOW_PROTOCOL=file keeps the fetch off the network.
-  const harness = mkdtempSync(path.join(os.tmpdir(), 'prepr-pf9-harness-'));
+  const harness = makeTempDir('prepr-pf9-harness-');
   cpSync(path.join(REPO_ROOT, 'scripts'), path.join(harness, 'scripts'), { recursive: true, filter: (src) => path.basename(src) !== 'node_modules' });
   // The script checks at load that each file of its test list is on disk. The copy holds scripts/ only, so its list keeps those rows only.
   const list = path.join(harness, 'scripts', 'github', 'test-scripts.list');

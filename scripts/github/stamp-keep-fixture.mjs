@@ -129,11 +129,16 @@ export async function carrySetup(opts = {}) {
   writeFileSync(stampPath(s.dir), JSON.stringify(s.stamp));
   return { s, d, store: process.env.CCV3_DECISIONS_FILE, log: process.env.CCV3_DECISION_LOG_FILE };
 }
+// Card stamp-keep-carry-flake: the in-lock phase takes about 1.5 s alone but ran past the production 8 s deadline in the pre-pr suite (SK9, SK10).
+// The helpers pass this budget; a row's own inLockDeadlineMs still wins (it comes after, in `...deps`).
+export const TEST_IN_LOCK_DEADLINE_MS = 60_000;
 export const findPrFor = (s) => ({ findPr: () => ({ number: 900, headSha: s.stampHead, body: PR_BODY }) }); // the key is read from the PR number: Rev4nchist/Continuous-Claude-v3#900 = KEY
-export const carry = async (s, deps = {}) => (await keepMod()).carryFromCwd({ cwd: s.dir, deps: { ...findPrFor(s), rootOfScript: s.dir, ghMain: ghOf(s), ...deps } });
+// The one builder of the carry seams: both helpers below use it, so the default deadline is set in one place (SK-L1 checks it).
+export const carryDeps = (s, deps = {}) => ({ ...findPrFor(s), rootOfScript: s.dir, ghMain: ghOf(s), inLockDeadlineMs: TEST_IN_LOCK_DEADLINE_MS, ...deps });
+export const carry = async (s, deps = {}) => (await keepMod()).carryFromCwd({ cwd: s.dir, deps: carryDeps(s, deps) });
 export const bound = (d, step, head) => d.decisionRead({ step, key: KEY, head });
 // The store function takes the folder and two heads. It reads fork main, the PR and the body hash itself, before any lock (counsel T2-B, E4). `over.deps` are test seams.
-export const dcall = (d, s, over = {}) => { const { deps, ...rest } = over; return d.decisionCarry({ cwd: s.dir, fromHead: s.stampHead, toHead: s.newHead, ...rest, deps: { ...findPrFor(s), rootOfScript: s.dir, ghMain: ghOf(s), ...deps } }); };
+export const dcall = (d, s, over = {}) => { const { deps, ...rest } = over; return d.decisionCarry({ cwd: s.dir, fromHead: s.stampHead, toHead: s.newHead, ...rest, deps: carryDeps(s, deps) }); };
 
 export const FLOOR_FIXED = [
   '.claude/hooks/dist/decision-gate.mjs', '.github/workflows/ci.yml', 'package.json', 'package-lock.json', '.claude/hooks/tsconfig.json', '.claude/hooks/vitest.config.ts',

@@ -120,3 +120,18 @@ describe('LAND HOLD is retired: no live rule names it', () => {
     }
   });
 });
+
+// Step 2, item 9 (CodeRabbit minor): rule 7 is one paragraph of long sentences, and it never says what to do when --list prints accept.
+// Change that breaks this: put two steps back into one sentence, or drop the accept line.
+describe('rule 7 of the full card reads in short sentences and names the accept state', () => {
+  const rule7 = readFileSync(CARD, 'utf8').split(/\r?\n/).find((l) => l.startsWith('7. `[T3-ADVISOR]`')) ?? '';
+  const sentences = rule7.replace(/^7\.\s+/, '').split(/(?<=[.!?])\s+(?=[A-Z`])/);
+  it('rule 7 is there', () => expect(rule7.length).toBeGreaterThan(0));
+  it('no sentence of rule 7 is longer than 25 words', () => {
+    const long = sentences.map((s) => ({ words: s.split(/\s+/).filter(Boolean).length, s })).filter((x) => x.words > 25);
+    expect(long.map((x) => `${x.words}: ${x.s.slice(0, 60)}`)).toEqual([]);
+  });
+  it('rule 7 says: when --list prints accept, run the accept script and do not run --event', () => {
+    expect(rule7).toContain('When `--list` prints `accept`, run `t3-brief-accept.mjs` and do not run `--event`.');
+  });
+});

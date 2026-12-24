@@ -18,6 +18,7 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { lensFor } from './counsel-candidates.mjs';
+import { readRows } from './seat-facts.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
@@ -79,7 +80,7 @@ function render(cards, choice, ctx, { riskOnly }) {
     `# Counsel packet: ${cards.map((c) => c.id).join(', ')}`,
     `Made by the Program Seat on ${ctx.label}. Input file: do not edit it.`,
     '',
-    `Lens: ${lens}. Return kind: ${kind}. Bench: the full bench (Neon chair, Grok 4.7, ClaudeMax Opus 5.5, Fable 5.2 when you add it). Depth: ${choice.depth}.`,
+    `Lens: ${lens}. Return kind: ${kind}. Bench: the four-model counsel bench (Gemini 4 Neon high as chair, codex_2 gpt-6.3-astra xhigh, ClaudeMax Opus 5.5 xhigh, ClaudeMax Fable 5.2 xhigh). Depth: ${choice.depth}.`,
     '',
     '## What changed',
     ...sections.map((s) => s.prose),
@@ -97,8 +98,8 @@ function render(cards, choice, ctx, { riskOnly }) {
     '- Verdict: GO, GO with follow-up, or HOLD.',
     '- Each finding is a TIGER (real risk), a PAPER TIGER (looks scary, is fine) or an ELEPHANT (nobody says it), with file and line.',
     '- Add one end-to-end check design for the riskiest change.',
-    `- Write the result brief to \`${base}-result.md\` and a one-paragraph summary to \`${base}-summary.md\` in the same folder. Line 1 of the result brief follows the T3 header rule and ends with \`Dave-Reviewed: pending\`.`,
-    `- Return it with \`node C:/Users/dkhay/continuous-claude/scripts/coordination/t3-to-seat.mjs --kind ${kind} --file <result file> --summary-file <summary file>${kind === 'redteam' ? ' --sha <head>' : ''}\`.`,
+    `- Write the result brief to \`${base}-result.md\` in the same folder. It starts with a header block, one field per line (Kind, Target, Reviewed-At-SHA, Summary), with \`Dave-Reviewed: pending\` on its own line, then a blank line. The Summary line is one plain line of at most 400 characters: it is the DM line, and Dave's approval covers it.`,
+    `- Return it with \`node scripts/coordination/t3-to-seat.mjs --kind ${kind} --file .claudedocs/adversarial/${base}-result.md\`. Stop before you run it: Dave sends it. When Dave says "send to seat", ask him the approval question with AskUserQuestion (the first try to change the line to yes names the exact question), change the line to yes only after his tap, then run the command.`,
     '- Standing rules: one pass, read-only, no listed ids, no credentials, no delegate loops.',
   ].join('\n');
   const diff = sections.map((s) => s.diff).filter(Boolean).join('\n\n');
@@ -119,6 +120,7 @@ export async function buildPacket(choice, deps) {
   for (const id of ids) {
     const c = await deps.resolveCard(id);
     if (!c) return fail(`card not found: ${id}`);
+    if (c.stop) return fail(c.stop);
     const bad = c.files.find((f) => FORBIDDEN_PATH.test(posix(f)));
     if (bad) return fail(`refused path in ${id}: ${bad}`);
     c.lens ??= lensFor(c.files, c.band);
@@ -200,7 +202,7 @@ export async function buildPacket(choice, deps) {
     undo();
     return fail(e.code === 'EEXIST' ? 'packet name exists: a packet of this call was removed' : `write failed, packets of this call removed: ${e.message}`);
   }
-  const pasteLines = [...dropped.map((d) => `Dropped: ${d.id} (${d.reason}); it is not in the packet`), ...files.map((f) => `Packet written: ${posix(f)} (${rows[files.indexOf(f)].bytes} bytes, scans clean)`), ...files.map((f) => `/counsel ${posix(f)}`)];
+  const pasteLines = [...dropped.map((d) => `Dropped: ${d.id} (${d.reason}); it is not in the packet`), ...cards.map((c) => c.note).filter(Boolean), ...files.map((f) => `Packet written: ${posix(f)} (${rows[files.indexOf(f)].bytes} bytes, scans clean)`), ...files.map((f) => `/counsel ${posix(f)}`)];
   return { ok: true, files, pasteLines, dropped };
 }
 
@@ -236,26 +238,56 @@ export function evidenceExcerpt(text) {
   return [...counts, ...fails, ...rest].slice(0, 12).map(noTiming).join('\n');
 }
 
-/** The card as the packet needs it. A card still on the fork diffs its branch head against fork/main; a card already merged is found through its merge commit on fork/main. */
-export function resolveCardIn(repo, id) {
-  const git = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 });
-  const lines = (s) => s.split('\n').filter(Boolean);
-  let head = null;
-  let range = null;
-  let files = [];
-  try { head = git(['rev-parse', '--verify', '-q', `fork/card/${id}`]).trim(); range = `fork/main...${head}`; files = lines(git(['diff', '--name-only', range])); } catch { head = null; }
-  if (!files.length) {
-    head = null;
-    for (const line of lines(git(['log', 'fork/main', '--first-parent', '--merges', '-n', '400', '--format=%H%x09%P%x09%s']))) {
-      const [, parents, subject] = line.split('\t');
-      if (!(subject ?? '').endsWith(`/card/${id}`)) continue;
-      const [first, second] = (parents ?? '').split(' ');
-      if (!first || !second) continue;
-      head = second; range = `${first}...${second}`; files = lines(git(['diff', '--name-only', range]));
-      break;
-    }
-  }
-  if (!head || !files.length) return null;
+const gitIn = (repo) => (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 128 * 1024 * 1024 });
+const lines = (s) => s.split('\n').filter(Boolean);
+const succeeds = (git, args) => { try { git(args); return true; } catch { return false; } };
+
+/** The first-parent merges of fork/main whose subject ends with the card branch, newest first: [{ first, second }]. */
+function cardMerges(git, id) {
+  return lines(git(['log', 'fork/main', '--first-parent', '--merges', '-n', '400', '--format=%H%x09%P%x09%s']))
+    .map((line) => line.split('\t'))
+    .filter(([, , subject]) => (subject ?? '').endsWith(`/card/${id}`))
+    .map(([, parents]) => { const [first, second] = (parents ?? '').split(' '); return { first, second }; })
+    .filter((m) => m.first && m.second);
+}
+
+const tipOf = (git, id) => { try { return git(['rev-parse', '--verify', '-q', `fork/card/${id}`]).trim(); } catch { return null; } };
+
+/** With no GO row: the branch head against fork/main, else the newest merge of the card branch. */
+function headFromBranch(git, id) {
+  const tip = tipOf(git, id);
+  if (tip && succeeds(git, ['merge-base', 'fork/main', tip]) && lines(git(['diff', '--name-only', `fork/main...${tip}`])).length) return { head: tip, range: `fork/main...${tip}` };
+  const [m] = cardMerges(git, id);
+  return m ? { head: m.second, range: `${m.first}...${m.second}` } : null;
+}
+
+/** The newest GO head of the lane, never an older one: { head, range, note? } or { stop } with one line. */
+function headFromGo(git, id, head) {
+  const where = `the newest GO head ${head} of ${id}`;
+  if (!succeeds(git, ['cat-file', '-e', `${head}^{commit}`])) return { stop: `${where} is not in this repo, so it is on no fork branch: fetch or push it first` };
+  const branches = lines(git(['branch', '-r', '--contains', head, '--format=%(refname:short)'])).filter((b) => b.startsWith('fork/') && b !== 'fork/HEAD');
+  if (!branches.length) return { stop: `${where} is on no fork branch: push it first` };
+  const merged = succeeds(git, ['merge-base', '--is-ancestor', head, 'fork/main']);
+  const m = merged ? cardMerges(git, id).find((x) => succeeds(git, ['merge-base', '--is-ancestor', head, x.second])) : null;
+  if (merged && !m) return { stop: `${where} is already in fork/main and no merge of card/${id} holds it` };
+  const tip = tipOf(git, id);
+  const found = branches.find((b) => b !== 'fork/main') ?? branches[0];
+  const note = tip && tip !== head ? `NOTE: the newest GO head of ${id} is ${head}, the tip of fork/card/${id} is ${tip}; the packet is built on the GO head, found on ${found}` : undefined;
+  return { head, range: merged ? `${m.first}...${head}` : `fork/main...${head}`, note };
+}
+
+/** The GO rows of a lane, newest by time: the first one is the head counsel reviews. */
+const newestGo = (rows, id) => rows.filter((r) => r.lane === id).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
+
+/** The card as the packet needs it. The head is the newest GO head of the lane; with no GO row it is the head of the card branch. { stop } means: build nothing. */
+export function resolveCardIn(repo, id, { goRows = [] } = {}) {
+  const git = gitIn(repo);
+  const go = newestGo(goRows, id);
+  const picked = go ? headFromGo(git, id, go.head) : headFromBranch(git, id);
+  if (!picked || picked.stop) return picked;
+  const { head, range, note } = picked;
+  const files = lines(git(['diff', '--name-only', range]));
+  if (!files.length) return null;
   const evDir = path.join(repo, '.claudedocs', `e2e-${id}`);
   let summary = null;
   let evidence = null;
@@ -265,10 +297,10 @@ export function resolveCardIn(repo, id) {
     if (body) summary = readFileSync(path.join(evDir, body), 'utf8').split('\n\n')[0];
     evidence = names.filter((n) => /(red|green)/i.test(n) && n.endsWith('.txt')).slice(0, 4).map((n) => `${n}:\n${evidenceExcerpt(readFileSync(path.join(evDir, n), 'utf8'))}`).join('\n\n') || null;
   }
-  return { id, head, band: 'MID', files, diff: git(['diff', range]), nameStatus: git(['diff', '--name-status', range]).trim(), summary, evidence };
+  return { id, head, band: 'MID', files, diff: git(['diff', range]), nameStatus: git(['diff', '--name-status', range]).trim(), summary, evidence, ...(note ? { note } : {}) };
 }
 
-const realResolveCard = (id) => resolveCardIn(REPO, id);
+const realResolveCard = (id) => resolveCardIn(REPO, id, { goRows: readRows({ kind: 'go', lane: id }).map((e) => e.row) });
 
 export const realScanListed = (file, { gateOnly }) => run(process.execPath, [path.join(HERE, 'scan-listed.mjs'), ...(gateOnly ? ['--gate-only'] : []), file]).status ?? 2;
 const realSecretScan = (file) => {
@@ -292,7 +324,7 @@ async function main(argv) {
     outDir: path.join(REPO, '.claudedocs', 'adversarial'),
     sendsFile: path.join(homedir(), '.claude', 'state', 'counsel', 'sends.jsonl'),
     now: new Date(), capBytes: 120 * 1024,
-    resolveCard: (id) => { const c = realResolveCard(id); if (c) c.band = bandOf(c.files, config)?.band ?? 'MID'; return c; },
+    resolveCard: (id) => { const c = realResolveCard(id); if (c && !c.stop) c.band = bandOf(c.files, config)?.band ?? 'MID'; return c; },
     scanListed: realScanListed, secretScan: realSecretScan,
   });
   if (!res.ok) { console.error(`counsel-packet: ${res.error}`); return 1; }

@@ -9,7 +9,7 @@ import { readFileSync } from 'fs';
 // @ts-ignore TS7016: decisions.mjs has no declaration file.
 import * as store from '../../../../scripts/github/lib/decisions.mjs';
 
-export type Step = 'ship' | 'open-pr' | 'review' | 'land' | 'paid-round' | 'cli-skip' | 'ready';
+export type Step = 'ship' | 'open-pr' | 'review' | 'land' | 'paid-round' | 'cli-skip' | 'ready' | 't3-brief';
 export interface Triple { step: Step; key: string; head: string }
 export interface Offer extends Triple {
   nonce: string;
@@ -27,8 +27,9 @@ export interface TapAudit { session?: string | null; lane?: string[] | null }
 /**
  * `entry` is the entry point of the recording process (CLAUDE_CODE_ENTRYPOINT of the hook); the store stamps it and `tapAt` on the decision.
  * The store also appends one line to the decision log (card decision-append-log). A good append leaves the result `{ ok: true }`; a failed one is `{ ok: true, log: { ok: false, reason } }`: the tap is recorded all the same (fail open).
+ * `session` is the FULL id of the recording session; the store keeps it as `sessionId` on the row (design counsel T1: the accept script of a T3 brief checks it).
  */
-export const decisionRecord: (t: Triple & { label: string; entry?: string | null; audit?: TapAudit }) => { ok: true; log?: { ok: false; reason: string } } | { ok: false; reason: string } = store.decisionRecord;
+export const decisionRecord: (t: Triple & { label: string; entry?: string | null; audit?: TapAudit; session?: string | null }) => { ok: true; log?: { ok: false; reason: string } } | { ok: false; reason: string } = store.decisionRecord;
 /** The stamp of a stored decision: the tap time and the entry point it was recorded under (null when the row has none). */
 export interface DecisionStamp { label: string; at: string; tapAt: string | null; entry: string | null }
 /** The label, the row time and the stamp of a decision, or null. */

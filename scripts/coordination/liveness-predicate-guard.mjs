@@ -76,6 +76,8 @@ const GUARDED = [
     why: 'the session REAPER -- this one DELETEs, so a false "dead" is destructive' },
   { file: 'scripts/coordination/t3-to-seat.mjs', minCorrect: 1,
     why: 'Seat active/idle status check must use GREATEST(last_heartbeat, last_activity_at)' },
+  { file: 'scripts/coordination/board-read.mjs', minCorrect: 4,
+    why: 'the reads behind the board page and the board MCP: held_now, which decides the column, and the no-signal, live and idle-minutes tests of an owner and of the seat. 4 is the measured count' },
 ];
 
 /**

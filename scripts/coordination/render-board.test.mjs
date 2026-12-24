@@ -23,7 +23,7 @@
  *   - an unknown key, or a cwd with no board, writes a page instead of exiting 1
  *   - a half-written page is left at the target (the write must be temp + rename)
  *   - the page width cap is not one shared variable (header and board drift apart), or is not 2200px
- *   - the Priorities grid is not 1 column to 720px, 3 from 721px and 6 from 1360px
+ *   - the Priorities grid is not 1 column to 720px, 3 from 721px and 7 from 1360px
  *   - a Priorities list does not scroll inside itself from 721px, or the phone loses normal page scrolling
  *   - the phone header pins the counters again (the counters sit inside the pinned row), or the Activity feed pushes the page sideways
  *   - the machine-wide sections do not say so
@@ -37,14 +37,14 @@
  *   - the filter chips are not two groups (state, band), or the view and group buttons use the chip class
  *   - the inline script is not ES5, or localStorage is read outside try/catch
  *   - the template hash does not change when a generator file (board-band-view.mjs included) changes, or the page stamp is not that hash
- *   - the By band intro does not say a drag shows only after the next sync, or the status line and order chip leave the page in one view
+ *   - the status line leaves the page in one view
  *   - a band chip count counts open lanes under a label that does not say "open"
  *   - a By band row grows (bytes beyond id and title), or the page outgrows its size ratchet (the artifact limit is 16 MB)
  *
  * How the desktop board (PR-K1) can fail, one test each (the layout itself is the Edge run in .claude/cache/e2e/2026-11-07-desktop-board.*):
- *   - the fine-pointer block is missing, twice, out of order, names #kb-board (it would beat the By band hide rule) or snaps (it undoes the edge scroll)
+ *   - the fine-pointer block is missing, twice, out of order, names #kb-board (it would beat the By band hide rule) or snaps (it fights the sideways scroll)
  *   - the board is not a flex row that scrolls sideways, a list does not scroll by itself, or the base rule stops being a grid (touch screens lose the 3x2 grid)
- *   - the intro hides outside the desktop Columns view, the board has no region name, or the polish rules (13px ink title, amber Waiting pill, one control row,
+ *   - the intro hides outside the desktop Columns view, the board has no region name, or the polish rules (13px ink title, amber Waiting pill,
  *     narrow empty Scheduled, muted small text) are missing or leak into the phone
  *   - the page script fits the board without the fine-pointer query, or leaves its two properties set after a resize to a phone
  *
@@ -53,11 +53,11 @@
  *   - a scheduled card takes kb-card (paintEdit in the client does part(id,'.kb-note').disabled with no null check) or any class the client handles
  *   - the Scheduled head has no .kb-head on the editable page (syncHeads kills the client), or an empty column says nothing
  *   - an acked reminder, a held lane or a past-due normal lane shows in Scheduled; a due reminder or a future lane is missing
- *   - the column order is not Scheduled, Next, Later, Waiting on Dave, In progress, Done; the Now column is back
+ *   - the Now column is back
  *   - a lane title is not escaped; the chip says the wrong time; the template hash ignores board-scheduled-view.mjs
  *
  * How the Done column (PR-D) can fail, one test each (the pure window, cap and order rules are in board-done-view.test.mjs):
- *   - the six columns are not Scheduled, Next, Later, Waiting on Dave, In progress, Done (Done first, or missing on the read-only page)
+ *   - the seven columns are not in the order of board-columns.mjs, then Scheduled and Done
  *   - the Done head has no .kb-head: syncHeads of the client throws and the whole client dies
  *   - a Done card takes a class the client handles (kb-card, kb-ctl, kb-st, kb-bd, kb-save, kb-grip, kb-more, kb-next, kb-done, kb-undo, kb-plain)
  *   - a done title, scope or note is not escaped, or a long note is not cut
@@ -107,7 +107,7 @@ const ROW_OVERHEAD_MAX = 240;
 // Measured 2026-11-07 (PR-M2 critic fixes): test page 168,457 bytes (+1,589 over the 166,868 above), so PAGE_BYTES_MAX is that plus about 1 KB (167,900 to 169,500). It rose ONLY because
 // of client logic (a Scheduled row tap, the pinned-bar height, the drag cap lift, two live-region lines, focus on a fine pointer) and one CSS term (--bar-h). No markup grew.
 // Measured 2026-11-07 (PR-K1, the desktop board): test page 171,469 bytes (+3,012 over the 168,457 above), so PAGE_BYTES_MAX is that plus about 1 KB (172,469 to 172,500). It rose from 169,500 ONLY because
-// of the desktop CSS block (one wide board, 13px titles, amber Waiting pill, one control row, narrow empty Scheduled; about 1.5 KB with its comment), the fit script beside setView (height and scroll padding, gated by the
+// of the desktop CSS block (one wide board, 13px titles, amber Waiting pill, narrow empty Scheduled; about 1.5 KB with its comment), the fit script beside setView (height and scroll padding, gated by the
 // fine-pointer query, about 1.0 KB), the edge scroll in the client (about 0.5 KB) and a region label on the board (41 bytes). Dave's estimate was 171,500, from the 1.9 KB of the Design A prototype. No card, row, Done or Scheduled markup grew.
 // Measured 2026-11-07 PR-G (the Band select on the card form): test page 174,538 bytes after the critic fixes (+3,062 over 171,476, the main page re-measured today; the PR-K1 note above says 171,469), so PAGE_BYTES_MAX is 175,000, the hard limit Dave approved, and headroom is 462 bytes. The critic fixes added 245 bytes: bandAt with every band write and in the band base, and the line on an active card. It rose from 172,500 ONLY because
 // of the Band select markup (one label and an EMPTY select per editable card, about 100 bytes x 17 cards; the client fills the 4 options once, as it does for Move to: a full inline select would cost about 3.9 KB and break the limit), the client option fill and band base (about 0.7 KB, comments stripped), and .kb-bd added to four CSS rules.
@@ -118,7 +118,8 @@ const ROW_OVERHEAD_MAX = 240;
 // Measured 2026-11-10 (coord-gate-3-page, waits on): the --through 5 test page (the one this ratchet measures) was 177,002 bytes before and is 177,224 after (+222: the notice
 // is not on this page, only its CSS and the stateMatch term; no lane row, card or By band row grows without an open dependency). PAGE_BYTES_MAX is unchanged: 778 bytes of headroom.
 // A --through 6 page with seven waiting lanes of thirteen measures 142,483 bytes; the same database with no edge, 141,339 (+1,144 for the wait markup).
-const PAGE_BYTES_MAX = 178000;
+// Measured 2026-12-21 (seven columns, no drag): 152,814 bytes. The drag client, its CSS and the done lanes of kb-data are gone (-24 KB). The limit is that page plus about 1 KB.
+const PAGE_BYTES_MAX = 153900;
 const DONE_OVERHEAD_MAX = 420;
 // A title long enough to need more than three lines in a narrow card.
 const LONG_TITLE = `long title start ${'word '.repeat(80)}long title END`;
@@ -246,7 +247,7 @@ describe('source twins', () => {
 
 const loadPg = () => requireDep('pg', { repoRoot: REPO });
 
-const E2E = { url: '', tmp: '', registry: '', home: '', identity: '', rootA: '', rootC: '', rootArt: '', rootBad: '', noBoard: '' };
+const E2E = { url: '', tmp: '', registry: '', home: '', identity: '', rootA: '', rootC: '', rootArt: '', rootBad: '', rootCols: '', noBoard: '' };
 const fwd = (p) => p.replace(/\\/g, '/');
 
 // The made-up list of the mask tests. The file names are the ones the hook reads (board-mask.test.mjs ties them to the hook text).
@@ -296,8 +297,8 @@ function freezeClock() {
   return pathToFileURL(file).href;
 }
 
-/** The kanban client script: the one <script> block that starts with the inlined placeLanes source. */
-const KB_SCRIPT_RE = /<script>\nfunction placeLanes[\s\S]*?<\/script>/;
+/** The kanban client script: the one <script> block that starts with the inlined stampMs source. */
+const KB_SCRIPT_RE = /<script>\nfunction stampMs[\s\S]*?<\/script>/;
 
 /** A page with what a render writes about itself masked: the stamp (template hash, generated time), the clock text and the age badge. */
 function maskPage(html) {
@@ -316,7 +317,7 @@ describe('render-board.mjs against a scratch database', () => {
     E2E.tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rb-e2e-'));
     E2E.identity = path.join(E2E.tmp, 'identity'); // empty: the renders read no live identity file
     fs.mkdirSync(E2E.identity);
-    for (const n of ['rootA', 'rootC', 'rootArt', 'rootBad', 'noBoard']) {
+    for (const n of ['rootA', 'rootC', 'rootArt', 'rootBad', 'rootCols', 'noBoard']) {
       E2E[n] = path.join(E2E.tmp, n);
       fs.mkdirSync(E2E[n]);
     }
@@ -333,6 +334,7 @@ describe('render-board.mjs against a scratch database', () => {
         { name: 'rb-a', key: 'zz-rb-a', path: fwd(E2E.rootA), status: 'active' },
         { name: 'rb-art', key: 'zz-rb-art', path: fwd(E2E.rootArt), status: 'active', laneArtifact: 'https://claude.ai/artifact/ZzRbArtifact0001' },
         { name: 'rb-bad', key: 'zz-rb-bad', path: fwd(E2E.rootBad), status: 'active', laneArtifact: 'http://claude.ai/artifact/ZzRbArtifact0002' },
+        { name: 'rb-cols', key: 'zz-rb-cols', path: fwd(E2E.rootCols), status: 'active' },
         { name: 'rb-gone', key: 'zz-rb-gone', path: fwd(path.join(E2E.tmp, 'gone')), status: 'inactive' },
       ],
     }));
@@ -495,15 +497,15 @@ describe('render-board.mjs against a scratch database', () => {
     assert.ok(section, 'a board other than continuous-claude shows a Priorities section');
     assert.ok(html.indexOf('<section id="priorities"') < html.indexOf('<h2>Right now</h2>'), 'Priorities comes before Right now');
     assert.match(section, /<h2 id="kb-title">Priorities<\/h2>/);
-    // All six columns exist, in order, Done last. Scheduled holds the one board a lane with a future due time. Waiting on Dave holds the blocked lane (placeLanes, no saved order).
-    assert.deepEqual([...section.matchAll(/data-col="(\w+)"/g)].map((m) => m[1]), ['scheduled', 'next', 'later', 'waiting', 'progress', 'done']);
+    // All seven columns exist, in order, Done last. Scheduled holds the one board a lane with a future due time.
+    assert.deepEqual([...section.matchAll(/data-col="(\w+)"/g)].map((m) => m[1]), ['progress', 'next', 'waiting', 'blocked', 'later', 'scheduled', 'done']);
     assert.match(section, /data-col="scheduled" data-fixed="1" data-n="1"/);
-    assert.match(section, /data-col="waiting" data-n="1"/);
+    assert.match(section, /data-col="blocked" data-n="1"/);
     // LEAK GATE: no CCv3 lane in any column.
     assert.ok(!section.includes('zz-rb-ccv3') && !section.includes('ccv3 lane title') && !section.includes('ccv3 held title'), 'a CCv3 lane showed in a column of board a');
   });
 
-  it('the read-only page puts each state in its column, orders by priority, and drops done lanes', () => {
+  it('the read-only page puts each state in its column, orders by band and rank, and drops done lanes', () => {
     const out = path.join(E2E.tmp, 'a-cols.html');
     assert.equal(renderPage(['--project', 'zz-rb-a', '--out', out]).code, 0);
     const html = fs.readFileSync(out, 'utf8');
@@ -512,28 +514,28 @@ describe('render-board.mjs against a scratch database', () => {
       const body = new RegExp(`<ul class="kb-list" id="kb-list-${col}">([\\s\\S]*?)<\\/ul>`).exec(section)?.[1] ?? '';
       return [...body.matchAll(/<li class="card kb-card[^"]*" data-id="([^"]+)"/g)].map((m) => m[1]);
     };
-    // Next: ready lanes by priority (1, 2, then the default 50).
-    assert.deepEqual(ids('next'), ['zz-rb-a-p1', 'zz-rb-a-p2', 'zz-rb-a-lane']);
-    // Later: every other open state, in DB order at equal priority. Blocked is not here: with no saved order it goes to Waiting on Dave.
-    assert.deepEqual(ids('later').sort(), ['zz-rb-a-backlog', 'zz-rb-a-long', 'zz-rb-a-review']);
+    // Next: ready and parked lanes. P0 first (p1), then rank 2, then the default 50 by id.
+    assert.deepEqual(ids('next'), ['zz-rb-a-p1', 'zz-rb-a-p2', 'zz-rb-a-lane', 'zz-rb-a-review']);
+    assert.deepEqual(ids('later'), ['zz-rb-a-backlog', 'zz-rb-a-long']);
     assert.deepEqual(ids('progress'), ['zz-rb-a-held']);
-    assert.deepEqual(ids('waiting'), ['zz-rb-a-blocked']);
-    // The scheduled lane is in no movable column, and is not a kb-card at all.
+    assert.deepEqual(ids('blocked'), ['zz-rb-a-blocked']);
+    assert.deepEqual(ids('waiting'), []);
+    // The scheduled lane is in no other column, and is not a kb-card at all.
     assert.deepEqual(ids('scheduled'), []);
-    for (const col of ['next', 'later', 'waiting', 'progress']) assert.ok(!ids(col).includes('zz-rb-a-sched'), `a scheduled lane is in the ${col} column`);
+    for (const col of ['next', 'later', 'waiting', 'blocked', 'progress']) assert.ok(!ids(col).includes('zz-rb-a-sched'), `a scheduled lane is in the ${col} column`);
     // A done lane is in no OPEN column. It is in Done (read-only, tested in the Done column block), which this helper does not read.
-    for (const col of ['next', 'later', 'waiting', 'progress']) assert.ok(!ids(col).includes('zz-rb-a-done'), `a done lane is in the ${col} column`);
+    for (const col of ['next', 'later', 'waiting', 'blocked', 'progress']) assert.ok(!ids(col).includes('zz-rb-a-done'), `a done lane is in the ${col} column`);
     // Counts agree with the cards.
-    assert.match(section, /data-col="next" data-n="3"/);
-    assert.match(section, /data-col="later" data-n="3"/);
-    assert.match(section, /data-col="waiting" data-n="1"/);
-    // Waiting and Scheduled are not empty here, so they show no empty text.
+    assert.match(section, /data-col="next" data-n="4"/);
+    assert.match(section, /data-col="later" data-n="2"/);
+    // An empty column says so; one with cards does not.
     const empty = (col) => new RegExp(`id="kb-list-${col}"><li class="kb-empty">([^<]*)</li>`).exec(section)?.[1];
-    assert.equal(empty('waiting'), undefined);
+    assert.equal(empty('waiting'), 'Nothing here');
+    assert.equal(empty('blocked'), undefined);
     assert.equal(empty('scheduled'), undefined);
   });
 
-  it('read-only cards show the whole title, name each Details by lane, keep no countdown and call the rank an unsaved order', () => {
+  it('read-only cards show the whole title, name each Details by lane and keep no countdown', () => {
     const out = path.join(E2E.tmp, 'a-card.html');
     assert.equal(renderPage(['--project', 'zz-rb-a', '--out', out]).code, 0);
     const html = fs.readFileSync(out, 'utf8');
@@ -546,10 +548,7 @@ describe('render-board.mjs against a scratch database', () => {
     for (const id of ['zz-rb-a-lane', 'zz-rb-a-held', 'zz-rb-a-blocked']) {
       assert.ok(section.includes(`<summary>Details<span class="sr"> for ${id}</span></summary>`), `Details for ${id} has no accessible name`);
     }
-    assert.ok(section.includes('title="Priority order (not a saved order)"'));
-    assert.ok(!section.includes('Rank in this column'));
-    // In progress: no "Not reorderable" line, a lease end time and no "Nm left" countdown.
-    assert.ok(!section.includes('Not reorderable') && !section.includes('Held by a session'));
+    // In progress: a lease end time and no "Nm left" countdown.
     assert.match(section, /lease ends [A-Z][a-z]{2} \d+, \d+:\d{2}/);
     assert.doesNotMatch(section, /\d+m left/);
   });
@@ -560,9 +559,9 @@ describe('render-board.mjs against a scratch database', () => {
     const html = fs.readFileSync(out, 'utf8');
     // Markup and script strings. The kb-* CSS is on every page, so only markup attributes are matched here.
     for (const marker of [
-      'function placeLanes', 'claude.use', 'kanban/board', 'onSnapshot', 'id="kb-data"', 'id="kb-order"', 'id="kb-live"',
-      'id="kb-status"', 'class="kb-to"', 'class="kb-bd"', 'class="kb-grip"', 'class="kb-btn kb-plain"', 'class="kb-btn kb-save"', 'class="kb-btn kb-up"',
-      'class="kb-btn kb-next"', 'class="kb-btn kb-done"', "'kb-btn kb-undo'", 'class="kb-ctl"', 'class="kb-flag"',
+      'function stampMs', 'claude.use', 'kanban/board', 'onSnapshot', 'id="kb-data"', 'id="kb-live"',
+      'id="kb-status"', 'class="kb-bd"', 'class="kb-btn kb-plain"', 'class="kb-btn kb-save"',
+      'class="kb-btn kb-done"', "'kb-btn kb-undo'", 'class="kb-ctl"', 'class="kb-flag"',
       'class="kb-edit"', 'class="kb-more"', 'class="kb-head"',
     ]) {
       assert.ok(!html.includes(marker), `a read-only page must not carry ${marker}`);
@@ -574,8 +573,8 @@ describe('render-board.mjs against a scratch database', () => {
     assert.equal(renderPage(['--project', 'continuous-claude', '--out', out]).code, 0);
     const html = fs.readFileSync(out, 'utf8');
     for (const marker of [
-      'Drag, or use Do next and Move to, to reorder.', 'class="kb-grip"', 'class="kb-to"', 'class="kb-bd"', 'class="kb-btn kb-next"', 'class="kb-btn kb-done"', 'id="kb-order"', 'id="kb-data"',
-      'function placeLanes', 'claude.use', 'kanban/board', 'class="kb-head"', 'class="kb-more"',
+      'The seat sets the order of Next.', 'class="kb-bd"', 'class="kb-btn kb-done"', 'id="kb-data"',
+      'function stampMs', 'claude.use', 'kanban/board', 'class="kb-head"', 'class="kb-more"',
     ]) {
       assert.ok(html.includes(marker), `the CCv3 page lost ${marker}`);
     }
@@ -585,27 +584,20 @@ describe('render-board.mjs against a scratch database', () => {
     }
   });
 
-  it('the Columns cards carry Do next, Done and Move to with one placeholder option; By band, In progress and the old Up and Down carry none', () => {
+  it('every card that no session works on carries Done; an active card, By band and the server markup of the flag carry none', () => {
     const out = path.join(E2E.tmp, 'ccv3-buttons.html');
     assert.equal(renderPage(['--project', 'continuous-claude', '--out', out]).code, 0);
     const html = fs.readFileSync(out, 'utf8');
     const columns = /<div class="kb-board" id="kb-board"[^>]*>([\s\S]*?)<script type="application\/json" id="kb-data">/.exec(html)[1];
-    const cut = columns.indexOf('data-col="progress"');
-    const cardsIn = (part) => part.split('<li class="card kb-card"').slice(1);
-    const movable = cardsIn(columns.slice(0, cut));
-    assert.ok(movable.length >= 4, 'the test page has movable cards');
-    for (const c of movable) {
+    const cards = columns.split('<li class="card kb-card"').slice(1);
+    assert.ok(cards.some((c) => c.includes('data-state="active"')) && cards.length >= 4, 'the test page has both kinds of card');
+    for (const c of cards) {
       const id = /data-id="([^"]+)"/.exec(c)[1];
-      assert.ok(c.includes('<button class="kb-btn kb-next" type="button" aria-label="Do next: ' + id + '" disabled>Do next</button>'), id + ': Do next');
-      assert.ok(c.includes('<button class="kb-btn kb-done" type="button" aria-label="Mark ' + id + ' done" disabled>Done</button>'), id + ': Done');
-      const select = /<select class="kb-to"[^>]*>([\s\S]*?)<\/select>/.exec(c)[1];
-      assert.equal(select, '<option value="" selected>Move to\u2026</option>', id + ': the select holds more than its placeholder');
-      assert.ok(!c.includes('kb-up') && !c.includes('kb-dn'), id + ': Up or Down is back');
+      const button = '<button class="kb-btn kb-done" type="button" aria-label="Mark ' + id + ' done" disabled>Done</button>';
+      assert.equal(c.includes(button), !c.includes('data-state="active"'), id);
     }
-    const progress = columns.slice(cut);
-    assert.ok(progress.includes('kb-card') && !progress.includes('kb-ctl'), 'a card that a session holds has controls');
     const bb = /<div class="bb" id="bb">[\s\S]*?<!-- \/bb -->/.exec(html)[0];
-    assert.ok(!/kb-next|kb-done|kb-to|kb-undo|<button/.test(bb), 'By band has a control');
+    assert.ok(!/kb-done|kb-undo|<button/.test(bb), 'By band has a control');
     assert.ok(!html.includes('class="kb-flag"') && !html.includes('class="kb-btn kb-undo"'), 'the flag and Undo are made by the page script, not drawn by the server');
   });
 
@@ -637,9 +629,9 @@ describe('render-board.mjs against a scratch database', () => {
     assert.equal(r.code, 0, r.all);
     const html = fs.readFileSync(out, 'utf8');
     for (const marker of [
-      'function placeLanes', 'claude.use', 'kanban/board', 'onSnapshot', 'id="kb-data"', 'id="kb-order"', 'id="kb-live"', 'id="kb-status"',
-      'class="kb-to"', 'class="kb-bd"', 'class="kb-grip"', 'class="kb-btn kb-plain"', 'class="kb-btn kb-save"', 'class="kb-btn kb-next"', 'class="kb-btn kb-done"', 'class="kb-edit"',
-      'class="kb-more"', 'class="kb-head"', 'Your order saves to this board',
+      'function stampMs', 'claude.use', 'kanban/board', 'onSnapshot', 'id="kb-data"', 'id="kb-live"', 'id="kb-status"',
+      'class="kb-bd"', 'class="kb-btn kb-plain"', 'class="kb-btn kb-save"', 'class="kb-btn kb-done"', 'class="kb-edit"',
+      'class="kb-more"', 'class="kb-head"',
     ]) {
       assert.ok(html.includes(marker), `an interactive foreign page must carry ${marker}`);
     }
@@ -649,7 +641,7 @@ describe('render-board.mjs against a scratch database', () => {
     }
     // The page's own lanes, and none of CCv3's.
     const data = JSON.parse(/<script type="application\/json" id="kb-data">([\s\S]*?)<\/script>/.exec(html)[1].replace(/\\u003c/g, '<'));
-    assert.ok(data.length >= 9, 'board a has nine lanes');
+    assert.equal(data.length, 8, 'board a has eight open lanes that are not scheduled');
     assert.ok(data.every((l) => l.id.startsWith('zz-rb-a-')), `a lane of another board is in kb-data: ${data.map((l) => l.id)}`);
     assert.ok(!html.includes('zz-rb-ccv3') && !html.includes('ccv3 lane title'), 'CCv3 leaked into the interactive page of board a');
     // Identity stays the board's: interactivity does not make this the default page.
@@ -663,7 +655,7 @@ describe('render-board.mjs against a scratch database', () => {
     const r = renderPage(['--project', 'zz-rb-art', '--out', out]);
     assert.equal(r.code, 0, r.all);
     const html = fs.readFileSync(out, 'utf8');
-    for (const marker of ['id="kb-data"', 'id="kb-order"', 'function placeLanes', 'claude.use', 'kanban/board', 'class="kb-to"', 'class="kb-btn kb-save"']) {
+    for (const marker of ['id="kb-data"', 'function stampMs', 'claude.use', 'kanban/board', 'class="kb-btn kb-save"']) {
       assert.ok(html.includes(marker), `a board with a laneArtifact must render ${marker} without the flag`);
     }
     for (const marker of ['class="kb-ro"', 'Read-only snapshot', 'class="kb-empty"']) {
@@ -682,12 +674,12 @@ describe('render-board.mjs against a scratch database', () => {
       const out = path.join(E2E.tmp, `ro-${board}.html`);
       assert.equal(renderPage(['--project', board, '--out', out]).code, 0);
       const html = fs.readFileSync(out, 'utf8');
-      assert.ok(!html.includes('id="kb-data"') && !html.includes('function placeLanes'), `${board}: the interactive kanban leaked into a board with no valid laneArtifact`);
+      assert.ok(!html.includes('id="kb-data"') && !html.includes('function stampMs'), `${board}: the interactive kanban leaked into a board with no valid laneArtifact`);
       assert.ok(html.includes('<section id="priorities"'), `${board}: the read-only Priorities section is missing`);
     }
   });
 
-  it('the page knows its own board, so the client can refuse another board\'s saved order, and every helper it calls is inlined', () => {
+  it('the page knows its own board, so the client can refuse another board\'s page db, and every helper it calls is inlined', () => {
     for (const [board, flags] of [['continuous-claude', []], ['zz-rb-a', ['--interactive']]]) {
       const out = path.join(E2E.tmp, `guard-${board}.html`);
       assert.equal(renderPage(['--project', board, ...flags, '--out', out]).code, 0);
@@ -695,7 +687,7 @@ describe('render-board.mjs against a scratch database', () => {
       const script = KB_SCRIPT_RE.exec(html)?.[0];
       assert.ok(script, `${board}: the kanban script block is missing`);
       assert.ok(script.includes(`var KB_BOARD = "${board}";`), `${board}: the page does not name its board`);
-      for (const helper of ['boardMismatch', 'boardWriteKind', 'mergeUnknownColumns', 'bandAhead', 'doneChip']) {
+      for (const helper of ['boardMismatch', 'boardWriteKind', 'doneChip']) {
         assert.ok(script.includes(`function ${helper}(`), `${board}: the page calls ${helper} but does not inline it`);
       }
       assert.ok(script.indexOf('var KB_BOARD') < script.indexOf('(function () {'), 'KB_BOARD must come before the client');
@@ -822,9 +814,9 @@ describe('render-board.mjs against a scratch database', () => {
       assert.equal((html.match(/<section class="sec-cap">/g) || []).length, 2, 'only Lanes and Activity are capped');
     });
 
-    it('the board is 3 columns by default, 6 from 1360px and 1 up to 720px; the old 1080px board rule is gone', () => {
+    it('the board is 3 columns by default, 7 from 1360px and 1 up to 720px; the old 1080px board rule is gone', () => {
       assert.match(css, /\.kb-board \{[^}]*grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
-      assert.match(css, /@media \(min-width:1360px\) \{ \.kb-board \{ grid-template-columns:repeat\(6,minmax\(0,1fr\)\); \} \}/);
+      assert.match(css, /@media \(min-width:1360px\) \{ \.kb-board \{ grid-template-columns:repeat\(7,minmax\(0,1fr\)\); \} \}/);
       assert.match(css, /@media \(max-width:720px\) \{\s*\.kb-board \{ grid-template-columns:minmax\(0,1fr\); \}/);
       assert.doesNotMatch(css, /max-width:1080px\) \{ \.kb-board/);
     });
@@ -906,29 +898,26 @@ describe('render-board.mjs against a scratch database', () => {
         assert.match(rule(b, '.kcol'), /flex:0 0 300px/);
         assert.match(rule(b, '.kb-list'), /min-height:0/);
         assert.match(rule(b, '.kb-list'), /max-height:none/);
-        assert.doesNotMatch(b, /scroll-snap/, 'scroll-snap undoes the edge scroll');
+        assert.doesNotMatch(b, /scroll-snap/, 'scroll-snap fights the sideways scroll');
         assert.doesNotMatch(css.slice(0, css.indexOf(DESK)), /\.kb-board \{[^}]*display:flex/, 'the base rule must stay a grid');
       });
 
       it('the intro is hidden in the Columns view only, and the board has a region name', () => {
         assert.match(rule(desk(), '[data-view="columns"] .sec-head p'), /display:none/);
-        assert.doesNotMatch(css.slice(0, css.indexOf(DESK)) + css.slice(css.indexOf(DESK) + desk().length), /sec-head p \{[^}]*display:none/, 'the intro is hidden outside the desktop block');
+        assert.doesNotMatch(css.slice(0, css.indexOf(DESK)) + css.slice(css.indexOf(DESK) + desk().length), /(?<!#priorities \.)sec-head p \{[^}]*display:none/, 'the intro is hidden outside the desktop block');
         assert.match(html, /<div class="kb-board" id="kb-board" role="region" aria-label="[^"]+">/);
       });
 
-      it('the polish: 13px ink titles, an amber Waiting count, one control row, a narrow empty Scheduled, muted small text', () => {
+      it('the polish: 13px ink titles, an amber Waiting count, a narrow empty Scheduled, muted small text', () => {
         const b = desk();
         assert.match(rule(b, '.kb-title'), /font-size:13px/);
         assert.match(rule(b, '.kb-title'), /color:var\(--ink\)/);
         assert.match(rule(b, '[data-col="waiting"]'), /var\(--warn\)/);
         assert.ok(b.includes('.kcol[data-col="waiting"]:not([data-n="0"]) .kb-count'), 'the pill is amber on an empty Waiting column too');
-        assert.match(rule(b, '.kb-mv'), /font-size:0/);
-        assert.match(rule(b, '.kb-ctl'), /flex-wrap:nowrap/);
         assert.match(rule(b, '[data-col="scheduled"][data-n="0"]'), /flex-basis:\d+px/);
-        assert.match(rule(b, '.kb-sub'), /color:var\(--muted\)/);
+        assert.match(rule(b, '.kb-sub'), /text-overflow:ellipsis/, 'a long run order line pushes the list down');
         assert.match(rule(b, 'data-n="0"] .kb-list::after'), /color:var\(--muted\)/);
-        // The phone and By band keep their ink: the change is scoped to this block.
-        assert.match(rule(css.slice(0, css.indexOf(DESK)), '.kb-sub'), /color:var\(--faint\)/);
+        assert.match(rule(css.slice(0, css.indexOf(DESK)), '.kb-sub'), /color:var\(--muted\)/);
       });
 
       it('the page script fits the board only on a fine pointer wider than 720px, and gives the properties back otherwise', () => {
@@ -1024,15 +1013,14 @@ describe('render-board.mjs against a scratch database', () => {
       });
     });
 
-    it('a field and the Move to select are 16px on a touch screen or a phone, so iOS does not zoom on focus', () => {
+    it('a field is 16px on a touch screen or a phone, so iOS does not zoom on focus', () => {
       const b = block(COARSE);
-      for (const sel of ['.kb-st', '.kb-bd', '.kb-note', '.kb-q', '.kb-to']) assert.match(rule(b, sel), /font-size:16px/, `${sel} is not 16px in the touch block`);
+      for (const sel of ['.kb-st', '.kb-bd', '.kb-note', '.kb-q']) assert.match(rule(b, sel), /font-size:16px/, `${sel} is not 16px in the touch block`);
       assert.doesNotMatch(css, /maximum-scale|user-scalable/, 'zoom must stay possible');
     });
 
-    it('on the phone the Priorities intro, the By band note and three of the counters are hidden', () => {
+    it('on the phone the Priorities intro is hidden and three counters show', () => {
       const b = block(PHONE);
-      assert.match(rule(b, '.bb-note'), /display:none/);
       assert.match(rule(b, '#priorities .sec-head p'), /display:none/);
       // The counters are hidden by position. Read the order from the markup and the hidden positions from the CSS together.
       const labels = [...html.matchAll(/<span class="ctr[^"]*"[^>]*><b>[^<]*<\/b><span>([^<]*)<\/span>/g)].map((m) => m[1]);
@@ -1098,11 +1086,9 @@ describe('render-board.mjs against a scratch database', () => {
       }
     });
 
-    it('the Move to word is hidden in the touch block but the select keeps its aria-label; the Done Details summary has no top padding', () => {
+    it('the Done Details summary has no top padding', () => {
       const b = block(COARSE);
-      assert.match(rule(b, '.kb-mv'), /font-size:0/);
       assert.match(rule(b, '.kb-ro-detail > summary'), /padding:4px 0[;\s}]/);
-      assert.match(html, /<select class="kb-to" aria-label="[^"]+"/);
     });
 
     it('one --top-h sets the pinned row height and the scroll padding, so a focused field is not hidden under the header', () => {
@@ -1123,24 +1109,18 @@ describe('render-board.mjs against a scratch database', () => {
       assert.match(m[2], /top:var\(--top-h\)/);
     });
 
-    it('every touch target is 44px, the theme button too, and taps do not wait for a double-tap zoom; the grip keeps touch-action:none', () => {
+    it('every touch target is 44px, the theme button too, and taps do not wait for a double-tap zoom', () => {
       const b = block(COARSE);
       assert.match(rule(b, '.themebtn'), /min-height:44px/);
       assert.match(rule(b, '.vt'), /min-height:44px/);
       assert.match(b, /button, select, \.vt, \.chip \{ touch-action:manipulation; \}/);
-      assert.match(css, /\.kb-grip \{[^}]*touch-action:none/);
-    });
-
-    it('the drag grip is hidden on a touch screen but stays in the markup', () => {
-      assert.match(css, /@media \(pointer:coarse\) \{\s*\.kb-grip \{ display:none; \}/);
-      assert.match(html, /class="kb-grip"/);
     });
 
     it('an Activity row cannot widen the page: its text column can shrink and breaks long tokens', () => {
       assert.match(css, /\.feed div \{[^}]*grid-template-columns:52px 78px minmax\(0,1fr\);[^}]*overflow-wrap:anywhere/);
     });
 
-    // PR-M2: a row tap in By band, a state word in Lanes, a capped Later column, Waiting above Later. The measured behaviour is the Edge run
+    // PR-M2: a row tap in By band, a state word in Lanes, a capped Later column. The measured behaviour is the Edge run
     // saved in .claude/cache/e2e/2026-11-07-pr-m2.{mjs,log,json}; these pin the markup and CSS that produce it.
     const laterCap = () => Number(/var LATER_CAP = (\d+);/.exec(html)?.[1]);
     const colMarkup = (page, name) => new RegExp(`<div class="kcol" data-col="${name}"[\\s\\S]*?\\n  </div>`).exec(page)?.[0] ?? '';
@@ -1150,7 +1130,7 @@ describe('render-board.mjs against a scratch database', () => {
       const body = pageBody(html);
       assert.equal((body.match(/class="lt-more"/g) || []).length, 1, 'the Later footer button is missing or repeated');
       assert.ok(colMarkup(body, 'later').includes('<p class="dn-foot lt-foot"><button class="lt-more" type="button"></button></p>'), 'the button is not in the Later column');
-      for (const other of ['next', 'waiting', 'scheduled']) assert.ok(!colMarkup(body, other).includes('lt-more'), `${other} has a Show more button`);
+      for (const other of ['progress', 'next', 'waiting', 'blocked', 'scheduled']) assert.ok(!colMarkup(body, other).includes('lt-more'), `${other} has a Show more button`);
       const roOut = path.join(E2E.tmp, 'layout-ro.html');
       assert.equal(renderPage(['--project', 'zz-rb-a', '--out', roOut]).code, 0);
       assert.ok(!pageBody(fs.readFileSync(roOut, 'utf8')).includes('lt-more'), 'the read-only page has a Show more button');
@@ -1177,20 +1157,9 @@ describe('render-board.mjs against a scratch database', () => {
       assert.match(rule(block(COARSE), '.lt-more'), /min-height:44px/);
     });
 
-    it('on the phone the visual order is Scheduled, Next, Waiting, Later, In progress, Done; the markup order does not change', () => {
-      const b = block(PHONE).replace(/\/\*[\s\S]*?\*\//g, '');
-      const order = {};
-      for (const m of b.matchAll(/([^{}]*)\{\s*order:(-?\d+)\s*;?\s*\}/g)) {
-        for (const sel of m[1].split(',')) {
-          const name = /^\s*\.kcol\[data-col="([a-z]+)"\]\s*$/.exec(sel)?.[1];
-          assert.ok(name, `an order rule has a selector that is not .kcol[data-col]: ${sel.trim()}`);
-          order[name] = Number(m[2]);
-        }
-      }
-      const markup = [...html.matchAll(/<div class="kcol"(?: data-col="([a-z]+)")/g)].map((m) => m[1]);
-      assert.deepEqual(markup, ['scheduled', 'next', 'later', 'waiting', 'progress', 'done'], 'the markup order changed');
-      const visual = markup.map((n, i) => ({ n, i, o: order[n] ?? 0 })).sort((x, y) => x.o - y.o || x.i - y.i).map((x) => x.n);
-      assert.deepEqual(visual, ['scheduled', 'next', 'waiting', 'later', 'progress', 'done']);
+    it('the phone shows the columns in markup order: no order rule moves one, so the tab order matches', () => {
+      assert.doesNotMatch(block(PHONE), /\border:-?\d/);
+      assert.deepEqual([...html.matchAll(/<div class="kcol" data-col="([a-z]+)"/g)].map((m) => m[1]), ['progress', 'next', 'waiting', 'blocked', 'later', 'scheduled', 'done']);
     });
 
     it('a By band row looks tappable on the phone, in the phone block, after the By band rules', () => {
@@ -1256,11 +1225,11 @@ describe('render-board.mjs against a scratch database', () => {
     const rowIds = (page, key) => [...group(page, key).matchAll(/<li class="bb-row"[^>]*><span class="bb-id mono">([^<]+)</g)].map((m) => m[1]);
     const rowOf = (page, id) => bb(page).split('<li class="bb-row"').find((r) => r.includes(`<span class="bb-id mono">${id}<`)) ?? '';
 
-    it('By band is the default view, with four groups in the order P0, P1, P2, Unsorted', () => {
-      assert.match(html, /<section id="priorities"[^>]*data-view="band"/);
+    it('Columns is the default view; By band has four groups in the order P0, P1, P2, Unsorted', () => {
+      assert.match(html, /<section id="priorities"[^>]*data-view="columns"/);
       assert.deepEqual([...bb(html).matchAll(/<div class="bb-grp[^"]*" data-band="(\w+)">/g)].map((m) => m[1]), ['P0', 'P1', 'P2', 'none']);
-      assert.match(html, /<button class="vt" type="button" data-g="view" data-v="band" aria-pressed="true">By band<\/button>/);
-      assert.match(html, /<button class="vt" type="button" data-g="view" data-v="columns" aria-pressed="false">Columns<\/button>/);
+      assert.match(html, /<button class="vt" type="button" data-g="view" data-v="band" aria-pressed="false">By band<\/button>/);
+      assert.match(html, /<button class="vt" type="button" data-g="view" data-v="columns" aria-pressed="true">Columns<\/button>/);
     });
 
     it('a group lists its open lanes in the shared order: due date first, then rank, then id', () => {
@@ -1339,7 +1308,6 @@ describe('render-board.mjs against a scratch database', () => {
         assert.match(c, /<span class="kb-prio mono" title="Rank inside the band \(lane\.priority\)">rank \d+<\/span>/, name);
       }
       assert.ok(!/>prio \d/.test(html) && !/>prio \d/.test(ro), 'prio N is still on the page');
-      assert.match(edit, /title="Rank in this column"/, 'the position circle keeps its own title');
     });
 
     it('every lane row has data-band, data-ord and data-seq; the order index counts done lanes', () => {
@@ -1357,7 +1325,7 @@ describe('render-board.mjs against a scratch database', () => {
       assert.ok(ordOf('zz-rb-done-p0') < ordOf('zz-rb-p1-due'), 'a done lane keeps its band slot in the order index');
     });
 
-    it('kb-data carries the band of each lane (null for none), and the placeLanes input keys stay', () => {
+    it('kb-data carries the band of each lane (null for none), with its id, state and priority', () => {
       const data = JSON.parse(/<script type="application\/json" id="kb-data">([\s\S]*?)<\/script>/.exec(html)[1].replace(/\\u003c/g, '<'));
       const by = Object.fromEntries(data.map((l) => [l.id, l.band]));
       assert.equal(by['zz-rb-p0-1'], 'P0');
@@ -1368,7 +1336,7 @@ describe('render-board.mjs against a scratch database', () => {
 
     it('the filter has two chip groups: state chips and band chips with open counts; the view buttons are not chips', () => {
       const chips = [...html.matchAll(/<button class="chip" data-g="(\w+)" data-f="(\w+)"[^>]*>([^<]*)</g)].map((m) => [m[1], m[2], m[3]]);
-      assert.deepEqual(chips.filter((c) => c[0] === 'state').map((c) => c[1]), ['open', 'ready', 'held', 'blocked', 'all']);
+      assert.deepEqual(chips.filter((c) => c[0] === 'state').map((c) => c[1]), ['open', 'claim', 'held', 'blocked', 'deferred', 'all']);
       assert.deepEqual(chips.filter((c) => c[0] === 'band'), [['band', 'P0', 'P0 6 open'], ['band', 'P1', 'P1 3 open'], ['band', 'P2', 'P2 2 open'], ['band', 'none', 'Unsorted 9 open']]);
       assert.ok(!/class="chip"[^>]*data-g="(view|group)"/.test(html) && !/class="vt"[^>]*data-g="(state|band)"/.test(html));
       assert.match(html, /data-g="group" data-v="track" aria-pressed="true">Track</);
@@ -1376,10 +1344,10 @@ describe('render-board.mjs against a scratch database', () => {
     });
 
     it('the read-only page has the By band view and the view toggle, and still no kanban script or marker', () => {
-      assert.match(ro, /<section id="priorities" class="kb-ro"[^>]*data-view="band"/);
+      assert.match(ro, /<section id="priorities" class="kb-ro"[^>]*data-view="columns"/);
       assert.ok(bb(ro).includes('class="bb-row"'));
       assert.ok(ro.includes('data-g="view" data-v="columns"'));
-      for (const marker of ['function placeLanes', 'id="kb-data"', 'class="kb-grip"', 'class="kb-head"', 'class="kb-btn kb-save"', 'claude.use']) {
+      for (const marker of ['function stampMs', 'id="kb-data"', 'class="kb-head"', 'class="kb-btn kb-save"', 'claude.use']) {
         assert.ok(!ro.includes(marker), `the read-only page gained ${marker}`);
       }
     });
@@ -1422,12 +1390,9 @@ describe('render-board.mjs against a scratch database', () => {
       assert.ok(KB_SCRIPT_RE.exec(html)[0].includes(stripClientComments(raw)), 'the page script is not the stripped client');
     });
 
-    it('the Move to caption uses the muted ink, not the faint one (faint is below 4.5:1 on the card)', () => {
-      assert.match(html, /\.kb-mv \{[^}]*color:var\(--muted\)/);
-    });
-
     it('the template hash changes when a generator file changes, board-band-view.mjs included, and the page stamp is that hash', () => {
       assert.ok(TEMPLATE_FILES.includes('board-band-view.mjs'));
+      assert.ok(TEMPLATE_FILES.includes('board-columns.mjs'), 'an edit to the column rule would not change the page stamp');
       assert.ok(TEMPLATE_FILES.includes('board-done-view.mjs'), 'an edit to the Done rules would not change the page stamp');
       assert.ok(TEMPLATE_FILES.includes('board-scheduled-view.mjs'), 'an edit to the Scheduled rules would not change the page stamp');
       assert.equal(parseBoardStamp(html).template, templateHash(HERE), 'the stamp is not the hash of the generator files');
@@ -1444,12 +1409,9 @@ describe('render-board.mjs against a scratch database', () => {
       }
     });
 
-    it('the By band intro says a drag shows only after the next sync; the status line and order chip sit outside both views', () => {
-      assert.match(html, /<section id="priorities"[^>]*>[\s\S]*?From the last render; a drag shows here after the next sync\.[\s\S]*?<div class="bb" id="bb">/);
-      const at = (needle) => html.indexOf(needle);
-      assert.ok(at('id="kb-status"') > 0 && at('id="kb-order"') > 0);
-      assert.ok(at('id="kb-status"') < at('<div class="bb" id="bb">') && at('id="kb-order"') < at('<div class="bb" id="bb">'), 'the status line sits above both views');
-      assert.ok(at('id="kb-status"') < at('id="kb-board"') && at('id="kb-order"') < at('id="kb-board"'));
+    it('the status line sits above both views', () => {
+      const at = html.indexOf('id="kb-status"');
+      assert.ok(at > 0 && at < html.indexOf('<div class="bb" id="bb">') && at < html.indexOf('id="kb-board"'));
     });
 
     // Size ratchet. The artifact limit is 16 MB. The live page was 997,523 bytes on 2026-11-06 (217 lanes) before the row shrink and 983,024 after it
@@ -1469,6 +1431,215 @@ describe('render-board.mjs against a scratch database', () => {
     it('the continuous-claude test page stays under its size ratchet', () => {
       const bytes = Buffer.byteLength(html);
       assert.ok(bytes <= PAGE_BYTES_MAX, `page is ${bytes} bytes, ratchet ${PAGE_BYTES_MAX}`);
+    });
+  });
+
+  // ---------------------------------------------------------------- the columns (board-columns.mjs on the page)
+  // The rule itself is tested in kanban-place.test.mjs. How the PAGE can fail, one test each:
+  //   - the Blocked column is missing, or the columns stand in another order on one of the two page kinds
+  //   - a card is in a column other than the rule gives, is on the page twice, or is lost
+  //   - a Blocked or Waiting card does not say why, a deferred card still shouts BLOCKED, a parked card hides its holder or its end
+  //   - the header counts the state blocked again (142 for 6), or claimable differs from lane.mjs next
+  //   - the page opens on By band, or draws a drag grip, Do next or Move to
+  //   - Next does not follow the run order, does not number it, or does not say who set it; an old order looks fresh
+  //   - the status dot is animated without end again (a page that redraws all the time)
+  //   - done lanes are back in the page data; a listed id in a blocked reason is not masked
+  describe('columns', () => {
+    const KEY = 'zz-rb-cols';
+    const HOLDER = 'aaaa1111-0000-4000-8000-000000000001';
+    const CUT = '2027 later list (Dave cut list 12-17)';
+    const EXPECT = {
+      progress: ['cols-active'],
+      next: ['cols-ready', 'cols-park1', 'cols-park2'],
+      waiting: ['cols-ask'],
+      blocked: ['cols-gone', 'cols-again', 'cols-why', 'cols-zero'],
+      later: ['cols-can', 'cols-cut'],
+      scheduled: ['cols-due'],
+    };
+    let edit = '';
+    let ro = '';
+    const sql = async (fn) => {
+      const { Client } = loadPg();
+      const c = new Client({ connectionString: E2E.url });
+      await c.connect();
+      try { return await fn(c); } finally { await c.end(); }
+    };
+    const page = (name, flags = []) => {
+      const out = path.join(E2E.tmp, `${name}.html`);
+      const res = renderPage(['--project', KEY, ...flags, '--out', out]);
+      assert.equal(res.code, 0, res.all);
+      return fs.readFileSync(out, 'utf8');
+    };
+    before(async () => {
+      await sql(async (c) => {
+        await c.query(`INSERT INTO agentic_os.lane (id, title, track, state, band, note, owner_session_id, lease_expires_at, due_at, project_key) VALUES
+          ('cols-active', 'held now', 'zz', 'active', 'P1', 'WAITS ON: nothing', '${HOLDER}', now() + interval '60 minutes', NULL, $1),
+          ('cols-ready', 'ready', 'zz', 'ready', 'P0', NULL, NULL, NULL, NULL, $1),
+          ('cols-park1', 'parked one', 'zz', 'review', 'P1', 'PARKED until Tue -- seat slot word', '${HOLDER}', now() + interval '20 hours', NULL, $1),
+          ('cols-park2', 'parked two', 'zz', 'review', 'P2', NULL, '${HOLDER}', now() + interval '20 hours', NULL, $1),
+          ('cols-ask', 'asks', 'zz', 'review', 'P1', 'WAITS ON: Dave picks <A> or B. NEXT: go', NULL, NULL, NULL, $1),
+          ('cols-gone', 'nobody holds it', 'zz', 'active', 'P1', NULL, 'zz-rb-s-none', now() - interval '1 day', NULL, $1),
+          ('cols-why', 'blocked with a reason', 'zz', 'blocked', 'P2', NULL, NULL, NULL, NULL, $1),
+          ('cols-zero', 'blocked with no reason', 'zz', 'blocked', NULL, NULL, NULL, NULL, NULL, $1),
+          ('cols-again', 'deferred, reopened, then blocked by a card', 'zz', 'blocked', 'P2', NULL, NULL, NULL, NULL, $1),
+          ('cols-cut', 'deferred', 'zz', 'blocked', 'P0', NULL, NULL, NULL, NULL, $1),
+          ('cols-can', 'can start', 'zz', 'backlog', 'P2', NULL, NULL, NULL, NULL, $1),
+          ('cols-due', 'due later', 'zz', 'backlog', 'P2', NULL, NULL, NULL, now() + interval '5 hours', $1),
+          ('cols-done', 'finished', 'zz', 'done', 'P2', NULL, NULL, NULL, NULL, $1)`, [KEY]);
+        const ev = (lane, detail) => c.query(`INSERT INTO agentic_os.lane_event (session_id, kind, lane_id, project_key, detail) VALUES ('s', 'state_changed', $1, $2, $3::jsonb)`, [lane, KEY, JSON.stringify(detail)]);
+        await ev('cols-cut', { state: 'blocked', reason: 'an older reason' });
+        await ev('cols-cut', { state: 'blocked', reason: CUT });
+        // The kanban sync logs a card status as kind 'kanban'. The reason of the older block must not come back.
+        await ev('cols-again', { state: 'blocked', reason: CUT });
+        await ev('cols-again', { state: 'backlog' });
+        await c.query(`INSERT INTO agentic_os.lane_event (session_id, kind, lane_id, project_key, detail) VALUES ('s', 'kanban', 'cols-again', $1, '{"kind":"state","from":"backlog","to":"blocked"}')`, [KEY]);
+        await ev('cols-why', { state: 'blocked', reason: 'load <proof> not met' });
+        await ev('cols-why', { state: 'blocked', parked: true, reason: 'a park is not a block' });
+      });
+      fs.writeFileSync(path.join(E2E.identity, `${HOLDER}.json`), JSON.stringify({ uuid: HOLDER, name: 'Seat <one>' }));
+      edit = page('cols-edit', ['--interactive']);
+      ro = page('cols-ro');
+    });
+
+    after(() => fs.rmSync(path.join(E2E.identity, `${HOLDER}.json`), { force: true }));
+
+    const board = (html) => /<div class="kb-board"[\s\S]*?(?=<script type="application\/json"|<\/section>)/.exec(html)[0];
+    const colOf = (html, key) => board(html).split('<div class="kcol"').find((c) => c.startsWith(` data-col="${key}"`)) ?? '';
+    const ids = (html, key) => [...colOf(html, key).matchAll(/class="kb-id mono">([^<]*)</g)].map((m) => m[1]);
+    const card = (html, id) => board(html).split('<li class="card ').find((c) => c.includes(`class="kb-id mono">${id}<`)) ?? '';
+    const counter = (html, label) => new RegExp(`<b>([^<]*)</b><span>${label}</span>`).exec(html)?.[1];
+
+    it('seven columns on both page kinds: In progress first, Blocked before Later, Done last', () => {
+      for (const html of [edit, ro]) {
+        assert.deepEqual([...board(html).matchAll(/<span class="kb-name">([^<]*)</g)].map((m) => m[1]),
+          ['In progress', 'Next', 'Waiting on Dave', 'Blocked', 'Later', 'Scheduled and reminders', 'Done']);
+        assert.deepEqual([...board(html).matchAll(/data-col="(\w+)"/g)].map((m) => m[1]), ['progress', 'next', 'waiting', 'blocked', 'later', 'scheduled', 'done']);
+      }
+    });
+
+    it('every open card is in the column of the rule, once, and the heading counts it', () => {
+      for (const html of [edit, ro]) {
+        for (const [key, want] of Object.entries(EXPECT)) {
+          assert.deepEqual(ids(html, key), want, key);
+          assert.match(colOf(html, key), new RegExp(`data-n="${want.length}"`), key);
+        }
+      }
+    });
+
+    it('a Blocked card shows its reason and a Waiting card shows the ask, both escaped; a park reason is not a block reason', () => {
+      for (const html of [edit, ro]) {
+        assert.match(card(html, 'cols-why'), /<p class="kb-reason">load &lt;proof&gt; not met<\/p>/);
+        assert.match(card(html, 'cols-zero'), /<p class="kb-reason">No reason recorded<\/p>/);
+        assert.match(card(html, 'cols-gone'), /<p class="kb-reason">No live session holds it/);
+        assert.match(card(html, 'cols-ask'), /<p class="kb-reason">Dave picks &lt;A&gt; or B\.<\/p>/);
+        assert.doesNotMatch(card(html, 'cols-can'), /kb-reason/);
+      }
+    });
+
+    it('a deferred card says deferred and not blocked, and the Later heading gives both counts', () => {
+      for (const html of [edit, ro]) {
+        assert.match(card(html, 'cols-cut'), /<span class="pill p-idle">deferred<\/span>/);
+        assert.doesNotMatch(card(html, 'cols-cut'), /p-crit/);
+        assert.match(colOf(html, 'later'), /1 can start, 1 deferred/);
+      }
+    });
+
+    it('a parked card says parked, not review, names the session that holds it, and says when the park ends', () => {
+      for (const html of [edit, ro]) {
+        assert.match(card(html, 'cols-park1'), /<span class="pill p-warn">parked<\/span>/);
+        assert.match(card(html, 'cols-park1'), /<span class="kb-who mono">Seat &lt;one&gt; #aaaa1111<\/span>/);
+        assert.match(card(html, 'cols-active'), /<span class="kb-who mono">Seat &lt;one&gt; #aaaa1111<\/span>/);
+        assert.match(card(html, 'cols-park1'), /parked until [A-Z][a-z]{2} \d+, \d+:\d{2}/);
+        assert.doesNotMatch(card(html, 'cols-park1'), /\d+m left/);
+      }
+    });
+
+    it('a review lane on a normal lease is not parked: it says review and how long the lease has left, as lane.mjs does', async () => {
+      await sql((c) => c.query(`INSERT INTO agentic_os.lane (id, title, state, owner_session_id, lease_expires_at, project_key) VALUES
+        ('cols-held', 'review, normal lease', 'review', '${HOLDER}', now() + interval '60 minutes', $1),
+        ('cols-long', 'review, longer than one lease', 'review', '${HOLDER}', now() + interval '95 minutes', $1)`, [KEY]));
+      try {
+        const e = page('cols-held-edit', ['--interactive']);
+        const r = page('cols-held-ro');
+        for (const html of [e, r]) {
+          assert.match(card(html, 'cols-held'), /<span class="pill p-warn">review<\/span>/);
+          assert.doesNotMatch(card(html, 'cols-held'), /parked/);
+          assert.match(card(html, 'cols-long'), /<span class="pill p-warn">parked<\/span>/);
+          assert.match(card(html, 'cols-long'), /parked until /);
+        }
+        assert.match(card(e, 'cols-held'), /\d+m left/);
+        assert.match(card(r, 'cols-held'), /lease ends /);
+      } finally {
+        await sql(async (c) => {
+          await c.query(`SELECT set_config('lane.client_version', 'test', false)`); // the board trigger refuses a client with no version
+          await c.query(`DELETE FROM agentic_os.lane WHERE id IN ('cols-held', 'cols-long')`);
+        });
+      }
+    });
+
+    it('the header counts the Blocked column and the deferred cards apart, and claimable by the rule of lane.mjs next', () => {
+      assert.equal(counter(edit, 'blocked'), '4');
+      assert.equal(counter(edit, 'deferred'), '1');
+      assert.equal(counter(edit, 'claimable'), '2', 'cols-ready and cols-can');
+      assert.match(edit, /data-f="claim" aria-pressed="false">claimable 2</);
+      assert.equal((edit.match(/<button class="lane[^>]*data-claim="1"/g) || []).length, 2, 'the chip filters the rows it counts');
+    });
+
+    it('the page opens on Columns and draws no grip, no Do next, no Move to and no order chip', () => {
+      for (const html of [edit, ro]) {
+        assert.match(html, /<section id="priorities"[^>]*data-view="columns"/);
+        assert.match(html, /lsGet\('lb-view', \['band', 'columns'\]\) \|\| 'columns'/);
+        for (const gone of ['class="kb-grip"', 'kb-next', 'class="kb-to"', 'id="kb-order"', 'id="kb-sched"', 'dragstart', 'Do next']) assert.ok(!html.includes(gone), `${gone} is on the page`);
+      }
+      assert.match(card(edit, 'cols-park1'), /class="kb-btn kb-done"/, 'Done stays');
+      assert.doesNotMatch(card(edit, 'cols-active'), /class="kb-btn kb-done"/, 'a session holds it');
+    });
+
+    it('with no run order Next says so; with one it follows it, numbers it and says who set it; an old order is marked', async () => {
+      assert.match(colOf(edit, 'next'), /No run order set\. Shows parked and ready\./);
+      assert.doesNotMatch(colOf(edit, 'next'), /kb-rank/);
+      const put = (detail, age) => sql((c) => c.query(`INSERT INTO agentic_os.lane_event (session_id, kind, project_key, detail, occurred_at) VALUES ('${HOLDER}', 'order', $1, $2::jsonb, now() - $3::interval)`, [KEY, JSON.stringify(detail), age]));
+      await put({ now: [], order: ['cols-ready'] }, '3 days');
+      const old = page('cols-order-old', ['--interactive']);
+      assert.match(colOf(old, 'next'), /<p class="kb-sub is-old"/);
+      await put({ now: ['cols-park2'], order: ['cols-park1', 'cols-why', 'cols-active'] }, '1 minute');
+      const html = page('cols-order', ['--interactive']);
+      assert.deepEqual(ids(html, 'next'), ['cols-park1', 'cols-active', 'cols-ready']);
+      assert.deepEqual([...colOf(html, 'next').matchAll(/class="kb-rank mono"[^>]*>(\d+)</g)].map((m) => m[1]), ['1', '2']);
+      assert.deepEqual(ids(html, 'progress'), ['cols-park2']);
+      assert.ok(ids(html, 'blocked').includes('cols-why'), 'a blocked card is never in Next');
+      assert.match(colOf(html, 'next'), /Run order by Seat &lt;one&gt; #aaaa1111/);
+      assert.doesNotMatch(colOf(html, 'next'), /is-old/);
+      await put({ cleared: true, now: [], order: [] }, '0 seconds');
+      assert.match(colOf(page('cols-order-off', ['--interactive']), 'next'), /No run order set/);
+    });
+
+    it('no endless animation is on the page', () => {
+      for (const html of [edit, ro]) assert.doesNotMatch(/<style>([\s\S]*?)<\/style>/.exec(html)[1], /infinite|@keyframes/);
+    });
+
+    it('the page data holds the open lanes only', () => {
+      const data = JSON.parse(/<script type="application\/json" id="kb-data">([\s\S]*?)<\/script>/.exec(edit)[1]);
+      assert.deepEqual(data.map((l) => l.id).sort(), Object.entries(EXPECT).filter(([k]) => k !== 'scheduled').flatMap(([, v]) => v).sort());
+    });
+
+    it('a listed id in a blocked reason is masked on the continuous-claude page', async () => {
+      await sql(async (c) => {
+        await c.query(`INSERT INTO agentic_os.lane (id, title, state, project_key) VALUES ('zz-rb-reason', 'reason with an id', 'blocked', 'continuous-claude')`);
+        await c.query(`INSERT INTO agentic_os.lane_event (session_id, kind, lane_id, project_key, detail) VALUES ('s', 'state_changed', 'zz-rb-reason', 'continuous-claude', '{"state":"blocked","reason":"see PR 4242 first"}')`);
+      });
+      try {
+        const out = path.join(E2E.tmp, 'cols-mask.html');
+        const res = renderPage(['--project', 'continuous-claude', '--out', out]);
+        assert.equal(res.code, 0, res.all);
+        const html = fs.readFileSync(out, 'utf8');
+        assert.match(card(html, 'zz-rb-reason'), /<p class="kb-reason">see (?!PR 4242)[^<]*masked-id[^<]*first<\/p>/);
+      } finally {
+        await sql(async (c) => {
+          await c.query(`DELETE FROM agentic_os.lane_event WHERE lane_id = 'zz-rb-reason'`);
+          await c.query(`DELETE FROM agentic_os.lane WHERE id = 'zz-rb-reason'`);
+        });
+      }
     });
   });
 
@@ -1502,10 +1673,9 @@ describe('render-board.mjs against a scratch database', () => {
     const doneCards = (page) => doneSeq(page).filter((e) => e.card);
     const tokens = (markup) => new Set([...markup.matchAll(/class="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/)));
 
-    it('there are six columns, left to right Scheduled and reminders, Next, Later, Waiting on Dave, In progress, Done, on the editable and the read-only page', () => {
+    it('Done is the last of the seven columns on the editable and the read-only page', () => {
       for (const page of [html, ro]) {
-        assert.deepEqual([...section(page).matchAll(/data-col="(\w+)"/g)].map((m) => m[1]), ['scheduled', 'next', 'later', 'waiting', 'progress', 'done']);
-        assert.deepEqual([...section(page).matchAll(/<span class="kb-name">([^<]*)</g)].map((m) => m[1]), ['Scheduled and reminders', 'Next', 'Later', 'Waiting on Dave', 'In progress', 'Done']);
+        assert.deepEqual([...section(page).matchAll(/data-col="(\w+)"/g)].map((m) => m[1]), ['progress', 'next', 'waiting', 'blocked', 'later', 'scheduled', 'done']);
       }
       assert.match(section(html), /<div class="kcol" data-col="done" data-fixed="1" data-n="\d+">/);
     });
@@ -1538,7 +1708,7 @@ describe('render-board.mjs against a scratch database', () => {
     });
 
     it('a done card carries none of the class tokens the client handles; kb-done-card is not the token kb-done', () => {
-      const FORBIDDEN = ['kb-card', 'kb-ctl', 'kb-st', 'kb-bd', 'kb-save', 'kb-grip', 'kb-more', 'kb-next', 'kb-done', 'kb-undo', 'kb-plain'];
+      const FORBIDDEN = ['kb-card', 'kb-ctl', 'kb-st', 'kb-bd', 'kb-save', 'kb-more', 'kb-done', 'kb-undo', 'kb-plain'];
       for (const page of [html, ro]) {
         const cards = doneCards(page);
         assert.ok(cards.length >= 1, 'the test page has done cards');
@@ -1637,15 +1807,14 @@ describe('render-board.mjs against a scratch database', () => {
       assert.equal(roCss.split('.kb-ro-detail > summary {').length - 1, 2, 'the Details rules are defined again for the read-only page');
     });
 
-    it('the header comment says six columns, and both intros mention Done', () => {
+    it('the header comment says seven columns, and both intros mention Done', () => {
       const src = fs.readFileSync(RENDER, 'utf8');
       const header = /\/\*\*[\s\S]*?\*\//.exec(src)[0].replace(/\n\s*\*\s?/g, ' '); // a phrase may wrap over two comment lines
-      assert.match(header, /six\s+columns/);
-      assert.doesNotMatch(header, /five\s+columns/);
+      assert.match(header, /seven\s+columns/);
+      assert.doesNotMatch(header, /six\s+columns/);
       const intro = (page) => /<div class="sec-head">\s*<h2 id="kb-title">Priorities<\/h2>\s*<p>([^<]*)<\/p>/.exec(page)[1];
       assert.match(intro(html), /Done/);
       assert.match(intro(ro), /Done/);
-      assert.ok(intro(html).includes('Drag, or use Do next and Move to, to reorder.') && intro(html).includes('Your order saves to this board'));
     });
 
     // Size ratchet for one Done card: bytes beyond its id, title, track, clock, scope and note text. The summary repeats the id (its accessible name).
@@ -1698,12 +1867,12 @@ describe('render-board.mjs against a scratch database', () => {
       assert.match(col(html, 'scheduled'), /<span class="kb-count mono">3<\/span>/);
     });
 
-    it('a scheduled lane is on the page once: not in Next, Later, Waiting or In progress, and not in kb-data', () => {
+    it('a scheduled lane is on the page once: in no other column, and not in kb-data', () => {
       const dataIds = kbData(html).map((l) => l.id);
       for (const id of ['zz-rb-sch-rem', 'zz-rb-sch-future', 'zz-rb-p1-due']) {
         assert.equal(count(html, id), 1, `${id} is on the board ${count(html, id)} times`);
         assert.ok(!dataIds.includes(id), `${id} is in kb-data`);
-        for (const key of ['next', 'later', 'waiting', 'progress']) assert.ok(!cardIds(list(html, key)).includes(id), `${id} is in ${key}`);
+        for (const key of ['progress', 'next', 'waiting', 'blocked', 'later']) assert.ok(!cardIds(list(html, key)).includes(id), `${id} is in ${key}`);
       }
       // The lanes that stay out of the column are placed once, and are in kb-data.
       assert.ok(cardIds(list(html, 'next')).includes('zz-rb-sch-past'), 'a past-due normal lane is a normal lane');
@@ -1726,21 +1895,10 @@ describe('render-board.mjs against a scratch database', () => {
       assert.equal(rows.get('zz-rb-sch-held').state, 'active');
     });
 
-    it('the editable page lists the scheduled lanes (id, state, band only) in kb-sched, so "lanes ahead" counts them; the read-only page has no such block', () => {
-      const m = /<script type="application\/json" id="kb-sched">([\s\S]*?)<\/script>/.exec(html);
-      assert.ok(m, 'kb-sched is missing');
-      const rows = JSON.parse(m[1].replace(/\\u003c/g, '<'));
-      assert.deepEqual(rows.map((r) => r.id), ['zz-rb-sch-rem', 'zz-rb-sch-future', 'zz-rb-p1-due']);
-      assert.deepEqual(Object.keys(rows[0]).sort(), ['band', 'id', 'state']);
-      assert.equal(rows.find((r) => r.id === 'zz-rb-p1-due').band, 'P1');
-      assert.ok(!kbData(html).some((l) => rows.some((r) => r.id === l.id)), 'a scheduled lane is also in kb-data');
-      assert.ok(!ro.includes('id="kb-sched"'), 'the read-only page has a kb-sched block');
-    });
-
     it('a scheduled card is a kb-done-card with id, title, track, a time chip and Details, and takes no class the client handles', () => {
       const cards = cardsOf(html);
       assert.equal(cards.length, 3);
-      const handled = ['kb-card', 'kb-ctl', 'kb-st', 'kb-save', 'kb-grip', 'kb-more', 'kb-next', 'kb-done', 'kb-undo', 'kb-plain', 'kb-note', 'kb-to', 'kb-bd'];
+      const handled = ['kb-card', 'kb-ctl', 'kb-st', 'kb-save', 'kb-more', 'kb-done', 'kb-undo', 'kb-plain', 'kb-note', 'kb-bd'];
       for (const c of cards) {
         const tokens = new Set([...c.matchAll(/class="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/)));
         for (const h of handled) assert.ok(!tokens.has(h), `a scheduled card takes the class ${h}: ${c}`);
@@ -1787,9 +1945,6 @@ describe('render-board.mjs against a scratch database', () => {
         assert.ok(!/data-col="now"/.test(page) && !/kb-list-now/.test(page), 'a Now column is on the page');
         assert.ok(!/<span class="kb-name">Now</.test(page));
       }
-      const script = KB_SCRIPT_RE.exec(html)[0];
-      assert.ok(!/\bnow:/.test(script), 'the client or placeLanes still names a now column');
-      assert.ok(!script.includes("'now'"), "the client names 'now'");
     });
 
     it('both intros mention Scheduled', () => {
@@ -2070,19 +2225,16 @@ describe('render-board.mjs against a scratch database', () => {
     const spanText = (markup, cls) => new RegExp(`<span class="${cls} mono">([^<]*)</span>`).exec(markup)?.[1];
     const ddOf = (markup) => /<dt>waits on<\/dt><dd>([^<]*)<\/dd>/.exec(markup)?.[1];
     const counter = (page) => /<b>(\d+)<\/b><span>claimable<\/span>/.exec(page)?.[1];
-    const chip = (page) => /data-f="ready" aria-pressed="false">claimable (\d+)</.exec(page)?.[1];
-    /** The ready lane rows of the Lanes list, counted from the markup: one count with, one without a waits flag. */
-    const readyRows = (page) => {
-      const btns = [...page.matchAll(/<button class="lane[^>]*>/g)].map((m) => m[0]).filter((b) => b.includes('data-state="ready"'));
-      return { all: btns.length, clean: btns.filter((b) => !b.includes('data-waits="1"')).length, waiting: btns.filter((b) => b.includes('data-waits="1"')).length };
-    };
+    const chip = (page) => /data-f="claim" aria-pressed="false">claimable (\d+)</.exec(page)?.[1];
+    /** The ids of the lane rows that the claimable chip shows. */
+    const claimRows = (page) => [...page.matchAll(/<button class="lane[^>]*data-claim="1"[\s\S]*?<small>/g)].map((m) => /([\w-]+)<small>$/.exec(m[0])[1]).sort();
 
     it('R1 a database without table lane_dep: the page renders and says "Dependencies unknown" once (editable and read-only), with no "waits on" and a warning on stderr', () => {
       for (const page of [page5, ro5]) {
         assert.equal(page.split('Dependencies unknown').length - 1, 1, 'the notice is not on the page exactly once');
         assert.match(page, /<p class="dep-unk" role="note">Dependencies unknown: migration 0006 \(lane_dep\) is not applied\.<\/p>/);
         assert.ok(!/waits on/.test(page.replace(/<script[\s\S]*?<\/script>/g, '')), 'a "waits on" shows on a page with no lane_dep');
-        assert.ok(!page.includes('data-waits='), 'a lane row carries a waits flag without the table');
+        assert.ok(!/class="kb-reason">Waits on/.test(page), 'a card gives a dependency as its reason without the table');
       }
       assert.match(err5, /\[render-board\] warn: migration 0006 \(lane_dep\) is not applied; waits on is unknown/);
     });
@@ -2150,29 +2302,35 @@ describe('render-board.mjs against a scratch database', () => {
       assert.equal(ddOf(laneDlOf(ro, 'zz-rb-a-w')), 'zz-rb-a-d1');
     });
 
-    it('the claimable counter and chip count a ready lane only when it has no open dependency; without table lane_dep every ready lane counts', () => {
-      const rows = readyRows(html);
-      assert.deepEqual(rows, { all: 3, clean: 1, waiting: 2 }, 'zz-rb-w-open and zz-rb-w-sch wait, zz-rb-w-none does not');
-      assert.equal(counter(html), '1');
-      assert.equal(chip(html), '1');
-      assert.equal(counter(ro), String(readyRows(ro).clean));
-      assert.equal(counter(ro), '0', 'zz-rb-a-w waits, so board a has no claimable lane');
-      const rows5 = readyRows(page5);
-      assert.equal(rows5.waiting, 0);
-      assert.equal(counter(page5), String(rows5.all));
-      assert.equal(chip(page5), String(rows5.all));
+    it('the Later heading counts as "can start" only the cards that claim accepts: not one with an open dependency', () => {
+      // Later holds six backlog cards. zz-rb-w-one and zz-rb-w-esc wait on something.
+      assert.match(html, /data-col="later" data-n="6"/);
+      assert.match(html, /<p class="kb-sub">4 can start, 0 deferred<\/p>/);
     });
 
-    it('the Claimable chip hides a ready lane that waits (the page script: stateMatch, taken from the page)', () => {
+    it('the claimable counter, the chip and the rows it shows are one list: ready or backlog, no open dependency, not before the due time', () => {
+      assert.deepEqual(claimRows(html), ['zz-rb-d1', 'zz-rb-d2', 'zz-rb-d3', 'zz-rb-w-met', 'zz-rb-w-none']);
+      assert.equal(counter(html), '5');
+      assert.equal(chip(html), '5');
+      assert.deepEqual(claimRows(ro), ['zz-rb-a-d1'], 'zz-rb-a-w waits');
+      for (const page of [page5, ro5]) assert.equal(counter(page), String(claimRows(page).length));
+      assert.ok(!claimRows(page5).includes('zz-rb-ccv3-qhold'), 'a held lane is claimable');
+      assert.ok(!claimRows(page5).includes('zz-rb-sch-acked'), 'a reminder is claimable');
+    });
+
+    it('each state chip shows the rows it counts (the page script: stateMatch, taken from the page)', () => {
       const src = /function stateMatch\(f, lane\) \{[\s\S]*?\n    \}/.exec(html)?.[0];
       assert.ok(src, 'stateMatch is not in the page script');
       const stateMatch = vm.runInNewContext(`(${src})`);
-      const lane = (state, waits) => ({ dataset: { state, held: '0', ...(waits ? { waits: '1' } : {}) } });
-      assert.equal(stateMatch('ready', lane('ready', true)), false, 'a ready lane that waits shows under Claimable');
-      assert.equal(stateMatch('ready', lane('ready', false)), true);
-      assert.equal(stateMatch('open', lane('ready', true)), true, 'a waiting lane is still open');
-      assert.equal(stateMatch('all', lane('ready', true)), true);
-      assert.equal(stateMatch('blocked', lane('blocked', true)), true, 'only the ready filter looks at the flag');
+      const lane = (state, o = {}) => ({ dataset: { state, held: '0', ...o } });
+      assert.equal(stateMatch('claim', lane('ready')), false);
+      assert.equal(stateMatch('claim', lane('backlog', { claim: '1' })), true);
+      assert.equal(stateMatch('blocked', lane('blocked', { aside: 'deferred' })), false, 'a deferred lane shows under blocked');
+      assert.equal(stateMatch('blocked', lane('active', { aside: 'blocked' })), true, 'an active lane with no holder is in the Blocked column');
+      assert.equal(stateMatch('deferred', lane('blocked', { aside: 'deferred' })), true);
+      assert.equal(stateMatch('open', lane('done')), false);
+      assert.equal(stateMatch('all', lane('done')), true);
+      assert.equal(stateMatch('held', lane('active', { held: '1' })), true);
     });
 
     it('a wait span carries no bytes beyond its text (size ratchet for the wait markup)', () => {

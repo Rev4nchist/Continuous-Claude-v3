@@ -10,6 +10,10 @@
       "reason": "archived hook tests of pruned hooks; not live"
     },
     {
+      "path": ".claude/skills/_archive/2026-12-22/**",
+      "reason": "archived code kept for history; not live"
+    },
+    {
       "path": ".claude/skills/systematic-debugging/evals/files/flaky-vitest/hook-state.test.ts",
       "reason": "fixture: a flaky vitest project for a skill eval, flaky on purpose"
     },
@@ -315,7 +319,7 @@
     },
     {
       "path": "opc/**/test_*.py",
-      "reason": "opc pytest: the pre-pr gate opc-pytest runs only the opc test files a change touches (appendTouched, pre-pr.mjs), never the whole folder; CI has no pytest step"
+      "reason": "opc pytest: the pre-pr gate opc-pytest runs only the opc test files a change touches (appendTouched, pre-pr.mjs), never the whole folder; the CI job coordination-db runs the whole opc suite under the ratchet (card ci-opc-pytest, opc-pytest-core-collect)"
     },
     {
       "path": "scripts/start-embedding-daemon-pipe.test.mjs",
@@ -391,10 +395,6 @@
     }
   ],
   "ciGaps": [
-    {
-      "path": "scripts/update-blocklist.test.mjs",
-      "reason": "pre-pr gate test-scripts only; CI has no step, and its Linux result is not known (card blocklist-pypi-gap)"
-    },
     {
       "path": ".claude/plugins/ccv3-mods/tests/**",
       "reason": "plugin tests: pre-pr runs them through scripts/mods/validate-mods.mjs (claude plugin test); CI has no claude binary and no step. Open item: plugin tests in CI."
@@ -616,6 +616,14 @@
       "reason": "pre-pr gate only; CI has no step"
     },
     {
+      "path": "scripts/github/pr-card-lint.test.mjs",
+      "reason": "pre-pr gate only; CI has no step"
+    },
+    {
+      "path": "scripts/github/pr-card.test.mjs",
+      "reason": "pre-pr gate only; CI has no step"
+    },
+    {
       "path": "scripts/github/pr-checkpoint-auto.test.mjs",
       "reason": "pre-pr gate only; CI has no step"
     },
@@ -716,6 +724,14 @@
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
     },
     {
+      "path": "scripts/pages/lane-base.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
+      "path": "scripts/pages/reconcile.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
       "path": "scripts/pages/publish-count.test.mjs",
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
     },
@@ -745,6 +761,14 @@
     },
     {
       "path": "scripts/coordination/prepr-start-text.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
+      "path": "scripts/coordination/standard-citations-check.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
+      "path": "scripts/coordination/work-project.test.mjs",
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
     },
     {
@@ -900,6 +924,10 @@
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
     },
     {
+      "path": "scripts/scheduled/headless-job-permissions.test.mjs",
+      "reason": "pre-pr gate test-scripts only; CI has no step (card headless-jobs-permission-pin). The tests run the PowerShell 5.1 wrappers and skip off Windows"
+    },
+    {
       "path": "scripts/scheduled/register-ccv3-tasks.test.mjs",
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
     },
@@ -920,6 +948,14 @@
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
     },
     {
+      "path": "scripts/memory/memory-index-audit.test.mjs",
+      "reason": "pre-pr gate test-scripts only; CI has no step (card memory-index-upkeep)"
+    },
+    {
+      "path": "scripts/scheduled/scheduled-memory-audit.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only: it runs a PowerShell 5.1 wrapper; CI has no step (card memory-index-upkeep)"
+    },
+    {
       "path": "scripts/scheduled/scheduled-open-prs.test.mjs",
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
     },
@@ -938,6 +974,10 @@
     {
       "path": "scripts/settings/fixture-registration-check.test.mjs",
       "reason": "pre-pr gate only, like its settings neighbours; CI has no step (card unhobble-w0-fixtures-invariant)"
+    },
+    {
+      "path": "scripts/settings/no-advisor.test.mjs",
+      "reason": "pre-pr gate only, like its settings neighbours; CI has no step (card advisor-replacement)"
     },
     {
       "path": "scripts/settings/remove-registrations.test.mjs",
@@ -978,6 +1018,26 @@
     {
       "path": "scripts/github/cr-early.test.mjs",
       "reason": "pre-pr gate github-tests only; CI has no step (card prepr-cli-early)"
+    },
+    {
+      "path": "scripts/github/raw-mkdtemp-ratchet.test.mjs",
+      "reason": "pre-pr gate github-tests only; CI has no step (card temp-run-owned, PR A). the ratchet CLI on fixture repos in scratch folders and git repos; no Windows-only case"
+    },
+    {
+      "path": "scripts/github/run-temp-wiring.test.mjs",
+      "reason": "pre-pr gate github-tests only; CI has no step (card temp-run-owned, PR A). real entry points in child processes with a scratch Temp. The PowerShell and PFL9 cases run on Windows only and skip elsewhere"
+    },
+    {
+      "path": "scripts/hygiene/reap-temp.test.mjs",
+      "reason": "pre-pr gate test-scripts only; CI has no step (card temp-run-owned). Only T2 and T17 need Windows (a real junction) and skip elsewhere; the rest run anywhere"
+    },
+    {
+      "path": "scripts/scheduled/scheduled-temp-reaper.test.mjs",
+      "reason": "pre-pr gate test-scripts only; CI has no step (card temp-run-owned). The tests run the PowerShell 5.1 wrapper and skip off Windows; no junction is used"
+    },
+    {
+      "path": "scripts/worktree/fetchlanes-gate.test.mjs",
+      "reason": "pre-pr gate test-scripts only (card temp-run-owned: the fast gate test of the fetchLanes fix); CI has no step"
     }
   ],
   "deadGates": []

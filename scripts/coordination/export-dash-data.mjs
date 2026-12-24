@@ -44,6 +44,9 @@
  * A held lane (owner not null) also gets goal, holder and parked (heldFields): goal is only the GOAL sentence that
  * starts its note (goalOf in lane-dash-metrics.mjs), holder is only the session's chosen name from its identity file
  * while the lease is live (holderName), parked says the note is a park note. Every other lane row has none of the three keys.
+ * Card pages-v2-data-run-export: an open lane carries `later` (put aside, by the phone board's rule), a done lane `dropped` (its done note
+ * starts DROPPED), a reopened lane `reopened` [{done_day, reopen_day}]. The note and the block reason are read for them and never written.
+ * A snapshot row adds blocked_waiting and blocked_2027 when the park list of the map can be read (lane-base.mjs).
  * Lane titles are exported (cut at a word boundary to TITLE_MAX characters, with an ellipsis). A '#' plus 8 hex digits in a title becomes '#[handle]'. The lanes rows follow a column allowlist.
  *
  * Meanings:
@@ -72,6 +75,7 @@
  *
  * Importing this file does nothing: no I/O, no connection.
  */
+import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -83,6 +87,8 @@ import { buildFlowRows } from './lane-dash-flow.mjs';
 import { buildTileRows, goalOf, isParkedNote, priorWindowOf } from './lane-dash-metrics.mjs';
 import { maskLaneRows, readIdList } from './board-mask.mjs';
 import { NAME_CLIP, readIdentity, short } from './session-label.mjs';
+import { blockedReasonSql, isDeferred } from './board-columns.mjs';
+import { blockedSplit, isDroppedDone, mapParkedIds, MAP_SPEC } from '../pages/lane-base.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, '..', '..');
@@ -145,7 +151,8 @@ function writtenEnvelopes(full) {
     lanes: {
       ...full.lanes,
       sql: `${full.lanes.sql}\n-- written: open lanes only (state <> 'done'). Done lanes are counted in tiles, flow and snapshots before this cut.`,
-      rows: open,
+      // holder_name stays in lanes-all.json: the capped document has little room and only Today reads the whole name.
+      rows: open.map(({ holder_name, ...row }) => row),
     },
     assignments: {
       ...full.assignments,
@@ -182,9 +189,14 @@ export function cutTitle(title, max = TITLE_MAX) {
 /** A session name as the dashboard may show it: clipped, hex ids and handles removed, or null. */
 export function holderName(name) {
   if (typeof name !== 'string') return null;
-  const s = name.replace(/#?[0-9a-f]{8}[0-9a-f-]*/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, NAME_CLIP).trim();
+  const s = cleanName(name).slice(0, NAME_CLIP).trim();
   return s || null;
 }
+
+const cleanName = (name) => name.replace(/#?[0-9a-f]{8}[0-9a-f-]*/gi, ' ').replace(/\s+/g, ' ').trim();
+const FULL_NAME_MAX = 40;
+/** The same name for a reader: whole, or cut at a word with an ellipsis. */
+export const fullName = (name) => { const s = cleanName(name); return s.length <= FULL_NAME_MAX ? s : `${s.slice(0, FULL_NAME_MAX - 1).replace(/\s+\S*$/, '')}…`; };
 
 const sessionName = (uuid) => readIdentity(uuid)?.name ?? null;
 
@@ -195,6 +207,12 @@ const sessionName = (uuid) => readIdentity(uuid)?.name ?? null;
 export function heldFields(l, exportedAt, nameOf = sessionName) {
   if (!l.owner_session_id) return {};
   return { goal: goalOf(l.note), holder: leaseLive(l, exportedAt) ? holderName(nameOf(l.owner_session_id)) : null, parked: isParkedNote(l.note) };
+}
+
+/** `holder` keeps its short cut for its readers. A name that the cut shortened also comes whole, for Today, in the local lane file only. */
+export function wholeHolder(l, held, nameOf = sessionName) {
+  const whole = held.holder ? fullName(nameOf(l.owner_session_id) ?? '') : '';
+  return whole && whole !== held.holder ? { holder_name: whole } : {};
 }
 
 /** True when the lane's lease runs past `exportedAt`. A gone session (ended lease) is not named. */
@@ -264,8 +282,8 @@ export function upsertSnapshot(rows, row) {
   return [...rows.filter((r) => r.day !== row.day), row].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
 }
 
-/** One snapshot row from the lanes rows. `exportedAt` is the clock for the lease check. */
-export function buildSnapshotRow(lanes, exportedAt) {
+/** One snapshot row from the lanes rows. `exportedAt` is the clock for the lease check. `parkIds` is the map's park list, or null. */
+export function buildSnapshotRow(lanes, exportedAt, parkIds = null) {
   const open = lanes.filter((l) => l.state !== 'done');
   const now = Date.parse(exportedAt);
   const inState = (s) => open.filter((l) => l.state === s).length;
@@ -287,7 +305,30 @@ export function buildSnapshotRow(lanes, exportedAt) {
     unbanded_open: open.filter((l) => !l.band).length,
     never_claimed_open: open.filter((l) => l.claims === 0).length,
     never_started_open: open.filter((l) => !l.last_work_at).length,
+    // The blocked lanes on the pages' base, parked apart. With no park list there is no split: the page then prints no earlier count.
+    ...(parkIds ? (({ waiting, on_list }) => ({ blocked_waiting: waiting, blocked_2027: on_list }))(blockedSplit(lanes, parkIds, now)) : {}),
   };
+}
+
+/** The spans in which a reopened lane was closed: one per reopen, from its earliest close. Returns Map<lane id, [{done_day, reopen_day}]>. */
+export function reopenSpans(rework) {
+  const first = new Map();
+  for (const r of rework) {
+    if (!r.reopen_at) continue;
+    const key = `${r.lane_id}\n${r.reopen_at}`;
+    const prior = first.get(key);
+    if (!prior || r.done_at < prior.done_at) first.set(key, r);
+  }
+  const out = new Map();
+  for (const r of [...first.values()].sort((a, b) => (a.done_at < b.done_at ? -1 : 1))) {
+    out.set(r.lane_id, [...(out.get(r.lane_id) ?? []), { done_day: chicagoDay(r.done_at), reopen_day: chicagoDay(r.reopen_at) }]);
+  }
+  return out;
+}
+
+/** The park list of the review engine map, from the ref the pages read. null when it cannot be read: no split then, never an empty list. LANE_EXPORT_MAP_ROOT is for tests. */
+export function readParkIds(repo = process.env.LANE_EXPORT_MAP_ROOT || REPO) {
+  try { return mapParkedIds(execFileSync('git', ['-C', repo, 'show', MAP_SPEC], { encoding: 'utf8', windowsHide: true, timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return null; }
 }
 
 /**
@@ -471,7 +512,7 @@ export function writeExport(outDir, collected) {
     const exportedAt = collected.envelopes.lanes.exportedAt;
     const snapFile = path.join(outDir, 'snapshots.json');
     const prior = readSnapshots(snapFile);
-    const row = buildSnapshotRow(collected.envelopes.lanes.rows, exportedAt);
+    const row = buildSnapshotRow(collected.envelopes.lanes.rows, exportedAt, collected.parkIds ?? null);
     const withSnaps = {
       ...collected.envelopes,
       snapshots: {
@@ -577,6 +618,8 @@ const SQL_LANES = `WITH ev AS (
       OR (e.kind = 'kanban' AND e.detail->>'kind' = 'state' AND e.detail->>'to' = 'done')) AS done_ev,
     (array_agg(e.session_id ORDER BY e.occurred_at DESC, e.id DESC) FILTER (WHERE e.kind = 'done'
       OR (e.kind = 'kanban' AND e.detail->>'kind' = 'state' AND e.detail->>'to' = 'done')))[1] AS done_session,
+    (array_agg(e.body ORDER BY e.occurred_at DESC, e.id DESC) FILTER (WHERE e.kind = 'done'
+      OR (e.kind = 'kanban' AND e.detail->>'kind' = 'state' AND e.detail->>'to' = 'done')))[1] AS done_body,
     max(e.occurred_at) FILTER (WHERE e.kind IN ('claimed', 'state_changed', 'done')
       OR (e.kind = 'kanban' AND e.detail->>'kind' = 'state' AND e.detail->>'to' = 'done')) AS last_work,
     max(e.occurred_at) FILTER (WHERE (e.kind IN ('note', 'state_changed')
@@ -599,7 +642,9 @@ SELECT l.id, left(regexp_replace(l.title, '#[0-9a-f]{8}', '#[handle]', 'g'), 400
   CASE WHEN ev.dave_ask_raw IS NOT NULL AND (ev.last_clear IS NULL OR ev.dave_ask_raw > ev.last_clear) THEN ev.dave_ask_raw END AS dave_ask,
   ev.last_note,
   coalesce(l.note ~* '(^|[^[:alnum:]_])next:', false) AS has_next, coalesce(l.note ~* '(^|[^[:alnum:]_])waits on:', false) AS has_waits_on,
-  coalesce(ev.claims, 0) AS claims
+  coalesce(ev.claims, 0) AS claims,
+  -- Read for the two flags only, never written: the note and the block reason say a lane was put aside, the done event says it was dropped.
+  l.note AS flag_note, ${blockedReasonSql('l')} AS blocked_reason, ev.done_body
 FROM agentic_os.lane l LEFT JOIN ev ON ev.lane_id = l.id
 WHERE l.project_key = $1 ORDER BY l.created_at, l.id`;
 
@@ -666,9 +711,11 @@ export async function collect(client, { rules, config }) {
     has_next: l.has_next === true, has_waits_on: l.has_waits_on === true,
     lease_expires_at: iso(l.lease_expires_at), held: l.held, has_done_when: l.has_done_when,
     terminal: terminal.has(l.id), claims: Number(l.claims),
-    ...heldFields(l, exportedAt),
+    ...((held) => ({ ...held, ...wholeHolder(l, held) }))(heldFields(l, exportedAt)),
     ...(listed && l.owner_session_id ? { holder_label: leaseLive(l, exportedAt) ? sessionLabel(l.owner_session_id) : null } : {}),
     ...(listed && l.state === 'done' ? { closed_by: sessionLabel(l.closed_session) } : {}),
+    // `later` is the phone board's own rule (board-columns.mjs), so the pages and the board name the same lanes.
+    ...(l.state === 'done' ? { dropped: isDroppedDone(l.done_body) } : { later: isDeferred({ state: l.state, blocked_reason: l.blocked_reason, note: l.flag_note }) }),
   }));
 
   const claims = (await rows(SQL_CLAIMS)).map((r) => ({
@@ -690,6 +737,8 @@ export async function collect(client, { rules, config }) {
   const doneEvents = (await rows(SQL_DONE_EVENTS))[0];
   const bornDone = (await rows(SQL_BORN_DONE)).map((r) => r.id);
   const rework = (await rows(SQL_REWORK)).map((r) => ({ lane_id: r.lane_id, done_at: iso(r.done_at), reopen_at: iso(r.reopen_at) }));
+  const spans = reopenSpans(rework);
+  for (const l of lanes) if (spans.has(l.id)) l.reopened = spans.get(l.id);
   const history = lanes.map((l) => l.created_day).sort()[0] ?? null;
   const meta = [{
     exported_at: exportedAt, today: chicagoDay(now), history_start: history, band_history_start: config.band_history_start,
@@ -701,6 +750,7 @@ export async function collect(client, { rules, config }) {
 
   return {
     directOpen: direct.open,
+    parkIds: readParkIds(),
     labelsNote: listed ? null : 'export-dash-data: note: the listed-id list could not be read, so no session label (by, closed_by, holder_label) is written',
     bornDone,
     rework,

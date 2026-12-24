@@ -93,6 +93,7 @@ import { decisionReserve, decisionSettle } from './shared/cli-skip-reserve.js';
 import { homedir } from 'os';
 import { OPEN_PR_LABEL } from './shared/open-pr-label.js';
 import { routerFlag } from './shared/router-config.js';
+import { createRefusal, mayOpenPr, readCreates, type ReadCreate } from './shared/create-reader.js';
 import { readShellCommand } from './shared/shell-tools.js';
 import { overrideLocked, OVERRIDE_IGNORED_NOTE } from './shared/unattended.js';
 import { answerLate, checkInTime, decideInTime, leftMs } from './shared/guard-deadline.js';
@@ -130,7 +131,7 @@ const HOOK = 'pre-pr-gate';
 const RUN = 'node scripts/github/pre-pr.mjs --body <file>';
 const BODY_UNVERIFIABLE = 'the PR body is not a file, so it cannot be matched to the body pre-pr.mjs checked. Pass the body as a file: -F body=@<file> (gh api) or --body-file <file> (gh pr create). An inline body, a body from stdin, --fill and --fill-first are denied';
 
-export interface GitResult { status: number; stdout: string }
+export interface GitResult { status: number; stdout: string; stderr?: string }
 export interface Deps {
   git: (cwd: string, args: string[]) => GitResult;
   readFile: (path: string) => string | null;
@@ -173,77 +174,13 @@ const isDesktopCommander = (input: HookInput): boolean => (input.tool_name || in
 
 const SEP = '\u0000';
 
-/** The words of a shell line. Quotes group a word and are dropped; every separator (; && || | & and a line end) is one SEP word. A quoted text is one word, so a title that holds "--head" is not an option. */
-function shellWords(command: string): string[] {
-  const out: string[] = [];
-  let cur = '';
-  let open = false;
-  let quote: string | null = null;
-  const flush = (): void => { if (open) out.push(cur); cur = ''; open = false; };
-  for (let i = 0; i < command.length; i++) {
-    const c = command[i];
-    if (quote) { if (c === quote) quote = null; else cur += c; continue; }
-    if (c === '"' || c === "'") { quote = c; open = true; continue; }
-    if (c === ' ' || c === '\t' || c === '\r') { flush(); continue; }
-    if (c === '\n' || c === ';') { flush(); out.push(SEP); continue; }
-    if (c === '&' || c === '|') { flush(); while (command[i + 1] === c) i++; out.push(SEP); continue; }
-    cur += c; open = true;
-  }
-  flush();
-  return out;
-}
-
-/** Short flags of `gh pr create` that take no value. Any other letter in a cluster takes the rest of the word, or the next word, as its value. */
-const CREATE_BOOL_SHORT = new Set(['d', 'f', 'w', 'e']);
-
-/**
- * The distinct heads the create call of a command names, without an `owner:` prefix: `--head`, `-H`, a clustered `-dH`, and for gh api `-f`, `-F`, `--field`,
- * `--raw-field` with `head=`. Only the words of the create call count (the segment between separators that holds `gh pr create` or `gh api .../pulls`),
- * and a quoted title or body is one word. Counsel HOLD on PR 1126 (T2, T3, T4): the old reader scanned the raw text.
- */
-export function createHeadsOf(command: string): string[] {
-  const words = shellWords(command);
-  const segments: string[][] = [[]];
-  for (const w of words) { if (w === SEP) segments.push([]); else segments[segments.length - 1].push(w); }
-  const isCreate = (s: string[]): boolean => s.some((w, i) => w === 'pr' && s[i + 1] === 'create');
-  const isApi = (s: string[]): boolean => s.includes('api') && s.some((w) => /\/pulls\/?$/.test(w));
-  const seg = segments.find(isCreate) ?? segments.find(isApi) ?? words.filter((w) => w !== SEP);
-  const create = isCreate(seg);
-  const heads: string[] = [];
-  const add = (v: string | undefined): void => { if (v) heads.push(v.replace(/^[^:\s]+:/, '')); };
-  const fieldHead = (v: string | undefined): void => { if (v !== undefined && v.startsWith('head=')) add(v.slice(5)); };
-  for (let i = 0; i < seg.length; i++) {
-    const w = seg[i];
-    if (w === '--head') add(seg[i + 1]);
-    else if (w.startsWith('--head=')) add(w.slice(7));
-    else if (w === '--field' || w === '--raw-field') fieldHead(seg[i + 1]);
-    else if (w.startsWith('--field=')) fieldHead(w.slice(8));
-    else if (w.startsWith('--raw-field=')) fieldHead(w.slice(12));
-    else if (/^-[A-Za-z]/.test(w) && !w.startsWith('--')) {
-      // A short cluster. gh pr create: -d, -f, -w, -e are flags; the first other letter takes the rest of the word or the next word. gh api: -f and -F take a field.
-      for (let k = 1; k < w.length; k++) {
-        const letter = w[k];
-        if (create && CREATE_BOOL_SHORT.has(letter)) continue;
-        if (!create && letter !== 'f' && letter !== 'F') break;
-        const rest = w.slice(k + 1);
-        const value = rest !== '' ? rest : seg[i + 1];
-        if (create && letter === 'H') add(value);
-        if (!create) fieldHead(value);
-        break;
-      }
-    }
-  }
-  return [...new Set(heads)];
-}
-
-/** The head branch a PR-create command names, without an `owner:` prefix, or null. The first head, when it names more than one. */
+/** The head branch a PR-create command names (`--head`, `-H`, `-f head=`), without an `owner:` prefix. */
 export function headBranchOf(command: string): string | null {
-  return createHeadsOf(command)[0] ?? null;
-}
-
-/** How many distinct heads a create names. decision-gate refuses more than one, so a tap must not be used on such a command. */
-export function headCountOf(command: string): number {
-  return createHeadsOf(command).length;
+  // -H is a header for gh api and the head only for gh pr create.
+  // A shell separator ends the word: `--head feat/x; cd B` names feat/x, not `feat/x;`.
+  const m = /(?:^|\s)(?:-[fF]|--(?:raw-)?field)\s*["']?head=["']?([^\s"';&|]+)/.exec(command)
+    ?? (/\bgh\s+pr\s+create\b/i.test(command) ? /(?:^|\s)(?:--head(?:\s+|=)|-H\s*)["']?([^\s"';&|]+)/.exec(command) : null);
+  return m ? m[1].replace(/^[^:\s]+:/, '').replace(/["']+$/, '') : null;
 }
 
 /** True for a git remote URL that points at the CCv3 fork. Exact: no suffix, no other owner. */
@@ -335,6 +272,8 @@ export function hasUnexpandedPart(target: string): boolean {
 
 /** `code` of the error a git call on an unexpandable cd target throws. handle() reads it. */
 export const CD_UNEXPANDED = 'CD_UNEXPANDED';
+/** git said the folder holds no repository (exit 128 and "not a git repository"). The folder is then no CCv3 checkout, so the reader's create refusal does not apply there. */
+export const NOT_A_REPO = 'NOT_A_REPO';
 
 /** `code` of the error makeGit throws when the folder of a git call does not exist. A cd to such a folder fails in the shell, which stays where it was. */
 export const DIR_NOT_FOUND = 'DIR_NOT_FOUND';
@@ -572,7 +511,11 @@ function deny(pattern: string, why: string): Decision {
 /** True when a remote of the checkout is the CCv3 fork. Throws when git cannot list the remotes: the repo is then not known, and handle() denies. */
 function isCcv3Checkout(deps: Deps, dir: string): boolean {
   const r = deps.git(dir, ['remote', '-v']);
-  if (r.status !== 0) throw new Error(`git remote -v failed in ${dir} (exit ${r.status})`);
+  if (r.status !== 0) {
+    // Only exit 128 with git's own words "not a git repository" means the folder holds no repo. Any other git failure stays an unknown folder (fail closed).
+    const noRepo = r.status === 128 && /not a git repository/i.test(r.stderr ?? '');
+    throw Object.assign(new Error(`git remote -v failed in ${dir} (exit ${r.status})`), noRepo ? { code: NOT_A_REPO } : {});
+  }
   return r.stdout.split(/\r?\n/).some((line) => {
     const url = line.split(/\s+/)[1];
     return url !== undefined && isCcv3Remote(url);
@@ -695,6 +638,8 @@ interface Ctx {
   enforcing: () => boolean;
   /** Set by the stamp rule when a flag skip passed on Dave's cli-skip tap: handle() uses the tap up when the decision is an allow. */
   cliSkipUsed?: { key: string; head: string; label: string };
+  /** The one create of the command as the shared strict reader read it (card stamp-check-in-decision-gate). Absent when the command holds none it reads. */
+  read?: ReadCreate;
 }
 
 const once = <T>(f: () => T): (() => T) => {
@@ -762,25 +707,58 @@ export function decide(input: HookInput, deps: Deps): Decision {
   const text = commandOf(input);
   const realName = input.tool_name || input.tool;
   const runs: Decision[] = [];
-  for (const shell of ['Bash', 'PowerShell'] as const) runs.push(decideAs({ ...input, tool_name: shell }, deps, text));
+  for (const shell of ['Bash', 'PowerShell'] as const) runs.push(decideAs({ ...input, tool_name: shell }, deps, text, shell, realName));
   for (const shell of ['Bash', 'PowerShell'] as const) {
     // Also when the body view blanks a string: under cmd.exe the same text may run a create that the view hides (echo 'a & gh pr create --body x' ; open).
     const base = normalizeGh(joinContinuations(text, shell === 'PowerShell' ? 'pwsh' : 'bash'));
-    if (blankInertQuotes(text, shell) !== text || bodyViewOf(base, shell) !== base) runs.push(decideAs({ ...input, tool_name: shell }, deps, text, realName));
+    // These extra readings judge a hidden view. The shared reader reads the raw text under the tool's own shell, so the first two readings already judged it.
+    if (blankInertQuotes(text, shell) !== text || bodyViewOf(base, shell) !== base) runs.push(decideAs({ ...input, tool_name: shell }, deps, text, realName, null));
   }
   return runs.find((d) => d.action === 'deny') ?? runs.find((d) => d.action === 'override') ?? runs.find((d) => d.action === 'allow' && d.warn) ?? runs[0];
 }
 
-function decideAs(input: HookInput, deps: Deps, text?: string, quoteTool: string | undefined = input.tool_name || input.tool): Decision {
+function decideAs(input: HookInput, deps: Deps, text?: string, quoteTool: string | undefined = input.tool_name || input.tool, realTool: string | null | undefined = input.tool_name || input.tool): Decision {
   const raw = text ?? commandOf(input);
   // The words of a create inside the quoted text of a harmless command (lane add --title "gh pr create", echo, commit -m) are text, not a create.
   const command = normalizeGh(joinContinuations(blankInertQuotes(raw, quoteTool), shellOf(input)));
   const shapes = shapesOf(command);
-  if (!isGated(shapes)) return { action: 'allow' };
+  // The shared strict reader reads the text as the tool that runs it gets it (card stamp-check-in-decision-gate). It can see a create the shapes miss.
+  const reads = realTool === null ? [] : readCreates(isDesktopCommander({ ...input, tool_name: realTool }) ? raw : blankInertQuotes(raw, quoteTool), realTool ?? 'Bash');
+  if (!isGated(shapes) && reads.length === 0) return { action: 'allow' };
   const plan = planRun(command, input.cwd || process.cwd(), shellOf(input), deps.env);
   deps = guardUnexpandedCd(deps, plan);
   const ctx = makeCtx(input, command, deps, shapes, plan, bodyViewOf(command, quoteTool));
-  const d = judge(command, deps, ctx, shapes);
+  // Seat ruling A: the old rules run first and keep their deny texts, so nothing they refuse becomes allowed. Where they would let the command through (an allow,
+  // a warn-mode allow or the override), an open is judged again from the shared reader: an unread create, more than one create, or a create the reader does not
+  // find is refused (the override never lifts that), and a read create is checked for the head, body and repo the READER names.
+  const old = isGated(shapes) ? judge(command, deps, ctx, shapes) : ({ action: 'allow' } as Decision);
+  const first = settle(old, command, deps, ctx, input);
+  if (realTool === null || !(shapes.create || reads.length > 0)) return first;
+  const refusal = createRefusal(reads);
+  // Seat ruling N14: an old deny stays a deny. An unresolved head that the reader also calls unread gets the reader text: the old text asks for a paid
+  // CLI run that cannot fix it. Every other old deny keeps its own text, which already names its fix.
+  if (first.action === 'deny') {
+    if (first.pattern !== 'head-unresolved' || !reads.some((r) => r.verdict === 'unread') || !ctx.ccv3()) return first;
+    return { ...first, reason: `BLOCKED (pre-pr-gate): ${refusal}${first.overrideIgnored ? `\n\n${OVERRIDE_IGNORED_NOTE}` : ''}` };
+  }
+  if (!ctx.ccv3()) return first;
+  const only = reads[0];
+  if (refusal !== null) return { action: 'deny', pattern: 'create-unread', reason: `BLOCKED (pre-pr-gate): ${refusal}` };
+  const read = only as ReadCreate;
+  // Judged again only when the reader names something else than the old parse did: the same head, body file and repo were already checked.
+  let done: Decision = first;
+  let used = ctx;
+  if (!(shapes.create && read.head === headBranchOf(command) && read.bodyPath === oldBodyPath(ctx) && (read.repo === '' || read.repo.toLowerCase() === CCV3_REPO.toLowerCase()))) {
+    // The second judgement reuses the cached git reads of the first (critic 7).
+    used = { ...ctx, read, cliSkipUsed: undefined };
+    done = settle(judge(command, deps, used, { ...shapes, create: true }), command, deps, used, input);
+  }
+  // gh pr new with no --draft falls under the non-draft rule like gh pr create (seat ruling), after the stamp of its head.
+  return !read.draft && done.action !== 'deny' ? settle(soft('non-draft', DRAFT_WHY), command, deps, used, input) : done;
+}
+
+/** The end of a judged call: the cli-skip use of an allow, the override, the warn mode of a soft rule, and the note of an ignored override. */
+function settle(d: Decision, command: string, deps: Deps, ctx: Ctx, input: HookInput): Decision {
   const used = ctx.cliSkipUsed ? { usedCliSkip: ctx.cliSkipUsed } : {};
   if (d.action !== 'deny') return d.action === 'allow' ? { ...d, ...used } : d;
   if (hasOverride(command, deps.env, input)) return { action: 'override' };
@@ -880,6 +858,12 @@ function decisionsEnforced(deps: Deps, dir: string): boolean {
 /** Said when Dave's cli-skip tap is recorded but his open-pr tap is not: the tap stays unused and the create must ask the second question first. */
 const heldTapText = (branch: string): string => `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. This create also needs his open-pr tap, because decision-gate refuses it without that tap. Ask it with node scripts/github/ship-ask.mjs open-pr --branch ${branch} --gate-denied --json, pass the question to AskUserQuestion word for word, then run the create alone. Do not run pre-pr.mjs again: the stamp is fine`;
 
+/** The one body file the old reading finds: the whole text (every other segment counts) and the open's own segment (the file belongs to the create) must agree. */
+function oldBodyPath(ctx: Ctx): string | null {
+  const whole = singleBodyFile(ctx.bodyView);
+  return whole !== null && whole === singleBodyFile(openSegmentOf(ctx.bodyView, ctx.shell)) ? whole : null;
+}
+
 /** The stamp rules for one folder. A folder that is not a CCv3 checkout (and no CCv3 signal names the repo) is no concern of the stamp. */
 function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decision | null {
   const { named, shell } = ctx;
@@ -892,13 +876,12 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
   if (top === null) return rule('no-checkout', `this command opens a PR in ${CCV3_REPO}, but ${dir} is not a git checkout, so no pre-PR stamp can be found`);
   // An explicit target skipped the checkout test above: the stamp of a foreign checkout must not open a CCv3 PR.
   if (named !== null && !ctx.isCcv3At(dir)) return rule('repo-identity', `this command names ${CCV3_REPO}, but ${dir} is not a CCv3 checkout, so its stamp does not count`);
-  // Both readings must agree on one body file: the whole text (every other segment counts, as before) and the open's own segment (the file belongs to the create).
-  const whole = singleBodyFile(ctx.bodyView);
-  const bodyPath = whole !== null && whole === singleBodyFile(openSegmentOf(ctx.bodyView, shell)) ? whole : null;
+  // The repo the create names (-R, the api URL, GH_REPO) must be the repo of this stamp.
+  if (ctx.read && ctx.read.repo !== '' && ctx.read.repo.toLowerCase() !== CCV3_REPO.toLowerCase()) return rule('repo-identity', `this command opens a PR in ${ctx.read.repo}, so the stamp of this ${CCV3_REPO} checkout does not count`);
+  // The body file and the head come from the shared reader when it named other ones than the old parse.
+  const bodyPath = ctx.read?.bodyPath ?? oldBodyPath(ctx);
   if (bodyPath === null) return rule('body', BODY_UNVERIFIABLE);
-  const branch = headBranchOf(command);
-  // decision-gate refuses a create that names two heads. Allowing it here would use up Dave's cli-skip tap on a command that cannot run.
-  if (headCountOf(command) > 1) return rule('two-heads', 'this create names more than one head. Name one head: decision-gate refuses it too');
+  const branch = ctx.read ? ctx.read.head : headBranchOf(command);
   const headRun = deps.git(top, ['rev-parse', branch ? `${branch}^{commit}` : 'HEAD']);
   if (headRun.status !== 0) return rule('head-unresolved', `cannot resolve the head ${branch ?? 'HEAD'} in ${top}`);
   const head = headRun.stdout.trim();
@@ -987,7 +970,7 @@ function errorContext(err: unknown, input: HookInput | null): ErrorContext {
 
 /** A call of a gated PR-create shape, read from the text alone (no git). */
 function isGatedCall(input: HookInput, seen: string, tool: string): boolean {
-  return isPrOpenCommand(seen) || ['bash', 'pwsh'].some((s) => isGated(shapesOf(joinContinuations(seen, isDesktopCommander(input) ? (s as 'bash' | 'pwsh') : shellOf(input)))));
+  return mayOpenPr(seen) || isPrOpenCommand(seen) || ['bash', 'pwsh'].some((s) => isGated(shapesOf(joinContinuations(seen, isDesktopCommander(input) ? (s as 'bash' | 'pwsh') : shellOf(input)))));
 }
 
 /** The most time the late text check may take. A text that is slower to read counts as gated. */
@@ -1007,6 +990,26 @@ function answerAtDeadline(raw: string): void {
   });
   if (gated === null || gated.value) answerLate('pre-pr-gate', input, 'deny');
   console.log('{}');
+}
+
+/** True when any folder the command may run in (the cwd and every cd target) is a CCv3 checkout. A read that cannot be done counts as yes: fail closed. */
+function anyCcv3Candidate(command: string, input: HookInput, deps: Deps): boolean {
+  try {
+    const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
+    const shell = shellOf(input);
+    // The plan resolves a relative cd after an earlier cd in order (`cd /a && cd ../ccv3`), which the cd targets alone cannot (critic round 2, high).
+    const plan = planRun(command, cwd, shell, deps.env);
+    const dirs = new Set([...candidateDirs(command, cwd, shell), ...plan.dirs, ...plan.states, plan.final]);
+    return [...dirs].some((d) => {
+      try { return isCcv3Checkout(deps, d); } catch (err) {
+        // Only "no repository" and "no such folder" say the folder is no CCv3 checkout. Any other failure leaves it unknown, which counts as yes.
+        const code = (err as { code?: string } | null)?.code;
+        return code !== NOT_A_REPO && code !== DIR_NOT_FOUND;
+      }
+    });
+  } catch {
+    return true;
+  }
 }
 
 /** The whole hook: raw stdin text in, stdout text out. Never throws. */
@@ -1071,7 +1074,12 @@ export function handle(raw: string, deps: Deps): string {
     if (!gated) return '{}';
     // A gated command that could not be checked (git timeout, git error, unreadable stamp): the leading override allows it, else deny.
     // This holds in both modes: warn mode excuses a rule hit, not a gate that could not decide.
-    if (hasOverride(joinContinuations(command, shellOf(input)), deps.env, input)) {
+    const found = readCreates(command, input.tool_name || input.tool || 'Bash');
+    const opens = found.length > 0 || isPrOpenCommand(command);
+    // A folder with no repo is no CCv3 checkout: the reader's create refusal does not apply there (as at the ccv3() check in decideAs), so the override lifts as before.
+    // That holds only when no other folder the command may run in is a CCv3 checkout (a subshell cd does not last, so the cwd may be the real one).
+    const noRepo = (err as { code?: string } | null)?.code === NOT_A_REPO && !anyCcv3Candidate(command, input, deps);
+    if (hasOverride(joinContinuations(command, shellOf(input)), deps.env, input) && (!opens || noRepo || createRefusal(found) === null)) {
       logGuardDecision(HOOK, input, 'override', 'SKIP_PRE_PR_GATE', { command });
       return '{}';
     }
@@ -1096,7 +1104,7 @@ export function handle(raw: string, deps: Deps): string {
   }
 }
 
-type SpawnFn = (cmd: string, args: string[], opts: Record<string, unknown>) => { status: number | null; stdout?: string | null; error?: Error };
+type SpawnFn = (cmd: string, args: string[], opts: Record<string, unknown>) => { status: number | null; stdout?: string | null; stderr?: string | null; error?: Error };
 
 /** `code` of the error makeGit throws when no git program can be run. handle() reads it. */
 export const GIT_NOT_FOUND = 'GIT_NOT_FOUND';
@@ -1182,7 +1190,7 @@ export function makeGit(
       }
       throw r.error;
     }
-    return { status: r.status ?? 1, stdout: r.stdout ?? '' };
+    return { status: r.status ?? 1, stdout: r.stdout ?? '', ...(typeof r.stderr === 'string' && r.stderr !== '' ? { stderr: r.stderr } : {}) };
   };
 }
 

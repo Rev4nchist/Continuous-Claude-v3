@@ -1,6 +1,8 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On, RenderElement } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
+import { tableProblems } from './state-table'
+import type { Cell } from './state-table'
 
 // The PR Checkpoint mod (PR C, RED). Every check drives the plugin through the engine, as the model, Dave and the
 // headless run do: a tool call, a /pathway command, a pane press, a Bash or Write call, a watcher tick.
@@ -184,6 +186,10 @@ type Opts = {
   answer?: Answer
   /** One answer per dialog, in order; later dialogs use `answer`. */
   answers?: Answer[]
+  /** What $.session.surfaces() answers (the engine's client roster). */
+  surfaces?: string[]
+  /** This roster read (1 is the first) answers only after `release`, with the roster as it was when asked. 1 is pr-loop's start, 2 pr-checkpoint's. */
+  lateRoster?: number
 }
 
 /** A label (RegExp: the first label that matches; string: that text), Esc, an empty answer, text typed under Other, or a function of the labels. */
@@ -274,6 +280,17 @@ const world = (on: On, opts: Opts = {}) => {
     return { value: undefined }
   })
   on('store.keys', () => ({ value: [...store.keys()] }))
+  const roster: string[] = [...(opts.surfaces ?? [])]
+  let release = (): void => undefined
+  const held = new Promise<void>(resolve => { release = resolve })
+  let reads = 0
+  ;(on as unknown as (name: string, h: () => unknown) => void)('session.surfaces', async () => {
+    const seenAtCall = [...roster]
+    reads += 1
+    if (reads === opts.lateRoster) await held
+    return { value: seenAtCall }
+  })
+  on('session.attach', (_$, e) => ({ clientId: e.clientId }))
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('ui.render', ($, e) => h($.ui.resolve(e).Box, {}) as RenderElement)
   on('session.id', () => ({ value: SESSION }))
@@ -434,7 +451,7 @@ const world = (on: On, opts: Opts = {}) => {
       record.answer = a => resolve(shape(a) as never)
     }) as never
   })
-  return { clock, seen, store, session, fail, written }
+  return { clock, seen, store, session, fail, written, roster, release: () => release() }
 }
 
 const start = ($: Engine, isInteractive = true) => $.session.start({ cwd: ROOT, surface: isInteractive ? 'terminal' : null, isInteractive })
@@ -3969,6 +3986,14 @@ describe('pr-checkpoint v2: checkpoint.ledger on, the model asks the question (M
     expect(w.store.get(PENDING)).toBeUndefined()
   })
 
+  test('L1e a re-ask with no recorded tap says so, and never that the answer was wrong', async ($, on) => {
+    world(on, { files: LEDGER_ON, json: withLedger({ state: 'ask', ask: SPEC, reasked: 1, text: 'ask' }) })
+    await start($)
+    const told = await call($)
+    expect(told.text).toContain('No tap was recorded for the last question. This is re-ask 1 of 2.')
+    expect(told.text).not.toContain('matched no option')
+  })
+
   test('L1d a re-ask after a slot change tells the model why, so Dave hears it; the first ask has no such line', async ($, on) => {
     const note = 'The CodeRabbit slot changed. Your tap was not recorded.'
     const w = world(on, { files: LEDGER_ON, json: withLedger({ state: 'ask', ask: SPEC, reasked: 0, text: `${note} Call AskUserQuestion.`, note }) })
@@ -5686,6 +5711,136 @@ describe('pr-checkpoint: a pending checkpoint keeps the repo it read', () => {
       await start($)
       await slash($, '') // the bare command asks about the STORED pending checkpoint; a typed word would read it all again
       expect(counts(w.seen).confirm).toBe(confirmed)
+    })
+  }
+})
+
+// The Claude desktop app opens a session with session.start (isInteractive false, surface null), then session.attach (surface desktop).
+// DC1  a reload in a desktop session (non-interactive start, desktop in the roster): pr_checkpoint gives the text plan and records nothing
+// DC2  a desktop attach never runs the start-up cleanup, so a week-old pending checkpoint stays
+// DC3  a -p run or a mobile client raises Dave's dialog, or cleans the store
+// DC4  an attach under a kill switch cleans the store
+const desktopStart = ($: Engine) => $.session.start({ cwd: ROOT, surface: null, isInteractive: false } as never)
+const attach = ($: Engine, surface = 'desktop') => $.session.attach({ surface, clientId: `${surface}:default` } as never)
+const OLD = 'checkpoint:pending:old-session'
+const stale = { pr: 3, body: 'old.md', root: ROOT, result: {}, covers: [], stamp: null, prHead: OTHER_HEAD, at: NOW - 30 * 24 * 60 * MIN }
+
+describe('pr-checkpoint desktop session', () => {
+  test('DC1 a reload in a desktop session asks Dave', async ($, on) => {
+    const w = world(on, { surfaces: ['desktop'] })
+    await desktopStart($)
+    await callTool($, { pr: 7, body: 'pr-body.md' })
+    expect(w.seen.asks.length).toBeGreaterThan(0)
+  })
+
+  test('DC2 a desktop attach drops a week-old pending checkpoint', async ($, on) => {
+    const w = world(on, { store: { [OLD]: stale } })
+    await desktopStart($)
+    await attach($)
+    expect(w.store.get(OLD)).toBeUndefined()
+  })
+
+  test('DC2b a reload in a desktop session drops it too', async ($, on) => {
+    const w = world(on, { store: { [OLD]: stale }, surfaces: ['desktop'] })
+    await desktopStart($)
+    expect(w.store.get(OLD)).toBeUndefined()
+  })
+
+  test('DC5 an attach while the non-interactive start still reads the roster stays interactive', async ($, on) => {
+    const w = world(on, { lateRoster: 2 })
+    const starting = desktopStart($)
+    // Let the start reach pr-checkpoint's roster read before the desktop attaches.
+    await w.clock.advance(1)
+    w.roster.push('desktop')
+    await attach($)
+    w.release()
+    await starting
+    await callTool($, { pr: 7, body: 'pr-body.md' })
+    expect(w.seen.asks.length).toBeGreaterThan(0)
+  })
+
+  test('DC3 a -p start and a mobile attach ask nothing and clean nothing', async ($, on) => {
+    const w = world(on, { store: { [OLD]: stale }, surfaces: ['mobile'] })
+    await desktopStart($)
+    await attach($, 'mobile')
+    await callTool($, { pr: 7, body: 'pr-body.md' })
+    expect(w.seen.asks).toEqual([])
+    expect(w.store.get(OLD)).toBeDefined()
+  })
+
+  test('DC4 an attach under CCV3_PR_CHECKPOINT_OFF=1 cleans nothing', async ($, on) => {
+    const w = world(on, { store: { [OLD]: stale }, env: { CCV3_PR_CHECKPOINT_OFF: '1' } })
+    await desktopStart($)
+    await attach($)
+    expect(w.store.get(OLD)).toBeDefined()
+  })
+})
+
+// T-checkpoint: the boot of one pr-checkpoint copy as a state x event table (check C5).
+// Probe: is the week-old pending checkpoint seeded just before the event gone, and does pr_checkpoint raise a dialog.
+type Probe = { dropped: boolean; asked: boolean }
+type BootEvent = ($: Engine, w: ReturnType<typeof world>) => Promise<unknown>
+const BOOT_EVENTS: Record<string, BootEvent> = {
+  'start-i': $ => start($),
+  'start-nd': ($, w) => {
+    w.roster.push('desktop')
+    return desktopStart($)
+  },
+  'start-n': ($, w) => {
+    w.roster.length = 0
+    return desktopStart($)
+  },
+  'attach-d': $ => attach($),
+  'attach-o': $ => attach($, 'mobile'),
+}
+const BOOT_STATES: Record<string, BootEvent> = {
+  fresh: $ => desktopStart($),
+  booted: async $ => {
+    await desktopStart($)
+    await attach($)
+  },
+  terminal: $ => start($),
+}
+const bootCell = (state: string, event: string, want: Probe, expectText: string): Cell & { want: Probe } => ({ state, event, want, expect: expectText, run: true })
+const ON: Probe = { dropped: true, asked: true }
+const BOOT_CELLS = [
+  bootCell('fresh', 'start-i', ON, 'an interactive start cleans and asks'),
+  bootCell('fresh', 'start-nd', ON, 'a reload with the desktop in the roster cleans and asks'),
+  bootCell('fresh', 'start-n', { dropped: false, asked: false }, 'a -p start gets the text plan'),
+  bootCell('fresh', 'attach-d', ON, 'the desktop attach cleans and asks'),
+  bootCell('fresh', 'attach-o', { dropped: false, asked: false }, 'a mobile attach changes nothing'),
+  bootCell('booted', 'start-i', ON, 'a later start cleans again'),
+  bootCell('booted', 'start-nd', ON, 'a reload start cleans again'),
+  bootCell('booted', 'start-n', { dropped: false, asked: false }, 'a start with an empty roster turns headless'),
+  bootCell('booted', 'attach-d', { dropped: false, asked: true }, 'a reconnect attach does not clean again'),
+  bootCell('booted', 'attach-o', { dropped: false, asked: true }, 'a mobile attach changes nothing'),
+  bootCell('terminal', 'start-i', ON, 'a later start cleans again'),
+  bootCell('terminal', 'start-nd', ON, 'a reload start cleans again'),
+  bootCell('terminal', 'start-n', { dropped: false, asked: false }, 'a start with an empty roster turns headless'),
+  bootCell('terminal', 'attach-d', { dropped: false, asked: true }, 'a desktop attach to a terminal session does not clean again'),
+  bootCell('terminal', 'attach-o', { dropped: false, asked: true }, 'a mobile attach changes nothing'),
+]
+
+describe('pr-checkpoint boot table', () => {
+  test('T-checkpoint is complete', () => {
+    const kinds = {
+      duplicate: ['attach-d'],
+      'second-entry': ['start-i', 'start-nd'],
+      'retained-flag': ['attach-d', 'start-i'],
+      'stale-read': { na: 'the cleanup reads each key just before it deletes it, as before' },
+      'timer-overlap': { na: 'pr-checkpoint arms no timer at boot' },
+    }
+    expect(tableProblems({ states: Object.keys(BOOT_STATES), events: Object.keys(BOOT_EVENTS), cells: BOOT_CELLS, kinds })).toEqual([])
+  })
+
+  for (const cell of BOOT_CELLS) {
+    test(`T-checkpoint ${cell.state} + ${cell.event}: ${cell.expect}`, async ($, on) => {
+      const w = world(on)
+      await BOOT_STATES[cell.state]!($, w)
+      w.store.set(OLD, stale)
+      await BOOT_EVENTS[cell.event]!($, w)
+      await callTool($, { pr: 7, body: 'pr-body.md' })
+      expect({ dropped: !w.store.has(OLD), asked: w.seen.asks.length > 0 }).toEqual(cell.want)
     })
   }
 })

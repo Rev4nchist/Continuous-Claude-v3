@@ -19,7 +19,7 @@
  *     batch for the Stop gate). An ask verb emits the reminder when the file's verb list holds no ask verb
  *     yet: the page is out of date, the Stop gate asks for the publish, do not publish before it asks.
  *     An ask verb on a list that holds one is silent.
- *   - any other changing verb (say, note, add, state, ...): update the verb list, keep askAt and stopBlocked,
+ *   - any other changing verb (say, note, add, state, band, order set, ...): update the verb list, keep askAt and stopBlocked,
  *     stay silent. The file stays until an accepted publish clears it. A file with an ask verb and no askAt
  *     (written before askAt existed) gets askAt = its file time, so the rewrite does not move its change time.
  *   - Artifact call: only an ACCEPTED PAGE PUBLISH of a board page deletes that board's state (action `publish`
@@ -40,7 +40,7 @@
  *   of 2026-11-07 to 2026-11-11), so it counts in the parent's file.
  *
  * The board of a change comes, as in lane.mjs, from `--project x` / `LANE_PROJECT=x` in the command, else from
- * payload.cwd through the registry, else (note|state|release|done|park only) from the board of the lane the caller
+ * payload.cwd through the registry, else (note|state|release|done|park|band only) from the board of the lane the caller
  * owns: main() looks that up (ownedLaneBoard, one read-only query, only in that case). A cwd with no board and no
  * other answer is not a lane change: lane.mjs refused it.
  *
@@ -72,7 +72,7 @@ import { listPending, pendingDir, pendingFile, readPending } from './shared/lane
 import { maskQuoted } from './shared/mask-quotes.js';
 import { detectToolError, exitCodeOf } from './shared/tool-error.js';
 
-/** lane.mjs verbs that change the lane DB. Read-only verbs (board, next, inbox, ...) are absent. */
+/** lane.mjs verbs that change the lane DB. Read-only verbs (board, next, inbox, ...) are absent. `order` changes it only with set or clear. */
 export const CHANGING_VERBS = new Set([
   'claim',
   'release',
@@ -85,7 +85,11 @@ export const CHANGING_VERBS = new Set([
   'state',
   'seed',
   'park',
+  'band',
+  'band-backfill',
+  'order',
 ]);
+const ORDER_CHANGES = new Set(['set', 'clear']);
 
 /** Tools this hook accepts. Must match the settings.json.template matcher. */
 const HOOK_TOOLS = new Set(['Bash', 'PowerShell', 'Artifact']);
@@ -144,7 +148,7 @@ export interface LaneChange {
   verb: string;
   /** `--project` / `LANE_PROJECT` named in the command, else null (the board then comes from the cwd). */
   project: string | null;
-  /** First positional after the verb (the lane id of `note|state|release|done`), else null. */
+  /** First positional after the verb (the lane id of one of OWNER_KEYED_VERBS), else null. */
   laneId: string | null;
   /** `--as <session id>` (the owner lane.mjs acts as), else null. */
   as: string | null;
@@ -152,9 +156,9 @@ export interface LaneChange {
 
 /**
  * lane.mjs verbs keyed on the lane OWNER: with no board for the cwd they use the board of the lane the caller
- * owns (projectForOwnedLane in lane.mjs). Every other verb needs a cwd board or --project.
+ * owns (projectForOwnedLane in lane.mjs). Every other verb of CHANGING_VERBS needs a cwd board or --project.
  */
-export const OWNER_KEYED_VERBS = new Set(['note', 'state', 'release', 'done', 'park']);
+export const OWNER_KEYED_VERBS = new Set(['note', 'state', 'release', 'done', 'park', 'band']);
 
 /**
  * An assignment that points lane.mjs at ANOTHER database or registry: the command then changes a scratch
@@ -197,6 +201,8 @@ export function laneChange(command: string, tool: string): LaneChange | null {
     if (/--dry-run\b/.test(segment)) continue;
     const m = segment.match(LANE_RE);
     if (!m || !CHANGING_VERBS.has(m[2])) continue;
+    const laneId = laneIdAfterVerb(segment.slice(m[0].length));
+    if (m[2] === 'order' && !ORDER_CHANGES.has(laneId ?? '')) continue; // `order` alone prints the run order
     const flag = /--project(?:=|\s+)([A-Za-z0-9][\w-]*)/.exec(segment)?.[1];
     const envPrefix = /(?:^|\s)LANE_PROJECT=([A-Za-z0-9][\w-]*)/.exec(m[1])?.[1];
     const psEnv = /\$env:LANE_PROJECT\s*=\s*['"]?([A-Za-z0-9][\w-]*)/i.exec(command)?.[1];
@@ -204,7 +210,7 @@ export function laneChange(command: string, tool: string): LaneChange | null {
     const change: LaneChange = {
       verb: m[2],
       project: flag ?? envPrefix ?? psEnv ?? null,
-      laneId: laneIdAfterVerb(segment.slice(m[0].length)),
+      laneId,
       as,
     };
     // `note x; done x` in one command: the ask verb must not be lost behind the note.
@@ -242,7 +248,7 @@ function cwdBoard(payload: Record<string, unknown>, env: Env): string | null {
 /**
  * The board a Bash/PowerShell lane change belongs to, or null.
  *
- * Order, as in lane.mjs: --project / LANE_PROJECT, then the cwd's board, then (note|state|release|done only) the
+ * Order, as in lane.mjs: --project / LANE_PROJECT, then the cwd's board, then (OWNER_KEYED_VERBS only) the
  * board of the lane the caller owns. `ownedBoard` is that last answer, looked up by the IO layer
  * (ownedLaneBoard); null when no lookup was needed or it failed, which leaves a cwd with no board as no change.
  */
@@ -524,7 +530,7 @@ export type OwnedRun = (sql: string, params: unknown[]) => Promise<Array<{ proje
 
 /**
  * The board an owner-keyed event just landed on: my latest event on that lane id. lane.mjs logs every
- * note/state/release/done with the board it resolved (the owned lane's board when the cwd has none), and
+ * one of OWNER_KEYED_VERBS with the board it resolved (the owned lane's board when the cwd has none), and
  * `done` / `release` clear owner_session_id, so the lane row cannot answer after the command ran. Read only.
  */
 const OWNED_BOARD_SQL =
@@ -549,7 +555,7 @@ const defaultOwnedRun: OwnedRun = async (sql, params) => {
 };
 
 /**
- * Only for a note|state|release|done|park in a cwd with no board and no --project: lane.mjs then falls back to the
+ * Only for one of OWNER_KEYED_VERBS in a cwd with no board and no --project: lane.mjs then falls back to the
  * board of the lane the caller owns (projectForOwnedLane), so the reminder must too. Returns that board, or null
  * when no lookup applies or it fails (fail open: the change is then not seen, as before the fallback existed).
  * Connects to the database only in that one case.

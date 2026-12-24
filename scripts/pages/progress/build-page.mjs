@@ -5,9 +5,11 @@
  *   page-src.html   the markup, with three marker lines: css, script-1, script-2
  *   page-css.css    the text of the one <style> element
  *   page-script.js  the text of the two <script> elements, split by the one line SCRIPT_BREAK
- *   store-copy.json what the store held when the files were exported: artifact, doc, version, chars, sha256 and one sha256 per file
+ *   store-copy.json what the store held when the files were exported: artifact, doc, version, chars, sha256 and one sha256 per file.
+ *                   "pending" {sha256, parts} names a built page that waits for its publish (Dave publishes after the land).
  *
- *   node build-page.mjs --check [--dir <d>]  exit 0 when the built page is the store copy, exit 1 and the file names when not
+ *   node build-page.mjs --check [--dir <d>]  exit 0 when the built page is the store copy or the named pending page, exit 1 and the file names when not
+ *   node build-page.mjs --pending [--dir <d>] name the page that the files build now as waiting for publish. The store record does not change.
  *   node build-page.mjs --out <file>         write the built page text
  *   node build-page.mjs --record <version> --sha <sha256> [--dir <d>]
  *                                            write store-copy.json from the files now, after a store write that you made at <version>.
@@ -61,12 +63,30 @@ export function buildPage(dir = HERE) {
 
 export const readRecord = (dir = HERE) => JSON.parse(readFileSync(join(dir, 'store-copy.json'), 'utf8'));
 
-/** { ok, builtSha, files: names whose own sha256 differs from the record }. */
+const partsOf = (dir) => Object.fromEntries(FILES.map((f) => [f, sha256(readText(join(dir, f)))]));
+const writeRecord = (dir, rec) => writeFileSync(join(dir, 'store-copy.json'), `${JSON.stringify(rec, null, 2)}\n`);
+
+/**
+ * { ok, builtSha, pending, files }. The page wanted is the named pending one when the record holds one, else the store copy.
+ * files: the names whose own sha256 differs from that page.
+ */
 export function checkPage(dir = HERE) {
   const rec = readRecord(dir);
-  const files = FILES.filter((f) => sha256(readText(join(dir, f))) !== rec.parts?.[f]);
+  const want = rec.pending ?? rec;
+  const parts = partsOf(dir);
+  const files = FILES.filter((f) => parts[f] !== want.parts?.[f]);
   const builtSha = sha256(buildPage(dir));
-  return { ok: files.length === 0 && builtSha === rec.sha256, builtSha, files };
+  return { ok: files.length === 0 && builtSha === want.sha256, builtSha, pending: Boolean(rec.pending), files };
+}
+
+/** Name the page the files build now as waiting for publish. A page equal to the store copy clears the name. */
+export function markPending(dir) {
+  const rec = readRecord(dir);
+  const builtSha = sha256(buildPage(dir));
+  delete rec.pending;
+  if (builtSha !== rec.sha256) rec.pending = { sha256: builtSha, parts: partsOf(dir) };
+  writeRecord(dir, rec);
+  return rec;
 }
 
 /**
@@ -78,13 +98,12 @@ export function recordPage(dir, version, sha) {
   const text = buildPage(dir);
   if (sha !== sha256(text)) throw new Error(`the files now build sha256 ${sha256(text)}, not the accepted page ${sha}; nothing recorded`);
   const prev = readRecord(dir);
-  const parts = Object.fromEntries(FILES.map((f) => [f, sha256(readText(join(dir, f)))]));
-  const rec = { artifact: prev.artifact, doc: prev.doc, version, chars: text.length, sha256: sha256(text), parts };
-  writeFileSync(join(dir, 'store-copy.json'), `${JSON.stringify(rec, null, 2)}\n`);
+  const rec = { artifact: prev.artifact, doc: prev.doc, version, chars: text.length, sha256: sha256(text), parts: partsOf(dir) };
+  writeRecord(dir, rec);
   return rec;
 }
 
-const USAGE = 'usage: build-page.mjs --check [--dir <folder>] | --out <file> | --record <store version> --sha <sha256 of the accepted page> [--dir <folder>]';
+const USAGE = 'usage: build-page.mjs --check [--dir <folder>] | --pending [--dir <folder>] | --out <file> | --record <store version> --sha <sha256 of the accepted page> [--dir <folder>]';
 
 /** The folder of the run: the folder of this file, or the one named by a trailing --dir <folder> (a temp copy). Returns { dir, rest } or null on a bad --dir. */
 function withDir(argv) {
@@ -100,9 +119,15 @@ function main(args) {
   const { dir, rest: argv } = parsed;
   if (argv[0] === '--check' && argv.length === 1) {
     const r = checkPage(dir);
-    if (r.ok) { console.log(`page code equals the store copy (sha256 ${r.builtSha})`); return 0; }
-    console.error(`page code differs from the store copy: ${r.files.length ? r.files.join(', ') : 'built text'} (built sha256 ${r.builtSha})`);
+    const named = r.pending ? 'the pending page' : 'the store copy';
+    if (r.ok) { console.log(`page code equals ${named} (sha256 ${r.builtSha})`); return 0; }
+    console.error(`page code differs from ${named}: ${r.files.length ? r.files.join(', ') : 'built text'} (built sha256 ${r.builtSha})`);
     return 1;
+  }
+  if (argv[0] === '--pending' && argv.length === 1) {
+    const r = markPending(dir);
+    console.log(r.pending ? `pending publish: sha256 ${r.pending.sha256} (the store holds version ${r.version})` : 'the page equals the store copy: nothing is pending');
+    return 0;
   }
   if (argv[0] === '--out' && argv.length === 2) { writeFileSync(resolve(argv[1]), buildPage(dir)); return 0; }
   if (argv[0] === '--record' && argv.length === 4 && argv[2] === '--sha' && /^[1-9]\d*$/.test(argv[1]) && /^[0-9a-f]{64}$/.test(argv[3])) {

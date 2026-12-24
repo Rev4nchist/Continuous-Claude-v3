@@ -5,7 +5,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdir
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FILES, SCRIPT_BREAK, buildPage, checkPage, readRecord, recordPage, sha256 } from './build-page.mjs';
+import { runInNewContext } from 'node:vm';
+import { FILES, SCRIPT_BREAK, buildPage, checkPage, readRecord, readText, recordPage, sha256 } from './build-page.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..', '..', '..');
@@ -22,7 +23,8 @@ const run = (script, args) => spawnSync(process.execPath, [join(HERE, script), .
 test('P1: the repo page code builds the text that the store held at the recorded version', () => {
   const r = checkPage(HERE);
   assert.deepEqual(r.files, []);
-  assert.equal(r.builtSha, readRecord(HERE).sha256);
+  const rec = readRecord(HERE);
+  assert.equal(r.builtSha, (rec.pending ?? rec).sha256);
   assert.equal(r.ok, true);
 });
 
@@ -245,4 +247,192 @@ test('P16: a blank weekly cell draws no segment, marks its week not shown and ad
   assert.equal(w2.held, false, 'every cell of the week is shown');
   assert.equal(w2.h, 10);
   assert.deepEqual(weekRank(WK), [['g2', 9], ['g1', 6], ['g3', 2]], 'a blank cell adds no 0 and no count to the rank');
+});
+
+// Card pages-v2-data-run-export: a PR changes the page code, and Dave publishes after the land. The record then names the one page that waits for publish.
+const setPending = (dir) => run('build-page.mjs', ['--pending', '--dir', dir]);
+
+test('P20: an edited page passes the check only after --pending names that exact page', () => {
+  const s = scratch();
+  try {
+    edit(s.dir, 'page-css.css', (t) => `${t}\n/* waits for publish */`);
+    assert.equal(checkPage(s.dir).ok, false, 'an unnamed edit fails');
+    assert.equal(setPending(s.dir).status, 0);
+    const r = checkPage(s.dir);
+    assert.equal(r.ok, true);
+    assert.equal(r.pending, true);
+    assert.equal(readRecord(s.dir).sha256, readRecord(HERE).sha256, 'the record of what the store holds does not change');
+    assert.equal(readRecord(s.dir).version, readRecord(HERE).version);
+  } finally { s.done(); }
+});
+
+test('P21: an edit after --pending fails again and names the file', () => {
+  const s = scratch();
+  try {
+    edit(s.dir, 'page-css.css', (t) => `${t}\n/* first */`);
+    setPending(s.dir);
+    edit(s.dir, 'page-css.css', (t) => `${t}\n/* second */`);
+    const r = checkPage(s.dir);
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.files, ['page-css.css']);
+  } finally { s.done(); }
+});
+
+test('P22: recording the store write clears the pending name', () => {
+  const s = scratch();
+  try {
+    edit(s.dir, 'page-css.css', (t) => `${t}\n/* published */`);
+    setPending(s.dir);
+    recordPage(s.dir, readRecord(HERE).version + 1, sha256(buildPage(s.dir)));
+    assert.equal(readRecord(s.dir).pending, undefined);
+    assert.equal(checkPage(s.dir).ok, true);
+    assert.equal(checkPage(s.dir).pending, false);
+  } finally { s.done(); }
+});
+
+/** The day helpers of the page (first script block), run as the page runs them. */
+function pageHelpers() {
+  const box = { window: {}, dash: { calc: () => {} } };
+  runInNewContext(readText(join(HERE, 'page-script.js')).split(SCRIPT_BREAK)[0], box);
+  return box.window.LB;
+}
+const AT = '2026-12-23T14:15:16Z'; // 08:15 in Chicago
+
+test('P23: the old-data note: another Chicago day for the reader, or an export over 3 hours old', () => {
+  const LB = pageHelpers();
+  const note = (now, dataDay, exportedAt) => LB.oldNote(Date.parse(now), dataDay, exportedAt);
+  assert.equal(note('2026-12-23T16:00:00Z', '2026-12-23', AT), '');
+  assert.equal(note('2026-12-23T17:15:17Z', '2026-12-23', AT), 'hours');
+  assert.equal(note('2026-12-24T06:05:00Z', '2026-12-23', '2026-12-24T05:50:00Z'), 'day');
+  assert.equal(note('2026-12-24T05:59:00Z', '2026-12-23', '2026-12-24T05:50:00Z'), '', 'it is still 23 Dec in Chicago');
+  assert.equal(note('2026-12-23T16:00:00Z', '2026-12-23', undefined), '', 'no export time: no note');
+});
+
+test('P25: the "Today so far" line stays when its closed count is held back', () => {
+  const LB = pageHelpers();
+  assert.equal(LB.soFarShown({ id: 'today.closed', value: '' }), true, 'a held-back count is still a row');
+  assert.equal(LB.soFarShown({ id: 'today.closed', value: '3' }), true);
+  assert.equal(LB.soFarShown(undefined), false, 'data from before the cell');
+});
+
+test('P26: a load failure is said when the counts or the goals fail to load', () => {
+  const LB = pageHelpers();
+  const failed = (status) => LB.countsFailed((id) => status[id] ?? 'ok');
+  assert.equal(failed({ goals: 'error' }), true);
+  assert.equal(failed({ rollup: 'error' }), true);
+  assert.equal(failed({ rollup: 'loading' }), false);
+});
+
+test('P27: the ask of a parked lane is never flagged', () => {
+  const LB = pageHelpers();
+  const flag = (row, age) => LB.askFlag(row, age, 30, 14);
+  assert.equal(flag({ state: 'blocked' }, 50), 'alert');
+  assert.equal(flag({ state: 'blocked' }, 20), 'mark');
+  assert.equal(flag({ state: 'blocked' }, 3), '');
+  assert.equal(flag({ state: 'blocked', on_2027_list: 'y' }, 50), '');
+  assert.equal(flag({ state: 'done', on_2027_list: 'y' }, 50), 'alert', 'a done lane is not parked');
+});
+
+test('P24: the windows end on window_end, and on the data day for data from before that cell', () => {
+  const LB = pageHelpers();
+  assert.equal(LB.windowEnd({ today: '2026-12-23', window_end: '2026-12-22' }), '2026-12-22');
+  assert.equal(LB.windowEnd({ today: '2026-12-23' }), '2026-12-23');
+  assert.equal(LB.windowEnd({ today: '2026-12-23', window_end: '' }), '2026-12-23');
+});
+
+test('P25: no drawing element starts hidden: the host never runs it, so it can never show itself', () => {
+  const stuck = [...readText(join(HERE, 'page-src.html')).matchAll(/<[^>]*\bdata-draw="([^"]*)"[^>]*>/g)]
+    .filter((m) => /\shidden(?=[\s>=/])/.test(m[0])).map((m) => m[1]);
+  assert.deepEqual(stuck, []);
+});
+
+// ---- the host gives null for an empty CSV cell, and '' was what the page rules read -------------------------------------------------------
+/** Any chart call: every property and every call gives it again. It keeps the texts and the aria-labels that the page sets. */
+function fakeChart(log) {
+  const chain = () => new Proxy(function () {}, {
+    get: (_, key) => (key === Symbol.toPrimitive ? () => 0 : key === 'then' ? undefined : (...args) => {
+      if (key === 'text') log.texts.push(args[0]);
+      if (key === 'attr' && args[0] === 'aria-label') log.labels.push(args[1]);
+      return chain();
+    }),
+    apply: () => chain(),
+  });
+  const MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+  return new Proxy({
+    utcParse: () => (s) => new Date(`${s}T00:00:00Z`),
+    utcFormat: () => (d) => `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`,
+  }, { get: (own, key) => own[key] ?? ((...args) => chain(...args)) });
+}
+
+/** An element with the parts that the page script uses. Its text is the text of its children. */
+class FakeElement {
+  constructor(attrs = {}) { this.attrs = { ...attrs }; this.kids = []; this.className = ''; this.clientWidth = 800; this.style = { setProperty() {} }; this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false }; }
+  append(...kids) { this.kids.push(...kids); }
+  replaceChildren(...kids) { this.kids = [...kids]; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return this.attrs[k] ?? null; }
+  hasAttribute(k) { return k in this.attrs; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener() {}
+  querySelectorAll() { return []; }
+  closest() { return null; }
+  set textContent(v) { this.kids = [String(v)]; }
+  get textContent() { return this.kids.map((k) => (typeof k === 'string' ? k : k instanceof FakeElement ? k.textContent : '')).join(''); }
+}
+
+/** Runs the whole page script on the given datasets, with null for every cell that is ''. Returns draw(name, attrs) and the chart log. */
+function hostPage(datasets) {
+  const nulls = (rows) => rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v === '' ? null : v])));
+  const data = Object.fromEntries(Object.entries(datasets).map(([id, rows]) => [id, nulls(rows)]));
+  const handlers = new Map();
+  const log = { texts: [], labels: [] };
+  const box = {
+    location: { hash: '' }, addEventListener() {},
+    d3: fakeChart(log),
+    document: { createElement: () => new FakeElement(), createTextNode: (s) => String(s), querySelectorAll: () => [], getElementById: () => null, addEventListener() {} },
+    dash: { calc() {}, onData() {}, setParams() {}, params: () => ({}), colors: [], data: (id) => ({ status: 'ok', data: data[id] ?? [] }), draw: (name, fn) => { if (fn) handlers.set(name, fn); } },
+  };
+  box.window = box;
+  for (const part of readText(join(HERE, 'page-script.js')).split(SCRIPT_BREAK)) runInNewContext(part, box);
+  const draw = (name, attrs = {}) => { const el = new FakeElement(attrs); handlers.get(name)(el); return el.textContent; };
+  return { draw, log };
+}
+
+const NO_EARLIER = 'no earlier count: the snapshot of 16 Dec has no parked split';
+const HOST_ROWS = {
+  freshness: [{ today: '2026-12-23', window_end: '2026-12-22', lane_era_day: '2026-10-27', exported_at: '2026-12-24T01:07:44Z', export_shown: '23 Dec 19:07 CST' }],
+  rollup: [
+    { id: 'w7.now.blocked', value: '5', text: '' }, { id: 'w7.prior.blocked', value: '', text: NO_EARLIER }, { id: 'w7.pct.blocked', value: '', text: '' },
+    { id: 'w7.pct.cycle', value: '', text: '' },
+  ],
+  goals: [{ key: 'g1', name: 'Goal one', code: 'open', status: 'Open', why: '', goal: '', next_goal: '', pct: '', open: '0', done: '3', gates_total: '', gates_done: '', finish_total: '', proposed: '', growing: '' }],
+  lanes: [],
+  claims: [],
+  history: [
+    { day: '2026-01-09', created: '', claims: '', reclaims: '', placements: '', open_eod: '' },
+    { day: '2026-10-27', created: '1', claims: '8', reclaims: '0', placements: '0', open_eod: '1' },
+    { day: '2026-10-28', created: '2', claims: '9', reclaims: '1', placements: '0', open_eod: '3' },
+  ],
+};
+
+test('P28: with null for an empty cell, the waiting card, the median card, a goal label and the first day of a chart read as with ""', () => {
+  const page = hostPage(HOST_ROWS);
+  const cards = {
+    waitingEarlier: page.draw('was', { 'data-id': 'w{w}.prior.blocked' }),
+    waitingPercent: page.draw('n', { 'data-id': 'w{w}.pct.blocked', 'data-fmt': 'pctp' }),
+    waitingWord: page.draw('dw', { 'data-m': 'blocked' }),
+    medianPercent: page.draw('n', { 'data-id': 'w{w}.pct.cycle', 'data-fmt': 'pctp' }),
+  };
+  page.draw('goal-cards');
+  cards.goalLabel = page.log.texts.find((s) => ['all done', 'null%', ''].includes(s));
+  page.log.labels.length = 0;
+  page.draw('claims-chart');
+  cards.chartDays = /per day, (.+?)\. The table/.exec(page.log.labels.join(' | '))?.[1];
+  assert.deepEqual(cards, { waitingEarlier: NO_EARLIER, waitingPercent: '', waitingWord: 'no comparison', medianPercent: '', goalLabel: 'all done', chartDays: '27 Oct to 28 Oct' });
+});
+
+test('P29: a plural-word span holds no word before its drawing runs: the host check fails a drawing that starts with text', () => {
+  const spans = [...readText(join(HERE, 'page-src.html')).matchAll(/<span\b[^>]*\bdata-draw="pl"[^>]*>([^<]*)<\/span>/g)];
+  assert.equal(spans.length, 3);
+  assert.deepEqual(spans.map((m) => m[1]), ['', '', '']);
 });
