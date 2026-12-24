@@ -250,11 +250,11 @@ export function SpendView({ spend, reads = ALL_READ }: { spend: SpendData; reads
           {/* C16: one `est` for the whole day hid that ended sessions are final. C6: it is each session's whole running cost. */}
           <p
             data-testid="spend-split"
-            data-live-usd={reads.sessions ? (spend.split.live.usd ?? undefined) : undefined}
-            data-ended-usd={reads.sessions ? (spend.split.ended.usd ?? undefined) : undefined}
+            data-live-usd={reads.roster ? (spend.split.live.usd ?? undefined) : undefined}
+            data-ended-usd={reads.roster ? (spend.split.ended.usd ?? undefined) : undefined}
             className={cn(WRAP, 'text-xs text-muted-foreground')}
           >
-            {reads.sessions ? splitText(spend.split) : 'Ended and live split not checked: the sessions were not read.'}
+            {reads.roster ? splitText(spend.split) : 'Ended and live split not checked: the sessions were not read.'}
           </p>
           <p
             data-testid="spend-est"

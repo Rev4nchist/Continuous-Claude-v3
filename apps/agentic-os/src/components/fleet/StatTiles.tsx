@@ -3,7 +3,7 @@ import type { CoreReads, StatTiles as StatTilesData } from '@/server/queries/mis
 import { cn } from '@/lib/utils';
 import { engineKind } from '@/server/queries/spend-fold';
 
-import { ALL_READ, asksRead, costLabel, formatCount, formatUsd, liveFilesRead, NOT_CHECKED } from './format';
+import { ALL_READ, asksRead, costLabel, costRead, formatCount, formatUsd, liveFilesRead, NOT_CHECKED } from './format';
 
 type Tone = 'plain' | 'warn' | 'bad';
 
@@ -67,6 +67,7 @@ function buildTiles(tiles: StatTilesData, databaseOk: boolean, reads: CoreReads)
   const { quota, spend, breaks } = tiles;
   const asks = asksRead(reads);
   const files = liveFilesRead(reads);
+  const cost = costRead(reads);
   return [
     {
       label: 'Live',
@@ -91,8 +92,8 @@ function buildTiles(tiles: StatTilesData, databaseOk: boolean, reads: CoreReads)
       value: quota.sevenDayPct === null ? '-' : `${Math.round(quota.sevenDayPct)}%`,
       tone: spend.amber ? 'warn' : 'plain',
       header: { text: ESTIMATE_TITLE, title: ESTIMATE_TITLE },
-      caption: !files ? NOT_CHECKED : quota.sevenDayPct === null ? 'quota not reported' : '7-day quota used',
-      lines: !files
+      caption: !cost ? NOT_CHECKED : quota.sevenDayPct === null ? 'quota not reported' : '7-day quota used',
+      lines: !cost
         ? []
         : [
             { text: engineLine(spend.engine) },

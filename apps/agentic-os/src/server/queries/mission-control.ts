@@ -142,6 +142,8 @@ export type SpendView = Omit<SpendFoldView, 'bySession'> & { bySession: SpendSes
 export type CoreReads = {
   /** The live roster, and its join with the state files and the held lanes. */
   sessions: boolean;
+  /** The live roster alone. What is folded from it and the state files (quota, spend) needs no join. */
+  roster: boolean;
   /** The lanes each session holds. */
   heldLanes: boolean;
   /** The count of active lanes. */

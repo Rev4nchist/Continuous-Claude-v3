@@ -23,6 +23,7 @@ export function coreReads({
 }): CoreReads {
   return {
     sessions: activeRead.ok && joined.ok,
+    roster: activeRead.ok,
     heldLanes: heldLanes.ok,
     activeLanes: lanes.ok,
     quietAsks: joined.ok && joined.value.quietAsksRead,
