@@ -2937,7 +2937,7 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   if (stampLock?.ok === false) {
     const markerDown = writeVoidMarker(stampPath); // counsel T4: the stamp already on disk (an older head) must not stand. The time is NOW, not the start of the run: a carry that finished meanwhile must be voided too.
     const markerText = markerDown ? '' : ' The void marker could not be written either: an older stamp may still stand. Run pre-pr again, or tell the seat.';
-    const cause = stampLock.detail ? `the stamp write stopped (${stampLock.detail})` : 'the stamp lock is held by another process (lock)';
+    const cause = `${stampLock.reason === 'lock' ? 'the stamp lock is held by another process' : 'the stamp write stopped'} (${stampLock.detail ?? 'lock'})`;
     results.push(result('stamp-lock', 'FAIL', `${cause}: the stamp was not written. Run again.${markerText}`));
     ok = false;
     lines = formatLines(results);
