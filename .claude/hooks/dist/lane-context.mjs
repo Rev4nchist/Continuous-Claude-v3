@@ -5979,7 +5979,12 @@ function laneOrderSql(alias) {
 
 // src/shared/pg-client.ts
 init_trace_boot();
+
+// src/shared/db-url-vars.ts
+init_trace_boot();
 var DB_URL_VARS = ["CONTINUOUS_CLAUDE_DB_URL", "DATABASE_URL", "OPC_POSTGRES_URL"];
+
+// src/shared/pg-client.ts
 var warnedMissingDbUrl = false;
 function resolveDbUrl(options = {}) {
   for (const name of DB_URL_VARS) {

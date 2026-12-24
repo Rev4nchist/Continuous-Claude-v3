@@ -1228,6 +1228,7 @@ const TRACE_DAY_FILES_READ = 3; // the newest day files scanned for a live row (
 const notTestOrProbe = (r) => r.source !== 'test' && r.source !== 'probe';
 
 const TRACE_IDLE_MS = 6 * 60 * 60 * 1000; // activity older than this is idle: nothing to judge the tracer by
+const TRACE_DAY_CAP_BYTES = 128 * 1024 * 1024; // DAY_CAP_BYTES of the writer (trace-boot.ts): at this size it drops rows
 
 /** The newest valid ts (ms) and its row among the rows `counted` picks in a JSONL file, or null. */
 function newestRow(file, counted) {
@@ -1243,6 +1244,13 @@ function newestRow(file, counted) {
     if (!Number.isNaN(t) && (best === null || t > best.ts)) best = { ts: t, row: r };
   }
   return best;
+}
+
+/** The day file of `ms` when it has a drop counter and really is at the writer's cap, else null. */
+function fullDayFile(cacheDir, ms) {
+  const day = join(cacheDir, `hook-trace-${new Date(ms).toISOString().slice(0, 10)}`);
+  if (!existsSync(`${day}.dropped`) || !existsSync(`${day}.jsonl`)) return null;
+  return statSync(`${day}.jsonl`).size >= TRACE_DAY_CAP_BYTES ? `${day}.jsonl` : null;
 }
 
 /** The newest live trace row ts (ms) in the newest day files, among rows `counted` picks (source live is always required), or null. */
@@ -1277,9 +1285,9 @@ function traceOffByEnv(home) {
  *   neither activity file has a live row: WARN "no activity signal" (never a vacuous PASS).
  *   activity and no <home>/.claude/cache/hook-trace-YYYY-MM-DD.jsonl: FAIL (also when the activity is old).
  *   the newest activity is more than 6 h old (a day file exists): PASS, detail starts "info: idle".
- *   the activity day has a .dropped counter (its day file is full): WARN.
  *   activity and no live row (source live) in the newest day files: FAIL.
- *   the newest activity is more than 30 min newer than the newest live trace row of any name: FAIL.
+ *   the newest activity is more than 30 min newer than the newest live trace row of any name: FAIL. But WARN when the day file of
+ *     the activity is at the writer's cap (128 MB) and has a .dropped counter.
  *   per name: the newest activity is a guard-decisions row whose hook is in HOT_PROGRAMS, or an identity-probe row. The newest live
  *     trace row WITH THAT NAME must be no more than 30 min older than the activity, or FAIL. Rows of other hooks must not hide a gap.
  *   else PASS.
@@ -1314,12 +1322,12 @@ function hookTraceFreshBody(o) {
   const days = existsSync(cacheDir) ? readdirSync(cacheDir).filter((f) => TRACE_DAY_FILE.test(f)).sort().reverse() : [];
   if (!days.length) return result('FAIL', 'hooks', 'trace-fresh', `${seen}, but no hook-trace-YYYY-MM-DD.jsonl under ${fwdPath(cacheDir)}: the tracer writes nothing (run the hooks build and sync-to-active.sh --changed, then check the mode file)`);
   if (Date.now() - activity.ts > TRACE_IDLE_MS) return result('PASS', 'hooks', 'trace-fresh', `info: idle, the newest ${seen} is more than 6 h old, so the tracer is not judged now`);
-  // A full day file is not a stopped tracer: the writer drops the rows past its cap and counts them in .dropped.
-  const full = join(cacheDir, `hook-trace-${new Date(activity.ts).toISOString().slice(0, 10)}.dropped`);
-  if (existsSync(full)) return result('WARN', 'hooks', 'trace-fresh', `the trace day file is full, so later rows are dropped and the tracer cannot be judged today: ${fwdPath(full)}`);
   const live = newestLiveTrace(cacheDir, days);
   if (live === null) return result('FAIL', 'hooks', 'trace-fresh', `${seen}, but no live trace row (source live) in the newest ${Math.min(days.length, TRACE_DAY_FILES_READ)} day file(s) under ${fwdPath(cacheDir)}: only test or probe rows, or none`);
   const lag = activity.ts - live;
+  // A full day file is not a stopped tracer: the writer drops the rows past its cap, so the newest row stays old.
+  const full = lag > TRACE_GRACE_MS ? fullDayFile(cacheDir, activity.ts) : null;
+  if (full) return result('WARN', 'hooks', 'trace-fresh', `the trace day file is full, so later rows are dropped and the tracer cannot be judged today: ${fwdPath(full)}`);
   if (lag > TRACE_GRACE_MS) return result('FAIL', 'hooks', 'trace-fresh', `newest live trace row ${new Date(live).toISOString()} is ${Math.round(lag / 60000)} min older than the newest ${seen}: the tracer stopped (limit 30 min) under ${fwdPath(cacheDir)}`);
   const hot = hotPrograms(o.repo);
   const wanted = activity.hook && (activity.hook === 'identity-probe' || (hot !== null && hot.has(activity.hook))) ? activity.hook : null;

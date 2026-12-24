@@ -19,6 +19,7 @@ import { connect } from 'net';
 import type { SessionStartInput, HookOutput } from './shared/types.js';
 import { isCompactSource } from './shared/session-source.js';
 import { isEngineHost } from './shared/engine-host.js';
+import { DB_URL_VARS } from './shared/db-url-vars.js';
 
 /**
  * Async sleep using setTimeout (non-blocking)
@@ -163,13 +164,32 @@ async function startContainerWithRetry(): Promise<{ success: boolean; message: s
 }
 
 const PORT_LIMIT_MS = 500;
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '::1'];
 
-/** True when PostgreSQL answers on the container's port: an SSLRequest gets one byte, S or N. */
+/**
+ * Where the database of the hooks listens, when it is on this machine; else null.
+ * The port is never guessed: another PostgreSQL on 5432 must not count as ours.
+ */
+function localDatabase(): { host: string; port: number } | null {
+  const value = DB_URL_VARS.map(name => process.env[name]?.trim()).find(Boolean);
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    // A host or port in the query overrides the address part: not judged here.
+    if (!LOCAL_HOSTS.includes(host) || url.searchParams.has('host') || url.searchParams.has('port')) return null;
+    return { host, port: Number(url.port || 5432) };
+  } catch {
+    return null;
+  }
+}
+
+/** True when the PostgreSQL of the address answers: an SSLRequest gets one byte, S or N. */
 function databaseAnswers(): Promise<boolean> {
-  const set = Number(process.env.POSTGRES_PORT);
-  const port = Number.isInteger(set) && set > 0 && set < 65536 ? set : 5432;
+  const target = localDatabase();
+  if (!target) return Promise.resolve(false);
   return new Promise(resolve => {
-    const socket = connect({ host: '127.0.0.1', port }, () => socket.write(Buffer.from([0, 0, 0, 8, 4, 210, 22, 47])));
+    const socket = connect(target, () => socket.write(Buffer.from([0, 0, 0, 8, 4, 210, 22, 47])));
     const done = (answer: boolean) => { clearTimeout(timer); socket.destroy(); resolve(answer); };
     const timer = setTimeout(() => done(false), PORT_LIMIT_MS);
     socket.once('data', data => done(data.length === 1 && (data[0] === 0x53 || data[0] === 0x4e)));

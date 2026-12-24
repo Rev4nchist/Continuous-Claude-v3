@@ -394,6 +394,9 @@ function isEngineHost(input) {
   }
 }
 
+// src/shared/db-url-vars.ts
+var DB_URL_VARS = ["CONTINUOUS_CLAUDE_DB_URL", "DATABASE_URL", "OPC_POSTGRES_URL"];
+
 // src/session-start-docker.ts
 function sleep(ms) {
   return new Promise((resolve2) => setTimeout(resolve2, ms));
@@ -499,11 +502,24 @@ async function startContainerWithRetry() {
   return { success: false, message: `Failed after ${MAX_RETRIES} attempts` };
 }
 var PORT_LIMIT_MS = 500;
+var LOCAL_HOSTS = ["localhost", "127.0.0.1", "::1"];
+function localDatabase() {
+  const value = DB_URL_VARS.map((name) => process.env[name]?.trim()).find(Boolean);
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    if (!LOCAL_HOSTS.includes(host) || url.searchParams.has("host") || url.searchParams.has("port")) return null;
+    return { host, port: Number(url.port || 5432) };
+  } catch {
+    return null;
+  }
+}
 function databaseAnswers() {
-  const set = Number(process.env.POSTGRES_PORT);
-  const port = Number.isInteger(set) && set > 0 && set < 65536 ? set : 5432;
+  const target = localDatabase();
+  if (!target) return Promise.resolve(false);
   return new Promise((resolve2) => {
-    const socket = connect({ host: "127.0.0.1", port }, () => socket.write(Buffer.from([0, 0, 0, 8, 4, 210, 22, 47])));
+    const socket = connect(target, () => socket.write(Buffer.from([0, 0, 0, 8, 4, 210, 22, 47])));
     const done = (answer) => {
       clearTimeout(timer);
       socket.destroy();
