@@ -24,7 +24,8 @@ const REMOTES = 'fork\thttps://github.com/Rev4nchist/Continuous-Claude-v3.git (f
 const BODY_TEXT = 'default body\n';
 const BODY_PATH = resolve('/work/default-body.md');
 const BODY_ARG = BODY_PATH.replace(/\\/g, '/');
-const CREATE = `gh pr create --body-file ${BODY_ARG}`;
+// The one create form main accepts (card stamp-check-in-decision-gate): gh pr create is refused before the tap is reserved.
+const CREATE = `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f base=main -f title=t -F draft=true -F body=@${BODY_ARG}`;
 const SKIP_LABEL = 'Skip the CLI review for this head';
 const KEY = 'Rev4nchist/Continuous-Claude-v3@feat/x';
 const TEN_MIN = 10 * 60_000;

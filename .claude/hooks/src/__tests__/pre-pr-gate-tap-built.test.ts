@@ -55,7 +55,7 @@ describe('TB: the built gate, a real repo, a flag stamp and the real store', () 
       expect(real.decisionRecord({ step, key: KEY, head, label })).toEqual({ ok: true });
     };
     const run = (): { permissionDecision?: string; permissionDecisionReason?: string } => {
-      const command = `gh pr create --body-file ${bodyPath.replace(/\\/g, '/')}`;
+      const command = `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f base=main -f title=t -F draft=true -F "body=@${bodyPath.replace(/\\/g, '/')}"`;
       const payload = JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir, session_id: 's-tap-built' });
       const env: NodeJS.ProcessEnv = { ...process.env, CCV3_DECISIONS_FILE: file, CCV3_GUARD_DECISIONS_LOG: join(dir, 'guard.jsonl') };
       delete env.VITEST;

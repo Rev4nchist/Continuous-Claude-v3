@@ -27,6 +27,7 @@ const OPEN_LABEL = 'Open draft PR (Recommended)';
 const R = 'Rev4nchist/Continuous-Claude-v3';
 const keyOf = (branch: string) => `${R}@${branch}`;
 type Out = { permissionDecision?: string; permissionDecisionReason?: string };
+const createOf = (bodyPath: string): string => `gh api repos/${R}/pulls -X POST -f head=feat/x -f base=main -f title=t -F draft=true -F "body=@${bodyPath}"`;
 
 const git = (cwd: string, ...args: string[]): string => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
@@ -77,7 +78,7 @@ async function setup(opts: { enforce?: boolean; openPrTap?: boolean; spendAfterC
     expect(r.status, `${name} exit code; stderr: ${r.stderr}`).toBe(0);
     return { out: (JSON.parse(r.stdout || '{}') as { hookSpecificOutput?: Out }).hookSpecificOutput ?? {}, raw: r.stdout };
   };
-  const command = `gh pr create --draft --head feat/x --body-file ${bodyPath}`;
+  const command = createOf(bodyPath);
   const pre = (name: string, id: string, extra: Record<string, unknown> = {}) => hook(name, { hook_event_name: 'PreToolUse', tool_use_id: id, tool_input: { command }, ...extra });
   const post = (id: string, event: 'PostToolUse' | 'PostToolUseFailure', response: Record<string, unknown>) => hook('pre-pr-gate', { hook_event_name: event, tool_use_id: id, tool_input: { command }, tool_response: response });
   const tapKept = () => real.decisionRead({ step: 'cli-skip', key: keyOf('feat/x'), head: headX }) !== null;
@@ -175,7 +176,7 @@ describe('TB: built hooks, tool_use_id payloads, a temp store (card tap-spend-af
     const g = await setup({ spendAfterCreate: false, openPrTap: false });
     try {
       // A PreToolUse payload that holds the words of a Post event in tool_input is still gated: here the missing open-pr tap makes pre-pr-gate hold the tap.
-      const nested = g.pre('pre-pr-gate', 'toolu_1', { tool_input: { command: `gh pr create --draft --head feat/x --body-file ${g.dir.replace(/\\/g, '/')}/body.md`, x: { hook_event_name: 'PostToolUse' } } });
+      const nested = g.pre('pre-pr-gate', 'toolu_1', { tool_input: { command: createOf(`${g.dir.replace(/\\/g, '/')}/body.md`), x: { hook_event_name: 'PostToolUse' } } });
       save('tb6-nested-event-key', { nested });
       expect(nested.out.permissionDecision, JSON.stringify(nested.out)).toBe('deny');
     } finally { g.done(); }

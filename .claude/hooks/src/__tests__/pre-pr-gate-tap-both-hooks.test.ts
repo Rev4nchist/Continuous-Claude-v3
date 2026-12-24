@@ -5,7 +5,7 @@
  *   - row 1: no open-pr tap: pre-pr-gate denies, names open-pr and the branch, adds no pre-pr.mjs rerun, keeps the cli-skip tap   -> BH1
  *   - row 2: a title that holds "--head" with both taps: both hooks allow, the cli-skip tap is used once                         -> BH2
  *   - row 3: --field=head=feat/y from the feat/x checkout: the taps of feat/x do not pay for feat/y, the tap is kept               -> BH3
- *   - row 4: two heads, one of them in a clustered -dH: pre-pr-gate denies and keeps the tap                                      -> BH4
+ *   - row 4: two head fields: pre-pr-gate denies and keeps the tap                                                                 -> BH4
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -24,6 +24,8 @@ const SKIP_LABEL = 'Skip the CLI review for this head (Recommended)';
 const OPEN_LABEL = 'Open draft PR (Recommended)';
 const R = 'Rev4nchist/Continuous-Claude-v3';
 const keyOf = (branch: string) => `${R}@${branch}`;
+/** The one create form main accepts. `heads` is the text of the head field or fields. */
+const createOf = (bodyPath: string, heads = '-f head=feat/x', title = 't'): string => `gh api repos/${R}/pulls -X POST ${heads} -f base=main -f title=${title} -F draft=true -F "body=@${bodyPath}"`;
 type Out = { permissionDecision?: string; permissionDecisionReason?: string };
 
 const git = (cwd: string, ...args: string[]): string => {
@@ -94,7 +96,7 @@ describe('BH: both built hooks, a real repo, a temp store (counsel verification 
     const t = await setup();
     try {
       t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
-      const command = `gh pr create --draft --head feat/x --body-file ${t.bodyPath}`;
+      const command = createOf(t.bodyPath);
       const a = t.pair(command);
       const state = { cliSkipKept: t.stored('cli-skip', 'feat/x', t.headX) };
       save('row1-missing-open-pr', command, a, state);
@@ -112,7 +114,7 @@ describe('BH: both built hooks, a real repo, a temp store (counsel verification 
     try {
       t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
       t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
-      const command = `gh pr create --draft --head feat/x --title "Fix --head parsing" --body-file ${t.bodyPath}`;
+      const command = createOf(t.bodyPath, '-f head=feat/x', '"Fix --head parsing"');
       const a = t.pair(command);
       const state = { cliSkipKept: t.stored('cli-skip', 'feat/x', t.headX), openPrKept: t.stored('open-pr', 'feat/x', t.headX) };
       save('row2-valid-head-in-title', command, a, state);
@@ -127,7 +129,7 @@ describe('BH: both built hooks, a real repo, a temp store (counsel verification 
     try {
       t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
       t.tap('open-pr', 'feat/y', t.headY, OPEN_LABEL);
-      const command = `gh api repos/${R}/pulls -X POST --field=head=feat/y -F body=@${t.bodyPath}`;
+      const command = createOf(t.bodyPath, '--field=head=feat/y');
       const a = t.pair(command);
       const state = { cliSkipOfXKept: t.stored('cli-skip', 'feat/x', t.headX) };
       save('row3-field-head-mismatch', command, a, state);
@@ -136,15 +138,15 @@ describe('BH: both built hooks, a real repo, a temp store (counsel verification 
     } finally { t.done(); }
   });
 
-  it('BH4 (row 4): two heads, one in a clustered -dH: pre-pr-gate denies and the cli-skip tap is kept', async () => {
+  it('BH4 (row 4): two head fields: pre-pr-gate denies and the cli-skip tap is kept', async () => {
     const t = await setup();
     try {
       t.tap('cli-skip', 'feat/x', t.headX, SKIP_LABEL);
       t.tap('open-pr', 'feat/x', t.headX, OPEN_LABEL);
-      const command = `gh pr create --draft --head feat/x -dH feat/y --body-file ${t.bodyPath}`;
+      const command = createOf(t.bodyPath, '-f head=feat/x -f head=feat/y');
       const a = t.pair(command);
       const state = { cliSkipKept: t.stored('cli-skip', 'feat/x', t.headX) };
-      save('row4-clustered-two-heads', command, a, state);
+      save('row4-two-head-fields', command, a, state);
       expect(a.prePr.permissionDecision).toBe('deny');
       expect(state.cliSkipKept).toBe(true);
       expect(a.decisionGate.permissionDecision, 'decision-gate also refuses two heads').toBe('deny');

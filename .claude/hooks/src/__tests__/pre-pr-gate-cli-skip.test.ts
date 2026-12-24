@@ -200,7 +200,8 @@ describe('KT: a tap is used up only when the create can run (card tap-used-on-re
 
   it('KT6: a create that names two heads denies and leaves the cli-skip tap unused (decision-gate denies two heads too)', () => {
     // Breaks when: pre-pr-gate reads only the first head, allows, and uses the tap while decision-gate refuses the create.
-    for (const command of [`gh pr create --head feat/x --head feat/y --body-file ${BODY_ARG}`, `gh pr create -H feat/x -H feat/y --body-file ${BODY_ARG}`]) {
+    for (const heads of ['-f head=feat/x -f head=feat/y', '-F head=feat/x -f head=feat/y']) {
+      const command = `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST ${heads} -f base=main -f title=t -F draft=true -F body=@${BODY_ARG}`;
       const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, false, false);
       const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'ks-kt6', tool_input: { command }, cwd: ROOT }), deps(flagStamp(), s)) || '{}');
       expect(out.hookSpecificOutput?.permissionDecision, command).toBe('deny');
@@ -222,9 +223,9 @@ describe('KT: a tap is used up only when the create can run (card tap-used-on-re
     expect(text).not.toMatch(/runs one CodeRabbit CLI review/);
   });
 
-  it('KT8: a create with one real head and the text --head in its title is not refused as two heads, and the tap is used once', () => {
+  it('KT8: a create with one real head and the text head= in its title is not refused as two heads, and the tap is used once', () => {
     // Breaks when: the head count reads the title (counsel T2): a valid create is refused and the false claim "decision-gate refuses it too" is printed.
-    for (const command of [`gh pr create --draft --head feat/x --title "Fix --head parsing" --body-file ${BODY_ARG}`, `gh pr create --draft --head feat/x --head feat/x --body-file ${BODY_ARG}`, `gh pr list --head feat/x && gh pr create --draft --head feat/x --body-file ${BODY_ARG}`]) {
+    for (const command of [CREATE.replace('title=t', 'title="Fix --head parsing, -f head=feat/y"'), `cd ${ROOT} && ${CREATE}`]) {
       const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, false, false);
       const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'ks-kt8', tool_input: { command }, cwd: ROOT }), deps(flagStamp(), s)) || '{}');
       expect(out.hookSpecificOutput?.permissionDecision, command).not.toBe('deny');
@@ -236,9 +237,9 @@ describe('KT: a tap is used up only when the create can run (card tap-used-on-re
     // Breaks when: --field=head=, --raw-field=head= or a clustered -dH is not read as a head, so a second head slips past.
     const R = 'Rev4nchist/Continuous-Claude-v3';
     for (const command of [
-      `gh pr create --draft --head feat/x -dH feat/y --body-file ${BODY_ARG}`,
-      `gh api repos/${R}/pulls -X POST -f head=feat/x --field=head=feat/y -F body=@${BODY_ARG}`,
-      `gh api repos/${R}/pulls -X POST --field=head=feat/x --raw-field=head=feat/y -F body=@${BODY_ARG}`,
+      `gh api repos/${R}/pulls -X POST -fhead=feat/x -f head=feat/y -f base=main -f title=t -F draft=true -F body=@${BODY_ARG}`,
+      `gh api repos/${R}/pulls -X POST -f head=feat/x --field=head=feat/y -f base=main -f title=t -F draft=true -F body=@${BODY_ARG}`,
+      `gh api repos/${R}/pulls -X POST --field=head=feat/x --raw-field=head=feat/y -f base=main -f title=t -F draft=true -F body=@${BODY_ARG}`,
     ]) {
       const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, false, false);
       const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'ks-kt9', tool_input: { command }, cwd: ROOT }), deps(flagStamp(), s)) || '{}');
@@ -250,7 +251,7 @@ describe('KT: a tap is used up only when the create can run (card tap-used-on-re
   it('KT10: a head named only by --field=head= is the head the taps are looked up for', () => {
     // Breaks when: the gate reads the checkout branch while decision-gate reads feat/y (counsel T3): the taps of feat/x would pay for a create of feat/y.
     const R = 'Rev4nchist/Continuous-Claude-v3';
-    const command = `gh api repos/${R}/pulls -X POST --field=head=feat/y -F body=@${BODY_ARG}`;
+    const command = `gh api repos/${R}/pulls -X POST --field=head=feat/y -f base=main -f title=t -F draft=true -F body=@${BODY_ARG}`;
     const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, false, false);
     const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'ks-kt10', tool_input: { command }, cwd: ROOT }), deps(flagStamp(), s)) || '{}');
     expect(out.hookSpecificOutput?.permissionDecision).toBe('deny');
