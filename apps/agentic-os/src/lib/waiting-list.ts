@@ -3,7 +3,7 @@
  *
  * Three inputs, all plain JSON that other tools write, so each one may be missing or wrong:
  *   facts      output of scripts/pages/collect-facts.mjs. The lane asks are facts.board.asks.rows, already oldest first.
- *   notes      today-notes.json that the seat types, saved by scripts/pages/save-notes.mjs with a `day` (read only when it is the day of the facts): `open_taps` ({ text, recommendation } objects, as scripts/pages/today-render.mjs:71 reads them, or plain strings) and `asks` ({ laneId: recommendation }).
+ *   notes      today-notes.json that the seat types, saved by scripts/pages/save-notes.mjs with a `day` (read only when it is the day of the facts): `open_taps` ({ text, recommendation } objects, as scripts/pages/today-render.mjs:71 reads them, or plain strings) and `asks` ({ laneId: recommendation }). The `decisions` map of the notes ({ laneId: { action } }) marks answered asks: see answeredAsks.
  *   decisions  the `decisions` array of the kept Finish Line criteria.json: { id, area, q, r, decided? }.
  *
  * A source that is missing gives a group with `checked: false` and no items. It never reads as "none waiting": a list that
@@ -49,7 +49,36 @@ function recommendations(notes: unknown): Map<string, string> {
   return out;
 }
 
-function laneAsks(facts: unknown, recs: Map<string, string>): WaitingGroup {
+/** The whole days from the day of the notes to the day of the facts, or null when either day is missing or is no date. */
+function daysSinceNotes(facts: Record<string, unknown>, notes: Record<string, unknown>): number | null {
+  const of = isRecord(facts.day) ? facts.day.date : null;
+  if (typeof of !== 'string' || typeof notes.day !== 'string' || !DAY.test(of) || !DAY.test(notes.day)) return null;
+  const days = (Date.parse(`${of}T00:00:00Z`) - Date.parse(`${notes.day}T00:00:00Z`)) / 86_400_000;
+  return Number.isFinite(days) ? Math.round(days) : null;
+}
+
+/**
+ * The lane ids of the asks that the notes answer. Only an entry of the notes' own `decisions` map with action "none" answers one, as
+ * decideModel of scripts/pages/today-render.mjs. A mark is keyed by the lane id, so it must not hide a new question on that lane: notes
+ * of the day of the facts hide the ask, older notes only an ask whose age_days is above the day difference, later or undated notes none.
+ * The home list and the Stuck line (day-readers.ts) both use this, so the two blocks agree. A Set, so no lane id reads an inherited value.
+ */
+export function answeredAsks(facts: unknown, notes: unknown): Set<string> {
+  const out = new Set<string>();
+  if (!isRecord(facts) || !isRecord(notes) || !isRecord(notes.decisions)) return out;
+  if (!isRecord(facts.board) || !isRecord(facts.board.asks) || !Array.isArray(facts.board.asks.rows)) return out;
+  const since = daysSinceNotes(facts, notes);
+  if (since === null || since < 0) return out;
+  const marked = new Set(Object.entries(notes.decisions).filter(([, mark]) => isRecord(mark) && mark.action === 'none').map(([id]) => id));
+  for (const row of facts.board.asks.rows) {
+    const id = isRecord(row) ? text(row.id) : null;
+    if (!isRecord(row) || id === null || !marked.has(id)) continue;
+    if (since === 0 || (typeof row.age_days === 'number' && row.age_days > since)) out.add(id);
+  }
+  return out;
+}
+
+function laneAsks(facts: unknown, recs: Map<string, string>, answered: Set<string>): WaitingGroup {
   const group: WaitingGroup = { id: 'lane-asks', title: 'Lane asks', checked: false, items: [] };
   if (!isRecord(facts) || !isRecord(facts.board) || !isRecord(facts.board.asks) || !Array.isArray(facts.board.asks.rows)) return group;
   // The collector can write the rows while it reports the export as not ok (no exportedAt). A list built from that says "none waiting"
@@ -60,7 +89,7 @@ function laneAsks(facts: unknown, recs: Map<string, string>): WaitingGroup {
   for (const row of facts.board.asks.rows) {
     if (!isRecord(row)) continue;
     const id = text(row.id);
-    if (id === null) continue;
+    if (id === null || answered.has(id)) continue;
     const age = row.age_days;
     group.items.push({
       id,
@@ -116,6 +145,7 @@ function notesOfFactsDay(facts: unknown, notes: unknown): unknown {
 
 export function buildWaitingList(input: WaitingInputs): WaitingList {
   const notes = notesOfFactsDay(input.facts, input.notes);
-  const groups = [laneAsks(input.facts, recommendations(notes)), openTaps(notes), finishDecisions(input.decisions)];
+  // The marks have their own rule (answeredAsks), so they read the notes as typed, not only the notes of the facts day.
+  const groups = [laneAsks(input.facts, recommendations(notes), answeredAsks(input.facts, input.notes)), openTaps(notes), finishDecisions(input.decisions)];
   return { groups, total: groups.reduce((n, g) => (g.checked ? n + g.items.length : n), 0) };
 }
