@@ -1,5 +1,7 @@
 import { BOARD_COLUMN_KEYS } from '@/lib/board-types';
-import type { BoardActivity, BoardCard, BoardColumnKey, BoardEvent, BoardLane, BoardPrTap, BoardSeat, BoardTotals, BoardView } from '@/lib/board-types';
+import type {
+  BoardActivity, BoardCard, BoardColumnKey, BoardEvent, BoardLane, BoardPrTap, BoardProblem, BoardSeat, BoardTotals, BoardView,
+} from '@/lib/board-types';
 import type { ListedIds } from '@/lib/listed-id-mask';
 import { BoardUnavailable, databaseCode, loadBoardModules, type BoardModules } from '@/server/sources/board-shared';
 
@@ -237,8 +239,10 @@ export async function readActivityView(ctx: BoardContext, project: string, after
 
 // ---------------------------------------------------------------- the store
 
+type Keep<T> = (read: () => Promise<T>) => Promise<T>;
+
 /** One kept value. Calls at the same time share one read. A good value stays for `keepMs` after it came, a failed read is not kept. */
-function keeper<T>(now: () => number, keepMs: number): (read: () => Promise<T>) => Promise<T> {
+function keeper<T>(now: () => number, keepMs: number): Keep<T> {
   let entry: { value: Promise<T>; until: number } | null = null;
   return (read) => {
     if (entry !== null && now() < entry.until) return entry.value;
@@ -254,7 +258,7 @@ function keeper<T>(now: () => number, keepMs: number): (read: () => Promise<T>) 
  * a request cannot make the store grow. A new id list empties it, because the kept answers were masked with the old one.
  */
 export function createBoardStore(context: () => Promise<BoardContext>, { now = Date.now, keepMs = KEEP_MS }: { now?: () => number; keepMs?: number } = {}) {
-  const views = new Map<string, ReturnType<typeof keeper<BoardView>>>();
+  const views = new Map<string, Keep<BoardView>>();
   const boards = keeper<RawBoards>(now, keepMs);
   let maskedWith: string[] | null = null;
   return {
@@ -275,14 +279,47 @@ export function createBoardStore(context: () => Promise<BoardContext>, { now = D
 
 // ---------------------------------------------------------------- the route
 
-export const answerBoard = async (params: URLSearchParams, reads: BoardReads, log?: (line: string) => void): Promise<{ status: number; body: unknown }> => {
-  void [params, reads, log];
-  throw new Error('not built yet');
-};
+/** The board of the running app: one store for the process that imports this file. */
+export const boardStore = createBoardStore(appBoardContext);
 
-/** The two numbers that prove the run-time load. The route uses it until its answers are built. */
-export async function readBoardVersion(project: string): Promise<{ contract: number; schema: number }> {
-  const [{ read, mask }, { db }] = await Promise.all([loadBoardModules(), import('@/db')]);
-  const board = await read.readBoard(db.$client, { project, nameOf: () => null, mask: () => mask.TOKEN });
-  return { contract: read.CONTRACT_VERSION, schema: board.schema };
+type Answer = { status: number; body: BoardView | BoardActivity | BoardCard | BoardProblem };
+
+const problem = (status: number, code: string, error: string): Answer => ({ status, body: { error, code } });
+const DEFAULT_BOARD = 'continuous-claude';
+const PARTS = ['board', 'card', 'activity'];
+/** The patterns of board-read.mjs (KEY_RE, LANE_RE, ID_RE), which checks its input again. */
+const PROJECT = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const CARD = /^[a-z0-9][a-z0-9-]{0,199}$/;
+const EVENT_ID = /^[1-9][0-9]{0,17}$/;
+
+/** The 400 of a bad input, else null. An empty value is a bad input, never "not given". */
+function badInput(params: URLSearchParams): Answer | null {
+  const [part, project, card, after] = ['part', 'project', 'card', 'after'].map((name) => params.get(name));
+  if (part !== null && !PARTS.includes(part)) return problem(400, 'bad_part', 'the part is not board, card or activity');
+  if (project !== null && !PROJECT.test(project)) return problem(400, 'bad_project', 'the project key is not valid');
+  if (card !== null && !CARD.test(card)) return problem(400, 'bad_card', 'the card id is not valid');
+  if (after !== null && !EVENT_ID.test(after)) return problem(400, 'bad_after', 'the event id is not valid');
+  return part === 'card' && card === null ? problem(400, 'no_card_given', 'part=card needs a card id') : null;
+}
+
+/**
+ * The answer of GET /api/board for one query. Each text of a problem is fixed: it repeats no input, no path and no message of the database. A failed read
+ * also writes one line to the server log, with the code, and with the SQLSTATE or the Node error code when there is one. Without it a missing read
+ * right looks the same as a database that is away.
+ */
+export async function answerBoard(params: URLSearchParams, reads: BoardReads, log: (line: string) => void = console.error): Promise<Answer> {
+  const bad = badInput(params);
+  if (bad !== null) return bad;
+  const part = params.get('part') ?? 'board';
+  const project = params.get('project') ?? DEFAULT_BOARD;
+  try {
+    if (part === 'activity') return { status: 200, body: await reads.activity(project, params.get('after') ?? undefined) };
+    if (part === 'board') return { status: 200, body: await reads.board(project) };
+    const card = await reads.card(project, params.get('card') ?? '');
+    return card === null ? problem(404, 'no_card', 'this board has no such card') : { status: 200, body: card };
+  } catch (error) {
+    const reason = error instanceof BoardUnavailable ? error : new BoardUnavailable('database', databaseCode(error));
+    log(`/api/board was not read: ${reason.code}${reason.detail === null ? '' : ` ${reason.detail}`}`);
+    return problem(503, reason.code, reason.message);
+  }
 }

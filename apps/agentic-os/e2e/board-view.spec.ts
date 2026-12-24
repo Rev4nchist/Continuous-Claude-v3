@@ -374,7 +374,7 @@ test('18 a bad input gets 400 with one fixed text for its kind, and no read runs
   const kinds = {
     part: ['part=', 'part=Zz', 'part=card%20'],
     project: ['project=', 'project=Zz', 'project=-a', `project=${'a'.repeat(65)}`, 'part=card&card=one&project='],
-    card: ['part=card&card=', 'part=card&card=Zz', 'part=card&card=../a'],
+    card: ['part=card&card=', 'part=card&card=Zz', 'part=card&card=../a', 'card=Zz'],
     noCard: ['part=card', 'part=card&project=made-up-board'],
     after: ['part=activity&after=', 'part=activity&after=Zz', 'part=activity&after=0', 'part=activity&after=-1', `part=activity&after=${'1'.repeat(19)}`],
   };

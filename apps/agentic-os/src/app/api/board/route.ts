@@ -1,26 +1,28 @@
 import { NextResponse, type NextRequest } from 'next/server';
 
-import { readBoardVersion } from '@/server/queries/board-view';
-import { BoardUnavailable } from '@/server/sources/board-shared';
+import { readCardView } from '@/server/queries/board-card';
+import { answerBoard, appBoardContext, boardStore, readActivityView, type BoardReads } from '@/server/queries/board-view';
 
 /**
  * The read of the /board page (card board-mcp-p2-app-read-only). GET only: any other method answers 405.
  *
- * Every error is a fixed text and a fixed code. No answer repeats an input, a path or a message of the database.
+ *   ?part=board (default)      the lists of one board; an answer can be 3 seconds old
+ *   ?part=card&card=<id>       one opened card; 404 when this board has no such card
+ *   ?part=activity&after=<id>  the broadcasts above an event id, or the newest ones
+ *   &project=<key>             the board, continuous-claude when it is not given
+ *
+ * answerBoard has the rules and the fixed texts of the answers 400, 404 and 503. Nothing is decided here.
  */
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-const answer = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { 'cache-control': 'no-store' } });
-
-const DEFAULT_BOARD = 'continuous-claude';
+const reads: BoardReads = {
+  board: boardStore.board,
+  activity: async (project, after) => readActivityView(await appBoardContext(), project, after),
+  card: async (project, laneId) => readCardView(await appBoardContext(), project, laneId),
+};
 
 export async function GET(request: NextRequest) {
-  try {
-    return answer(await readBoardVersion(request.nextUrl.searchParams.get('project') ?? DEFAULT_BOARD));
-  } catch (error) {
-    if (error instanceof BoardUnavailable) return answer({ error: error.message, code: error.code }, 503);
-    if ((error as { code?: unknown } | null)?.code === 'BAD_INPUT') return answer({ error: 'the project key is not valid', code: 'bad_input' }, 400);
-    return answer({ error: 'the board could not be read', code: 'database' }, 503);
-  }
+  const { status, body } = await answerBoard(request.nextUrl.searchParams, reads);
+  return NextResponse.json(body, { status, headers: { 'cache-control': 'no-store' } });
 }
