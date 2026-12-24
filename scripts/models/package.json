@@ -1,0 +1,16 @@
+{
+  "name": "ccv3-coordination-models",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pilot: small models of the lane claim and the run lock, checked by tla. Read README.md first.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "check": "node check-models.mjs"
+  },
+  "devDependencies": {
+    "tla": "0.0.20"
+  }
+}
