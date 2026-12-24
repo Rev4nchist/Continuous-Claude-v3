@@ -116,7 +116,7 @@ export async function readHomeLists(): Promise<HomeLists> {
     // The fake collector is consulted only while a test has written collector.json (its opt-in), so a full cache never leaks into another row.
     const wantsFake = fileFacts === null && collector().overridden && (await readJson(join(dir, 'collector.json'))) !== null;
     const facts = fileFacts ?? (wantsFake ? await factsCache().read() : null);
-    return { waiting: buildWaitingList({ facts, notes, decisions: decisionsOf(criteria) }), day: buildDayReaders(facts) };
+    return { waiting: buildWaitingList({ facts, notes, decisions: decisionsOf(criteria) }), day: buildDayReaders(facts, notes) };
   }
   const finishDir = process.env.AGENTIC_OS_FINISH_DIR || join(repoRoot(), '.claudedocs', 'finish-line');
   const notesFile = process.env.AGENTIC_OS_NOTES_FILE || join(homedir(), '.claude', 'state', 'pages', 'today-notes.json');
@@ -126,7 +126,7 @@ export async function readHomeLists(): Promise<HomeLists> {
     readJson(notesFile),
     readJson(join(finishDir, 'criteria.json')),
   ]);
-  return { waiting: buildWaitingList({ facts, notes, decisions: decisionsOf(criteria) }), day: buildDayReaders(facts) };
+  return { waiting: buildWaitingList({ facts, notes, decisions: decisionsOf(criteria) }), day: buildDayReaders(facts, notes) };
 }
 
 function decisionsOf(criteria: unknown): unknown {

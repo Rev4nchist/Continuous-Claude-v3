@@ -157,7 +157,7 @@
     "shared/memory-sanitize.ts": "bebe753b294122b2774d612723c78133541717f401c9e49b40b2912a65cd52bf",
     "shared/navigator-state.ts": "4353a80deed7fad8ada89a45b3dc7cafae3e666fcd75ba19eaa94d19a027f055",
     "shared/opc-path.ts": "5041814c6203baf4b3834e945c8e34cd9977ed2093c1044e94e83d2012f7f00b",
-    "shared/open-pr-label.ts": "ad707722aa3ef41a2c95a6f303348c3e9137da2198525d0467acc2cf93a9e693",
+    "shared/open-pr-label.ts": "a1c3420b0254d60b1ba4e7b058a6a18ac3b768ceb03efcb2ce24fc2186a69e53",
     "shared/output.ts": "e7e24d06186ed80d00ccf844e21fdc40cd347bde4c08c52a7db9478a5e22307f",
     "shared/pageindex-client.ts": "c1f909e1cd2b3773dd96bf5b2425435ff67f2fc2db0fe16d5df244b96957e7b1",
     "shared/pattern-router.ts": "ab1d747fb3ae599e240142ef950fac59f0d3a69a7f7512db070231dd1bc807fc",

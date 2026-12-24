@@ -191,6 +191,56 @@ test('9 an unknown Stuck kind shows its kind, as the Today page does', () => {
   expect(`${r.stuck.items[0].text}.`).toBe(pageStuck(today.renderToday(facts, {})));
 });
 
+/** The notes the seat types for the day of FACTS, as save-notes.mjs stamps them. */
+const NOTES = (more: Record<string, unknown>): Record<string, unknown> => ({ day: FACTS.day.date, ...more });
+
+/** Two asks past the 21 day limit, one at the limit and one young one. The collector counts the two past it as stuck. */
+const ASK_ROWS = [
+  { id: 'ask-old-a', title: 'Old ask A', band: 'P1', age_days: 30 },
+  { id: 'ask-old-b', title: 'Old ask B', band: 'P1', age_days: 22 },
+  { id: 'ask-at-limit', title: 'Ask at the limit', band: 'P1', age_days: 21 },
+  { id: 'ask-young', title: 'Young ask', band: 'P1', age_days: 3 },
+];
+const ASK_FACTS = { ...FACTS, board: { ...FACTS.board, asks: { count: 4, oldest_days: 30, over_limit: 2, rows: ASK_ROWS } }, stuck: [{ kind: 'asks-over-limit', n: 2 }] };
+const answered = (...ids: string[]) => NOTES({ decisions: Object.fromEntries(ids.map((id) => [id, { action: 'none' }])) });
+
+test('13 a session goal is the goal of the notes, then of the row, then the title, as on the Today page', () => {
+  const row = (lane: string, more: Record<string, unknown>) => ({ ...FACTS.board.sessions[0], lane, title: `Title of ${lane}`, ...more });
+  const sessions = [row('from-notes', { goal: 'Goal of the row' }), row('from-row', { goal: 'Goal of the row' }), row('from-title', { goal: '' })];
+  const facts = { ...FACTS, board: { ...FACTS.board, sessions } };
+  const notes = NOTES({ sessions: { 'from-notes': { goal: 'Goal of the notes' }, 'from-title': { goal: '' } } });
+  const home = buildDayReaders(facts, notes).sessions.items.map((s) => s.goal);
+  expect(home).toEqual(['Goal of the notes', 'Goal of the row', 'Title of from-title']);
+  expect(home).toEqual(sessionCells(today.renderToday(facts, notes)).map((cells) => cells[2]));
+});
+
+test('14 an ask that the notes mark answered is not stuck, as on the Today page', () => {
+  for (const notes of [answered('ask-old-a'), answered('ask-old-a', 'ask-old-b'), answered('ask-at-limit', 'ask-young')]) {
+    const page = pageStuck(today.renderToday(ASK_FACTS, notes));
+    const home = buildDayReaders(ASK_FACTS, notes).stuck;
+    expect(home.items.map((i) => `${i.text}.`).join(''), JSON.stringify(notes.decisions)).toBe(page ?? '');
+    expect(home.visible).toBe(page !== null);
+  }
+  expect(buildDayReaders(ASK_FACTS, answered('ask-old-a')).stuck.items).toEqual([{ kind: 'asks-over-limit', n: 1, text: '1 ask is older than 21 days' }]);
+});
+
+// A goal and an answered ask belong to a lane, not to a day. The Today page reads them with no day check, so the home does the same:
+// with a day check the answered ask would be back on the home every morning until the next pages run.
+test('15 notes of another day count, as on the Today page, and no notes change nothing', () => {
+  const facts = { ...ASK_FACTS, board: { ...ASK_FACTS.board, sessions: [{ ...FACTS.board.sessions[0], goal: 'Goal of the row' }] } };
+  const notes = { day: '2026-11-30', sessions: { 'agentic-os-redesign': { goal: 'Goal of the day before' } }, decisions: { 'ask-old-a': { action: 'none' } } };
+  const home = buildDayReaders(facts, notes);
+  expect(home.sessions.items[0].goal).toBe('Goal of the day before');
+  expect(home.sessions.items.map((s) => s.goal)).toEqual(sessionCells(today.renderToday(facts, notes)).map((cells) => cells[2]));
+  expect(`${home.stuck.items[0].text}.`).toBe(pageStuck(today.renderToday(facts, notes)));
+  for (const none of [null, {}, { decisions: 'x', sessions: [] }]) {
+    const r = buildDayReaders(facts, none);
+    expect([r.sessions.items[0].goal, r.stuck.items[0].n]).toEqual(['Goal of the row', 2]);
+  }
+  // As today-render.mjs stuckEntries: a count of 0 is no entry, of any kind.
+  expect(buildDayReaders({ ...FACTS, stuck: [{ kind: 'lapsed-lease', n: 0 }] }).stuck).toMatchObject({ items: [], visible: false });
+});
+
 test('10 malformed rows are dropped without a throw or an empty line', () => {
   const facts = {
     ...FACTS,
