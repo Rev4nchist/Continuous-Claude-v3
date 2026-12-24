@@ -1,12 +1,12 @@
 import { BOARD_COLUMN_KEYS } from '@/lib/board-types';
 import type {
-  BoardActivity, BoardCard, BoardColumnKey, BoardEvent, BoardLane, BoardPrTap, BoardProblem, BoardSeat, BoardTotals, BoardView,
+  BoardActivity, BoardCard, BoardColumnKey, BoardEvent, BoardLane, BoardProblem, BoardReadyPrs, BoardSeat, BoardTotals, BoardView,
 } from '@/lib/board-types';
 import type { ListedIds } from '@/lib/listed-id-mask';
 import { BoardUnavailable, databaseCode, loadBoardModules, type BoardModules } from '@/server/sources/board-shared';
 
 import { bandOf, cleanText } from './lane-coord';
-import type { OpenPrFeed } from './pr-feed-parse';
+import type { PrFeedView } from './pr-feed-parse';
 
 /**
  * The reads of the /board page (card board-mcp-p2-app-read-only): one board, and its activity. board-card.ts has the read of one card.
@@ -39,7 +39,7 @@ export type BoardContext = {
   ids: string[];
   db: Db;
   nameOf: (sessionId: string) => string | null;
-  prFeed: () => Promise<OpenPrFeed>;
+  prFeed: () => Promise<PrFeedView>;
 };
 
 export type BoardReads = {
@@ -90,7 +90,7 @@ export async function appBoardContext(): Promise<BoardContext> {
     ids,
     db: db.$client,
     nameOf: nameLookup((id) => modules.label.readIdentity(id, dir)?.name, (text) => modules.mask.maskText(text, ids).text, cleanName),
-    prFeed: async () => (await import('@/server/sources/pr-feed')).readOpenPrRows(),
+    prFeed: async () => (await import('@/server/sources/pr-feed')).readPrFeed(),
   };
 }
 
@@ -173,10 +173,10 @@ export function toEvent(event: Marked<RawEvent>): BoardEvent {
   return { id: event.id, lane_id: lane.id, openable: lane.openable, kind: word(event.kind), at: event.at, by: labelOf(event.by), body: cleanText(event.body, EVENT_MAX) };
 }
 
-/** The open taps of the PR feed: a tap of Dave that no step has used yet. The number is text, so that the mask can see it. null: not read. */
-export function prTapRows(feed: OpenPrFeed): BoardPrTap[] | null {
+/** Not right yet: the open taps are the ones that Dave has answered. */
+export function readyPrsOf(feed: PrFeedView): BoardReadyPrs | null {
   if (feed.status !== 'ok') return null;
-  return feed.rows.flatMap(({ pr, tap }) => (tap === null ? [] : [{ pr: `#${pr}`, step: tap.step, at: tap.at, head_matches: tap.headMatches }]));
+  return { as_of: null, stale: feed.stale, complete: true, rows: feed.rows.flatMap(({ pr, tap }) => (tap === null ? [] : [{ pr: `#${pr}`, lane_id: null, openable: false }])) };
 }
 
 // ---------------------------------------------------------------- one board
@@ -212,9 +212,9 @@ async function readBoardView(ctx: BoardContext, project: string, known: RawBoard
   const clear = guard.clearIds([...raw.lanes, ...(raw.done ?? [])].map((row) => row.id).concat(known.boards.map((board) => board.project)));
   const boards = known.boards.map((board) => ({ id: board.project, open: board.open, openable: clear.has(board.project) }));
   // The page must not stop because of a list that only adds rows to Needs Dave.
-  const pr_taps = project === PR_BOARD ? await ctx.prFeed().then(prTapRows, () => null) : null;
+  const ready_prs = project === PR_BOARD ? await ctx.prFeed().then(readyPrsOf, () => null) : null;
   const { schema, as_of, seat, run_order, totals, truncated } = raw;
-  return guard.send({ schema, as_of, project, seat, run_order, totals, truncated, boards, pr_taps, ...joinLists(raw, clear) }, (masked) => ({
+  return guard.send({ schema, as_of, project, seat, run_order, totals, truncated, boards, ready_prs, ...joinLists(raw, clear) }, (masked) => ({
     schema: num(masked.schema), as_of: masked.as_of, project: masked.project,
     boards: masked.boards.map((board) => { const { id, openable } = shownId(board); return { project: id, openable, open: num(board.open) }; }),
     seat: toSeat(masked.seat),
@@ -222,7 +222,7 @@ async function readBoardView(ctx: BoardContext, project: string, known: RawBoard
       by: labelOf(masked.run_order.by), at: masked.run_order.at, stale: masked.run_order.stale, reason: cleanText(masked.run_order.reason, REASON_MAX),
     },
     totals: toTotals(masked.totals), columns: eachColumn((key) => masked.columns[key].map(toLane)), scheduled: masked.scheduled.map(toLane), done: masked.done.map(toLane),
-    truncated: masked.truncated, pr_taps: masked.pr_taps,
+    truncated: masked.truncated, ready_prs: masked.ready_prs,
   }));
 }
 
@@ -282,6 +282,13 @@ export function createBoardStore(context: () => Promise<BoardContext>, { now = D
 /** The board of the running app: one store for the process that imports this file. */
 export const boardStore = createBoardStore(appBoardContext);
 
+/** Writes the reason of a failed read to the server log. */
+export function createFailureLog(write: (line: string) => void = console.error, now: () => number = Date.now) {
+  void now;
+  return ({ code, detail }: BoardUnavailable): void => write(`/api/board was not read: ${code}${detail === null ? '' : ` ${detail}`}`);
+}
+const logFailure = createFailureLog();
+
 type Answer = { status: number; body: BoardView | BoardActivity | BoardCard | BoardProblem };
 
 const problem = (status: number, code: string, error: string): Answer => ({ status, body: { error, code } });
@@ -307,7 +314,7 @@ function badInput(params: URLSearchParams): Answer | null {
  * also writes one line to the server log, with the code, and with the SQLSTATE or the Node error code when there is one. Without it a missing read
  * right looks the same as a database that is away.
  */
-export async function answerBoard(params: URLSearchParams, reads: BoardReads, log: (line: string) => void = console.error): Promise<Answer> {
+export async function answerBoard(params: URLSearchParams, reads: BoardReads, log: (reason: BoardUnavailable) => void = logFailure): Promise<Answer> {
   const bad = badInput(params);
   if (bad !== null) return bad;
   const part = params.get('part') ?? 'board';
@@ -319,7 +326,7 @@ export async function answerBoard(params: URLSearchParams, reads: BoardReads, lo
     return card === null ? problem(404, 'no_card', 'this board has no such card') : { status: 200, body: card };
   } catch (error) {
     const reason = error instanceof BoardUnavailable ? error : new BoardUnavailable('database', databaseCode(error));
-    log(`/api/board was not read: ${reason.code}${reason.detail === null ? '' : ` ${reason.detail}`}`);
+    log(reason);
     return problem(503, reason.code, reason.message);
   }
 }

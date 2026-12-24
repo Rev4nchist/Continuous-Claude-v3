@@ -70,8 +70,11 @@ export type BoardTotals = {
 /** One entry of the board switcher. */
 export type BoardKey = { project: string; openable: boolean; open: number | null };
 
-/** An open pull request with a tap of Dave that no step has used yet. `head_matches` false: the tap was for an older commit. */
-export type BoardPrTap = { pr: string; step: string; at: string; head_matches: boolean };
+/** A pull request that is ready to merge and has no answer of Dave yet at its present head. `pr` is "#N". `lane_id` null: no card, or more than one. */
+export type BoardReadyPr = { pr: string; lane_id: string | null; openable: boolean };
+
+/** `as_of` is the time of the feed, which is written every 15 minutes. `complete` false: for some open pull request it is not known if it waits. */
+export type BoardReadyPrs = { as_of: string | null; stale: boolean; complete: boolean; rows: BoardReadyPr[] };
 
 /** part=board. Each lane stands in exactly one of the lists: a column, `scheduled` or `done`. */
 export type BoardView = {
@@ -86,8 +89,8 @@ export type BoardView = {
   scheduled: BoardLane[];
   done: BoardLane[];
   truncated: boolean;
-  /** null: the list of open pull requests was not read, or this board has none of its own. Never "none waits". */
-  pr_taps: BoardPrTap[] | null;
+  /** null: the feed of open pull requests was not read, or it is not of this board. null and `complete` false never mean "nothing waits". */
+  ready_prs: BoardReadyPrs | null;
 };
 
 export type BoardEvent = {
@@ -137,13 +140,13 @@ export type BoardProblem = { error: string; code: string };
 export type NeedsDaveRow =
   | { kind: 'lane'; lane: BoardLane }
   | { kind: 'reminder'; lane: BoardLane }
-  | { kind: 'pr-tap'; tap: BoardPrTap };
+  | { kind: 'pr-tap'; ready: BoardReadyPr };
 
-/** What waits for Dave: the column Waiting on Dave, each scheduled reminder that needs him, and the open PR taps. */
-export function needsDaveOf(board: Pick<BoardView, 'columns' | 'scheduled' | 'pr_taps'>): NeedsDaveRow[] {
+/** What waits for Dave: the column Waiting on Dave, each scheduled reminder that needs him, and the ready pull requests (they wait for his tap). */
+export function needsDaveOf(board: Pick<BoardView, 'columns' | 'scheduled' | 'ready_prs'>): NeedsDaveRow[] {
   return [
     ...board.columns.waiting.map((lane) => ({ kind: 'lane' as const, lane })),
     ...board.scheduled.filter((lane) => lane.remind_state === 'needs_dave').map((lane) => ({ kind: 'reminder' as const, lane })),
-    ...(board.pr_taps ?? []).map((tap) => ({ kind: 'pr-tap' as const, tap })),
+    ...(board.ready_prs?.rows ?? []).map((ready) => ({ kind: 'pr-tap' as const, ready })),
   ];
 }
