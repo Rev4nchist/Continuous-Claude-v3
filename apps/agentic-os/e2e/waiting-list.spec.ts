@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 
+import { buildDayReaders } from '../src/lib/day-readers';
 import { buildWaitingList } from '../src/lib/waiting-list';
 
 /**
@@ -229,4 +230,62 @@ test('15 notes are not read as current while the facts are missing or carry no d
     const taps = tapsOf(facts, dayNotes('2026-12-02')).groups.find((g) => g.id === 'open-taps');
     expect(taps?.checked, JSON.stringify(facts)?.slice(0, 40)).toBe(false);
   }
+});
+
+/*
+ * Card app-home-equals-today, part 5 (seat rulings 12-24): the notes' `decisions` map hides an answered ask; only action "none" does.
+ * A mark is keyed by the lane id, so a new question on the same lane must not be hidden by an older mark: notes of the day of the facts
+ * hide it, and older notes hide it only when the ask is surely older than them (age_days above the day difference). One rule for the
+ * list and for the Stuck line. The map is the notes' own, never the Finish Line list.
+ * Ways it can fail:
+ *   16 an answered ask stays listed and counted, or an ask with another mark or no entry is lost
+ *   17 older notes hide a question asked after them, or bring back an older answered one
+ *   18 notes of a later day, or a day that is missing, hide an ask
+ *   19 a lane id named like an Object member is hidden by an inherited value
+ */
+const laneIds = (list: ReturnType<typeof buildWaitingList>) => list.groups.find((g) => g.id === 'lane-asks')?.items.map((i) => i.id);
+const marks = (decisions: unknown) => ({ ...NOTES_TODAY, decisions });
+
+test('16 an ask that the notes mark "none" is not listed or counted; another mark or no entry keeps it', () => {
+  const all = buildWaitingList({ facts: FACTS_TODAY, notes: NOTES_TODAY, decisions: DECISIONS });
+  const list = buildWaitingList({ facts: FACTS_TODAY, notes: marks({ 'old-card': { action: 'none' }, 'mid-card': { action: 'decide' } }), decisions: DECISIONS });
+  expect(laneIds(list)).toEqual(['mid-card', 'new-card']);
+  expect(list.total).toBe(all.total - 1);
+  expect(list.groups.find((g) => g.id === 'finish-decisions')?.items).toHaveLength(2);
+  for (const odd of [null, 'none', [], { 'old-card': 'none' }, { 'old-card': null }, { 'old-card': {} }]) {
+    expect(laneIds(tapsOf(FACTS_TODAY, marks(odd))), JSON.stringify(odd)).toEqual(['old-card', 'mid-card', 'new-card']);
+  }
+});
+
+const AGED = [ASK('age-30', 30), ASK('age-3', 3), ASK('age-1', 1), ASK('age-0', 0)];
+const AGED_FACTS = { day: FACTS_TODAY.day, board: { asks: { rows: AGED } }, stuck: [{ kind: 'asks-over-limit', n: 1 }], sources: LANE_EXPORT_OK };
+const allMarked = (day: unknown) => ({ day, decisions: Object.fromEntries(AGED.map((a) => [a.id, { action: 'none' }])) });
+const stuckOf = (notes: unknown) => buildDayReaders(AGED_FACTS, notes).stuck.items.map((i) => i.n);
+
+test('17 older notes hide only an ask that is older than them, in the list and in the Stuck line', () => {
+  // Yesterday's notes: the asks of 0 and 1 days can be new questions, so they stay.
+  expect(laneIds(tapsOf(AGED_FACTS, allMarked('2026-12-01')))).toEqual(['age-1', 'age-0']);
+  expect(stuckOf(allMarked('2026-12-01'))).toEqual([]);
+  // Notes of five days ago keep hiding the ask of 30 days and no longer hide the one of 3 days.
+  expect(laneIds(tapsOf(AGED_FACTS, allMarked('2026-11-27')))).toEqual(['age-3', 'age-1', 'age-0']);
+  expect(stuckOf(allMarked('2026-11-27'))).toEqual([]);
+  // The same day hides all four.
+  expect(laneIds(tapsOf(AGED_FACTS, allMarked(TODAY)))).toEqual([]);
+});
+
+test('18 notes of a later day, or a day that is missing, hide nothing', () => {
+  const all = AGED.map((a) => a.id);
+  for (const day of ['2026-12-03', undefined, null, '', 'today', 20261202]) {
+    expect(laneIds(tapsOf(AGED_FACTS, allMarked(day))), `notes day ${JSON.stringify(day)}`).toEqual(all);
+    expect(stuckOf(allMarked(day)), `notes day ${JSON.stringify(day)}`).toEqual([1]);
+  }
+  expect(laneIds(tapsOf({ ...AGED_FACTS, day: undefined }, allMarked(TODAY)))).toEqual(all);
+});
+
+test('19 a lane id named like an Object member is hidden only by its own entry', () => {
+  const ids = ['constructor', 'toString', '__proto__'];
+  const facts = { day: FACTS_TODAY.day, board: { asks: { rows: ids.map((id) => ASK(id, 3)) } }, sources: LANE_EXPORT_OK };
+  expect(laneIds(tapsOf(facts, marks({})))).toEqual(ids);
+  const own = JSON.parse(`{"day": "${TODAY}", "decisions": {"constructor": {"action": "none"}, "__proto__": {"action": "none"}}}`);
+  expect(laneIds(tapsOf(facts, own))).toEqual(['toString']);
 });

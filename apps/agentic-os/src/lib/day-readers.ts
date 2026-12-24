@@ -1,9 +1,13 @@
 /**
  * The day readers of the home (card agentic-os-day-readers): today's lands, the session table and the Stuck line.
- * A pure function: no file, no clock, no server. One source: the facts file of scripts/pages/collect-facts.mjs. No second collector.
+ * A pure function: no file, no clock, no server. Facts from the facts file of scripts/pages/collect-facts.mjs, no second collector.
+ * The notes of the seat (today-notes.json) add two things, as on the Today page: the goal of a session, and which old asks are answered.
+ * A goal has no day check, like the Today page. An answered ask follows answeredAsks (waiting-list.ts), the rule of the home list too.
+ * That rule is the one place where the home differs from the Today page on purpose: the page hides every old ask marked "none", the home
+ * keeps one that may have been asked after the notes (notes of a later day, with no day, or not younger than the ask).
  *
  * The words and the times match the Today page (scripts/pages/today-render.mjs): e2e/day-readers.spec.ts renders that page for the same
- * facts and compares each cell and each Stuck text. The app cannot import a script outside apps/agentic-os, so the few rules are copied
+ * facts and notes and compares each cell and each Stuck text. The app cannot import a script outside apps/agentic-os, so the few rules are copied
  * here and the spec is the drift check.
  *
  * A source that is missing or not ok gives a reader with `checked: false` and no items. It never reads as "none": a list that says
@@ -12,6 +16,8 @@
  *   sessions  need the `lane-export` source (the rows come from the lane export).
  *   Stuck     needs the `lane-export` source too: the collector computes it from the board.
  */
+
+import { answeredAsks } from './waiting-list';
 
 export type DayLand = { pr: number | null; sha: string; mergedAt: string; lanes: string[]; ci: string };
 export type DaySession = {
@@ -39,6 +45,16 @@ const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() !
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** One entry of a notes map, by own key only: a lane named constructor must not read an inherited value. */
+const entry = (map: unknown, key: string): Record<string, unknown> | null => {
+  if (!isRecord(map) || !Object.hasOwn(map, key)) return null;
+  const value = map[key];
+  return isRecord(value) ? value : null;
+};
+
+/** The age past which an ask is stuck: ASK_LIMIT_DAYS of today-render.mjs and collect-facts.mjs. */
+const ASK_LIMIT_DAYS = 21;
 
 /** The Stuck texts of today-render.mjs STUCK_TEXT. A Map: a kind named constructor or toString must not read an inherited value. */
 const STUCK_TEXT = new Map<string, (n: number) => string>([
@@ -104,7 +120,8 @@ function landsReader(facts: Record<string, unknown>, day: string | null): DayRea
 /** The row order of the Today page (today-render.mjs laneWord and WORD_ORDER): working, waits, parked, no state, lapsed, not counted. */
 const rowRank = (row: Record<string, unknown>): number => (row.apart ? 5 : row.lapsed ? 4 : row.parked_note ? 2 : row.state === 'active' ? 0 : row.state ? 1 : 3);
 
-function sessionsReader(facts: Record<string, unknown>, day: string | null): DayReaders['sessions'] {
+function sessionsReader(facts: Record<string, unknown>, day: string | null, notes: unknown): DayReaders['sessions'] {
+  const typed = isRecord(notes) ? notes.sessions : null;
   const reader: DayReaders['sessions'] = { checked: false, items: [] };
   if (!isRecord(facts.board) || !Array.isArray(facts.board.sessions) || !sourceOk(facts, 'lane-export')) return reader;
   reader.checked = true;
@@ -114,7 +131,7 @@ function sessionsReader(facts: Record<string, unknown>, day: string | null): Day
     reader.items.push({
       lane,
       holder: text(row.holder) ?? 'no holder',
-      goal: text(row.title) ?? lane,
+      goal: text(entry(typed, lane)?.goal) ?? text(row.goal) ?? text(row.title) ?? lane,
       lastEvent: lastEvent(row, day),
       band: text(row.band),
       lapsed: row.lapsed === true,
@@ -124,20 +141,31 @@ function sessionsReader(facts: Record<string, unknown>, day: string | null): Day
   return reader;
 }
 
-function stuckReader(facts: Record<string, unknown>): DayReaders['stuck'] {
+/** The answered asks among those the collector counts as stuck (over the limit): they leave the count (stuckEntries of today-render.mjs). */
+function answeredOverLimit(facts: Record<string, unknown>, notes: unknown): number {
+  const board = facts.board;
+  if (!isRecord(board) || !isRecord(board.asks) || !Array.isArray(board.asks.rows)) return 0;
+  const answered = answeredAsks(facts, notes);
+  return board.asks.rows.filter((r) => isRecord(r) && finite(r.age_days) && r.age_days > ASK_LIMIT_DAYS && answered.has(text(r.id) ?? '')).length;
+}
+
+function stuckReader(facts: Record<string, unknown>, notes: unknown): DayReaders['stuck'] {
   const reader: DayReaders['stuck'] = { checked: false, visible: true, items: [] };
   if (!Array.isArray(facts.stuck) || !sourceOk(facts, 'lane-export')) return reader;
   reader.checked = true;
+  const answered = answeredOverLimit(facts, notes);
   for (const row of facts.stuck) {
     const kind = isRecord(row) ? text(row.kind) : null;
     if (!isRecord(row) || kind === null || !finite(row.n)) continue;
-    reader.items.push({ kind, n: row.n, text: STUCK_TEXT.get(kind)?.(row.n) ?? kind });
+    const n = kind === 'asks-over-limit' ? row.n - answered : row.n;
+    if (n === 0) continue;
+    reader.items.push({ kind, n, text: STUCK_TEXT.get(kind)?.(n) ?? kind });
   }
   reader.visible = reader.items.length > 0;
   return reader;
 }
 
-export function buildDayReaders(facts: unknown): DayReaders {
+export function buildDayReaders(facts: unknown, notes: unknown = null): DayReaders {
   if (!isRecord(facts)) {
     return {
       lands: { checked: false, items: [] },
@@ -146,5 +174,5 @@ export function buildDayReaders(facts: unknown): DayReaders {
     };
   }
   const day = isRecord(facts.day) ? text(facts.day.date) : null;
-  return { lands: landsReader(facts, day), sessions: sessionsReader(facts, day), stuck: stuckReader(facts) };
+  return { lands: landsReader(facts, day), sessions: sessionsReader(facts, day, notes), stuck: stuckReader(facts, notes) };
 }
