@@ -22,6 +22,7 @@
  * The recommended option is first and its label ends with " (Recommended)". The question has at most 3 lines (land: at most 5).
  * land starts with three lines, "Why:", "What it does:" and "You will see:" (the Problem, Change and You will see fields of the pre-pr
  * summary), only when the summary's stamp binds to the PR head. Then one line that starts with "State:".
+ * With oneTap "on" and a saved card for the head (pr-card.mjs save), the card text stands in place of those lines and the tap is bound to its hash.
  * The store step of commit-and-push is `ship`. An open offer is what lets the AskUserQuestion hook record Dave's tap.
  * Exit 0 = the offer is written and the spec printed (--text: the text is printed and no offer is written). 1 = no question can be asked (the
  * reason is on stderr, nothing written). 2 = bad usage, or neither --json nor --text. 3 = internal error.
@@ -35,7 +36,8 @@ import { cliCapOf } from './cr-paid.mjs';
 import { CAP_KEEP_LABEL, CAP_LIFT_LABEL, CAP_STEP, FLAG_EXTRA, FLAG_USD, capOverrideKey, takeCapFlags } from './lib/cap-override.mjs';
 import { CLI_RUN2_KEEP_LABEL, CLI_RUN2_LABEL, run2Key } from './lib/cli-run2.mjs';
 import { DECISIONS_ENV, LAND_PICK_LABEL, decisionKey, decisionRowRead, decisionsPath, offerWrite } from './lib/decisions.mjs';
-import { bandOf } from './review-router.mjs';
+import { cardForQuestion, cardTapProblem } from './lib/live-card.mjs';
+import { bandOf, makeGh } from './review-router.mjs';
 import { CR_CENTS_PER_FILE, CR_RUN_LIMIT, carriesNewCode, crPaths, makeGit, runUsesSlot } from './pre-pr.mjs';
 import { SUMMARY_REL, changeOf, hashOf, summaryFieldsOf } from './lib/pr-summary.mjs';
 import { canonRepo, repoOfFolder } from './lib/repo-of-folder.mjs';
@@ -273,6 +275,14 @@ function builderLine(text, forPick = false) {
   const plain = plainOf(text);
   return line && line !== WITHHELD && (MACHINE_FACT.test(plain) || (forPick && PICK_LINE.test(plain))) ? WITHHELD : line;
 }
+/**
+ * True when a line of a PR card (pr-card.mjs) must not stand on Dave's question: a builder row with this text reads WITHHELD, or the text holds a character that draws as
+ * nothing, a full-width letter or a run of spaces. The card rules are the rules of the rows that the card takes the place of.
+ */
+export function posesOnScreen(text) {
+  const t = String(text ?? '');
+  return t.replace(UNSAFE_CHARS, '') !== t || /[\uff00-\uffef]|\s{2}/.test(t) || builderLine(t, true) === WITHHELD;
+}
 /** Not included: n/a, tbd and a dash read "not written"; "none" reads "nothing named."; any other text is a builder row. */
 function notIncludedLine(text, forPick = false) {
   const t = plainOf(text);
@@ -387,19 +397,27 @@ export function suggestionsOf(results) {
   return out;
 }
 
-/** land. data: { pr, head, ready, reasons, mergeable, unresolved, pathway, by, summary, band, suggestions }. summary is { problem, change, youWillSee, impact, notIncluded } of the pre-pr summary that binds to this exact head and branch, or null (the NO_SUMMARY line). band is the bandOf result for the PR files, or null. suggestions is suggestionsOf of the stamp, or null. */
+/**
+ * True when no option of a Land question with a PR card may be Recommended: the card says so (HIGH, CRITICAL, a critical file, or a check that was not green when it was
+ * made), or the band now is not one of the three low ones. A missing word counts as true.
+ */
+const holdsFirst = (d) => d.card.row?.hold !== false || !['LOW', 'MID', 'ELEVATED'].includes(d.band?.band);
+
+/** land. With `card` ({ text, tree, row }, lib/live-card.mjs) the card text stands in place of the description lines. data: { pr, head, ready, reasons, mergeable, unresolved, pathway, by, summary, band, suggestions }. summary is { problem, change, youWillSee, impact, notIncluded } of the pre-pr summary that binds to this exact head and branch, or null (the NO_SUMMARY line). band is the bandOf result for the PR files, or null. suggestions is suggestionsOf of the stamp, or null. */
 export function landSpec(d) {
   const state = d.ready ? 'READY' : 'NOT READY';
   const review = d.pathway ? `review ${d.pathway}${d.by ? `, recorded by ${d.by}` : ''}` : 'no review recorded';
   // The description first, then the machine facts on one line that starts with "State:", then one last line: every blocker (never cut) or the suggestions. At most 7 lines.
   const blockers = [].concat(d.reasons ?? []).map(plainOf).filter(Boolean);
   const lines = [
-    ...describeLines(d.summary),
+    ...(d.card ? [d.card.text] : describeLines(d.summary)),
     `State: PR #${d.pr} is ${state} at ${String(d.head).slice(0, 7)}: mergeable ${d.mergeable ?? 'unknown'}, ${plural(d.unresolved ?? 0, 'open thread')}. ${bandText(d.band)} Review: ${review}.`,
     d.ready ? suggestionLine(d.suggestions) : `Not ready: ${blockers.length ? blockers.join('; ') : 'no reason given'}.`,
   ];
-  const go = d.ready ? opt('Land now', 'Runs land-pr.ps1 for this head. A push voids this answer.', true) : opt('Land when READY', 'Run land-pr.ps1 once READY is true for this head. A push voids this answer.', true);
-  return { header: 'Land', question: lines.join('\n'), options: [go, opt('Keep open', 'Nothing runs. The PR stays open.'), opt('Return to draft', 'Runs gh pr ready --undo. The review pick starts again.')] };
+  const hold = Boolean(d.card) && holdsFirst(d);
+  const go = d.ready ? opt('Land now', 'Runs land-pr.ps1 for this head. A push voids this answer.', !hold) : opt('Land when READY', 'Run land-pr.ps1 once READY is true for this head. A push voids this answer.', !hold);
+  const keep = opt('Keep open', 'Nothing runs. The PR stays open.');
+  return { header: 'Land', question: lines.join('\n'), options: [...(hold ? [keep, go] : [go, keep]), opt('Return to draft', 'Runs gh pr ready --undo. The review pick starts again.')] };
 }
 
 /** paid-round. data: { pr, round, files, today, paidRounds, verdict ('ALLOW'|'ESCALATE'|null), reasons, reason, caps: { round, day, rounds }, mergeOnly, from, head }. mergeOnly (from cr-paid) makes it a full review. */
@@ -891,8 +909,17 @@ export function statusScriptOf(env = process.env) {
   return real;
 }
 
-/** { pr, head, ready, reasons, mergeable, unresolved, isDraft, prState, pathway, by, summary } for land. Runs review-status.mjs (read-only). */
-export function gatherLand({ pr, repo }, env = process.env) {
+/** The router config committed on main, or null. The value of oneTap comes from there, so a branch that sets it to `on` shows no card before Dave approved that change. */
+function mainConfig() {
+  try { return readMainConfig({ git: (args) => spawnSync('git', args, { cwd: topOf(), encoding: 'utf8', windowsHide: true }) }).config; } catch { return null; }
+}
+const titleOnGitHub = (pr) => makeGh()(['api', `repos/${DEFAULT_REPO}/pulls/${pr}`]).title;
+
+/**
+ * { pr, head, ready, reasons, mergeable, unresolved, isDraft, prState, pathway, by, summary, card? } for land. Runs review-status.mjs (read-only). `config` and `titleNow` say
+ * if the question may show a card (cardForQuestion in lib/live-card.mjs); a test gives its own.
+ */
+export function gatherLand({ pr, repo }, env = process.env, { config = mainConfig(), titleNow = () => titleOnGitHub(pr) } = {}) {
   const script = statusScriptOf(env);
   // The repo comes from the folder (the CCv3 clone and its worktrees keep the CCv3 default), or from --repo. An unknown folder stops loudly.
   // One spelling before the key is built: GitHub names ignore case, so the CCv3 name in any case is DEFAULT_REPO and an app name is lowercase.
@@ -906,12 +933,15 @@ export function gatherLand({ pr, repo }, env = process.env) {
   const mine = repoName === DEFAULT_REPO && record && String(record.head).toLowerCase() === String(s.head).toLowerCase() ? record : null;
   const label = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).find((n) => String(n).startsWith('review:'));
   // Card high-pick-land-when-ready: a review pick "No review, land when READY" left a land decision at this head (CCv3 only). The Land question has nothing to add.
-  const pickLand = repoName === DEFAULT_REPO && decisionRowRead({ step: 'land', key: decisionKey({ pr }), head: s.head })?.label === LAND_PICK_LABEL;
+  // A pick whose card does not hold any more is no pick: the land step refuses it and sends the model here, so the question must come back.
+  const pick = repoName === DEFAULT_REPO ? decisionRowRead({ step: 'land', key: decisionKey({ pr }), head: s.head }) : null;
+  const pickLand = pick?.label === LAND_PICK_LABEL && cardTapProblem({ pr, tree: pick.tree }) === null;
   // The band and the stamp rows are CCv3 facts: another repo has no config or stamp here, so its screen says "Band unknown." and "not read".
   const labelNames = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean);
   const band = repoName === DEFAULT_REPO && isCcv3Folder() ? readBandFor(s.head, labelNames) : null;
   const suggestions = repoName === DEFAULT_REPO ? readSuggestionsFor(s.head, s.branch) : null;
-  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, ...summaryOf(s.head, s.branch), band, suggestions, pickLand, ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
+  const card = repoName === DEFAULT_REPO ? cardForQuestion({ config, pr: Number(pr), head: s.head, band: band?.band, titleNow, say: (line) => console.error(`ship-ask: ${line}`) }) : null;
+  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, ...summaryOf(s.head, s.branch), band, suggestions, pickLand, ...(card ? { card } : {}), ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
 }
 
 function readJson(file) {
@@ -967,7 +997,7 @@ export function planOf(step, data, args) {
   if (data.isDraft) return { refuse: `PR #${args.pr} is a draft. Call pr_checkpoint {pr} first: land needs a ready PR.` };
   if (data.prState && data.prState !== 'open') return { refuse: `PR #${args.pr} is ${data.prState}, not open.` };
   if (data.pickLand === true) return { refuse: `No question needed: Dave's review pick for PR #${args.pr} at ${String(data.head).slice(0, 7)} already says "land when READY". Land once READY is true, with the seat's go. A push voids it and the Land question comes back.` };
-  return { spec: landSpec(data), key, head: data.head, tree: null };
+  return { spec: landSpec(data), key, head: data.head, tree: data.card?.tree ?? null }; // "card:<sha256>" binds the tap to the card text (offerWrite in lib/decisions.mjs)
 }
 
 // ---------- CLI ----------
