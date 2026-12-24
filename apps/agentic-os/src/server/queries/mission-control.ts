@@ -133,7 +133,21 @@ export type SpendSessionRow = SessionRow & { name: string | null };
  */
 export type SpendView = Omit<SpendFoldView, 'bySession'> & { bySession: SpendSessionRow[]; rollup: RollupResult };
 
+/**
+ * Which session reads answered in this poll. A false one makes the block built on it say "not checked", never its empty words:
+ * an empty list from a failed read is not a fact (card app-home-one-db-pool).
+ */
+export type CoreReads = {
+  /** The live roster, and its join with the state files and the held lanes. */
+  sessions: boolean;
+  /** The lanes each session holds. */
+  heldLanes: boolean;
+  /** The count of active lanes. */
+  activeLanes: boolean;
+};
+
 export type MissionControlSnapshot = {
+  reads: CoreReads;
   fleet: FleetOverview;
   active: ActiveSessions;
   database: { ok: true; latencyMs: number } | { ok: false; error: string };
@@ -398,6 +412,7 @@ export async function getMissionControlSnapshot(
   const { waiting, day } = await homeRead;
 
   const snapshot: MissionControlSnapshot = {
+    reads: { sessions: activeRead.ok && joined.ok, heldLanes: heldLanes.ok, activeLanes: lanes.ok },
     waiting,
     day,
     fleet,
