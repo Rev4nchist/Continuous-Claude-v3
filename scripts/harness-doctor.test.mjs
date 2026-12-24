@@ -2738,6 +2738,8 @@ const CLOCKS = [['just after midnight UTC', Date.UTC(2026, 10, 9, 0, 10)], ['jus
 const MIN = 60000;
 /** The check on a day file at the writer's cap. Activity is 1 min old; `rows` and `dropMin` are minutes before it. */
 function fullDayCheck(now, { rows, dropMin }) {
+  const traceFlag = process.env.CCV3_HOOK_TRACE; // in process, so drop it here as run() does
+  delete process.env.CCV3_HOOK_TRACE;
   mock.timers.enable({ apis: ['Date'], now });
   try {
     const fx = fixture();
@@ -2751,14 +2753,15 @@ function fullDayCheck(now, { rows, dropMin }) {
     return hookTraceFresh({ home: fx.home, repo: fx.repo });
   } finally {
     mock.timers.reset();
+    if (traceFlag !== undefined) process.env.CCV3_HOOK_TRACE = traceFlag;
   }
 }
 
 const FULL_DAY = [
-  ['is a WARN that says the day file is full when rows are old and the last drop is fresh', 'WARN', { rows: [[30, 'identity-probe']], dropMin: 0 }],
+  ['is a WARN that says the day file is full when rows are old and the last drop is fresh', 'WARN', { rows: [[31, 'identity-probe']], dropMin: 0 }],
   ['is FAIL when a full day file stopped dropping rows more than 30 min before the activity', 'FAIL', { rows: [[39, 'identity-probe']], dropMin: 34 }],
-  ['is a WARN for a full day file when only the row of the active name is old', 'WARN', { rows: [[30, 'identity-probe'], [0, 'other-hook']], dropMin: 0 }],
-  ['stays FAIL for a full day file with no drop counter', 'FAIL', { rows: [[30, 'identity-probe']] }],
+  ['is a WARN for a full day file when only the row of the active name is old', 'WARN', { rows: [[31, 'identity-probe'], [0, 'other-hook']], dropMin: 0 }],
+  ['stays FAIL for a full day file with no drop counter', 'FAIL', { rows: [[31, 'identity-probe']] }],
 ];
 for (const [clock, now] of CLOCKS) {
   for (const [name, status, fill] of FULL_DAY) {
