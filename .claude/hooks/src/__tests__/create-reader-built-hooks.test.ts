@@ -129,7 +129,17 @@ async function setup(o: Opts = {}) {
     const draft = over.draft === undefined ? ' -F draft=true' : over.draft === null ? '' : ` -F draft=${over.draft}`;
     return `gh api repos/${over.repo ?? R}/pulls -X POST -f head=${head} -f base=main -f title=${over.title ?? 't'}${draft} -F "body=@${bodyPath}"`;
   };
-  return { dir, headX, headY, mainHead, bodyPath, tap, hook, pair, stored, accepted, done };
+  /** A linked worktree of feat/w, in a folder whose name has a space, with its own flag stamp. */
+  const linkedWorktree = (): { wt: string; headW: string } => {
+    const at = join(dir, 'wt w');
+    git(dir, 'worktree', 'add', '-q', '-b', 'feat/w', at, 'main');
+    git(at, 'commit', '-q', '--allow-empty', '-m', 'w');
+    const headW = git(at, 'rev-parse', 'HEAD');
+    mkdirSync(join(at, dirname(STAMP_REL)), { recursive: true });
+    writeFileSync(join(at, STAMP_REL), JSON.stringify({ ...stamp, head: headW, branch: 'feat/w' }));
+    return { wt: git(at, 'rev-parse', '--show-toplevel'), headW };
+  };
+  return { dir, headX, headY, mainHead, bodyPath, tap, hook, pair, stored, accepted, linkedWorktree, done };
 }
 
 const verdict = (a: Answer): string => a.out.permissionDecision ?? 'allow';
@@ -567,6 +577,22 @@ describe('N: the built hooks with the narrow reader (counsel E6 and the 1819 ver
       const plain = t.pair(t.accepted(), { tool: DC });
       expect(verdict(plain.prePr), JSON.stringify(plain.prePr)).not.toBe('deny');
       expect(verdict(plain.decisionGate), JSON.stringify(plain.decisionGate)).not.toBe('deny');
+    } finally { t.done(); }
+  });
+
+  it('N20 (counsel 0834 T3): the held-tap text of a linked worktree names the folder and the branch, both quoted', async () => {
+    // Breaks when: the folder or the branch is printed unquoted, so a copied command breaks on the space in the folder name.
+    const t = await setup({ checkout: 'main' });
+    try {
+      const { wt, headW } = t.linkedWorktree();
+      t.tap('cli-skip', 'feat/w', headW, SKIP_LABEL);
+      const a = t.hook('pre-pr-gate', t.accepted('feat/w'));
+      saveJson('N20', { prePr: a });
+      expect(verdict(a), JSON.stringify(a)).toBe('deny');
+      expect(reasonOf(a)).toMatch(/open-pr/);
+      expect(reasonOf(a), 'the folder is named and quoted').toContain(`'${wt}'`);
+      expect(reasonOf(a), 'the branch is quoted').toMatch(/--branch 'feat\/w'/);
+      expect(t.stored('cli-skip', 'feat/w', headW)).toBe(true);
     } finally { t.done(); }
   });
 

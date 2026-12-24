@@ -85,10 +85,14 @@ import { GH_OPT_PREFIX } from './shared/gh-open-prefix.js';
 import { isPrOpenCommand, isPrOpenText, joinContinuations, normalizeGh, squashQuotes } from './pr-opened-review-loop.js';
 import { CCV3_REPO, isGated, namedRepo, shapesOf, type LabelShape, type Shapes } from './shared/checkpoint-shapes.js';
 import { mainConfigOf, stricterConfig, viewOf } from './shared/config-stricter.js';
-import { guardLogPath, logGuardDecision, logGuardError, maskSecrets, shouldWrite } from './shared/guard-log.js';
+import { guardDeniedFor, guardLogPath, logGuardDecision, logGuardError, maskSecrets, shouldWrite } from './shared/guard-log.js';
 import { blankInertQuotes, blankInertQuotesAround } from './shared/inert-quotes.js';
 import { maskQuoted } from './shared/mask-quotes.js';
 import { decisionKey, decisionRead, decisionUse, type Step } from './shared/decisions-store.js';
+import { decisionReserve, decisionSettle } from './shared/cli-skip-reserve.js';
+import { homedir } from 'os';
+import { OPEN_PR_LABEL } from './shared/open-pr-label.js';
+import { routerFlag } from './shared/router-config.js';
 import { createRefusal, mayOpenPr, readCreates, type ReadCreate } from './shared/create-reader.js';
 import { readShellCommand } from './shared/shell-tools.js';
 import { overrideLocked, OVERRIDE_IGNORED_NOTE } from './shared/unattended.js';
@@ -137,6 +141,11 @@ export interface Deps {
   /** The decision store (rule B: a CLI skip that Dave decided). Missing in a test that does not use it: then no skip is decided. */
   decisionRead?: (t: { step: Step; key: string; head: string }) => { label: string } | null;
   decisionUse?: (t: { step: Step; key: string; head: string; label?: string }) => { ok: boolean };
+  /** Card tap-spend-after-create: the cli-skip tap is reserved at the allow and spent at PostToolUse. Missing: the tap is spent at the allow, as before. */
+  decisionReserve?: (t: { step: Step; key: string; head: string; label?: string; toolUseId: string; now: number; voidIf?: (toolUseId: string) => boolean }) => { ok: boolean; reason?: string };
+  decisionSettle?: (t: { toolUseId: string; outcome: 'spend' | 'release' }) => { ok: boolean };
+  /** True when a PreToolUse hook logged a deny for this tool_use_id (the guard decision log). */
+  guardDenied?: (toolUseId: string) => boolean;
 }
 
 /** The tap of `ship-ask.mjs cli-skip --json` that opens a flag skip. The recommended option carries a suffix (ship-ask opt()). Anchored: no other text. */
@@ -152,7 +161,7 @@ export type Decision =
   | { action: 'override' }
   | { action: 'deny'; reason: string; pattern: string; soft?: boolean; overrideIgnored?: true };
 
-interface HookInput { tool_name?: string; tool?: string; tool_input?: Record<string, unknown>; cwd?: string; session_id?: string; agent_id?: string; permission_mode?: string }
+interface HookInput { tool_name?: string; tool?: string; tool_input?: Record<string, unknown>; cwd?: string; session_id?: string; agent_id?: string; permission_mode?: string; tool_use_id?: string; hook_event_name?: string; tool_response?: unknown; error?: unknown }
 
 /** The command text of a shell tool call (Bash and PowerShell: `command`; Desktop Commander: `command` or `input`). Empty for any other tool or an unreadable field: there is no command to judge. */
 const commandOf = (input: HookInput): string => {
@@ -162,6 +171,8 @@ const commandOf = (input: HookInput): string => {
 const isDesktopCommander = (input: HookInput): boolean => (input.tool_name || input.tool || '').startsWith(DC);
 
 // ---------- raw-text readers (narrow on purpose) ----------
+
+const SEP = '\u0000';
 
 /** The head branch a PR-create command names (`--head`, `-H`, `-f head=`), without an `owner:` prefix. */
 export function headBranchOf(command: string): string | null {
@@ -817,6 +828,42 @@ function cliSkipLabelOf(deps: Deps, key: string, head: string): string | null {
   } catch { return null; }
 }
 
+/** The tap of `ship-ask.mjs open-pr --json`. A flag stamp is denied by decision-gate without it, so a cli-skip tap must not be used up before it exists.
+ *  Both hooks use the one matcher in shared/open-pr-label.ts (anchored), so they cannot drift. */
+export { OPEN_PR_LABEL };
+/** True when Dave's open-pr tap for this key and head is recorded with the open label. Any read problem is false (fail closed). */
+function openPrDecided(deps: Deps, key: string, head: string): boolean {
+  try {
+    const d = deps.decisionRead?.({ step: 'open-pr', key, head }) ?? null;
+    return d !== null && typeof d.label === 'string' && OPEN_PR_LABEL.test(d.label);
+  } catch { return false; }
+}
+
+/** decisions.spendAfterCreate: the cli-skip tap is reserved at the allow and spent at PostToolUse. Only a literal true turns it on; Dave sets it with the PostToolUse registration.
+ *  Read from the home copy only, as decision-gate reads a flag that relaxes a rule: a branch cannot turn it on for itself with no registration. */
+function spendAfterCreate(deps: Deps): boolean {
+  try {
+    const home = deps.env.USERPROFILE || deps.env.HOME || homedir();
+    const cfg = JSON.parse(deps.readFile(join(home, 'continuous-claude', 'review-router.config.json')) ?? 'null') as { decisions?: { spendAfterCreate?: unknown } } | null;
+    return cfg?.decisions?.spendAfterCreate === true;
+  } catch { return false; }
+}
+
+/** decisions.enforce, read with routerFlag (shared/router-config.ts), the reader decision-gate uses. Only a literal true enforces. A missing or bad config is false, as in decision-gate; only a throw counts as true (the safe side: the open-pr tap is then demanded). */
+function decisionsEnforced(deps: Deps, dir: string): boolean {
+  try {
+    const home = deps.env.USERPROFILE || deps.env.HOME || homedir();
+    return routerFlag(dir, deps.readFile, home, 'decisions', 'enforce');
+  } catch { return true; }
+}
+
+/** One shell word in single quotes. A quote inside is written the way the shell of the call reads it. */
+const oneWord = (text: string, shell: 'bash' | 'pwsh'): string => `'${text.replaceAll("'", shell === 'pwsh' ? "''" : String.raw`'\''`)}'`;
+
+/** Said when Dave's cli-skip tap is recorded but his open-pr tap is not: the tap stays unused and the create must ask the second question first.
+ *  `folder` holds the stamp: ship-ask reads the stamp of the folder it runs in, which for a linked worktree is not the folder of the command. */
+const heldTapText = (branch: string, folder: string, shell: 'bash' | 'pwsh'): string => `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. This create also needs his open-pr tap, because decision-gate refuses it without that tap. Ask it from the folder of the stamp: cd ${oneWord(folder, shell)}, then node scripts/github/ship-ask.mjs open-pr --branch ${oneWord(branch, shell)} --gate-denied --json. Pass the question to AskUserQuestion word for word, then run the create alone. Do not run pre-pr.mjs again: the stamp is fine`;
+
 /** The one body file the old reading finds: the whole text (every other segment counts) and the open's own segment (the file belongs to the create) must agree. */
 function oldBodyPath(ctx: Ctx): string | null {
   const whole = singleBodyFile(ctx.bodyView);
@@ -847,17 +894,35 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
   const body = { path: bodyPath, sha: sha256Of(deps.readFile(resolve(dir, shell === 'bash' ? fromGitBashPath(bodyPath) : bodyPath))) };
   const checks = stampRoots(deps, dir, top, branch).map((r) => {
     let relied: { key: string; head: string; label: string } | null = null;
+    let held: string | null = null;
     const decided = (): boolean => {
       const key = cliSkipKey(deps, top, branch);
       const label = key === null ? null : cliSkipLabelOf(deps, key, head);
-      if (key !== null && label !== null) { relied = { key, head, label }; return true; }
-      return false;
+      if (key === null || label === null) return false;
+      // The tap counts only when the open-pr tap is there too: decision-gate denies the same create without it, and a tap used on a refused create is lost.
+      // decision-gate demands the open-pr tap only where decisions.enforce is the literal true (E3): the same reader, and the same folder, the payload cwd.
+      if (decisionsEnforced(deps, ctx.cwd) && !openPrDecided(deps, key, head)) { held = heldTapText(key.slice(key.indexOf('@') + 1), r, shell); return false; }
+      relied = { key, head, label };
+      return true;
     };
-    return { problem: stampProblem(deps.readFile(join(r, STAMP_REL)), head, deps.now(), body, decided, deps.readFile(`${join(r, STAMP_REL)}.void`)), relied };
+    const stampText = deps.readFile(join(r, STAMP_REL));
+    const voidText = deps.readFile(`${join(r, STAMP_REL)}.void`);
+    const at = deps.now();
+    const problem = stampProblem(stampText, head, at, body, decided, voidText);
+    if (held === null) return { problem, held: false, relied };
+    // A held tap says only what to do about the tap (the old text sends the builder back to a paid CLI run the case does not need),
+    // so it speaks only when the tap is all that is missing.
+    const rest = stampProblem(stampText, head, at, body, () => true, voidText);
+    return { problem: rest ?? held, held: rest === null, relied };
   });
   const passed = checks.find((c) => c.problem === null);
-  if (!passed) return rule('stamp', checks[0]?.problem ?? 'no stamp');
-  // A skip that rests on Dave's tap is used up at the allow (handle), once the whole decision is an allow.
+  if (!passed) {
+    // A held tap gets its own denial: deny() would add "run pre-pr.mjs --body-file ..." and send the builder back to a paid CLI run (counsel T1).
+    const heldCheck = checks.find((c) => c.held);
+    if (heldCheck?.problem) return { action: 'deny', pattern: 'held-tap', reason: `BLOCKED (pre-pr-gate): ${heldCheck.problem}` };
+    return rule('stamp', checks[0]?.problem ?? 'no stamp');
+  }
+  // A skip that rests on Dave's tap is reserved or used up at the allow (handle), once the whole decision is an allow.
   if (passed.relied) ctx.cliSkipUsed = passed.relied;
   const pushed = pushedProblem(deps, top, branch, head);
   return pushed ? rule('pushed-head', pushed) : null;
@@ -988,12 +1053,25 @@ export function handle(raw: string, deps: Deps): string {
     if (d.action === 'override') logGuardDecision(HOOK, input, 'override', 'SKIP_PRE_PR_GATE', { command });
     if (d.action === 'deny' && d.overrideIgnored) logGuardDecision(HOOK, input, 'warn', 'override-ignored: SKIP_PRE_PR_GATE', { command });
     if (d.action === 'allow' && d.warn) logGuardDecision(HOOK, input, 'warn', d.warn, { command });
-    // Rule B: a skip that Dave decided is used up at the allow. A decision that cannot be used up (a lock, a missing row) is no allow.
+    // Rule B: a skip that Dave decided is single use. It is reserved at the allow and spent at PostToolUse (decisions.spendAfterCreate true), else used up here. A decision that cannot be reserved or used up (a lock, a missing row) is no allow.
     if (d.action === 'allow' && d.usedCliSkip) {
-      const used = deps.decisionUse?.({ step: 'cli-skip', key: d.usedCliSkip.key, head: d.usedCliSkip.head, label: d.usedCliSkip.label });
+      // With decisions.spendAfterCreate true (the flag Dave turns on with the PostToolUse registration) the tap is reserved here and spent at PostToolUse
+      // when the create made a PR. Otherwise it is spent now, as before: nothing would spend a reservation without the Post registration (critic H2).
+      const toolUseId = typeof input.tool_use_id === 'string' ? input.tool_use_id : '';
+      const reserve = deps.decisionReserve;
+      const tap = { step: 'cli-skip' as const, key: d.usedCliSkip.key, head: d.usedCliSkip.head, label: d.usedCliSkip.label };
+      const after = reserve !== undefined && spendAfterCreate(deps);
+      // With the flag on, a payload with no tool_use_id cannot be reserved and must not spend beside a live reservation (critic M4): it is refused.
+      const used = after
+        ? (toolUseId ? reserve({ ...tap, toolUseId, now: deps.now(), voidIf: deps.guardDenied }) : { ok: false, reason: 'no-tool-use-id' })
+        : deps.decisionUse?.(tap);
       if (used?.ok !== true) {
-        logGuardDecision(HOOK, input, 'deny', 'cli-skip-not-used', { command });
-        return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'BLOCKED (pre-pr-gate): Dave\'s cli-skip decision for this branch and head could not be used up (the decision store was busy or the decision is gone). Run the command again. If it keeps failing, ask Dave with node scripts/github/ship-ask.mjs cli-skip --branch <branch> --json.' } });
+        const reason = (used as { reason?: string } | undefined)?.reason;
+        logGuardDecision(HOOK, input, 'deny', reason === 'reserved' ? 'cli-skip-reserved' : 'cli-skip-not-used', { command });
+        const why = reason === 'reserved'
+          ? 'another create holds Dave\'s cli-skip tap for this branch and head. Wait for it to end, or run this command again after 10 minutes. The tap is not used up and needs no new question'
+          : 'Dave\'s cli-skip decision for this branch and head could not be used up (the decision store was busy or the decision is gone). Run the command again. If it keeps failing, ask Dave with node scripts/github/ship-ask.mjs cli-skip --branch <branch> --json';
+        return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `BLOCKED (pre-pr-gate): ${why}.` } });
       }
     }
     if (d.action !== 'deny') return '{}';
@@ -1148,6 +1226,57 @@ export function makeErrorLogger(env: NodeJS.ProcessEnv = process.env): NonNullab
   };
 }
 
+/** True when the payload parses and its top-level hook_event_name is PostToolUse or PostToolUseFailure. */
+export function isPostEvent(raw: string): boolean {
+  try {
+    const name = (JSON.parse(raw.trim() || '{}') as { hook_event_name?: unknown } | null)?.hook_event_name;
+    return name === 'PostToolUse' || name === 'PostToolUseFailure';
+  } catch { return false; }
+}
+
+const PR_URL = /https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+/;
+
+/** The text a shell tool response holds: a string, or the string fields of an object. */
+function responseText(response: unknown): string {
+  if (typeof response === 'string') return response;
+  if (typeof response !== 'object' || response === null) return '';
+  return Object.values(response as Record<string, unknown>).filter((v): v is string => typeof v === 'string').join('\n');
+}
+
+/** A non-zero exit code in the response, when it carries one under a known name. */
+function exitFailed(response: unknown): boolean {
+  if (typeof response !== 'object' || response === null) return false;
+  const r = response as Record<string, unknown>;
+  const code = r.exit_code ?? r.exitCode ?? r.returncode;
+  return typeof code === 'number' && code !== 0;
+}
+
+/**
+ * PostToolUse and PostToolUseFailure: the create ran. Exit 0, or a PR URL in the output, spends the reserved cli-skip tap; any other end releases it.
+ * Another call's reservation is never touched (settle matches the tool_use_id). A PostToolUse that never arrives leaves the reservation to expire (ten minutes).
+ * Always answers `{}`: this hook never blocks a finished call.
+ */
+export function handlePost(raw: string, deps: Deps): string {
+  try {
+    const input = JSON.parse(raw.trim() || '{}') as HookInput;
+    const tool = input.tool_name || input.tool || '';
+    const id = typeof input.tool_use_id === 'string' ? input.tool_use_id : '';
+    if (!COMMAND_TOOLS.has(tool) || !id || !deps.decisionSettle) return '{}';
+    // The same reader that let the create reserve (create-reader.ts). A narrower text match would leave an accepted create unsettled, and its tap unspent.
+    if (!mayOpenPr(commandOf(input))) return '{}';
+    const failed = input.hook_event_name === 'PostToolUseFailure' || exitFailed(input.tool_response);
+    const text = `${responseText(input.tool_response)}\n${typeof input.error === 'string' ? input.error : ''}`;
+    // A refused duplicate prints the URL of the PR that exists: that create opened nothing (critic M2).
+    const made = PR_URL.test(text) && !/already exists/i.test(text);
+    const settled = deps.decisionSettle({ toolUseId: id, outcome: made || !failed ? 'spend' : 'release' }) as { ok: boolean; reason?: string } | undefined;
+    // A lost spend leaves the reservation to expire, so say so (critic M3). A Post for a call that holds no reservation is normal.
+    if (settled && settled.ok !== true && settled.reason !== 'no-reservation') deps.logError?.(`cli-skip settle failed: ${settled.reason ?? 'unknown'}`, errorContext(null, input));
+  } catch (err) {
+    try { deps.logError?.(String((err as Error)?.message ?? err), errorContext(err, null)); } catch { /* the log never blocks */ }
+  }
+  return '{}';
+}
+
 function realDeps(): Deps {
   return {
     git: makeGit(undefined, process.env, undefined, () => leftMs('pre-pr-gate')),
@@ -1157,6 +1286,9 @@ function realDeps(): Deps {
     logError: makeErrorLogger(process.env),
     decisionRead,
     decisionUse,
+    decisionReserve: (t) => decisionReserve(t),
+    decisionSettle: (t) => decisionSettle(t),
+    guardDenied: (id) => guardDeniedFor(id),
   };
 }
 
@@ -1166,13 +1298,25 @@ async function main(): Promise<void> {
   const raw = Buffer.concat(chunks).toString('utf-8');
   // Dave's cli-skip tap is single use. Once it is used up, the allow it paid for stands, also when time runs out.
   const deps = realDeps();
+  // PostToolUse and PostToolUseFailure settle the reservation of the create that just ran. They never block.
+  // Routed on the parsed top-level field only (critic M1): unparsable text, or the words inside tool_input, never reach handlePost.
+  if (isPostEvent(raw)) { console.log(handlePost(raw, deps)); return; }
   const use = deps.decisionUse;
+  const reserve = deps.decisionReserve;
   let tapUsed = false;
   if (use) {
     deps.decisionUse = (args) => {
       const used = use(args);
       if (used?.ok === true) tapUsed = true;
       return used;
+    };
+  }
+  // A reserved tap counts as used for the deadline answer too: the allow it paid for stands.
+  if (reserve) {
+    deps.decisionReserve = (args) => {
+      const reserved = reserve(args);
+      if (reserved?.ok === true) tapUsed = true;
+      return reserved;
     };
   }
   decideInTime('pre-pr-gate', () => console.log(handle(raw, deps)), () => (tapUsed ? console.log('{}') : answerAtDeadline(raw)));
