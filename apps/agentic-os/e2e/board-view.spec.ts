@@ -198,6 +198,7 @@ test('6 Needs Dave holds the waiting lanes, the reminder that needs him and the 
   const rows = needsDaveOf({ ...view, pr_taps: [{ pr: '#17', step: 'land', at: TIME, head_matches: true }] });
   expect(rows.map((r) => [r.kind, r.kind === 'pr-tap' ? r.tap.pr : r.lane.id])).toEqual([['lane', 'asks'], ['reminder', 'needs-him'], ['pr-tap', '#17']]);
   expect(needsDaveOf({ ...view, pr_taps: null }).map((r) => r.kind)).toEqual(['lane', 'reminder']);
+  expect([view.columns.later[0]?.due_at, view.scheduled[0]?.due_at], 'a finished reminder has no due time any more').toEqual([null, TIME]);
 });
 
 test('7 two ids that mask to the same text stay two cards with their own titles, and neither opens', async () => {

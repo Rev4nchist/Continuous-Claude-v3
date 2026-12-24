@@ -1,18 +1,33 @@
-import type { BoardActivity, BoardCard, BoardPrTap, BoardView } from '@/lib/board-types';
+import { BOARD_COLUMN_KEYS } from '@/lib/board-types';
+import type { BoardActivity, BoardCard, BoardColumnKey, BoardEvent, BoardLane, BoardPrTap, BoardSeat, BoardTotals, BoardView } from '@/lib/board-types';
 import type { ListedIds } from '@/lib/listed-id-mask';
-import type { BoardModules } from '@/server/sources/board-shared';
+import { BoardUnavailable, databaseCode, loadBoardModules, type BoardModules } from '@/server/sources/board-shared';
 
+import { bandOf, cleanText } from './lane-coord';
 import type { OpenPrFeed } from './pr-feed-parse';
 
 /**
- * The reads of the /board page (card board-mcp-p2-app-read-only). They run on the app's one pool (db.$client), never on a second one.
- * Skeletons: the tests come first.
+ * The reads of the /board page (card board-mcp-p2-app-read-only): one board, and its activity. board-card.ts has the read of one card.
  *
- * No 'server-only' here, as in board-shared.ts: the pure spec e2e/board-view.spec.ts imports this file in plain Node.
+ * They run on the app's one pool (db.$client), never on a second one. The SQL and the column rule stand in scripts/coordination/board-read.mjs.
+ *
+ * THE ORDER OF THE MASK (boardGuard). No raw id leaves the server, also not in an error or a log line.
+ *   1. The read gets `mask`, because it cuts reasons and names itself.
+ *   2. maskDeep on the raw answer. The rows are put into their lists BEFORE this step: after it two ids can be the same text.
+ *   3. The view: redaction, path scrub and cuts (cleanText).
+ *   4. maskDeep on the view: a cut can make a listed id that the whole text did not hold.
+ *   5. countDeep of the view must be 0, or nothing goes out (code `mask`).
+ *
+ * No 'server-only' here, as in board-shared.ts: the pure spec e2e/board-view.spec.ts imports this file in plain Node. So the files that do have it
+ * (the database, the id list, the names, the PR feed) are imported inside appBoardContext.
  */
 
-/** The longest title of a card, in characters. */
-export const TITLE_MAX = 300;
+type RawBoard = Awaited<ReturnType<BoardModules['read']['readBoard']>>;
+type RawBoards = Awaited<ReturnType<BoardModules['read']['readBoards']>>;
+type RawLane = RawBoard['lanes'][number];
+type RawEvent = Awaited<ReturnType<BoardModules['read']['readActivity']>>['events'][number];
+/** A raw row that knows if its card can be opened. The flag is set before the mask. */
+type Marked<T> = T & { openable: boolean };
 
 type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> };
 
@@ -31,38 +46,243 @@ export type BoardReads = {
   card: (project: string, laneId: string) => Promise<BoardCard | null>;
 };
 
-const notBuilt = (...used: unknown[]): never => {
-  void used;
+/** The longest texts, in characters. A lane id has 200 at most (LANE_RE of board-read.mjs). */
+export const TITLE_MAX = 300;
+export const TEXT_MAX = 6000;
+const ID_MAX = 200;
+const REASON_MAX = 300;
+const LABEL_MAX = 120;
+const WORD_MAX = 40;
+const EVENT_MAX = 2000;
+const WAITS_SHOWN = 10;
+
+/** The board of the open pull request list (the feed holds that one repo). */
+const PR_BOARD = 'continuous-claude';
+const KEEP_MS = 3000;
+
+// ---------------------------------------------------------------- the context
+
+/** The ids of a good list. An absent, broken or empty list stops the read: it never means "nothing to mask". */
+export function listedOrStop(list: ListedIds): string[] {
+  if (!list.ok || list.ids.length === 0) throw new BoardUnavailable('ids');
+  return list.ids;
+}
+
+/** The name of a session for its label. The mask comes first: `clean` cuts at 16 characters, and a cut leaves the first digits of a listed id. */
+export function nameLookup(readName: (sessionId: string) => unknown, mask: (text: string) => string, clean: (value: unknown) => string | null) {
+  return (sessionId: string): string | null => {
+    const name = readName(sessionId);
+    return typeof name === 'string' ? clean(mask(name)) : null;
+  };
+}
+
+/** Everything that a read needs, from the running app. The id list comes before the database: with no list nothing is read. */
+export async function appBoardContext(): Promise<BoardContext> {
+  const modules = await loadBoardModules();
+  const ids = listedOrStop((await import('@/server/sources/listed-ids')).readListedIds());
+  const { cleanName } = await import('@/server/sources/identity-names');
+  const { db } = await fromDatabase(() => import('@/db'));
+  const dir = process.env.AGENTIC_OS_IDENTITY_DIR || undefined;
+  return {
+    modules,
+    ids,
+    db: db.$client,
+    nameOf: nameLookup((id) => modules.label.readIdentity(id, dir)?.name, (text) => modules.mask.maskText(text, ids).text, cleanName),
+    prFeed: async () => (await import('@/server/sources/pr-feed')).readOpenPrRows(),
+  };
+}
+
+/** Runs a read of the board module. Any error is `database`, with the code of the driver for the server log. */
+export async function fromDatabase<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    throw new BoardUnavailable('database', databaseCode(error));
+  }
+}
+
+// ---------------------------------------------------------------- the mask
+
+/** The mask steps of the file header for one context. */
+export function boardGuard({ modules: { mask }, ids, nameOf }: BoardContext) {
+  return {
+    /** Step 1: what every read of the board module gets. */
+    readOptions: { nameOf, mask: (text: string): string => mask.maskText(text, ids).text },
+    /**
+     * The ids that the page can open: the mask does not change them, and the token does not stand in them already. All of them go through the matcher
+     * in one call, because one call for each id costs as much as the whole answer.
+     */
+    clearIds(all: (string | null)[]): Set<string | null> {
+      const shown = mask.maskDeep(all, ids).value as (string | null)[];
+      return new Set(all.filter((id, i) => id !== null && shown[i] === id && !id.includes(mask.TOKEN)));
+    },
+    /** Steps 2 to 5. */
+    send<Raw, View>(raw: Raw, toView: (masked: Raw) => View): View {
+      try {
+        const view = toView(mask.maskDeep(raw, ids).value as Raw);
+        const sent = mask.maskDeep(view, ids).value as View;
+        if (mask.countDeep(sent, ids) === 0) return sent;
+      } catch {
+        throw new BoardUnavailable('mask');
+      }
+      throw new BoardUnavailable('mask');
+    },
+  };
+}
+
+// ---------------------------------------------------------------- the rows of the view
+
+/** A number, else null. The mask turns a listed number into the token, and a missing count is null: neither is a 0. */
+export const num = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+const word = (value: unknown): string => cleanText(value, WORD_MAX) ?? '';
+const labelOf = (value: unknown): string => cleanText(value, LABEL_MAX) ?? '';
+
+/** An id as the page shows it. It opens a card only when no step changed it. */
+export function shownId(row: { id: string; openable: boolean }): { id: string; openable: boolean } {
+  const id = cleanText(row.id, ID_MAX) ?? '';
+  return { id, openable: row.openable && id === row.id };
+}
+
+export const toSeat = (seat: RawBoard['seat']): BoardSeat => ({ label: cleanText(seat.label, LABEL_MAX), state: seat.state, idle_min: num(seat.idle_min) });
+
+export function toLane(row: Marked<RawLane>): BoardLane {
+  // A done card and an acked reminder have no due time any more (the rule of laneCoordFields).
+  const closed = row.state === 'done' || row.remind_state === 'acked';
+  return {
+    ...shownId(row), title: cleanText(row.title, TITLE_MAX) ?? '', track: word(row.track), state: word(row.state), band: bandOf(row.band), priority: num(row.priority),
+    column: row.column, column_why: cleanText(row.column_why, REASON_MAX) ?? '', order_place: num(row.order_place), deferred: row.deferred,
+    claimable: row.claimable, held_now: row.held_now,
+    owner: row.owner && { label: labelOf(row.owner.label), state: row.owner.state, idle_min: num(row.owner.idle_min) },
+    lease_left_s: num(row.lease_left_s), parked_until: row.parked_until, due_at: closed ? null : row.due_at, remind_state: cleanText(row.remind_state, WORD_MAX),
+    branch: cleanText(row.branch, LABEL_MAX), waits_on: row.waits_on && row.waits_on.slice(0, WAITS_SHOWN).map((id) => cleanText(id, ID_MAX) ?? ''),
+    waits_on_more: Math.max(0, (row.waits_on?.length ?? 0) - WAITS_SHOWN),
+    counts: {
+      open_notes: num(row.counts.open_notes), oldest_unacked_min: num(row.counts.oldest_unacked_min),
+      open_proposals: num(row.counts.open_proposals), comments: num(row.counts.comments),
+    },
+    updated_at: row.updated_at, done_at: row.done_at,
+  };
+}
+
+export const markEvent = (clear: Set<string | null>) => (event: RawEvent): Marked<RawEvent> => ({ ...event, openable: clear.has(event.lane_id) });
+
+export function toEvent(event: Marked<RawEvent>): BoardEvent {
+  const lane = event.lane_id === null ? { id: null, openable: false } : shownId({ id: event.lane_id, openable: event.openable });
+  return { id: event.id, lane_id: lane.id, openable: lane.openable, kind: word(event.kind), at: event.at, by: labelOf(event.by), body: cleanText(event.body, EVENT_MAX) };
+}
+
+/** The open taps of the PR feed: a tap of Dave that no step has used yet. The number is text, so that the mask can see it. null: not read. */
+export function prTapRows(feed: OpenPrFeed): BoardPrTap[] | null {
+  if (feed.status !== 'ok') return null;
+  return feed.rows.flatMap(({ pr, tap }) => (tap === null ? [] : [{ pr: `#${pr}`, step: tap.step, at: tap.at, head_matches: tap.headMatches }]));
+}
+
+// ---------------------------------------------------------------- one board
+
+const eachColumn = <T>(of: (key: BoardColumnKey) => T): Record<BoardColumnKey, T> =>
+  Object.fromEntries(BOARD_COLUMN_KEYS.map((key) => [key, of(key)])) as Record<BoardColumnKey, T>;
+
+/**
+ * The rows of each list. readBoard gives the lists as ids and the rows apart, so they are joined here, on the raw ids. Each row is taken once, and a
+ * lane that was closed between the two statements of the read (it is in `lanes` and in `done`) stands only in `done`.
+ */
+function joinLists(raw: RawBoard, clear: Set<string | null>) {
+  const mark = (row: RawLane): Marked<RawLane> => ({ ...row, openable: clear.has(row.id) });
+  const done = raw.done ?? [];
+  const closed = new Set(done.map((row) => row.id));
+  const open = new Map(raw.lanes.filter((row) => !closed.has(row.id)).map((row) => [row.id, mark(row)]));
+  const take = (ids: string[]) => ids.flatMap((id) => {
+    const row = open.get(id);
+    open.delete(id);
+    return row ? [row] : [];
+  });
+  return { columns: eachColumn((key) => take(raw.columns[key])), scheduled: take(raw.scheduled), done: done.map(mark) };
+}
+
+const toTotals = (totals: RawBoard['totals']): BoardTotals => ({
+  open: num(totals.open), done: num(totals.done), scheduled: num(totals.scheduled), by_column: eachColumn((key) => num(totals.by_column[key])),
+  unacked_notes: num(totals.unacked_notes), open_proposals: num(totals.open_proposals), needs_dave_proposals: num(totals.needs_dave_proposals),
+});
+
+async function readBoardView(ctx: BoardContext, project: string, known: RawBoards): Promise<BoardView> {
+  const guard = boardGuard(ctx);
+  const raw = await fromDatabase(() => ctx.modules.read.readBoard(ctx.db, { project, done: true, ...guard.readOptions }));
+  const clear = guard.clearIds([...raw.lanes, ...(raw.done ?? [])].map((row) => row.id).concat(known.boards.map((board) => board.project)));
+  const boards = known.boards.map((board) => ({ id: board.project, open: board.open, openable: clear.has(board.project) }));
+  // The page must not stop because of a list that only adds rows to Needs Dave.
+  const pr_taps = project === PR_BOARD ? await ctx.prFeed().then(prTapRows, () => null) : null;
+  const { schema, as_of, seat, run_order, totals, truncated } = raw;
+  return guard.send({ schema, as_of, project, seat, run_order, totals, truncated, boards, pr_taps, ...joinLists(raw, clear) }, (masked) => ({
+    schema: num(masked.schema), as_of: masked.as_of, project: masked.project,
+    boards: masked.boards.map((board) => { const { id, openable } = shownId(board); return { project: id, openable, open: num(board.open) }; }),
+    seat: toSeat(masked.seat),
+    run_order: masked.run_order && {
+      by: labelOf(masked.run_order.by), at: masked.run_order.at, stale: masked.run_order.stale, reason: cleanText(masked.run_order.reason, REASON_MAX),
+    },
+    totals: toTotals(masked.totals), columns: eachColumn((key) => masked.columns[key].map(toLane)), scheduled: masked.scheduled.map(toLane), done: masked.done.map(toLane),
+    truncated: masked.truncated, pr_taps: masked.pr_taps,
+  }));
+}
+
+/** The broadcasts of one board, ascending. An event id that the mask changed cannot come back as a cursor, so the answer stops. */
+export async function readActivityView(ctx: BoardContext, project: string, after?: string): Promise<BoardActivity> {
+  const guard = boardGuard(ctx);
+  const raw = await fromDatabase(() => ctx.modules.read.readActivity(ctx.db, { project, after, ...guard.readOptions }));
+  const events = raw.events.map(markEvent(guard.clearIds(raw.events.map((event) => event.lane_id))));
+  const view = guard.send({ ...raw, events }, (masked): BoardActivity => (
+    { as_of: masked.as_of, project: masked.project, events: masked.events.map(toEvent), next_after: masked.next_after, more: masked.more }));
+  if (view.next_after !== raw.next_after || view.events.some((event, i) => event.id !== raw.events[i]?.id)) throw new BoardUnavailable('mask');
+  return view;
+}
+
+// ---------------------------------------------------------------- the store
+
+/** One kept value. Calls at the same time share one read. A good value stays for `keepMs` after it came, a failed read is not kept. */
+function keeper<T>(now: () => number, keepMs: number): (read: () => Promise<T>) => Promise<T> {
+  let entry: { value: Promise<T>; until: number } | null = null;
+  return (read) => {
+    if (entry !== null && now() < entry.until) return entry.value;
+    const mine = { value: read(), until: Infinity };
+    entry = mine;
+    mine.value.then(() => { mine.until = now() + keepMs; }, () => { if (entry === mine) entry = null; });
+    return mine.value;
+  };
+}
+
+/**
+ * The answers of part=board, each kept for about 3 seconds, so that open tabs do not each read the board. A key goes in only when readBoards returned it:
+ * a request cannot make the store grow. A new id list empties it, because the kept answers were masked with the old one.
+ */
+export function createBoardStore(context: () => Promise<BoardContext>, { now = Date.now, keepMs = KEEP_MS }: { now?: () => number; keepMs?: number } = {}) {
+  const views = new Map<string, ReturnType<typeof keeper<BoardView>>>();
+  const boards = keeper<RawBoards>(now, keepMs);
+  let maskedWith: string[] | null = null;
+  return {
+    size: (): number => views.size,
+    async board(project: string): Promise<BoardView> {
+      const ctx = await context();
+      const known = await boards(() => fromDatabase(() => ctx.modules.read.readBoards(ctx.db)));
+      const read = () => readBoardView(ctx, project, known);
+      if (!known.boards.some((board) => board.project === project)) return read();
+      if (ctx.ids !== maskedWith) views.clear();
+      maskedWith = ctx.ids;
+      const keep = views.get(project) ?? keeper<BoardView>(now, keepMs);
+      views.set(project, keep);
+      return keep(read);
+    },
+  };
+}
+
+// ---------------------------------------------------------------- the route
+
+export const answerBoard = async (params: URLSearchParams, reads: BoardReads, log?: (line: string) => void): Promise<{ status: number; body: unknown }> => {
+  void [params, reads, log];
   throw new Error('not built yet');
 };
 
-export const nameLookup = (
-  readName: (sessionId: string) => unknown,
-  mask: (text: string) => string,
-  clean: (value: unknown) => string | null,
-): ((sessionId: string) => string | null) => notBuilt(readName, mask, clean);
-
-export const listedOrStop = (list: ListedIds): string[] => notBuilt(list);
-
-export const prTapRows = (feed: OpenPrFeed): BoardPrTap[] | null => notBuilt(feed);
-
-export const readActivityView = async (ctx: BoardContext, project: string, after?: string): Promise<BoardActivity> => notBuilt(ctx, project, after);
-
-export const createBoardStore = (
-  context: () => Promise<BoardContext>,
-  options?: { now?: () => number; keepMs?: number },
-): { board: (project: string) => Promise<BoardView>; size: () => number } => notBuilt(context, options);
-
-export const answerBoard = async (
-  params: URLSearchParams,
-  reads: BoardReads,
-  log?: (line: string) => void,
-): Promise<{ status: number; body: unknown }> => notBuilt(params, reads, log);
-
-/** The two numbers that prove the run-time load. The route uses it until the view is built. */
+/** The two numbers that prove the run-time load. The route uses it until its answers are built. */
 export async function readBoardVersion(project: string): Promise<{ contract: number; schema: number }> {
-  const [{ loadBoardModules }, { db }] = await Promise.all([import('@/server/sources/board-shared'), import('@/db')]);
-  const { read, mask } = await loadBoardModules();
+  const [{ read, mask }, { db }] = await Promise.all([loadBoardModules(), import('@/db')]);
   const board = await read.readBoard(db.$client, { project, nameOf: () => null, mask: () => mask.TOKEN });
   return { contract: read.CONTRACT_VERSION, schema: board.schema };
 }

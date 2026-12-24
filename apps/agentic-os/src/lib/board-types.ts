@@ -141,6 +141,9 @@ export type NeedsDaveRow =
 
 /** What waits for Dave: the column Waiting on Dave, each scheduled reminder that needs him, and the open PR taps. */
 export function needsDaveOf(board: Pick<BoardView, 'columns' | 'scheduled' | 'pr_taps'>): NeedsDaveRow[] {
-  void board;
-  throw new Error('not built yet');
+  return [
+    ...board.columns.waiting.map((lane) => ({ kind: 'lane' as const, lane })),
+    ...board.scheduled.filter((lane) => lane.remind_state === 'needs_dave').map((lane) => ({ kind: 'reminder' as const, lane })),
+    ...(board.pr_taps ?? []).map((tap) => ({ kind: 'pr-tap' as const, tap })),
+  ];
 }
