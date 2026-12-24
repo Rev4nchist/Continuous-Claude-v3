@@ -296,17 +296,20 @@ test('LP17 (aegis delta L2, critic 6): the PR key is canonical for the CCv3 repo
 //   LP22 landPickFromCard drops a guard of decisionUse, or takes a tap with no card            -> a newer tap or a gone slot is used up
 //   LP23 below HIGH, or for an app repo, the review question shows a card                      -> the band or the repo is not read
 const CARD = await import(pathToFileURL(path.join(HERE, 'lib', 'live-card.mjs')).href);
-const CARD_TEXT = `Approve and merge PR ${PR} at aaaaaaa?\nDoes: It prints one line.\nRisk HIGH\nCard made by session 3917a095.`;
-const saveCard = (t, over = {}) => CARD.cardTreeOf(CARD.writeLiveCard({ dir: t.cards, pr: PR, head: HEAD, band: 'HIGH', hold: true, prTitle: 'the title', text: CARD_TEXT, writer: '{}', title: '{}', by: '3917a095', ...over }).cardSha256);
+// The band of the five files comes from the live config, so it is read here and not written down: a card for another band is not shown.
+const BAND = JSON.parse(setup().run(['--json', '--no-ledger', '--pr', String(PR)]).stdout).auto.band;
+const CARD_TEXT = `Approve and merge PR ${PR} at aaaaaaa?\nDoes: It prints one line.\nRisk ${BAND}\nCard made by session 3917a095.`;
+const saveCard = (t, over = {}) => CARD.cardTreeOf(CARD.writeLiveCard({ dir: t.cards, pr: PR, head: HEAD, band: BAND, hold: true, prTitle: 'the title', text: CARD_TEXT, writer: '{}', title: '{}', by: '3917a095', ...over }).cardSha256);
 const RECOMMENDED = / \(Recommended\)$/;
 
-test('LP18: with the value on and a card at HIGH, the question starts with the whole card, recommends nothing, puts Keep as draft first, and its offer names the card', () => {
+test('LP18: with the value on and a card at HIGH or CRITICAL, the question starts with the whole card, recommends nothing, puts Keep as draft first, and its offer names the card', () => {
   const t = setup({ oneTap: 'on' });
   const tree = saveCard(t);
   const old = setup().ask();
   process.env.CCV3_DECISIONS_FILE = path.join(t.cards, '..', 'decisions.json');
   const spec = t.ask();
-  assert.ok(spec.question.startsWith(`${CARD_TEXT}\nPR #${PR}, band HIGH, 5 files.\n`), spec.question);
+  assert.ok(['HIGH', 'CRITICAL'].includes(BAND), `control: the band of the five files is ${BAND}`);
+  assert.ok(spec.question.startsWith(`${CARD_TEXT}\nPR #${PR}, band ${BAND}, 5 files.\n`), spec.question);
   assert.doesNotMatch(`${spec.question}\n${spec.options.map((o) => o.label).join('\n')}`, /recommended/i);
   assert.match(spec.options[0].label, /^Keep as draft/);
   assert.deepEqual(spec.options.map((o) => o.label).sort(), old.options.map((o) => o.label.replace(RECOMMENDED, '')).sort(), 'the rows are the rows of today');
@@ -335,8 +338,9 @@ test('LP20: each row of a card question is taken with its label, also when the c
   for (const { label } of labels.ask().options) {
     for (const change of ['none', 'gone', 'newer']) {
       const t = setup({ oneTap: 'on' });
-      saveCard(t);
+      const tree = saveCard(t);
       t.ask();
+      assert.equal(D.offerRead(review()).tree, tree, 'control: the question shows the card');
       tap(label, 'cli');
       if (change === 'gone') rmSync(t.cards, { recursive: true });
       if (change === 'newer') saveCard(t, { text: `${CARD_TEXT}\nnewer`, now: new Date(Date.now() + 60_000) });
@@ -382,7 +386,7 @@ test('LP22: landPickFromCard takes only the tap that was read: another label, a 
 test('LP23: the review question shows a card at HIGH and CRITICAL of a CCv3 PR only; a card for another band is not shown', async () => {
   const { reviewCardOf } = await import(pathToFileURL(ENGINE).href);
   const t = setup({ oneTap: 'on' });
-  saveCard(t);
+  saveCard(t, { band: 'HIGH' });
   const lines = [];
   const of = (band, over = {}) => reviewCardOf({ head: HEAD, auto: { band } }, { pr: PR, configOf: () => ({ oneTap: 'on' }), titleNow: () => 'the title', say: (line) => lines.push(line), ...over });
   assert.equal(of('HIGH').text, CARD_TEXT, 'control');
