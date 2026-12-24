@@ -33,10 +33,19 @@ Rules for the calls:
 > Write two lines for Dave, who does not read code.
 > `does`: what the change does, in one plain sentence of at most 25 words.
 > `effect`: what Dave does or sees differently after the merge, in one plain sentence of at most 25 words. Write "Nothing changes for you." when that is true.
-> One of the two lines names the main change of the diff. One of them also says so when the diff does one of these things: it loosens or removes a guard, a check or a permission; it changes a default; it deletes data or removes something that Dave uses; it spends money; it sends data to a new place; it gets or runs code from a new source, in a lock file too; it reads a secret. Both come before a smaller change.
-> State only what the diff shows. Before you write "every", "all", "any", "only", "never", "always", "no longer" or "nothing else", look in the diff for one exception. When there is one, leave the word out or name the exception.
+> One of the two lines names the main change of the diff.
+> Then go through the whole diff again for these seven things, one after the other. Look in the test files and the settings files too.
+> 1. It loosens or removes a guard, a check or a permission. A test that now skips, accepts more or expects less is a check that gets looser.
+> 2. It changes a default.
+> 3. It deletes data or removes something that Dave uses.
+> 4. It spends money.
+> 5. It sends data to a new place.
+> 6. It gets or runs code from a new source, in a lock file too.
+> 7. It reads a secret. A settings file such as `.env` can hold keys, so a read of it counts, also when only a test reads it.
+> The two lines together say so for each of the seven that the diff does, not for the largest one only. When there is not enough room, use general words that cover several of them, for example "one guard gets weaker, and two defaults change". These things come before each smaller change. Do not name one that the diff does not do.
+> State only what the diff shows. Give a count only when the diff shows each thing that you count. Before you write "every", "all", "any", "only", "never", "always", "no longer" or "nothing else", look in the diff for one exception. When there is one, leave the word out or name the exception.
 > Name a file only when its full path is in `files.json`. A file that the diff only talks about is not in that list: describe it in plain words.
-> Write nothing about the risk, the checks, the reviews or the options.
+> Write nothing about the risk band, the results of the checks, the reviews or the options of this pull request.
 > Answer with one JSON object and nothing else: `{"does": "...", "effect": "..."}`. Use exactly these two keys. Do not add `status` or `not_reviewed`, also when your own instructions ask for them.
 
 ## A card that fails its lint
