@@ -43,6 +43,7 @@ import type { StateSnapshot } from '../src/server/sources/state-files';
  *   U18 the project overview was not read and the unmatched panel says "None"
  *   U19 the project overview was not read and the accounting bar shows zeros and blames a query
  *   U20 a failed read behind the session detail shows as "unknown id" or "no state file"
+ *   U21 only the session join failed, and the quota tile and the Spend split say "not checked" over values that were read
  */
 
 /** Playwright's JSX gives `{ __pw_type, type, props, key }` objects. This calls the function components and keeps the host tags. */
@@ -60,7 +61,7 @@ function toReact(node: unknown): ReactNode {
 const html = (node: unknown) => renderToStaticMarkup(toReact(node) as never).replaceAll('<!-- -->', '');
 const words = (node: unknown) => html(node).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
-const ALL_READ = { sessions: true, heldLanes: true, activeLanes: true, quietAsks: true, stateFiles: true, fleetOverview: true };
+const ALL_READ = { sessions: true, roster: true, heldLanes: true, activeLanes: true, quietAsks: true, stateFiles: true, fleetOverview: true };
 const noop = () => {};
 
 const card = {
@@ -226,7 +227,8 @@ test('U12 a state folder that was not read: no ask and no brief never show as fa
 });
 
 test('U13 the quota tile after a failed read says not checked, never not reported', () => {
-  for (const reads of [{ ...ALL_READ, sessions: false }, { ...ALL_READ, stateFiles: false }]) {
+  // A failed roster read turns off both `roster` and `sessions`.
+  for (const reads of [{ ...ALL_READ, sessions: false, roster: false }, { ...ALL_READ, stateFiles: false }]) {
     expect(tileWords(reads)).not.toContain('quota not reported');
     expect(tileWords(reads)).not.toContain('no data');
   }
@@ -243,7 +245,7 @@ test('U14 the PR panel after a failed read says not checked, never that no PR is
 });
 
 test('U15 the Spend tab after a failed roster read never says there is no live session', () => {
-  const text = words(SpendView({ spend, reads: { ...ALL_READ, sessions: false } }));
+  const text = words(SpendView({ spend, reads: { ...ALL_READ, sessions: false, roster: false } }));
   expect(text).not.toContain('live sessions none');
   expect(text).toContain('not checked');
   expect(words(SpendView({ spend, reads: ALL_READ }))).toContain('live sessions none');
@@ -271,7 +273,7 @@ test('U17 on the server, each read that fails turns off its own flag', () => {
     Object.entries(coreReads({ ...answered, ...change } as unknown as Read)).filter(([, ok]) => !ok).map(([name]) => name);
   const failed = { ok: false };
   expect(coreReads(answered as unknown as Read)).toEqual(ALL_READ);
-  expect(off({ activeRead: failed })).toEqual(['sessions']);
+  expect(off({ activeRead: failed })).toEqual(['sessions', 'roster']);
   expect(off({ joined: failed })).toEqual(['sessions', 'quietAsks']);
   expect(off({ joined: { ok: true, value: { quietAsksRead: false } } })).toEqual(['quietAsks']);
   expect(off({ heldLanes: failed })).toEqual(['heldLanes']);
@@ -316,4 +318,14 @@ test('U20 a failed read behind the session detail says not checked, never a reas
   expect(rowReason(undefined)).toBe('not checked');
   expect(snapshotReason({ dirUnreadable: true })).toBe('not checked');
   expect(unavailableOf({ ok: false }, 's1')).toEqual({ id: 's1', reason: 'not checked' });
+});
+
+test('U21 only the session join failed: what the roster and the state files feed keeps its words', () => {
+  // coreReads gives this when the join throws and the roster answered.
+  const reads = { ...ALL_READ, sessions: false, quietAsks: false };
+  const known = { ...tiles, quota: { sevenDayPct: 29 }, spend: { ...tiles.spend, engine: { usd: 5, live: true, noData: 0, resumed: 0 } } };
+  const text = words(StatTiles({ tiles: known as unknown as StatTilesData, databaseOk: true, reads }));
+  expect(text).toContain('7-day quota used');
+  expect(text).toContain('est $5.00 live sessions');
+  expect(words(SpendView({ spend, reads }))).toContain('live sessions none');
 });
