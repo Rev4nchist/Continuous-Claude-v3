@@ -999,6 +999,14 @@ describe('G4 the model writes the store', () => {
     expect(denied({ tool_name: 'Write', tool_input: { file_path: '/repo/docs/decisions.json' }, cwd: '/repo' })).toBe(false);
     expect(denied({ tool_name: 'Edit', tool_input: { file_path: '/repo/src/a.ts' }, cwd: '/repo' })).toBe(false);
   });
+  it('denies a tool write to the tap reservations, their notes and the guard decision log, and passes a read', () => {
+    const reservations = 'C:/Users/dave/.claude/state/ccv3-mods/cli-skip-reservations.json';
+    for (const file of [reservations, `${reservations}.settle-0a1b`, 'C:/Users/dave/.claude/logs/guard-decisions.jsonl']) {
+      expect(denied({ tool_name: 'Write', tool_input: { file_path: file }, cwd: '/repo' }), file).toBe(true);
+      expect(denied(bash(`echo x >> ${file}`)), file).toBe(true);
+      expect(denied(bash(`cat ${file}`)), file).toBe(false);
+    }
+  });
   it('denies shell text that writes the store, and passes a read of it', () => {
     expect(denied(bash(`echo '{}' > ${storeFile}`))).toBe(true);
     expect(denied(pwsh(`Set-Content -Path ${storeFile} -Value '{}'`))).toBe(true);
