@@ -11,7 +11,7 @@ var __esm = (fn, res, err) => function __init() {
 };
 
 // src/shared/guard-log.ts
-import { appendFileSync, mkdirSync } from "fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
 function guardLogPath(env = process.env) {
@@ -81,6 +81,8 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
       source: guardSource(env)
     };
     if (agent) entry.agent_id = agent;
+    const toolUseId = pathText(input?.tool_use_id, 80);
+    if (toolUseId) entry.tool_use_id = toolUseId;
     const cwd = maskedPath(input?.cwd);
     if (cwd) entry.cwd = cwd;
     const mode = pathText(input?.permission_mode, 40);
@@ -484,7 +486,7 @@ var init_trace_boot = __esm({
 // src/coderabbit-guard.ts
 init_trace_boot();
 import { spawnSync } from "child_process";
-import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync2, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
+import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync2, realpathSync, renameSync, statSync as statSync2, unlinkSync, writeFileSync } from "fs";
 import { homedir as homedir3, tmpdir } from "os";
 import { dirname as dirname2, join as join3, resolve as resolve3 } from "path";
 
@@ -2131,7 +2133,7 @@ function configDeny(cwd, files) {
     if (namesAnswerKey(abs) || namesAnswerKey(real)) return `${DENY_PREFIX} a --config file is sent to the service and it is answer-key`;
     if (budgetOut()) return cannotCheck("the time budget ended");
     try {
-      if (statSync(real).isDirectory()) return WAY_OUT;
+      if (statSync2(real).isDirectory()) return WAY_OUT;
     } catch {
       return cannotCheck("a --config file cannot be read");
     }
@@ -2244,7 +2246,7 @@ async function folderDeny(command, ps, cwd) {
   }
   if (budgetOut()) return cannotCheck("the time budget ended");
   try {
-    if (!statSync(cwd).isDirectory()) return cannotCheck("the folder the review runs in is not a folder");
+    if (!statSync2(cwd).isDirectory()) return cannotCheck("the folder the review runs in is not a folder");
   } catch {
     return cannotCheck("the folder the review runs in does not exist");
   }

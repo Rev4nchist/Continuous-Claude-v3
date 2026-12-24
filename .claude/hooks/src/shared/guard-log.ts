@@ -39,7 +39,7 @@
  * Fail-open: any logging error is swallowed. A log bug must never block a tool call.
  */
 
-import { appendFileSync, mkdirSync } from 'fs';
+import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { dirname, join } from 'path';
 
@@ -51,6 +51,8 @@ export interface GuardInput {
   tool_name?: string;
   session_id?: string;
   agent_id?: string;
+  /** The id of the tool call. A row carries it so a later hook can tell a refused call from a running one (card tap-spend-after-create). */
+  tool_use_id?: string;
   cwd?: string;
   permission_mode?: string;
   /** file_path (Read, Edit, Write), subagent_type (Agent), skill (Skill). Set it, or leave it to be read from tool_input. */
@@ -245,6 +247,8 @@ export function logGuardDecision(
       source: guardSource(env),
     };
     if (agent) entry.agent_id = agent;
+    const toolUseId = pathText(input?.tool_use_id, 80);
+    if (toolUseId) entry.tool_use_id = toolUseId;
     const cwd = maskedPath(input?.cwd);
     if (cwd) entry.cwd = cwd;
     const mode = pathText(input?.permission_mode, 40);
@@ -257,6 +261,31 @@ export function logGuardDecision(
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     appendFileSync(path, JSON.stringify(entry) + '\n', { mode: 0o600 });
   } catch { /* logging never blocks a tool call */ }
+}
+
+const DENIED_TAIL_BYTES = 262_144;
+
+/**
+ * True when a PreToolUse hook logged a deny for this tool_use_id (card tap-spend-after-create). Reads the tail of the log.
+ * A row with no tool_use_id (an old row) never matches. Any read problem is false: the caller then keeps the reservation (fail closed).
+ */
+export function guardDeniedFor(toolUseId: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!toolUseId) return false;
+  try {
+    const path = guardLogPath(env);
+    const size = statSync(path).size;
+    const len = Math.min(size, DENIED_TAIL_BYTES);
+    const buf = Buffer.alloc(len);
+    const fd = openSync(path, 'r');
+    try { readSync(fd, buf, 0, len, size - len); } finally { closeSync(fd); }
+    return buf.toString('utf8').split('\n').some((line) => {
+      if (!line.includes(toolUseId)) return false;
+      try {
+        const row = JSON.parse(line) as { tool_use_id?: unknown; decision?: unknown };
+        return row.tool_use_id === toolUseId && row.decision === 'deny';
+      } catch { return false; }
+    });
+  } catch { return false; }
 }
 
 const ERROR_FIELD_CHARS = 200;
