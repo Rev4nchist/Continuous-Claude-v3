@@ -1006,6 +1006,12 @@ describe('G4 the model writes the store', () => {
       expect(denied(bash(`echo x >> ${file}`)), file).toBe(true);
       expect(denied(bash(`cat ${file}`)), file).toBe(false);
     }
+    const log = 'C:/Users/dave/.claude/logs/guard-decisions.jsonl';
+    // A copy out only reads the file; a copy onto it, and inline code that can write, are writes.
+    for (const file of [reservations, log]) expect(denied(bash(`cp ${file} /tmp/copy.json`)), file).toBe(false);
+    expect(denied(bash(`cp /tmp/copy.json ${log}`))).toBe(true);
+    expect(denied(bash(`node -e "require('fs').createWriteStream('${log}',{flags:'a'}).end('x')"`))).toBe(true);
+    expect(denied(bash(`node -e "console.log(require('fs').readFileSync('${log}','utf8'))"`))).toBe(false);
   });
   it('denies shell text that writes the store, and passes a read of it', () => {
     expect(denied(bash(`echo '{}' > ${storeFile}`))).toBe(true);
