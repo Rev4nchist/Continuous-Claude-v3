@@ -308,6 +308,64 @@ test('FI12 (finding 5): a --gate argument with a shell character is refused, fai
   assert.equal(cli(['--repo', scratchRepo(), '--gate', 'node --test --test-name-pattern=ok']).status, 0);
 });
 
+// ---- Card factory-init-pnpm ----
+// Ways it can fail: a pnpm app gets the npm install; the runner has no pnpm; the version floats; a version text reaches the `run:` line unchecked;
+// an npm app with a stray pnpm lockfile changes.
+const ciOf = (plan) => plan.writes.find((w) => w.path === '.github/workflows/ci.yml').content;
+const runLines = (ci) => [...ci.matchAll(/^ {8}run: (.+)$/gm)].map((m) => m[1]);
+/** A scratch app with one dependency and the named (empty) lock files. */
+function appWith(locks, extra = {}) {
+  const dir = scratchRepo({ devDependencies: { typescript: '5.9.3' }, ...extra });
+  for (const f of locks) fs.writeFileSync(path.join(dir, f), f.endsWith('.json') ? '{}' : 'lockfileVersion: "9.0"\n');
+  return dir;
+}
+
+test('FI13: a pnpm app gets pnpm on the runner in the exact version of package.json, then a frozen install, then the gate', () => {
+  for (const field of ['pnpm@10.22.0', 'pnpm@10.22.0+sha512.0a1b2c']) {
+    const plan = planInit({ root: appWith(['pnpm-lock.yaml'], { packageManager: field }), name: 'rev4nchist/p' });
+    assert.equal(plan.refusal, null);
+    assert.deepEqual(runLines(ciOf(plan)), ['npm install -g pnpm@10.22.0', 'pnpm install --frozen-lockfile', 'node --test'], field);
+  }
+  const noLock = planInit({ root: appWith([], { packageManager: 'pnpm@10.22.0' }), name: 'rev4nchist/p' });
+  assert.deepEqual(runLines(ciOf(noLock)), ['npm install -g pnpm@10.22.0', 'pnpm install', 'node --test'], 'a frozen install needs a lock file');
+});
+
+test('FI14: a pnpm app with no exact version in packageManager is refused with exit 1, and nothing is written', () => {
+  const cases = [{}, { packageManager: 'pnpm' }, { packageManager: 'pnpm@latest' }, { packageManager: 'pnpm@^10.0.0' }, { packageManager: 'pnpm@10' }, { packageManager: 'pnpm@10.22.0 && echo x' }, { packageManager: 'pnpm@10.22.0\necho x' }];
+  for (const extra of cases) {
+    const dir = appWith(['pnpm-lock.yaml'], extra);
+    const r = cli(['--repo', dir, '--apply']);
+    assert.equal(r.status, 1, `${JSON.stringify(extra)}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /packageManager/, 'the refusal names the field to set');
+    assert.equal(fs.existsSync(path.join(dir, '.github')), false, 'a refusal writes nothing');
+  }
+});
+
+test('FI15: package-lock.json with no pnpm field stays an npm app, also beside a pnpm lock file', () => {
+  for (const locks of [['package-lock.json'], ['package-lock.json', 'pnpm-lock.yaml']]) {
+    assert.deepEqual(runLines(ciOf(planInit({ root: appWith(locks), name: 'rev4nchist/n' }))), ['npm ci', 'node --test'], locks.join(' + '));
+  }
+});
+
+test('FI16: the CI file of an npm app keeps its text byte for byte (the pinned checkout line aside)', () => {
+  const before = [
+    '# .github/workflows/ci.yml. The job name "checks" is the status check of the branch rule.', 'name: ci', 'on:', '  pull_request:', '    branches: [main]',
+    '  push:', '    branches: [main]', 'permissions:', '  contents: read', 'jobs:', '  checks:', '    runs-on: ubuntu-latest', '    steps:', '      - uses: PINNED',
+    '        with:', '          persist-credentials: false', '      - name: install', '        run: npm ci', '      - name: tests', '        run: npm test', ''].join('\n');
+  const dir = appWith(['package-lock.json'], { scripts: { test: 'vitest run' } });
+  assert.equal(ciOf(planInit({ root: dir, name: 'rev4nchist/n' })).replace(/uses: actions\/checkout@.+/, 'uses: PINNED'), before);
+});
+
+test('FI17: a pnpm app gets the default gate `npm test`; a gate typed as pnpm stays, with a note that the local check cannot start it on Windows', () => {
+  const dir = appWith(['pnpm-lock.yaml'], { packageManager: 'pnpm@10.22.0', scripts: { test: 'vitest run' } });
+  const byDefault = planInit({ root: dir, name: 'rev4nchist/p' });
+  assert.deepEqual(byDefault.gates.map((g) => [g.cmd, g.args]), [['npm', ['test']]]);
+  assert.ok(!byDefault.notes.some((l) => l.includes('Windows')), byDefault.notes.join('\n'));
+  const typed = planInit({ root: dir, name: 'rev4nchist/p', gates: ['pnpm test'] });
+  assert.deepEqual(typed.gates.map((g) => [g.cmd, g.args]), [['pnpm', ['test']]]);
+  assert.ok(typed.notes.some((l) => l.includes('pnpm test') && l.includes('Windows') && l.includes('npm test')), typed.notes.join('\n'));
+});
+
 /** Text that must never reach a new project's files: it is CCv3 workflow text, not the app's. */
 const CCV3_TEXT = [
   [/dave/i, 'a personal name'],
