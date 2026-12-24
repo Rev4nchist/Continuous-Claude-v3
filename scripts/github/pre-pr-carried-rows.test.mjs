@@ -7,9 +7,10 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { STAMP_REL } from './pre-pr.mjs';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
-import { HERE, REPO_ROOT, git, makeRepo, NO_ENV, prePr } from './pre-pr-partial-run.fixtures.mjs';
+import { CONFIG, HERE, REPO_ROOT, SUMMARY_OK, git, makeRepo, NO_ENV, okExec, prePr } from './pre-pr-partial-run.fixtures.mjs';
 
 registerTempCleanup();
 
@@ -57,6 +58,78 @@ test('SKL2: the void marker has the time of the failure, not the start time of t
   const marker = JSON.parse(readFileSync(`${stampFile}.void`, 'utf8'));
   assert.ok(Date.parse(marker.at) > Date.parse(oldAt), 'the marker is newer than the old stamp although the run start time was older');
   assert.ok(Date.now() - Date.parse(marker.at) < 120_000, 'the marker time is the time of the failure');
+});
+
+// Card prflow-one-tap: a run that dies in the middle must not leave the stamp of an earlier run. The stamp used to go only at the END of a run, so the old one stayed valid for
+// 24 hours for the same head and body. It now goes when the base is pinned. How that can fail, one row each:
+//   SKL21  an error after the pin keeps the old stamp                    -> the removal goes back to the end of the run
+//   SKL22  a stop signal or a hard kill keeps it                         -> the removal moves into an error or exit handler
+//   SKL23  the stamp lock is held at the pin and no void marker goes down -> the result of the removal is not used
+//   SKL24  a stop BEFORE the pin, or a preflight, removes it             -> the removal moves to the first line, or into code that a preflight shares
+// Exit 75 (no place, a dead host) keeps it too: the first row of pre-pr-run-lock.test.mjs.
+/** A repo with the good stamp of a passing run at its head, and the text of that stamp. */
+async function stampedRepo() {
+  const repo = makeRepo();
+  const good = await prePr(repo);
+  assert.equal(good.result.ok, true, good.result.lines.join('\n'));
+  const stampFile = path.join(repo.dir, STAMP_REL);
+  const text = readFileSync(stampFile, 'utf8');
+  assert.equal(JSON.parse(text).head, repo.head, 'control: the stamp of the first run is good for this head');
+  return { repo, stampFile, text };
+}
+const breaksIn = (seam) => ({ [seam]: () => { throw new Error(`${seam} broke`); } });
+
+test('SKL21: a second run that stops by an error after the base is pinned leaves no stamp of the first run', async () => {
+  const { repo, stampFile } = await stampedRepo();
+  await assert.rejects(prePr(repo, breaksIn('envCheck')), /envCheck broke/);
+  assert.equal(existsSync(stampFile), false);
+});
+
+test('SKL22: a stop signal and a hard kill in the middle of a second run leave no stamp of the first run', async () => {
+  const { repo, stampFile, text } = await stampedRepo();
+  const temp = makeTempDir('prepr-skl22-'); // a killed child runs no cleanup, so its own temp folders go into this one
+  const script = path.join(temp, 'child.mjs');
+  const url = (f) => JSON.stringify(pathToFileURL(path.join(HERE, f)).href);
+  // process.emit runs the real signal handlers of a run: Windows cannot deliver a SIGTERM to a node handler. SIGKILL runs no handler at all.
+  writeFileSync(script, `import { installRunLockHandlers } from ${url('pre-pr.mjs')};
+import { prePr } from ${url('pre-pr-partial-run.fixtures.mjs')};
+const [dir, how] = process.argv.slice(2);
+installRunLockHandlers();
+await prePr({ dir }, { envCheck: () => { console.log('READY'); if (how === 'SIGKILL') process.kill(process.pid, how); else process.emit(how); } });
+console.log('STILL ALIVE');
+`);
+  for (const how of ['SIGTERM', 'SIGKILL']) {
+    writeFileSync(stampFile, text);
+    const r = spawnSync(process.execPath, [script, repo.dir, how], { encoding: 'utf8', timeout: 60_000, windowsHide: true, env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp, RUN_LOCK_DIR: path.join(temp, 'locks') } });
+    assert.match(r.stdout, /READY/, r.stderr);
+    assert.doesNotMatch(r.stdout, /STILL ALIVE/, `control: ${how} ended the run in the middle`);
+    assert.equal(existsSync(stampFile), false, `${how}: the old stamp is gone`);
+  }
+});
+
+test('SKL23: the stamp lock is held when the base is pinned and the run then dies: the void marker is newer than the old stamp', async () => {
+  const { repo, stampFile, text } = await stampedRepo();
+  writeFileSync(`${stampFile}.lock`, `${process.pid} held-by-the-test`);
+  const prior = process.env.PRE_PR_STAMP_LOCK_WAIT_MS;
+  process.env.PRE_PR_STAMP_LOCK_WAIT_MS = '100';
+  const said = [];
+  try {
+    await assert.rejects(prePr(repo, { ...breaksIn('envCheck'), log: (line) => said.push(line) }), /envCheck broke/);
+  } finally { if (prior === undefined) delete process.env.PRE_PR_STAMP_LOCK_WAIT_MS; else process.env.PRE_PR_STAMP_LOCK_WAIT_MS = prior; unlinkSync(`${stampFile}.lock`); }
+  const marker = JSON.parse(readFileSync(`${stampFile}.void`, 'utf8'));
+  assert.equal(marker.void, true);
+  assert.ok(Date.parse(marker.at) > Date.parse(JSON.parse(text).at), 'the gate hook refuses a stamp that is not newer than the marker');
+  assert.match(said.join('\n'), /the stamp lock is held: the old stamp was not removed/, 'the run says so');
+});
+
+test('SKL24: a stop before the base is pinned and a preflight keep the stamp: nothing ran on the head', async () => {
+  const { repo, stampFile, text } = await stampedRepo();
+  await assert.rejects(prePr(repo, breaksIn('fetch')), /fetch broke/);
+  assert.equal(readFileSync(stampFile, 'utf8'), text, 'an error before the pin');
+  const { runPreflight } = await import('./pre-pr.mjs');
+  const pf = await runPreflight({ root: repo.dir, config: CONFIG, bodyText: 'Proof type: docs\n', exec: okExec(), fetch: () => null, envCheck: NO_ENV, summaryCheck: SUMMARY_OK, skipCr: true });
+  assert.equal(pf.ok, true, pf.lines.join('\n'));
+  assert.equal(readFileSync(stampFile, 'utf8'), text, 'a preflight that passes');
 });
 
 test('SKL3: a failing run at the head drops the review pick and Land tap that a carry put there, and keeps every other row (counsel E-1)', async () => {

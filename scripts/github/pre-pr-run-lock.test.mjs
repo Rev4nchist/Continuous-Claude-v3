@@ -12,7 +12,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,8 +50,12 @@ const locks = (store) => readdirSync(store).filter((f) => f.endsWith('.lock') &&
 test('grant mode: a refused start stops before any gate, says why, and leaves no lock', () => {
   const sb = sandbox();
   writeFileSync(join(sb.store, 'MODE'), 'grant');
+  const stamp = join(sb.repo, '.claude', 'cache', 'pre-pr', 'stamp.json');
+  mkdirSync(dirname(stamp), { recursive: true });
+  writeFileSync(stamp, '{"old":"stamp"}');
   const r = run(sb, ['--body', sb.body], LOW_MEMORY);
   const out = `${r.stdout}\n${r.stderr}`;
+  assert.equal(readFileSync(stamp, 'utf8'), '{"old":"stamp"}', 'nothing ran on the head, so the stamp of the earlier run stays (it fails when the removal moves before the lock)');
   assert.equal(r.status, 75, out); // 75 is "the lock says wait"; exit 3 stays pre-pr's own "stopped by an error"
   assert.match(out, /run-lock: WAIT .*free memory 2\.5 GB under 3 GB/); // other reasons (an unlocked run) may come too on a busy machine
   assert.match(out, /try again after \d\d:\d\d \S+/); // the zone name comes from the system: CST, CDT, UTC or GMT+1
