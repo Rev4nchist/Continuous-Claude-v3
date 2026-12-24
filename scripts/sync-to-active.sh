@@ -195,7 +195,9 @@ if $SYNC_ON_MAIN && ! $DRY_RUN && { [[ -e "$REPO_ROOT/.git" ]] || git -C "$REPO_
         if [[ -n "$gh_head" ]]; then
             git -C "$REPO_ROOT" merge-base --is-ancestor "$gh_head" refs/remotes/fork/main 2>/dev/null && gh_ok=true
             if ! $gh_ok; then
-                gh_remote="$(GIT_TERMINAL_PROMPT=0 timeout 20 git -C "$REPO_ROOT" ls-remote fork refs/heads/main 2>/dev/null | cut -f1)"
+                # Never Git Bash `timeout` here: it can end programs of other sessions. git's own limit (under 1000 bytes a second for 20 s)
+                # ends a slow transfer. The three no-prompt settings stop a login window that would wait for ever.
+                gh_remote="$(GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never git -c credential.interactive=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 -C "$REPO_ROOT" ls-remote fork refs/heads/main 2>/dev/null | cut -f1)"
                 [[ -n "$gh_remote" && "$gh_remote" == "$gh_head" ]] && gh_ok=true
             fi
         fi
