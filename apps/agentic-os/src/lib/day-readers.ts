@@ -2,7 +2,7 @@
  * The day readers of the home (card agentic-os-day-readers): today's lands, the session table and the Stuck line.
  * A pure function: no file, no clock, no server. Facts from the facts file of scripts/pages/collect-facts.mjs, no second collector.
  * The notes of the seat (today-notes.json) add two things, as on the Today page: the goal of a session, and which old asks are answered.
- * They have no day check, like the Today page: both belong to a lane, not to a day.
+ * A goal has no day check, like the Today page. An answered ask follows answeredAsks (waiting-list.ts), the rule of the home list too.
  *
  * The words and the times match the Today page (scripts/pages/today-render.mjs): e2e/day-readers.spec.ts renders that page for the same
  * facts and notes and compares each cell and each Stuck text. The app cannot import a script outside apps/agentic-os, so the few rules are copied
@@ -15,7 +15,9 @@
  *   Stuck     needs the `lane-export` source too: the collector computes it from the board.
  */
 
-export type DayLand = { pr: number | null; sha: string; mergedAt: string; lanes: string[]; ci: string };
+import { answeredAsks } from './waiting-list';
+
+export type DayLand ={ pr: number | null; sha: string; mergedAt: string; lanes: string[]; ci: string };
 export type DaySession = {
   lane: string;
   holder: string;
@@ -137,20 +139,19 @@ function sessionsReader(facts: Record<string, unknown>, day: string | null, note
   return reader;
 }
 
-/** The old asks that the notes mark "none": answered, so not stuck (stuckEntries of today-render.mjs). */
-function answeredAsks(facts: Record<string, unknown>, notes: unknown): number {
+/** The answered asks among those the collector counts as stuck (over the limit): they leave the count (stuckEntries of today-render.mjs). */
+function answeredOverLimit(facts: Record<string, unknown>, notes: unknown): number {
   const board = facts.board;
-  if (!isRecord(notes) || !isRecord(board) || !isRecord(board.asks) || !Array.isArray(board.asks.rows)) return 0;
-  return board.asks.rows.filter(
-    (r) => isRecord(r) && typeof r.id === 'string' && finite(r.age_days) && r.age_days > ASK_LIMIT_DAYS && entry(notes.decisions, r.id)?.action === 'none',
-  ).length;
+  if (!isRecord(board) || !isRecord(board.asks) || !Array.isArray(board.asks.rows)) return 0;
+  const answered = answeredAsks(facts, notes);
+  return board.asks.rows.filter((r) => isRecord(r) && finite(r.age_days) && r.age_days > ASK_LIMIT_DAYS && answered.has(text(r.id) ?? '')).length;
 }
 
 function stuckReader(facts: Record<string, unknown>, notes: unknown): DayReaders['stuck'] {
   const reader: DayReaders['stuck'] = { checked: false, visible: true, items: [] };
   if (!Array.isArray(facts.stuck) || !sourceOk(facts, 'lane-export')) return reader;
   reader.checked = true;
-  const answered = answeredAsks(facts, notes);
+  const answered = answeredOverLimit(facts, notes);
   for (const row of facts.stuck) {
     const kind = isRecord(row) ? text(row.kind) : null;
     if (!isRecord(row) || kind === null || !finite(row.n)) continue;
