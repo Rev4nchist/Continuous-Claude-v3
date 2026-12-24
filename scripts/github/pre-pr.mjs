@@ -520,7 +520,8 @@ export const SURFACES = [
   { id: 'github-scripts', globs: ['scripts/github/**'], gates: [GITHUB_TESTS, nodeTest('github-lib-tests', 'scripts/github/lib/*.test.mjs', 5 * MIN), nodeTest('local-review-tests', 'scripts/github/local-review/**/*.test.mjs', 5 * MIN)] },
   // Dependency row: scripts/github tests read scripts/coordination (CI github-tests caught a drift that #343 never ran locally).
   // Only github-tests, not the lib and local-review suites. scripts/github/pre-pr.mjs is already owned by github-scripts above.
-  { id: 'github-deps', globs: ['scripts/coordination/**'], gates: [GITHUB_TESTS] },
+  // The guards too: pre-pr.cases.mjs runs the built guards inside github-tests, so a guard change must run them before CI does.
+  { id: 'github-deps', globs: ['scripts/coordination/**', '.claude/hooks/src/decision-gate.ts', '.claude/hooks/src/pre-pr-gate.ts', '.claude/hooks/src/shared/create-reader.ts', '.claude/hooks/dist/decision-gate.mjs', '.claude/hooks/dist/pre-pr-gate.mjs'], gates: [GITHUB_TESTS] },
   // The trex-tests gate went in step 3 of card coord-test-gate-coverage (Dave, 2026-11-17): scripts/trex does not exist, so it ran nothing.
   // test-map.mjs keeps its own gate test-map-tests in the checks-scripts surface.
   {
