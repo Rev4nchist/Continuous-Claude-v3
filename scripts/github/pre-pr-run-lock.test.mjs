@@ -45,14 +45,19 @@ const LOW_MEMORY = { RUN_LOCK_TEST_SAMPLES: JSON.stringify({ free: [2.5, 2.5, 2.
 const run =(sb, args, env = {}) => spawnSync(process.execPath, [PRE_PR, ...args], {
   cwd: sb.repo, encoding: 'utf8', timeout: 120_000, env: { ...process.env, PRE_PR_NET_CHECK: 'off', RUN_LOCK_DIR: sb.store, RUN_LOCK_TEST_SAMPLES: SAMPLES, ...env },
 });
+/** Puts the stamp of an earlier run into the repo. A start that is refused must leave it as it is: nothing ran on the head. */
+function oldStamp(sb) {
+  const stamp = join(sb.repo, '.claude', 'cache', 'pre-pr', 'stamp.json');
+  mkdirSync(dirname(stamp), { recursive: true });
+  writeFileSync(stamp, '{"old":"stamp"}');
+  return stamp;
+}
 const locks = (store) => readdirSync(store).filter((f) => f.endsWith('.lock') && f !== 'gate.lock');
 
 test('grant mode: a refused start stops before any gate, says why, and leaves no lock', () => {
   const sb = sandbox();
   writeFileSync(join(sb.store, 'MODE'), 'grant');
-  const stamp = join(sb.repo, '.claude', 'cache', 'pre-pr', 'stamp.json');
-  mkdirSync(dirname(stamp), { recursive: true });
-  writeFileSync(stamp, '{"old":"stamp"}');
+  const stamp = oldStamp(sb);
   const r = run(sb, ['--body', sb.body], LOW_MEMORY);
   const out = `${r.stdout}\n${r.stderr}`;
   assert.equal(readFileSync(stamp, 'utf8'), '{"old":"stamp"}', 'nothing ran on the head, so the stamp of the earlier run stays (it fails when the removal moves before the lock)');
@@ -133,8 +138,10 @@ function netRun(sb, args, up) {
 test('net check: a dead host stops the run before it asks for a place, and is named', () => {
   // Fails if main() no longer calls netCheck, or calls it after takeRunLock.
   const sb = sandbox();
+  const stamp = oldStamp(sb);
   const r = netRun(sb, [], false);
   assert.equal(r.status, 75, r.out);
+  assert.equal(readFileSync(stamp, 'utf8'), '{"old":"stamp"}', 'nothing ran on the head, so the stamp of the earlier run stays');
   assert.match(r.out, /no answer within \d+ ms from github\.com/);
   assert.doesNotMatch(r.out, /run-lock:|git:branch|RESULT/, 'no place asked, no check ran');
   assert.equal(locks(sb.store).length, 0);
