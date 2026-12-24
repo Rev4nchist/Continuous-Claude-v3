@@ -107,6 +107,8 @@ async function setup(o: Opts = {}) {
     const payload = extra.raw ?? JSON.stringify({ tool_name: extra.tool ?? 'Bash', tool_input: { command }, cwd: extra.cwd ?? dir, session_id: 's-cr-built' });
     // HOME and USERPROFILE point at the temp folder: the built hooks must not read Dave's live ~/.claude/state flags (critic 07).
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: dir, USERPROFILE: dir, CCV3_DECISIONS_FILE: file, CCV3_GUARD_DECISIONS_LOG: join(dir, 'guard.jsonl') };
+    // The rows test an attended run. A runner's own CI=true (or a subagent's variables) locks SKIP_ overrides; a row that wants that sets it below.
+    for (const k of ['CI', 'CLAUDE_AGENT_ID', 'CLAUDE_CODE_SESSION_ATTENDED']) delete env[k];
     // A PATH override must replace every spelling of the key (Windows keeps it as Path), or the child sees two.
     if (extra.env?.PATH !== undefined) for (const k of Object.keys(env)) if (k.toLowerCase() === 'path') delete env[k];
     Object.assign(env, extra.env ?? {});
