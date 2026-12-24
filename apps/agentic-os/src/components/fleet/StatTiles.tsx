@@ -1,9 +1,9 @@
-import type { StatTiles as StatTilesData } from '@/server/queries/mission-control';
+import type { CoreReads, StatTiles as StatTilesData } from '@/server/queries/mission-control';
 
 import { cn } from '@/lib/utils';
 import { engineKind } from '@/server/queries/spend-fold';
 
-import { costLabel, formatCount, formatUsd } from './format';
+import { ALL_READ, costLabel, formatCount, formatUsd, NOT_CHECKED } from './format';
 
 type Tone = 'plain' | 'warn' | 'bad';
 
@@ -63,21 +63,25 @@ function openPrsTile(tiles: StatTilesData): Tile {
   };
 }
 
-function buildTiles(tiles: StatTilesData, databaseOk: boolean): Tile[] {
+function buildTiles(tiles: StatTilesData, databaseOk: boolean, reads: CoreReads): Tile[] {
   const { quota, spend, breaks } = tiles;
   return [
     {
       label: 'Live',
       // Database down: the count is the last good read and may be old. The alert above says so; the tile shows "-".
-      value: databaseOk ? formatCount(tiles.liveSessions) : '-',
+      value: databaseOk && reads.sessions ? formatCount(tiles.liveSessions) : '-',
       tone: 'plain',
-      lines: [{ text: `working ${tiles.working}, waiting ${tiles.waiting}` }],
+      lines: [{ text: reads.sessions ? `working ${tiles.working}, waiting ${tiles.waiting}` : NOT_CHECKED }],
     },
     {
       label: 'Needs Dave',
-      value: formatCount(tiles.needsDave),
+      value: reads.sessions ? formatCount(tiles.needsDave) : '-',
       tone: tiles.needsDave > 0 ? 'warn' : 'plain',
-      lines: [{ text: `blocked ${tiles.blocked}, quiet ${tiles.quiet}`, tone: tiles.blocked > 0 ? 'bad' : 'plain' }],
+      lines: [
+        reads.sessions
+          ? { text: `blocked ${tiles.blocked}, quiet ${tiles.quiet}`, tone: tiles.blocked > 0 ? 'bad' : 'plain' }
+          : { text: NOT_CHECKED },
+      ],
     },
     {
       label: 'Quota and spend',
@@ -96,18 +100,27 @@ function buildTiles(tiles: StatTilesData, databaseOk: boolean): Tile[] {
     },
     {
       label: 'Rule breaks',
-      value: formatCount(breaks.distinct),
+      // The breaks are folded from the state files of the live sessions: with no roster there is nothing to fold.
+      value: reads.sessions ? formatCount(breaks.distinct) : '-',
       tone: breaks.distinct > 0 ? 'bad' : 'plain',
       title: 'requested effort, not applied',
-      lines:
-        breaks.runs === 0
+      lines: !reads.sessions
+        ? [{ text: NOT_CHECKED }]
+        : breaks.runs === 0
           ? [{ text: 'no runs' }]
           : [
               { text: `haiku in subagents ${breaks.haiku}, sonnet<high ${breaks.sonnetLow}, drift ${breaks.drift}` },
               { text: `drift checked on ${breaks.driftChecked} of ${breaks.runs} runs`, tone: 'plain' },
             ],
     },
-    { label: 'Active lanes', value: formatCount(tiles.activeLanes), tone: 'plain', lines: [], desktopOnly: true },
+    {
+      label: 'Active lanes',
+      value: reads.activeLanes ? formatCount(tiles.activeLanes) : '-',
+      tone: 'plain',
+      caption: reads.activeLanes ? undefined : NOT_CHECKED,
+      lines: [],
+      desktopOnly: true,
+    },
     openPrsTile(tiles),
   ];
 }
@@ -120,10 +133,10 @@ function buildTiles(tiles: StatTilesData, databaseOk: boolean): Tile[] {
  * is red above zero, Quota and spend is amber at 80% quota or a $150 session. Money here is an
  * estimate at API rates: the header says so.
  */
-export function StatTiles({ tiles, databaseOk }: { tiles: StatTilesData; databaseOk: boolean }) {
+export function StatTiles({ tiles, databaseOk, reads = ALL_READ }: { tiles: StatTilesData; databaseOk: boolean; reads?: CoreReads }) {
   return (
     <div data-testid="stat-tiles" className="flex flex-wrap gap-2.5">
-      {buildTiles(tiles, databaseOk).map((item) => (
+      {buildTiles(tiles, databaseOk, reads).map((item) => (
         <div
           key={item.label}
           data-testid="stat-tile"

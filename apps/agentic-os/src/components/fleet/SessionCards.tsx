@@ -1,8 +1,8 @@
-import type { SessionCard } from '@/server/queries/mission-control';
+import type { CoreReads, SessionCard } from '@/server/queries/mission-control';
 
 import { cn } from '@/lib/utils';
 
-import { chipTone, chipWord, formatAgo, formatLease, leaseTone, waitingLine } from './format';
+import { ALL_READ, chipTone, chipWord, formatAgo, formatLease, leaseTone, waitingLine } from './format';
 import { SessionLabel } from './SessionLabel';
 
 /** A state file older than this is shown as stale on the card. */
@@ -34,13 +34,20 @@ export function SessionCards({
   onClear,
   selectedId,
   onSelect,
+  reads = ALL_READ,
 }: {
   cards: SessionCard[];
   filter: SessionFilter | null;
   onClear: () => void;
   selectedId: string | null;
   onSelect: (id: string) => void;
+  reads?: CoreReads;
 }) {
+  const empty =
+    filter !== null
+      ? `No live sessions in ${filter.label}.`
+      : 'No live sessions. A session shows here within 15 minutes of its last sign of life.';
+
   return (
     <section data-testid="session-cards" className="rounded-md border bg-card">
       <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b px-3 py-2 text-xs text-muted-foreground">
@@ -72,9 +79,7 @@ export function SessionCards({
 
         {cards.length === 0 ? (
           <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground [overflow-wrap:anywhere]">
-            {filter !== null
-              ? `No live sessions in ${filter.label}.`
-              : 'No live sessions. A session shows here within 15 minutes of its last sign of life.'}
+            {reads.sessions ? empty : 'Live sessions not checked: the read failed.'}
           </p>
         ) : (
           <ul className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))]">
@@ -84,6 +89,7 @@ export function SessionCards({
                 card={card}
                 selected={card.id === selectedId}
                 onSelect={onSelect}
+                lanesRead={reads.heldLanes}
               />
             ))}
           </ul>
@@ -97,10 +103,12 @@ function SessionCardItem({
   card,
   selected,
   onSelect,
+  lanesRead,
 }: {
   card: SessionCard;
   selected: boolean;
   onSelect: (id: string) => void;
+  lanesRead: boolean;
 }) {
   // One rule for "waits on Dave": an open, fresh ask. The Ready for Dave strip and the Needs Dave tile use it
   // too (fleet-sessions.ts). The chip alone does not count: it is a state word, not a question.
@@ -169,7 +177,7 @@ function SessionCardItem({
           title={card.goal ?? undefined}
           className={cn('min-w-0 flex-1 truncate', card.goal === null && 'text-muted-foreground')}
         >
-          {card.goal ?? 'No goal yet'}
+          {card.goal ?? (lanesRead ? 'No goal yet' : 'Goal not checked')}
         </span>{' '}
         {(card.goalSource === 'lane' || card.goalSource === 'parsed') && (
           <span data-testid="session-card-goal-tag" className="shrink-0 text-[0.6875rem] text-muted-foreground">
@@ -194,7 +202,7 @@ function SessionCardItem({
       <span data-testid="session-card-lanes" className="block space-y-0.5">
         {card.lanes.length === 0 && (
           <span data-testid="session-card-no-lanes" className="block text-xs text-muted-foreground">
-            No lane held
+            {lanesRead ? 'No lane held' : 'Lanes not checked'}
           </span>
         )}
         {card.lanes.map((lane) => {
