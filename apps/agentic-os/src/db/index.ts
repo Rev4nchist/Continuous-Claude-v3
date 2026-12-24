@@ -68,14 +68,13 @@ function createPool(): Pool {
 }
 
 /**
- * Next's dev server re-evaluates modules on every hot reload. Without this cache
- * each reload leaks a fresh pool and its connections, and Postgres runs out of
- * slots after a few minutes of editing — a shared-database problem, not just a
- * local annoyance.
+ * ONE pool for the whole process, in every mode. Next evaluates this module more than once: the dev server on each hot reload,
+ * and a production build once for each server bundle that imports it. Each extra pool holds up to 8 more connections, the app's
+ * database user may hold 10, and Postgres then refuses a read (card app-home-one-db-pool).
  */
 const globalForDb = globalThis as unknown as { __agenticOsPool?: Pool };
 const pool = globalForDb.__agenticOsPool ?? createPool();
-if (process.env.NODE_ENV !== 'production') globalForDb.__agenticOsPool = pool;
+globalForDb.__agenticOsPool = pool;
 
 /**
  * Both schemas are composed HERE rather than in `src/db/schema/index.ts`,
