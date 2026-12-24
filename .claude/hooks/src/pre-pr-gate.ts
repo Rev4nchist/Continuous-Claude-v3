@@ -839,11 +839,13 @@ function openPrDecided(deps: Deps, key: string, head: string): boolean {
   } catch { return false; }
 }
 
-/** decisions.spendAfterCreate: the cli-skip tap is reserved at the allow and spent at PostToolUse. Only a literal true turns it on; Dave sets it with the PostToolUse registration. */
-function spendAfterCreate(deps: Deps, cwd: string): boolean {
+/** decisions.spendAfterCreate: the cli-skip tap is reserved at the allow and spent at PostToolUse. Only a literal true turns it on; Dave sets it with the PostToolUse registration.
+ *  Read from the home copy only, as decision-gate reads a flag that relaxes a rule: a branch cannot turn it on for itself with no registration. */
+function spendAfterCreate(deps: Deps): boolean {
   try {
     const home = deps.env.USERPROFILE || deps.env.HOME || homedir();
-    return routerFlag(cwd || '.', deps.readFile, home, 'decisions', 'spendAfterCreate');
+    const cfg = JSON.parse(deps.readFile(join(home, 'continuous-claude', 'review-router.config.json')) ?? 'null') as { decisions?: { spendAfterCreate?: unknown } } | null;
+    return cfg?.decisions?.spendAfterCreate === true;
   } catch { return false; }
 }
 
@@ -855,8 +857,12 @@ function decisionsEnforced(deps: Deps, dir: string): boolean {
   } catch { return true; }
 }
 
-/** Said when Dave's cli-skip tap is recorded but his open-pr tap is not: the tap stays unused and the create must ask the second question first. */
-const heldTapText = (branch: string): string => `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. This create also needs his open-pr tap, because decision-gate refuses it without that tap. Ask it with node scripts/github/ship-ask.mjs open-pr --branch ${branch} --gate-denied --json, pass the question to AskUserQuestion word for word, then run the create alone. Do not run pre-pr.mjs again: the stamp is fine`;
+/** One shell word in single quotes. A quote inside is written the way the shell of the call reads it. */
+const oneWord = (text: string, shell: 'bash' | 'pwsh'): string => `'${text.replaceAll("'", shell === 'pwsh' ? "''" : String.raw`'\''`)}'`;
+
+/** Said when Dave's cli-skip tap is recorded but his open-pr tap is not: the tap stays unused and the create must ask the second question first.
+ *  `folder` holds the stamp: ship-ask reads the stamp of the folder it runs in, which for a linked worktree is not the folder of the command. */
+const heldTapText = (branch: string, folder: string, shell: 'bash' | 'pwsh'): string => `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. This create also needs his open-pr tap, because decision-gate refuses it without that tap. Ask it from the folder of the stamp: cd ${oneWord(folder, shell)}, then node scripts/github/ship-ask.mjs open-pr --branch ${oneWord(branch, shell)} --gate-denied --json. Pass the question to AskUserQuestion word for word, then run the create alone. Do not run pre-pr.mjs again: the stamp is fine`;
 
 /** The one body file the old reading finds: the whole text (every other segment counts) and the open's own segment (the file belongs to the create) must agree. */
 function oldBodyPath(ctx: Ctx): string | null {
@@ -894,14 +900,20 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
       const label = key === null ? null : cliSkipLabelOf(deps, key, head);
       if (key === null || label === null) return false;
       // The tap counts only when the open-pr tap is there too: decision-gate denies the same create without it, and a tap used on a refused create is lost.
-      // decision-gate demands the open-pr tap only where decisions.enforce is the literal true (E3): the same reader, the config of the folder of the command.
-      if (decisionsEnforced(deps, dir) && !openPrDecided(deps, key, head)) { held = heldTapText(key.slice(key.indexOf('@') + 1)); return false; }
+      // decision-gate demands the open-pr tap only where decisions.enforce is the literal true (E3): the same reader, and the same folder, the payload cwd.
+      if (decisionsEnforced(deps, ctx.cwd) && !openPrDecided(deps, key, head)) { held = heldTapText(key.slice(key.indexOf('@') + 1), r, shell); return false; }
       relied = { key, head, label };
       return true;
     };
-    const problem = stampProblem(deps.readFile(join(r, STAMP_REL)), head, deps.now(), body, decided, deps.readFile(`${join(r, STAMP_REL)}.void`));
-    // A held tap says only what to do about the tap: the old text sends the builder back to a paid CLI run the case does not need.
-    return { problem: problem !== null && held !== null ? held : problem, held: held !== null, relied };
+    const stampText = deps.readFile(join(r, STAMP_REL));
+    const voidText = deps.readFile(`${join(r, STAMP_REL)}.void`);
+    const at = deps.now();
+    const problem = stampProblem(stampText, head, at, body, decided, voidText);
+    if (held === null) return { problem, held: false, relied };
+    // A held tap says only what to do about the tap (the old text sends the builder back to a paid CLI run the case does not need),
+    // so it speaks only when the tap is all that is missing.
+    const rest = stampProblem(stampText, head, at, body, () => true, voidText);
+    return { problem: rest ?? held, held: rest === null, relied };
   });
   const passed = checks.find((c) => c.problem === null);
   if (!passed) {
@@ -1048,7 +1060,7 @@ export function handle(raw: string, deps: Deps): string {
       const toolUseId = typeof input.tool_use_id === 'string' ? input.tool_use_id : '';
       const reserve = deps.decisionReserve;
       const tap = { step: 'cli-skip' as const, key: d.usedCliSkip.key, head: d.usedCliSkip.head, label: d.usedCliSkip.label };
-      const after = reserve !== undefined && spendAfterCreate(deps, typeof input.cwd === 'string' ? input.cwd : '');
+      const after = reserve !== undefined && spendAfterCreate(deps);
       // With the flag on, a payload with no tool_use_id cannot be reserved and must not spend beside a live reservation (critic M4): it is refused.
       const used = after
         ? (toolUseId ? reserve({ ...tap, toolUseId, now: deps.now(), voidIf: deps.guardDenied }) : { ok: false, reason: 'no-tool-use-id' })
@@ -1250,7 +1262,8 @@ export function handlePost(raw: string, deps: Deps): string {
     const tool = input.tool_name || input.tool || '';
     const id = typeof input.tool_use_id === 'string' ? input.tool_use_id : '';
     if (!COMMAND_TOOLS.has(tool) || !id || !deps.decisionSettle) return '{}';
-    if (!isPrOpenCommand(blankInertQuotes(commandOf(input), tool))) return '{}';
+    // The same reader that let the create reserve (create-reader.ts). A narrower text match would leave an accepted create unsettled, and its tap unspent.
+    if (!mayOpenPr(commandOf(input))) return '{}';
     const failed = input.hook_event_name === 'PostToolUseFailure' || exitFailed(input.tool_response);
     const text = `${responseText(input.tool_response)}\n${typeof input.error === 'string' ? input.error : ''}`;
     // A refused duplicate prints the URL of the PR that exists: that create opened nothing (critic M2).
