@@ -2728,3 +2728,27 @@ test('BC5 DPAPI text saved as UTF-16 with a byte order mark passes, as the wrapp
   const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`${BLOB}\r\n`, 'utf16le')]);
   assert.equal(credentialRow({ stored: utf16 }).status, 'PASS');
 });
+
+// A full day file is not a stopped tracer: the writer drops rows at its cap and leaves a .dropped counter for that day.
+const dropCounter = (fx, ms) => put(join(fx.home, '.claude', 'cache', `hook-trace-${iso(ms).slice(0, 10)}.dropped`), '{"dropped":5}\n');
+
+test('hooks:trace-fresh is a WARN that says the day file is full when rows are old, activity is fresh and that day has a drop counter', () => {
+  const fx = fixture();
+  put(probeFile(fx), jsonl([{ ts: iso(60000), hook: 'identity-probe' }]));
+  dropTrace(fx);
+  writeTrace(fx, [{ ts: iso(60000 + 31 * 60000), name: 'identity-probe', source: 'live' }]);
+  dropCounter(fx, 60000);
+  const c = traceCheck(fx);
+  assert.equal(c.status, 'WARN', c.detail);
+  assert.match(c.detail, /full/);
+});
+
+test('hooks:trace-fresh stays FAIL for old rows when only an earlier day has a drop counter', () => {
+  const fx = fixture();
+  put(probeFile(fx), jsonl([{ ts: iso(60000), hook: 'identity-probe' }]));
+  dropTrace(fx);
+  writeTrace(fx, [{ ts: iso(60000 + 31 * 60000), name: 'identity-probe', source: 'live' }]);
+  dropCounter(fx, 3 * 86400000);
+  const c = traceCheck(fx);
+  assert.equal(c.status, 'FAIL', c.detail);
+});
