@@ -34,7 +34,7 @@ The comment above `breakDeadGate` in `run-lock.mjs` already names the window of 
 - Only these sizes are checked: two sessions, one lane, three claims; two runs (three in the gap case), one place.
 - Time is not a number. "The lease ended" may happen at any moment. A real 90 minutes or 5 minutes is not checked.
 - The claim is one step because one `UPDATE` locks the row in Postgres. The model takes that as given.
-- Not in the lane model: `adopt`, `done`, `park`, the seat override, dependencies, the `re-` pack rules.
+- Not in the lane model: `adopt`, `done`, `park`, the seat override, dependencies, the `re-` pack rules, and messages. So the woken holder case does not know that the prompt hook lists the lane events of other sessions.
 - Not in the run lock model: the 120 second age limit of the gate, wait records and their queue, `break`, memory and load, a failed process read.
 - With two runs, the second read before the move and the look at the text before the remove change nothing. The model cannot say that they are needed.
 - No liveness: no rule says that a run gets its place at last.
