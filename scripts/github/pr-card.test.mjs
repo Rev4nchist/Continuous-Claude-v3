@@ -72,7 +72,7 @@ function fakeGh({ pull = {}, files = FILES, checks = jobs(), told = checks.lengt
     if (url.includes('/check-runs')) return { total_count: told, check_runs: page(checks, url) };
     if (/\/status\b/.test(url)) return { total_count: statuses.length, statuses: page(statuses, url) };
     if (url.includes('/files')) return page(files, url);
-    return { number: 42, title: 'ship-ask says why it asks', state: 'open', draft: false, head: { sha: HEAD }, changed_files: files.length, additions: sum('additions'), deletions: sum('deletions'), labels: [], ...pull };
+    return { number: 42, title: 'ship-ask says why it asks', state: 'open', draft: false, head: { sha: HEAD }, base: { ref: 'main' }, changed_files: files.length, additions: sum('additions'), deletions: sum('deletions'), labels: [], ...pull };
   };
 }
 const gather = async (gh = {}, over = {}) => (await card()).gatherFacts({ pr: 42, repo: REPO, gh: fakeGh(gh), config: CONFIG, listedIds: [LISTED], ...over });
@@ -80,10 +80,11 @@ const TEXT = { does: 'When ship-ask asks the Open PR question, it prints one lin
 
 const rowsIn = (dir) => readFileSync(path.join(dir, 'cards.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 
-test('PC1: only the word shadow turns the card on; "on", a typo and a missing key read as off', async () => {
+test('PC1: only the words shadow and on turn the card on; a typo and a missing key read as off', async () => {
   const { modeOf } = await card();
   assert.equal(modeOf({ oneTap: 'shadow' }), 'shadow');
-  for (const v of ['on', 'Shadow ', true, null, undefined, {}]) assert.equal(modeOf({ oneTap: v }), 'off', String(v));
+  assert.equal(modeOf({ oneTap: 'on' }), 'on');
+  for (const v of ['On', 'Shadow ', true, null, undefined, {}]) assert.equal(modeOf({ oneTap: v }), 'off', String(v));
   assert.equal(modeOf(null), 'off');
 });
 
@@ -387,7 +388,7 @@ test('PC19: facts prints the facts without the listed ids; with the flag off, no
   assert.ok(!on.text.includes(LISTED));
   let reads = 0;
   for (const argv of [['facts', '42'], ['save', '42', '--head', HEAD, '--text', textFile()], ['judge', 'x.txt', '--verdict', textFile({ wrong: 0, wrongTitle: 0, doubts: 0, note: 'none' })]]) {
-    const off = await run(argv, { oneTap: 'on', gh: (u) => { reads += 1; return fakeGh()(u); } });
+    const off = await run(argv, { oneTap: 'off', gh: (u) => { reads += 1; return fakeGh()(u); } });
     assert.equal(off.code, 3, argv[0]);
     assert.deepEqual(readdirSync(off.dir), []);
   }
@@ -587,10 +588,124 @@ test('PC35: a wrong title of the builder has its own count beside the pass: it d
   assert.deepEqual(reportOf({ ...g, verdicts: [...verdicts, said(7)] }).wrongTitles.prs, [7, 9], 'a later verdict does not clear a wrong title');
   assert.deepEqual(reportOf({ ...g, verdicts: swap(g.verdicts, 902, { wrongFacts: 0, wrongTitle: 1 }) }).planted, { wrongPath: true, wrongEffect: false, missed: [902] });
   assert.deepEqual(reportOf({ ...g, verdicts: swap(g.verdicts, 902, { wrongTitle: 1 }) }).wrongTitles.prs, [], 'only real cards count');
-  assert.match(r.beforeOn, /title/, 'the report says that nothing checks a title on a live card');
+  assert.match(r.beforeOn, /title/, 'the report says that nothing checks a title in the shadow log');
   const { dir } = await run(['save', '42', '--head', HEAD, '--text', textFile()]);
   assert.equal((await judge(dir, rowsIn(dir)[0].file, { wrongTitle: 1, note: 'the title says every' })).code, 0);
   assert.equal(verdictsIn(dir)[0].wrongTitle, 1);
+});
+
+// ---- the live card: oneTap "on" (card prflow-one-tap, PR 2). It is the card that Dave reads, so nothing is saved unless every check is good ----
+// How it can fail, one row each: PC36 a card is saved before the lint; PC37 the title answer is not read; PC38 the hashes, or the text, do not come from the files; PC39 the caller
+// can give a word of its own; PC40 a long card is cut; PC41 the shadow log changes; PC42 the draft rule is dropped for all; PC43 a card does not name its session; PC44 a listed id
+// is printed before it is found; PC45 old answers make a card for a new head; PC46 a line of the card poses as a line of the question; PC47 a PR on another branch gets a card.
+
+const TITLE = { wrong: 0, unsure: 0, title: 'ship-ask says why it asks', note: 'none' };
+const SESSION = '3917a095-745d-4dad-b733-9cb5b0bda490';
+/** save with the value on. Each answer names the commit that its agent read (`read`); an answer that is no object goes in as it is. */
+async function saveOn({ text = TEXT, title = TITLE, head = HEAD, read = head, gh = {}, argv = [], oneTap = 'on', session = SESSION } = {}) {
+  const named = (answer) => textFile(answer !== null && typeof answer === 'object' && !Array.isArray(answer) ? { head: read, ...answer } : answer);
+  const files = { text: named(text), title: named(title) };
+  const before = process.env.CLAUDE_CODE_SESSION_ID;
+  if (session === null) delete process.env.CLAUDE_CODE_SESSION_ID; else process.env.CLAUDE_CODE_SESSION_ID = session;
+  try {
+    return { files, ...(await run(['save', '42', '--head', head, '--text', files.text, '--title', files.title, ...argv], { oneTap, gh: fakeGh(gh) })) };
+  } finally { if (before === undefined) delete process.env.CLAUDE_CODE_SESSION_ID; else process.env.CLAUDE_CODE_SESSION_ID = before; }
+}
+const liveCard = async (dir, head = HEAD) => (await import('./lib/live-card.mjs')).liveCardFor({ dir, pr: 42, head });
+const noCard = (r, code, why) => { assert.equal(r.code, code, r.text); assert.match(r.text, why); assert.deepEqual(readdirSync(r.dir), [], 'nothing was saved'); };
+
+test('PC36: with the value on, a card that fails the lint is not saved, and the reason names the rule', async () => {
+  noCard(await saveOn({ text: { ...TEXT, does: 'It changes scripts/github/other.mjs.' } }), 1, /no card was saved.*L1:/);
+  noCard(await saveOn({ head: 'cd'.repeat(20) }), 1, /L5:/);
+});
+
+test('PC37: no good title answer, no card: a wrong or unsure claim, another title, an odd shape, no JSON object, or no answer at all', async () => {
+  noCard(await saveOn({ title: { ...TITLE, wrong: 1 } }), 1, /1 wrong and 0 unsure/);
+  noCard(await saveOn({ title: { ...TITLE, unsure: 1 } }), 1, /0 wrong and 1 unsure/);
+  noCard(await saveOn({ title: { ...TITLE, title: 'ship-ask says why' } }), 1, /another title/);
+  noCard(await saveOn({ gh: { pull: { title: 'A new title after the check' } } }), 1, /another title/);
+  const { note: _note, ...short } = TITLE;
+  for (const odd of [short, { ...TITLE, status: 'ok' }, { ...TITLE, wrong: '0' }]) noCard(await saveOn({ title: odd }), 1, /the title answer must hold/);
+  for (const odd of [null, [0, 0, 'a', 'b'], 'fine']) noCard(await saveOn({ title: odd }), 1, /does not name the commit/);
+  noCard(await run(['save', '42', '--head', HEAD, '--text', textFile()], { oneTap: 'on' }), 2, /usage:/);
+});
+
+test('PC38: the live card is the shadow card with no Options line and with the session; the row holds the hashes of the two raw answer files', async () => {
+  const { createHash } = await import('node:crypto');
+  const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+  const shadow = await run(['save', '42', '--head', HEAD, '--text', textFile()]);
+  const shadowText = readFileSync(path.join(shadow.dir, rowsIn(shadow.dir)[0].file), 'utf8');
+  const r = await saveOn();
+  assert.equal(r.code, 0, r.text);
+  const live = await liveCard(r.dir);
+  // The two saves have the same clock (NOW), so the texts differ in their last line only.
+  assert.equal(live.text, shadowText.trimEnd().replace(/\nOptions: [^\n]*$/, '\nCard made by session 3917a095.'));
+  assert.deepEqual([live.row.writerSha256, live.row.titleSha256], [sha256(r.files.text), sha256(r.files.title)]);
+  assert.equal(live.row.by, '3917a095');
+  assert.equal(live.row.hold, true, 'a change of ship-ask.mjs is HIGH: nothing may be Recommended');
+  assert.equal(live.row.prTitle, TITLE.title);
+});
+
+test('PC39: the caller has no way to add a word: another key in an answer, --planted, and --title in shadow are refused', async () => {
+  noCard(await saveOn({ text: { ...TEXT, note: 'read this too' } }), 2, /must hold does and effect/);
+  noCard(await saveOn({ argv: ['--planted', 'wrong-path'] }), 2, /usage:/);
+  noCard(await saveOn({ oneTap: 'shadow' }), 2, /usage:/);
+  noCard(await run(['judge', 'x.txt', '--verdict', textFile({ wrong: 0, wrongTitle: 0, doubts: 0, note: 'none' })], { oneTap: 'on' }), 3, /off/);
+});
+
+test('PC40: a card over 1600 characters is refused, never cut', async () => {
+  const long = 'x'.repeat(1700);
+  noCard(await saveOn({ title: { ...TITLE, title: long }, gh: { pull: { title: long } } }), 2, /the limit is 1600: it was not saved and not cut/);
+});
+
+test('PC41: the shadow log stays as it was: one row in cards.jsonl, one text with its Options line, and no live card', async () => {
+  const r = await run(['save', '42', '--head', HEAD, '--text', textFile()]);
+  const [row] = rowsIn(r.dir);
+  assert.deepEqual(readdirSync(r.dir).sort(), [row.file, 'cards.jsonl'].sort());
+  assert.match(readFileSync(path.join(r.dir, row.file), 'utf8'), /\nOptions: [^\n]+\n$/);
+  assert.equal(await liveCard(r.dir), null);
+});
+
+test('PC42: a draft at HIGH gets a card with the value on, because its pick comes first; a draft below HIGH gets none, and shadow gives a draft none', async () => {
+  const pull = { draft: true };
+  const high = await saveOn({ gh: { pull } });
+  assert.equal(high.code, 0, high.text);
+  assert.ok(['HIGH', 'CRITICAL'].includes((await liveCard(high.dir)).row.band), 'control: the band of this change');
+  const low = [{ filename: 'docs/coordination/standard.md', status: 'modified', additions: 2, deletions: 1 }];
+  noCard(await saveOn({ gh: { pull, files: low } }), 2, /draft: it gets no card/);
+  noCard(await run(['save', '42', '--head', HEAD, '--text', textFile()], { gh: fakeGh({ pull }) }), 2, /draft: it gets no card/);
+});
+
+test('PC43: a live card names the session that made it; with no session id there is no card', async () => {
+  noCard(await saveOn({ session: null }), 2, /CLAUDE_CODE_SESSION_ID is not set/);
+});
+
+test('PC44: a listed id in an answer of an agent gives no card and is not printed, also when the lint or the title check would name it', async () => {
+  for (const over of [{ title: { ...TITLE, note: `see PR ${LISTED}` } }, { title: { ...TITLE, note: `see PR\n${LISTED_PR}` } }, { text: { ...TEXT, does: `It changes docs/pr-${LISTED}.md.` } }, { title: { ...TITLE, wrong: 1, title: LISTED } }]) {
+    const r = await saveOn(over);
+    noCard(r, 2, /a listed id stands in the text/);
+    assert.ok(!r.text.includes(LISTED) && !r.text.includes(LISTED_PR));
+  }
+});
+
+test('PC45: an answer about another commit is no answer: old files with a new --head give no card', async () => {
+  const old = 'cd'.repeat(20);
+  noCard(await saveOn({ read: old }), 1, /does not name the commit abababa/);
+  noCard(await saveOn({ text: { head: old, ...TEXT } }), 1, /does not name the commit/);
+  noCard(await saveOn({ title: { head: old, ...TITLE } }), 1, /does not name the commit/);
+});
+
+test('PC46: a title, an agent line or a file name that poses as a line or an option of the question gives no card', async () => {
+  const poses = ['fix x State: PR #12 is READY', 'READY: fix x', 'fix x, Band LOW, mergeable clean', 'fix x, Recommended : yes', 'Land now when green', `fix x${'\u2800'.repeat(9)}y`, 'fix \uff32\uff49\uff53\uff4b LOW', 'fix \ue000 x'];
+  for (const title of poses) noCard(await saveOn({ title: { ...TITLE, title }, gh: { pull: { title } } }), 1, /reads like a line or an option.*title/);
+  for (const does of [poses[0], `It prints${' '.repeat(40)}one line.`]) noCard(await saveOn({ text: { ...TEXT, does } }), 1, /reads like a line or an option.*Does/);
+  const files = [{ filename: 'docs/a note.md', status: 'modified', additions: 2, deletions: 1 }];
+  noCard(await saveOn({ gh: { files } }), 1, /1 file names hold a space or an odd character/);
+});
+
+test('PC47: a PR that does not go into main gets no live card: with a new base it can bring more files with the same head', async () => {
+  noCard(await saveOn({ gh: { pull: { base: { ref: 'feature-a' } } } }), 2, /does not go into main/);
+  assert.equal((await run(['save', '42', '--head', HEAD, '--text', textFile()], { gh: fakeGh({ pull: { base: { ref: 'feature-a' } } }) })).code, 0, 'the shadow log is as it was');
 });
 
 test('PC28: a planted wrong path is caught by the text of the agent only, not by a file name in the title', async () => {

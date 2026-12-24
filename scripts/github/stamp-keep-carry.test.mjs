@@ -41,6 +41,18 @@ test('SK9: the carry (folder only) moves the stamp and the unused review pick an
   assert.ok(readText(store).length > 0 && readText(log).includes('"kind":"carry"'), 'one carry line is in the decision log');
 });
 
+test('SK9b: a carried pick and Land tap keep the card they name, so the land step still checks the text that Dave read (card prflow-one-tap, PR 2)', async () => {
+  const { s, d } = await carrySetup();
+  const card = `card:${'c'.repeat(64)}`;
+  for (const step of ['review', 'land']) {
+    assert.equal(d.offerWrite({ step, key: KEY, head: s.stampHead, spec: spec('Keep open'), tree: card, cwd: '/x' }).ok, true);
+    assert.equal(d.decisionRecord({ step, key: KEY, head: s.stampHead, label: 'Keep open', entry: 'cli' }).ok, true);
+  }
+  const r = await carry(s);
+  assert.equal(r.ok, true, r.why);
+  for (const step of ['review', 'land']) assert.equal(d.decisionRowRead({ step, key: KEY, head: s.newHead })?.tree, card, step);
+});
+
 test('SK10: open-pr, paid-round, cli-skip and a used row are not carried', async () => {
   const { s, d } = await carrySetup();
   const BRANCH = 'Rev4nchist/Continuous-Claude-v3@card';

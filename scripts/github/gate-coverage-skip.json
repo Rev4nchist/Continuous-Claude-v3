@@ -584,6 +584,10 @@
       "reason": "pre-pr gate only; CI has no step"
     },
     {
+      "path": "scripts/github/lib/live-card.test.mjs",
+      "reason": "pre-pr gate only; CI has no step"
+    },
+    {
       "path": "scripts/github/lib/osv-advisory.test.mjs",
       "reason": "pre-pr gate only; CI has no step"
     },

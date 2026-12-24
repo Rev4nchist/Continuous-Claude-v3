@@ -18,7 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DEFAULT_REPO } from './review-router.mjs';
@@ -51,7 +51,7 @@ const ROW = /^No review, land when READY/;
 const review = () => ({ step: 'review', key: KEY, head: HEAD });
 const land = (head = HEAD) => ({ step: 'land', key: KEY, head });
 
-function setup({ capacity = null, labels = [], paths = FIVE } = {}) {
+function setup({ capacity = null, labels = [], paths = FIVE, oneTap = 'shadow' } = {}) {
   const dir = makeTempDir('land-pick-');
   const state = path.join(dir, 'pre-pr');
   mkdirSync(state, { recursive: true });
@@ -62,9 +62,11 @@ function setup({ capacity = null, labels = [], paths = FIVE } = {}) {
   const stamp = { head: HEAD, body_sha256: BODY_SHA, results: [{ step: 'git:branch', status: 'PASS', detail: 'ok' }] };
   writeFileSync(factsFile, JSON.stringify({ head: HEAD, now: NOW, stamp, files: paths.map((filename) => ({ filename, additions: 10, deletions: 0 })), cli: { bySeverity: { minor: 1 } }, dependabot: false, config_drift: false, labels, ...(capacity ? { capacity } : {}) }));
   writeFileSync(bodyFile, BODY_TEXT);
-  writeFileSync(cfgFile, JSON.stringify({ ...LIVE, deep_enabled: false, greptile: { ...LIVE.greptile, credits_used_manual: null }, coderabbit: { ...LIVE.coderabbit, reviews_7d_manual: null, reviews_7d_manual_date: null }, checkpoint: { ...LIVE.checkpoint, autoConfirm: false, ledger: true } }));
+  writeFileSync(cfgFile, JSON.stringify({ ...LIVE, oneTap, deep_enabled: false, greptile: { ...LIVE.greptile, credits_used_manual: null }, coderabbit: { ...LIVE.coderabbit, reviews_7d_manual: null, reviews_7d_manual_date: null }, checkpoint: { ...LIVE.checkpoint, autoConfirm: false, ledger: true } }));
   // `pr view` answers FAKE_GH_HEAD as the PR head; with no FAKE_GH_HEAD it fails like an unreachable GitHub.
+  // `pr view --json title` (the PR card, oneTap "on") answers the title of the saved cards.
   writeFileSync(fakeGh, [
+    "if (process.argv.includes('title')) { console.log(JSON.stringify({ title: 'the title' })); process.exit(0); }",
     "if (!process.env.FAKE_GH_HEAD) { console.error('network down'); process.exit(1); }",
     "console.log(JSON.stringify({ headRefOid: process.env.FAKE_GH_HEAD, isDraft: true, number: 349 }));",
     '',
@@ -76,7 +78,8 @@ function setup({ capacity = null, labels = [], paths = FIVE } = {}) {
   const ask = () => { const r = run(['--json', '--pr', String(PR)]); assert.equal(r.status, 0, `${r.stdout} ${r.stderr}`); return JSON.parse(r.stdout).ledger.ask; };
   const confirm = (pathway, over = {}, by = 'dave') => run(['--confirm', pathway, '--by', by, '--body', bodyFile, '--pr', String(PR)], over);
   const drop = () => spawnSync(process.execPath, [ENGINE, '--drop-taps', '--pr', String(PR)], { encoding: 'utf8', cwd: dir, env: env() });
-  return { ask, confirm, drop, run, bodyFile, pathwayFile: path.join(state, 'pathway.json') };
+  const step = () => { const r = run(['--json', '--pr', String(PR)]); assert.equal(r.status, 0, `${r.stdout} ${r.stderr}`); return JSON.parse(r.stdout).ledger; };
+  return { ask, confirm, drop, run, step, cards: path.join(dir, 'pr-cards'), bodyFile, pathwayFile: path.join(state, 'pathway.json') };
 }
 
 const labelOf = (spec, re) => spec.options.find((o) => re.test(o.label))?.label;
@@ -283,6 +286,140 @@ test('LP16 (aegis delta L1): a Land refusal made AFTER the pick tap stays; the p
 test('LP17 (aegis delta L2, critic 6): the PR key is canonical for the CCv3 repo in any spelling or none, and the app repo keeps its own', () => {
   for (const repo of [undefined, null, '', DEFAULT_REPO, DEFAULT_REPO.toLowerCase(), DEFAULT_REPO.toUpperCase()]) assert.equal(D.prKeyOf(PR, repo), KEY, String(repo));
   assert.equal(D.prKeyOf(PR, 'acme/app-x'), `acme/app-x#${PR}`);
+});
+
+// ---- the PR card on this question: oneTap "on" (card prflow-one-tap, PR 2). How it can fail, one row each ----
+//   LP18 the question keeps the summary, recommends something, or its offer holds no card      -> the card is not read, or its tree is not written
+//   LP19 the land row of the pick has no card, or the review tap stays                         -> runConfirm uses the old use for a card tap
+//   LP20 a tap on any row is asked again, because its label is judged against the old labels   -> the check does not know that the question showed a card
+//   LP21 the value shadow changes the question, the offer or the land row                      -> the value is not read
+//   LP22 landPickFromCard drops a guard of decisionUse, or takes a tap with no card            -> a newer tap or a gone slot is used up
+//   LP23 below HIGH, or for an app repo, the review question shows a card                      -> the band or the repo is not read
+const CARD = await import(pathToFileURL(path.join(HERE, 'lib', 'live-card.mjs')).href);
+const CARD_TEXT = `Approve and merge PR ${PR} at aaaaaaa?\nDoes: It prints one line.\nRisk HIGH\nCard made by session 3917a095.`;
+const saveCard = (t, over = {}) => CARD.cardTreeOf(CARD.writeLiveCard({ dir: t.cards, pr: PR, head: HEAD, band: 'HIGH', hold: true, prTitle: 'the title', text: CARD_TEXT, writer: '{}', title: '{}', by: '3917a095', ...over }).cardSha256);
+const RECOMMENDED = / \(Recommended\)$/;
+
+test('LP18: with the value on and a card at HIGH, the question starts with the whole card, recommends nothing, puts Keep as draft first, and its offer names the card', () => {
+  const t = setup({ oneTap: 'on' });
+  const tree = saveCard(t);
+  const old = setup().ask();
+  process.env.CCV3_DECISIONS_FILE = path.join(t.cards, '..', 'decisions.json');
+  const spec = t.ask();
+  assert.ok(spec.question.startsWith(`${CARD_TEXT}\nPR #${PR}, band HIGH, 5 files.\n`), spec.question);
+  assert.doesNotMatch(`${spec.question}\n${spec.options.map((o) => o.label).join('\n')}`, /recommended/i);
+  assert.match(spec.options[0].label, /^Keep as draft/);
+  assert.deepEqual(spec.options.map((o) => o.label).sort(), old.options.map((o) => o.label.replace(RECOMMENDED, '')).sort(), 'the rows are the rows of today');
+  assert.equal(D.offerRead(review()).tree, tree);
+});
+
+test('LP19: the pick "No review, land when READY" on a card gives a land row with the same card; the land needs that card on the disk, also after the value went back', () => {
+  const t = setup({ oneTap: 'on' });
+  const tree = saveCard(t);
+  tap(labelOf(t.ask(), ROW), 'cli');
+  const tapAt = D.decisionRowRead(review()).tapAt;
+  const r = t.confirm('none', { FAKE_GH_HEAD: HEAD });
+  assert.equal(r.status, 0, `${r.stdout} ${r.stderr}`);
+  assert.equal(D.decisionRowRead(review()), null, 'the review tap is used up');
+  const row = D.decisionRowRead(land());
+  assert.deepEqual([row.label, row.tapAt, row.entry, row.tree], [LAND_PICK_LABEL, tapAt, 'cli', tree]);
+  const verdict = () => LAND.landVerdict({ pr: PR, repo: DEFAULT_REPO, head: HEAD });
+  assert.equal(verdict().ok, true, verdict().text);
+  writeFileSync(path.join(t.cards, `${PR}-${tree.slice('card:'.length)}.txt`), 'another text');
+  assert.equal(verdict().ok, false, 'this checkout has oneTap shadow, and the card is still checked');
+});
+
+test('LP20: each row of a card question is taken with its label, also when the card is gone or a new one was saved between the tap and the second call', () => {
+  const labels = setup({ oneTap: 'on' });
+  saveCard(labels);
+  for (const { label } of labels.ask().options) {
+    for (const change of ['none', 'gone', 'newer']) {
+      const t = setup({ oneTap: 'on' });
+      saveCard(t);
+      t.ask();
+      tap(label, 'cli');
+      if (change === 'gone') rmSync(t.cards, { recursive: true });
+      if (change === 'newer') saveCard(t, { text: `${CARD_TEXT}\nnewer`, now: new Date(Date.now() + 60_000) });
+      const { state, note } = t.step();
+      assert.equal(state, /^Keep as draft/.test(label) ? 'kept-draft' : 'record', `${label}, card ${change}: ${note ?? ''}`);
+    }
+  }
+});
+
+test('LP21: the value shadow with a card on the disk gives the question, the offer and the land row of today', () => {
+  const plain = setup();
+  const before = plain.ask();
+  const t = setup();
+  saveCard(t);
+  const spec = t.ask();
+  assert.deepEqual(spec, before);
+  assert.equal(D.offerRead(review()).tree, null);
+  tap(labelOf(spec, ROW), 'cli');
+  assert.equal(t.confirm('none', { FAKE_GH_HEAD: HEAD }).status, 0);
+  assert.equal(Object.hasOwn(D.decisionRowRead(land()), 'tree'), false);
+});
+
+test('LP22: landPickFromCard takes only the tap that was read: another label, a newer tap, a check that says no, or a tap with no card changes nothing', () => {
+  const t = setup({ oneTap: 'on' });
+  saveCard(t);
+  const label = labelOf(t.ask(), ROW);
+  tap(label, 'cli');
+  const { at } = D.decisionRowRead(review());
+  const good = { key: KEY, head: HEAD, label, at, check: () => true };
+  const store = () => { const { decisions, offers, misses } = JSON.parse(readFileSync(process.env.CCV3_DECISIONS_FILE, 'utf8')); return { decisions, offers, misses }; };
+  const before = store();
+  for (const [reason, over] of [['label-changed', { label: 'Keep as draft ($0)' }], ['tap-changed', { at: '2026-01-01T00:00:00.000Z' }], ['slot-changed', { check: () => false }], ['no-decision', { head: OTHER }], ['no-decision', { check: undefined }]]) {
+    assert.deepEqual(D.landPickFromCard({ ...good, ...over }), { ok: false, reason });
+    assert.deepEqual(store(), before, reason);
+  }
+  assert.equal(D.landPickFromCard(good).land.ok, true, 'control');
+  const none = setup();
+  tap(labelOf(none.ask(), ROW), 'cli');
+  assert.match(D.landPickFromCard({ ...good, label: D.decisionRowRead(review()).label, at: D.decisionRowRead(review()).at }).reason, /^no-card/);
+  assert.ok(D.decisionRowRead(review()), 'a tap with no card stays');
+});
+
+test('LP23: the review question shows a card at HIGH and CRITICAL of a CCv3 PR only; a card for another band is not shown', async () => {
+  const { reviewCardOf } = await import(pathToFileURL(ENGINE).href);
+  const t = setup({ oneTap: 'on' });
+  saveCard(t);
+  const lines = [];
+  const of = (band, over = {}) => reviewCardOf({ head: HEAD, auto: { band } }, { pr: PR, configOf: () => ({ oneTap: 'on' }), titleNow: () => 'the title', say: (line) => lines.push(line), ...over });
+  assert.equal(of('HIGH').text, CARD_TEXT, 'control');
+  for (const band of ['LOW', 'MID', 'ELEVATED', undefined]) assert.equal(of(band), null, String(band));
+  assert.equal(of('HIGH', { repo: 'acme/app-one' }), null);
+  assert.deepEqual(lines, []);
+  assert.equal(of('CRITICAL'), null);
+  assert.match(lines[0], /it says band HIGH and the question says CRITICAL/);
+});
+
+test('LP24: with the value on and no card, the question is the one of today and its text tells the model to say why; with a new title the old card is not shown', () => {
+  const plain = setup().step();
+  const t = setup({ oneTap: 'on' });
+  const none = t.step();
+  assert.deepEqual(none.ask, plain.ask);
+  assert.equal(none.text, `${plain.text} Tell Dave in one line that the card of PR #${PR} is not shown: no card is saved for this head.`);
+  saveCard(t, { prTitle: 'the title before' });
+  assert.match(t.step().text, /the title of the PR changed after the card was made/);
+  assert.equal(D.offerRead(review()).tree, null);
+});
+
+test('LP25: a pick on a card takes the place of an older Land yes at this head, so the land checks the card of his last word; a Land yes made after the pick stays', () => {
+  for (const [name, landFirst] of [['an older Land yes', true], ['a newer Land yes', false]]) {
+    const t = setup({ oneTap: 'on' });
+    const tree = saveCard(t);
+    const old = CARD.cardTreeOf('0'.repeat(64));
+    const landYes = () => {
+      assert.equal(D.offerWrite({ ...land(), spec: { header: 'Land', question: 'q', options: [{ label: 'Land now' }, { label: 'Keep open' }] }, tree: old }).ok, true);
+      assert.deepEqual(D.decisionRecord({ ...land(), label: 'Land now', entry: 'cli' }), { ok: true });
+    };
+    const wait = () => { const t0 = Date.now(); while (Date.now() - t0 < 5) { /* two taps have two times */ } };
+    const label = labelOf(t.ask(), ROW);
+    if (landFirst) { landYes(); wait(); tap(label, 'cli'); } else { tap(label, 'cli'); wait(); landYes(); }
+    assert.equal(t.confirm('none', { FAKE_GH_HEAD: HEAD }).status, 0, name);
+    const row = D.decisionRowRead(land());
+    assert.deepEqual([row.label, row.tree], landFirst ? [LAND_PICK_LABEL, tree] : ['Land now', old], name);
+  }
 });
 
 test('LP12: dropKey with landPick removes review, paid-round and pick land rows in one update, and keeps a Land-screen tap', () => {
