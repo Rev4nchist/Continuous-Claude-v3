@@ -320,11 +320,11 @@ export function MissionControl({
               </div>
 
               <div className="order-5 min-w-0 lg:order-none">
-                <AccountingBar fleet={fleet} />
+                <AccountingBar fleet={fleet} reads={reads} />
               </div>
 
               <div className="order-6 min-w-0 lg:order-none">
-                <UnmatchedPanel unmatched={fleet.unmatched} />
+                <UnmatchedPanel unmatched={fleet.unmatched} reads={reads} />
               </div>
             </div>
 

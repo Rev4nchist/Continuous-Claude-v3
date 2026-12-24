@@ -12,12 +12,14 @@ export function coreReads({
   heldLanes,
   lanes,
   files,
+  fleetRead,
 }: {
   activeRead: { ok: boolean };
   joined: { ok: true; value: { quietAsksRead: boolean } } | { ok: false };
   heldLanes: { ok: boolean };
   lanes: { ok: boolean };
   files: { ok: true; value: StateFiles } | { ok: false };
+  fleetRead: { ok: boolean };
 }): CoreReads {
   return {
     sessions: activeRead.ok && joined.ok,
@@ -25,5 +27,6 @@ export function coreReads({
     activeLanes: lanes.ok,
     quietAsks: joined.ok && joined.value.quietAsksRead,
     stateFiles: files.ok && !files.value.stats.dirUnreadable,
+    fleetOverview: fleetRead.ok,
   };
 }

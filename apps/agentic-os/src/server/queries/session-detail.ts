@@ -271,8 +271,8 @@ function buildDetail(
 
 /**
  * The detail of `id`, or the reason it is unavailable. Order of the reasons: no session row,
- * ended, quiet over 24 hours, then no state file. A failed lookup is reported as `unknown id`
- * (the caller shows no path and no error text).
+ * ended, quiet over 24 hours, then no state file. A failed lookup, or a state folder that was
+ * not read, is reported as `not checked` (the caller shows no path and no error text).
  */
 export async function getSessionDetail(
   id: string,
@@ -294,7 +294,7 @@ export async function getSessionDetail(
   const reason = rowReason(row);
   if (reason !== null || !row || row.quietSeconds === null) return unavailable(reason ?? 'unknown id');
   const snapshot = files.snapshots.find((s) => s.sessionId === id);
-  if (snapshot === undefined) return unavailable(snapshotReason());
+  if (snapshot === undefined) return unavailable(snapshotReason(files.stats));
 
   // Read only after the session passed every check above: an unknown id never touches the folder.
   const sessionName = (await readSessionNames([id])).get(id) ?? null;

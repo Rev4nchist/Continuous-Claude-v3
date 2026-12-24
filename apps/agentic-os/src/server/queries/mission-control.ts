@@ -150,6 +150,8 @@ export type CoreReads = {
   quietAsks: boolean;
   /** The folder of session state files: asks, briefs, plans, watched PRs and cost all come from it. */
   stateFiles: boolean;
+  /** The project overview: the unmatched panel and the accounting bar come from it. */
+  fleetOverview: boolean;
 };
 
 export type MissionControlSnapshot = {
@@ -227,7 +229,8 @@ export type MissionControlSnapshot = {
 
 const NO_FILES: StateFiles = {
   snapshots: [],
-  stats: { dir: '', filesSeen: 0, unreadable: 0, oversize: 0, tooMany: 0, dirUnreadable: false },
+  // Used only when the read threw: the folder was not read.
+  stats: { dir: '', filesSeen: 0, unreadable: 0, oversize: 0, tooMany: 0, dirUnreadable: true },
 };
 
 const NO_FLEET: FleetSessions = {
@@ -419,7 +422,7 @@ export async function getMissionControlSnapshot(
   const { waiting, day } = await homeRead;
 
   const snapshot: MissionControlSnapshot = {
-    reads: coreReads({ activeRead, joined, heldLanes, lanes, files }),
+    reads: coreReads({ activeRead, joined, heldLanes, lanes, files, fleetRead }),
     waiting,
     day,
     fleet,

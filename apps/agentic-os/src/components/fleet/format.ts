@@ -16,7 +16,14 @@ import type { CoreReads } from '@/server/queries/mission-control';
 export const NOT_CHECKED = 'not checked';
 
 /** Every session read answered: the default for a caller that passes no `reads`. */
-export const ALL_READ: CoreReads = { sessions: true, heldLanes: true, activeLanes: true, quietAsks: true, stateFiles: true };
+export const ALL_READ: CoreReads = {
+  sessions: true,
+  heldLanes: true,
+  activeLanes: true,
+  quietAsks: true,
+  stateFiles: true,
+  fleetOverview: true,
+};
 
 /** What is folded from the state files of the live sessions is known only with the roster and the folder. */
 export const liveFilesRead = (reads: CoreReads): boolean => reads.sessions && reads.stateFiles;
