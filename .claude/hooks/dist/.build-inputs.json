@@ -251,10 +251,10 @@
       "sha256": "e0d573f05d6fe3dc403fe179f398fbef97c4c8273d2c58644c64e2a15357feb3"
     },
     "scripts/github/lib/stamp-keep-git.mjs": {
-      "sha256": "33e30f2d421124162c545ba5e693215bf541aac85d51619f58ff68406f9f65b4"
+      "sha256": "1159d80e75cdb1aa09d92e22f8dfaabf8c1596946dbbff98539432956b151ace"
     },
     "scripts/github/lib/stamp-keep.mjs": {
-      "sha256": "4058c0dc218d763969e8fed7213cf56266217749543336350aabafb74d590b4c"
+      "sha256": "550384d7c326d99b2bfc6ed19fffbdf0c3972b6447cd0ae42cd37a5dc72ac9ec"
     },
     "scripts/ratchets/lib/review-md.mjs": {
       "sha256": "7aa0e85a921cd543a0dd42f2eef50b6a5c5d265d41ca01e7750fb47fad511cdc"
