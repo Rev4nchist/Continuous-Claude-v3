@@ -3,11 +3,15 @@ import { createElement, Fragment, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { ActiveSessionsStrip } from '../src/components/fleet/ActiveSessionsStrip';
+import { PrPanel } from '../src/components/fleet/PrPanel';
 import { ReadyForDave } from '../src/components/fleet/ReadyForDave';
 import { SessionCards } from '../src/components/fleet/SessionCards';
 import { SessionsTable } from '../src/components/fleet/SessionsTable';
+import { SpendView } from '../src/components/fleet/SpendView';
 import { StatTiles } from '../src/components/fleet/StatTiles';
-import type { SessionCard, StatTiles as StatTilesData } from '../src/server/queries/mission-control';
+import { joinSnapshots } from '../src/server/queries/fleet-join';
+import type { ReadyItem, SessionCard, SpendView as SpendData, StatTiles as StatTilesData } from '../src/server/queries/mission-control';
+import type { StateSnapshot } from '../src/server/sources/state-files';
 
 /**
  * Card app-home-one-db-pool. A session read that failed must not look like a fact: the live home said "No lane held" for sessions
@@ -21,6 +25,15 @@ import type { SessionCard, StatTiles as StatTilesData } from '../src/server/quer
  *   U5 the fix hides the normal words when every read answered
  *   U6 the roster was not read and the Sessions table says "0 live" or "No live sessions"
  *   U7 the roster was not read and the strip under the cards says "none" closed and "none" unmatched
+ *   U8 the held lanes were not read and the table's lane cell shows a dash, which means no lane
+ *   U9 the held lanes were not read and a card shows the parsed goal, which a lane title outranks
+ *   U10 the quiet-session lookup failed and the page says that nothing waits
+ *   U11 the join does not say that its lookup failed
+ *   U12 the state folder was not read and "no ask" and "no brief" show as facts
+ *   U13 the quota tile says "quota not reported" when the files were never picked
+ *   U14 the PR panel says that no PR is watched
+ *   U15 the Spend tab says that there is no live session
+ *   U16 Rule breaks stays red over a dash
  */
 
 /** Playwright's JSX gives `{ __pw_type, type, props, key }` objects. This calls the function components and keeps the host tags. */
@@ -38,13 +51,13 @@ function toReact(node: unknown): ReactNode {
 const html = (node: unknown) => renderToStaticMarkup(toReact(node) as never).replaceAll('<!-- -->', '');
 const words = (node: unknown) => html(node).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
-const ALL_READ = { sessions: true, heldLanes: true, activeLanes: true };
+const ALL_READ = { sessions: true, heldLanes: true, activeLanes: true, quietAsks: true, stateFiles: true };
 const noop = () => {};
 
 const card = {
   id: 's1', sessionName: null, shortId: 'abcd1234', name: 'repo/branch/abcd', title: null, goal: null, goalSource: null,
   chip: null, liveColour: 'green', liveSecondsAgo: 5, heartbeatSecondsAgo: 5, stateAgeSeconds: null, hasBrief: false,
-  planTotal: 0, planDone: 0, askOpen: 0, askStale: 0, unproven: 0, ctxPct: null, lanes: [], answered: { decision: null, cleared: 0 },
+  planTotal: 0, planDone: 0, askOpen: 0, askStale: 0, unproven: 0, ctxPct: null, lanes: [], laneId: null, answered: { decision: null, cleared: 0 },
 } as unknown as SessionCard;
 
 const tiles = {
@@ -72,6 +85,28 @@ const values = (reads: typeof ALL_READ) =>
     ),
   );
 
+/** One cell of the one-row Sessions table. */
+const cell = (reads: typeof ALL_READ, testId: 'session-row-lane' | 'session-row-ask') =>
+  html(SessionsTable({ cards: [card], selectedId: null, filter: null, onClear: noop, onSelect: noop, reads })).match(
+    new RegExp(`data-testid="${testId}"[^>]*>([^<]*)<`),
+  )?.[1];
+
+const ask = {
+  sessionId: 's1', sessionName: null, shortId: 'abcd1234', name: 'repo/branch/abcd', kind: 'question', text: 'Land it?', ageSeconds: 60,
+  live: true, openAsks: 1,
+} as unknown as ReadyItem;
+
+/** One ended session today and no live one: the split then reads "live sessions none". */
+const spend = {
+  asOf: '2026-12-24T19:00:00.000Z', day: '2026-12-24', residualUsd: 2,
+  engine: { usd: 2, live: false, resumed: 0, noData: 0, sessions: 1 },
+  split: { ended: { usd: 2, live: false, resumed: 0, noData: 0, sessions: 1 }, live: { usd: null, live: true, resumed: 0, noData: 0, sessions: 0 } },
+  est: { usd: 0, unpriced: 0, floor: false }, quota: { sevenDayPct: null, asOfMs: null, amber: false },
+  byModel: [], byEffort: [], byType: [], bySession: [], quality: { noData: 0, unpricedRuns: 0, atCap: 0, resumed: 0 }, rollup: { status: 'absent' },
+} as unknown as SpendData;
+
+const tileWords = (reads: typeof ALL_READ) => words(StatTiles({ tiles, databaseOk: true, reads }));
+
 test('U1 a roster that was not read says not checked, never No live sessions', () => {
   const text = panel([], { ...ALL_READ, sessions: false });
   expect(text).not.toContain('No live sessions');
@@ -94,7 +129,7 @@ test('U3 sessions that were not read: the Ready strip never says nothing waits',
 });
 
 test('U4 a tile built on a failed read shows a dash, never 0', () => {
-  const none = { sessions: false, heldLanes: false, activeLanes: false };
+  const none = { ...ALL_READ, sessions: false, heldLanes: false, activeLanes: false };
   const shown = values(none);
   expect([shown.Live, shown['Needs Dave'], shown['Active lanes']]).toEqual(['-', '-', '-']);
   // Rule breaks folds the state files of the LIVE sessions: with no roster it folds nothing.
@@ -129,4 +164,85 @@ test('U7 the strip with a roster that was not read says not checked, never none'
   expect(text).not.toContain('none');
   expect(text).not.toContain('last 0m');
   expect(text).toContain('not checked');
+});
+
+test('U8 held lanes that were not read: the lane cell says not checked, never a dash', () => {
+  expect(cell({ ...ALL_READ, heldLanes: false }, 'session-row-lane')).toBe('not checked');
+  expect(cell(ALL_READ, 'session-row-lane')).toBe('-');
+});
+
+test('U9 held lanes that were not read: a parsed goal does not stand in for the lane goal', () => {
+  const reads = { ...ALL_READ, heldLanes: false };
+  const parsed = panel([{ ...card, goal: 'Words from the prompt', goalSource: 'parsed' } as SessionCard], reads);
+  expect(parsed).not.toContain('Words from the prompt');
+  expect(parsed).not.toContain('[parsed]');
+  expect(parsed).toContain('Goal not checked');
+  // A goal the session set outranks a lane title, so it is still true.
+  expect(panel([{ ...card, goal: 'Words the session set', goalSource: 'brief_set' } as SessionCard], reads)).toContain('Words the session set');
+});
+
+test('U10 a failed quiet-session lookup: nothing says that nothing waits', () => {
+  const reads = { ...ALL_READ, quietAsks: false };
+  const empty = words(ReadyForDave({ items: [], onSelect: noop, reads }));
+  expect(empty).not.toContain('Nothing waiting on Dave');
+  expect(empty).not.toContain('0 waiting');
+  expect(empty).toContain('not checked');
+  const listed = words(ReadyForDave({ items: [ask], onSelect: noop, reads }));
+  expect(listed).toContain('Land it?');
+  expect(listed).toContain('not checked');
+  const shown = values(reads);
+  // The roster answered, so Live keeps its number.
+  expect([shown.Live, shown['Needs Dave']]).toEqual(['0', '-']);
+});
+
+test('U11 the join says whether its session lookup answered', async () => {
+  const files = new Map([['a', { sessionId: 'a', at: 1, endedAt: null, brief: null, step: null } as unknown as StateSnapshot]]);
+  expect(await joinSnapshots(files, new Set(), new Set(), async () => null)).toMatchObject({ lookupOk: false });
+  expect(await joinSnapshots(files, new Set(), new Set(), async () => new Map())).toMatchObject({ lookupOk: true });
+});
+
+test('U12 a state folder that was not read: no ask and no brief never show as facts', () => {
+  const reads = { ...ALL_READ, stateFiles: false };
+  // First the control: these three are the words a read folder gives for this card.
+  const facts = ['Not waiting for you', 'No brief yet', 'nothing recorded'];
+  for (const fact of facts) expect(panel([card], ALL_READ)).toContain(fact);
+  const ready = words(ReadyForDave({ items: [], onSelect: noop, reads }));
+  expect(ready).not.toContain('Nothing waiting on Dave');
+  expect(ready).toContain('not checked');
+  const shown = values(reads);
+  expect([shown.Live, shown['Needs Dave'], shown['Rule breaks']]).toEqual(['0', '-', '-']);
+  const text = panel([card], reads);
+  for (const fact of [...facts, 'No goal yet']) expect(text).not.toContain(fact);
+  expect(cell(reads, 'session-row-ask')).not.toBe('0');
+});
+
+test('U13 the quota tile after a failed read says not checked, never not reported', () => {
+  for (const reads of [{ ...ALL_READ, sessions: false }, { ...ALL_READ, stateFiles: false }]) {
+    expect(tileWords(reads)).not.toContain('quota not reported');
+    expect(tileWords(reads)).not.toContain('no data');
+  }
+  expect(tileWords(ALL_READ)).toContain('quota not reported');
+});
+
+test('U14 the PR panel after a failed read says not checked, never that no PR is watched', () => {
+  for (const reads of [{ ...ALL_READ, sessions: false }, { ...ALL_READ, stateFiles: false }]) {
+    const text = words(PrPanel({ prs: [], onSelect: noop, reads }));
+    expect(text).not.toContain('No PR is watched');
+    expect(text).toContain('not checked');
+  }
+  expect(words(PrPanel({ prs: [], onSelect: noop, reads: ALL_READ }))).toContain('No PR is watched by a live session.');
+});
+
+test('U15 the Spend tab after a failed roster read never says there is no live session', () => {
+  const text = words(SpendView({ spend, reads: { ...ALL_READ, sessions: false } }));
+  expect(text).not.toContain('live sessions none');
+  expect(text).toContain('not checked');
+  expect(words(SpendView({ spend, reads: ALL_READ }))).toContain('live sessions none');
+});
+
+test('U16 Rule breaks is not red over a dash', () => {
+  const broken = { ...tiles, breaks: { ...tiles.breaks, distinct: 3, runs: 5 } };
+  const markup = (reads: typeof ALL_READ) => html(StatTiles({ tiles: broken, databaseOk: true, reads }));
+  expect(markup(ALL_READ)).toContain('data-tone="bad"');
+  expect(markup({ ...ALL_READ, sessions: false })).not.toContain('data-tone="bad"');
 });
