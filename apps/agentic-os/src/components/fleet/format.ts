@@ -16,7 +16,13 @@ import type { CoreReads } from '@/server/queries/mission-control';
 export const NOT_CHECKED = 'not checked';
 
 /** Every session read answered: the default for a caller that passes no `reads`. */
-export const ALL_READ: CoreReads = { sessions: true, heldLanes: true, activeLanes: true };
+export const ALL_READ: CoreReads = { sessions: true, heldLanes: true, activeLanes: true, quietAsks: true, stateFiles: true };
+
+/** What is folded from the state files of the live sessions is known only with the roster and the folder. */
+export const liveFilesRead = (reads: CoreReads): boolean => reads.sessions && reads.stateFiles;
+
+/** Every ask is known only when the quiet sessions were looked up too. */
+export const asksRead = (reads: CoreReads): boolean => liveFilesRead(reads) && reads.quietAsks;
 
 /** Compact age: "just now", "4m", "2h", "3d". Null renders as an em-dash. */
 export function formatAge(seconds: number | null | undefined): string {

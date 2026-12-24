@@ -144,6 +144,10 @@ export type CoreReads = {
   heldLanes: boolean;
   /** The count of active lanes. */
   activeLanes: boolean;
+  /** The lookup of quiet sessions. Their asks count, so "nothing waits" needs it. */
+  quietAsks: boolean;
+  /** The folder of session state files: asks, briefs, plans, watched PRs and cost all come from it. */
+  stateFiles: boolean;
 };
 
 export type MissionControlSnapshot = {
@@ -229,6 +233,7 @@ const NO_FLEET: FleetSessions = {
   ready: [],
   join: { matched: 0, quiet: 0, noSessionRow: 0, droppedEnded: 0, droppedStale: 0, unchecked: 0, lookupFailed: 0 },
   prs: [],
+  quietAsksRead: false,
 };
 
 /**
@@ -412,7 +417,13 @@ export async function getMissionControlSnapshot(
   const { waiting, day } = await homeRead;
 
   const snapshot: MissionControlSnapshot = {
-    reads: { sessions: activeRead.ok && joined.ok, heldLanes: heldLanes.ok, activeLanes: lanes.ok },
+    reads: {
+      sessions: activeRead.ok && joined.ok,
+      heldLanes: heldLanes.ok,
+      activeLanes: lanes.ok,
+      quietAsks: sessions.quietAsksRead,
+      stateFiles: files.ok && !files.value.stats.dirUnreadable,
+    },
     waiting,
     day,
     fleet,

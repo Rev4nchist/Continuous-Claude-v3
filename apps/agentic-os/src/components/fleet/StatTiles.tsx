@@ -3,7 +3,7 @@ import type { CoreReads, StatTiles as StatTilesData } from '@/server/queries/mis
 import { cn } from '@/lib/utils';
 import { engineKind } from '@/server/queries/spend-fold';
 
-import { ALL_READ, costLabel, formatCount, formatUsd, NOT_CHECKED } from './format';
+import { ALL_READ, asksRead, costLabel, formatCount, formatUsd, liveFilesRead, NOT_CHECKED } from './format';
 
 type Tone = 'plain' | 'warn' | 'bad';
 
@@ -65,20 +65,22 @@ function openPrsTile(tiles: StatTilesData): Tile {
 
 function buildTiles(tiles: StatTilesData, databaseOk: boolean, reads: CoreReads): Tile[] {
   const { quota, spend, breaks } = tiles;
+  const asks = asksRead(reads);
+  const files = liveFilesRead(reads);
   return [
     {
       label: 'Live',
       // Database down: the count is the last good read and may be old. The alert above says so; the tile shows "-".
       value: databaseOk && reads.sessions ? formatCount(tiles.liveSessions) : '-',
       tone: 'plain',
-      lines: [{ text: reads.sessions ? `working ${tiles.working}, waiting ${tiles.waiting}` : NOT_CHECKED }],
+      lines: [{ text: files ? `working ${tiles.working}, waiting ${tiles.waiting}` : NOT_CHECKED }],
     },
     {
       label: 'Needs Dave',
-      value: reads.sessions ? formatCount(tiles.needsDave) : '-',
-      tone: tiles.needsDave > 0 ? 'warn' : 'plain',
+      value: asks ? formatCount(tiles.needsDave) : '-',
+      tone: asks && tiles.needsDave > 0 ? 'warn' : 'plain',
       lines: [
-        reads.sessions
+        asks
           ? { text: `blocked ${tiles.blocked}, quiet ${tiles.quiet}`, tone: tiles.blocked > 0 ? 'bad' : 'plain' }
           : { text: NOT_CHECKED },
       ],
@@ -89,22 +91,24 @@ function buildTiles(tiles: StatTilesData, databaseOk: boolean, reads: CoreReads)
       value: quota.sevenDayPct === null ? '-' : `${Math.round(quota.sevenDayPct)}%`,
       tone: spend.amber ? 'warn' : 'plain',
       header: { text: ESTIMATE_TITLE, title: ESTIMATE_TITLE },
-      caption: quota.sevenDayPct === null ? 'quota not reported' : '7-day quota used',
-      lines: [
-        { text: engineLine(spend.engine) },
-        // With no runs the line is left out: T4 already says "no runs", and the tile stays short.
-        ...(tiles.breaks.runs === 0
-          ? []
-          : [{ text: subagentLine(tiles), title: 'subagent runs only; covers part of the session total' }]),
-      ],
+      caption: !files ? NOT_CHECKED : quota.sevenDayPct === null ? 'quota not reported' : '7-day quota used',
+      lines: !files
+        ? []
+        : [
+            { text: engineLine(spend.engine) },
+            // With no runs the line is left out: T4 already says "no runs", and the tile stays short.
+            ...(tiles.breaks.runs === 0
+              ? []
+              : [{ text: subagentLine(tiles), title: 'subagent runs only; covers part of the session total' }]),
+          ],
     },
     {
       label: 'Rule breaks',
       // The breaks are folded from the state files of the live sessions: with no roster there is nothing to fold.
-      value: reads.sessions ? formatCount(breaks.distinct) : '-',
-      tone: breaks.distinct > 0 ? 'bad' : 'plain',
+      value: files ? formatCount(breaks.distinct) : '-',
+      tone: files && breaks.distinct > 0 ? 'bad' : 'plain',
       title: 'requested effort, not applied',
-      lines: !reads.sessions
+      lines: !files
         ? [{ text: NOT_CHECKED }]
         : breaks.runs === 0
           ? [{ text: 'no runs' }]

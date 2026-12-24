@@ -255,7 +255,7 @@ export function MissionControl({
         ) : view === 'spend' ? (
           // Same rule as the Board: the old data stays until the answer for this view lands.
           data.spend !== null ? (
-            <SpendView spend={data.spend} />
+            <SpendView spend={data.spend} reads={reads} />
           ) : (
             <p
               data-testid="spend-loading"
@@ -345,7 +345,7 @@ export function MissionControl({
               </div>
 
               <div className="order-7 min-w-0 lg:order-none">
-                <PrPanel prs={prs} onSelect={(id) => choose(id)} />
+                <PrPanel prs={prs} reads={reads} onSelect={(id) => choose(id)} />
               </div>
 
               {/* Below the old panel: fleet-layout.spec.ts pins that panel directly under the session detail. */}
