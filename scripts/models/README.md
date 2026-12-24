@@ -15,6 +15,9 @@ npm run check
 `node cross-check.mjs <folder>/summary.json` runs our own small search on the same model text and compares. It needs Node 22.13 or later and no package.
 Each check is one process at idle priority with a limit of 5 minutes.
 
+`node --test scripts/models/models.test.mjs`, in the root folder of the repo, tests both scripts with our own search. It needs no package and it takes seconds, not minutes.
+A row fails when a model, a rule or the search changes. No gate runs it: it stands in the skip list of `scripts/github/gate-coverage.mjs`.
+
 ## The cases
 
 | Case | Kind | Result |
@@ -50,3 +53,4 @@ The API does not say when it skips an exported function. `check-models.mjs` stop
 1. Write `<name>.tla.ts` with top-level `let` state, exported actions and exported rules. Give each action a guard, so that the state count stays small.
 2. Put one switch line in it for a planted bug. Add a real case and a plant case to `CASES`.
 3. Run both scripts. A real case with no plant case proves nothing.
+4. Put the numbers of the package into `EXPECTED` in `models.test.mjs`. Add one line to `BREAKS` for each rule that no case breaks.
