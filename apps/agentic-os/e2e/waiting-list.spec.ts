@@ -240,8 +240,8 @@ test('15 notes are not read as current while the facts are missing or carry no d
  * Ways it can fail:
  *   16 an answered ask stays listed and counted, or an ask with another mark or no entry is lost
  *   17 older notes hide a question asked after them, or bring back an older answered one
- *   18 a lane id named like an Object member is hidden by an inherited value
- *   19 notes of a later day, or a day that is missing, hide an ask
+ *   18 notes of a later day, or a day that is missing, hide an ask
+ *   19 a lane id named like an Object member is hidden by an inherited value
  */
 const laneIds = (list: ReturnType<typeof buildWaitingList>) => list.groups.find((g) => g.id === 'lane-asks')?.items.map((i) => i.id);
 const marks = (decisions: unknown) => ({ ...NOTES_TODAY, decisions });
@@ -273,7 +273,7 @@ test('17 older notes hide only an ask that is older than them, in the list and i
   expect(laneIds(tapsOf(AGED_FACTS, allMarked(TODAY)))).toEqual([]);
 });
 
-test('19 notes of a later day, or a day that is missing, hide nothing', () => {
+test('18 notes of a later day, or a day that is missing, hide nothing', () => {
   const all = AGED.map((a) => a.id);
   for (const day of ['2026-12-03', undefined, null, '', 'today', 20261202]) {
     expect(laneIds(tapsOf(AGED_FACTS, allMarked(day))), `notes day ${JSON.stringify(day)}`).toEqual(all);
@@ -282,7 +282,7 @@ test('19 notes of a later day, or a day that is missing, hide nothing', () => {
   expect(laneIds(tapsOf({ ...AGED_FACTS, day: undefined }, allMarked(TODAY)))).toEqual(all);
 });
 
-test('18 a lane id named like an Object member is hidden only by its own entry', () => {
+test('19 a lane id named like an Object member is hidden only by its own entry', () => {
   const ids = ['constructor', 'toString', '__proto__'];
   const facts = { day: FACTS_TODAY.day, board: { asks: { rows: ids.map((id) => ASK(id, 3)) } }, sources: LANE_EXPORT_OK };
   expect(laneIds(tapsOf(facts, marks({})))).toEqual(ids);

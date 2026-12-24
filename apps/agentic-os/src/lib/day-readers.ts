@@ -3,6 +3,8 @@
  * A pure function: no file, no clock, no server. Facts from the facts file of scripts/pages/collect-facts.mjs, no second collector.
  * The notes of the seat (today-notes.json) add two things, as on the Today page: the goal of a session, and which old asks are answered.
  * A goal has no day check, like the Today page. An answered ask follows answeredAsks (waiting-list.ts), the rule of the home list too.
+ * That rule is the one place where the home differs from the Today page on purpose: the page hides every old ask marked "none", the home
+ * keeps one that may have been asked after the notes (notes of a later day, with no day, or not younger than the ask).
  *
  * The words and the times match the Today page (scripts/pages/today-render.mjs): e2e/day-readers.spec.ts renders that page for the same
  * facts and notes and compares each cell and each Stuck text. The app cannot import a script outside apps/agentic-os, so the few rules are copied
@@ -17,7 +19,7 @@
 
 import { answeredAsks } from './waiting-list';
 
-export type DayLand ={ pr: number | null; sha: string; mergedAt: string; lanes: string[]; ci: string };
+export type DayLand = { pr: number | null; sha: string; mergedAt: string; lanes: string[]; ci: string };
 export type DaySession = {
   lane: string;
   holder: string;
