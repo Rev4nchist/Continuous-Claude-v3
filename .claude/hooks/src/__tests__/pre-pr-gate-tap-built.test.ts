@@ -29,7 +29,8 @@ const git = (cwd: string, ...args: string[]): string => {
   return r.stdout.trim();
 };
 
-describe('TB: the built gate, a real repo, a flag stamp and the real store', () => {
+// Each row starts several node processes and builds a temp repo: under a loaded machine the 5 s default times out (as in tap-spend-built).
+describe('TB: the built gate, a real repo, a flag stamp and the real store', { timeout: 90_000 }, () => {
   async function setup() {
     const real = await import('../shared/decisions-store.js');
     const dir = mkdtempSync(join(tmpdir(), 'tap-built-'));

@@ -91,7 +91,8 @@ function save(row: string, command: string, answers: unknown, state: unknown): v
   writeFileSync(join(out, `built-both-hooks-${row}.json`), JSON.stringify({ row, command, answers, state }, null, 2));
 }
 
-describe('BH: both built hooks, a real repo, a temp store (counsel verification rows 1 to 4)', () => {
+// Each row starts several node processes and builds a temp repo: under a loaded machine the 5 s default times out (as in tap-spend-built).
+describe('BH: both built hooks, a real repo, a temp store (counsel verification rows 1 to 4)', { timeout: 90_000 }, () => {
   it('BH1 (row 1): no open-pr tap: pre-pr-gate denies with the open-pr text and no rerun footer, and the cli-skip tap is kept', async () => {
     const t = await setup();
     try {
