@@ -214,7 +214,7 @@ describe('KT: a tap is used up only when the create can run (card tap-used-on-re
     const d = run(flagStamp(), store({ [tap()]: { label: SKIP_LABEL } }, false, false));
     const text = reasonOf(d);
     expect(text).toMatch(/open-pr/);
-    expect(text).toMatch(/--branch feat\/x/);
+    expect(text).toMatch(/--branch 'feat\/x'/);
     expect(text).not.toMatch(/<branch>/);
     expect(text).not.toMatch(/without --skip-cr/);
     // Counsel T1: deny() appends "Run this from the repo root ... pre-pr.mjs --body-file <file> ... runs one CodeRabbit CLI review". A held tap must not carry that footer.

@@ -256,6 +256,17 @@ describe('TS: the cli-skip tap is spent after the create (card tap-spend-after-c
     expect(isPostEvent('')).toBe(false);
   });
 
+  it('S20: a create that reserved the tap settles at PostToolUse in any accepted word order (a semicolon in a title before the path)', () => {
+    // Breaks when: handlePost reads the command with another reader than the one that let it reserve: the tap stays unspent and pays for a
+    // second PR once the reservation is ten minutes old.
+    const command = `gh api -f title="fix: a; b" repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f base=main -F draft=true -F body=@${BODY_ARG}`;
+    const st = store();
+    expect(verdict(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', session_id: 'ts', tool_input: { command }, cwd: ROOT }), st)).toBe('allow');
+    expect(st.s.reserved?.toolUseId).toBe('t1');
+    handlePost(JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command }, tool_response: { exit_code: 0, stdout: '' }, cwd: ROOT }), st);
+    expect(st.s.spent).toBe(1);
+  });
+
   it('S9: a Post for another tool_use_id settles nothing', () => {
     // Breaks when: any Post spends the one reservation.
     const st = store();

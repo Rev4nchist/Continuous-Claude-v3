@@ -103,7 +103,7 @@ describe('BH: both built hooks, a real repo, a temp store (counsel verification 
       expect(a.prePr.permissionDecision).toBe('deny');
       const text = a.prePr.permissionDecisionReason ?? '';
       expect(text).toMatch(/open-pr/);
-      expect(text).toMatch(/--branch feat\/x/);
+      expect(text).toMatch(/--branch 'feat\/x'/);
       expect(text).not.toMatch(/pre-pr\.mjs --body/);
       expect(state.cliSkipKept).toBe(true);
     } finally { t.done(); }

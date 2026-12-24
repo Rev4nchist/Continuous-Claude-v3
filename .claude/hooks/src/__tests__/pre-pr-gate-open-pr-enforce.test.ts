@@ -72,4 +72,50 @@ describe('E3: the open-pr tap is demanded only where decisions.enforce is true',
   it('E3c: a config with no decisions block: decision-gate warns, so no open-pr tap is demanded', () => {
     // Breaks when: an absent flag counts as enforcing (decision-gate reads only a literal true).
     expect(run(JSON.stringify({ review: { tier: 'none' } })).action).toBe('allow');
-  });});
+  });
+});
+
+/** The only stamp is in a linked worktree of feat/x whose folder name has a space. The command runs in the main checkout. */
+function runLinked(wt: string): { action: string; pattern?: string; reason?: string } {
+  const rows: Record<string, { label: string }> = { [`cli-skip\n${KEY}\n${HEAD}`]: { label: SKIP_LABEL } };
+  const d = {
+    git: (cwd: string, args: string[]) => {
+      const key = args.join(' ');
+      if (key === 'rev-parse --verify --quiet refs/remotes/fork/main') return { status: 0, stdout: '' };
+      if (key === 'show refs/remotes/fork/main:review-router.config.json') return { status: 0, stdout: JSON.stringify({ decisions: { enforce: true } }) };
+      if (key === 'rev-parse --show-toplevel') return { status: 0, stdout: `${cwd}\n` };
+      if (key === 'remote -v') return { status: 0, stdout: REMOTES };
+      if (key === 'worktree list --porcelain') return { status: 0, stdout: `worktree ${ROOT}\nHEAD ${HEAD}\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD ${HEAD}\nbranch refs/heads/feat/x\n` };
+      if (key === 'branch --show-current') return { status: 0, stdout: 'main\n' };
+      if (args[0] === 'rev-parse' && (key === 'rev-parse HEAD' || args[1]?.endsWith('^{commit}'))) return { status: 0, stdout: `${HEAD}\n` };
+      return { status: 1, stdout: '' };
+    },
+    readFile: (p: string) => {
+      const file = p.replace(/\\/g, '/');
+      if (p === BODY_PATH) return BODY_TEXT;
+      if (file.endsWith('/review-router.config.json')) return JSON.stringify({ decisions: { enforce: true } });
+      return file.includes(`${wt}/`) && file.endsWith('stamp.json') ? stamp : null;
+    },
+    now: () => NOW,
+    env: {},
+    decisionRead: (t: { step: string; key: string; head: string }) => rows[`${t.step}\n${t.key}\n${t.head.toLowerCase()}`] ?? null,
+    decisionUse: () => ({ ok: true }),
+  } as unknown as Deps;
+  return decide({ tool_name: 'Bash', tool_input: { command: CREATE }, cwd: ROOT }, d) as { action: string; pattern?: string; reason?: string };
+}
+
+describe('N20: the held-tap text of a linked worktree (counsel 0834 T3)', () => {
+  it('N20: names the folder of the stamp and the branch, both quoted', () => {
+    // Breaks when: the folder or the branch is printed unquoted or not at all. ship-ask reads the stamp of the folder it runs in, and a copied
+    // command breaks on the space in the folder name.
+    const out = runLinked('/work/wt x');
+    expect(out.pattern).toBe('held-tap');
+    expect(out.reason).toContain("cd '/work/wt x'");
+    expect(out.reason).toContain("--branch 'feat/x'");
+  });
+
+  it('N20b: a quote in the folder name stays one quoted word', () => {
+    // Breaks when: the folder is wrapped in quotes with no escape: the copied cd ends at the quote.
+    expect(runLinked("/work/o'brien wt").reason).toContain(String.raw`cd '/work/o'\''brien wt'`);
+  });
+});
