@@ -61,6 +61,7 @@ const WAITS_SHOWN = 10;
 /** The board of the open pull request list (the feed holds that one repo). */
 const PR_BOARD = 'continuous-claude';
 const KEEP_MS = 3000;
+const LOG_AGAIN_MS = 60_000;
 
 // ---------------------------------------------------------------- the context
 
@@ -105,6 +106,9 @@ export async function fromDatabase<T>(read: () => Promise<T>): Promise<T> {
 
 // ---------------------------------------------------------------- the mask
 
+/** What the log may say of a fault in steps 2 to 5: the code of board-mask.mjs, else the class of the error. Never its message. */
+const faultOf = (error: unknown): string | null => databaseCode(error) ?? (error instanceof Error ? error.constructor.name : null);
+
 /** The mask steps of the file header for one context. */
 export function boardGuard({ modules: { mask }, ids, nameOf }: BoardContext) {
   return {
@@ -124,10 +128,10 @@ export function boardGuard({ modules: { mask }, ids, nameOf }: BoardContext) {
         const view = toView(mask.maskDeep(raw, ids).value as Raw);
         const sent = mask.maskDeep(view, ids).value as View;
         if (mask.countDeep(sent, ids) === 0) return sent;
-      } catch {
-        throw new BoardUnavailable('mask');
+      } catch (error) {
+        throw new BoardUnavailable('mask', faultOf(error));
       }
-      throw new BoardUnavailable('mask');
+      throw new BoardUnavailable('mask'); // with no detail: an id is left
     },
   };
 }
@@ -168,15 +172,30 @@ export function toLane(row: Marked<RawLane>): BoardLane {
 
 export const markEvent = (clear: Set<string | null>) => (event: RawEvent): Marked<RawEvent> => ({ ...event, openable: clear.has(event.lane_id) });
 
-export function toEvent(event: Marked<RawEvent>): BoardEvent {
-  const lane = event.lane_id === null ? { id: null, openable: false } : shownId({ id: event.lane_id, openable: event.openable });
-  return { id: event.id, lane_id: lane.id, openable: lane.openable, kind: word(event.kind), at: event.at, by: labelOf(event.by), body: cleanText(event.body, EVENT_MAX) };
+/** The card that a row belongs to. No card opens nothing. */
+function shownLane({ lane_id, openable }: { lane_id: string | null; openable: boolean }): { lane_id: string | null; openable: boolean } {
+  if (lane_id === null) return { lane_id, openable: false };
+  const shown = shownId({ id: lane_id, openable });
+  return { lane_id: shown.id, openable: shown.openable };
 }
 
-/** Not right yet: the open taps are the ones that Dave has answered. */
+export function toEvent(event: Marked<RawEvent>): BoardEvent {
+  return { id: event.id, ...shownLane(event), kind: word(event.kind), at: event.at, by: labelOf(event.by), body: cleanText(event.body, EVENT_MAX) };
+}
+
+/**
+ * The pull requests that wait for Dave: ready to merge (the word READY of review-status.mjs), and no land tap of him at the present head. The feed names a
+ * tap by its step, and `land` is the one step of a merge. The tap in the feed is an answer that he gave and that nothing has used yet, so it takes the
+ * row away, also when the answer was "Keep open". A tap for an older head does not count. The number is text, so that the mask can see it.
+ */
 export function readyPrsOf(feed: PrFeedView): BoardReadyPrs | null {
   if (feed.status !== 'ok') return null;
-  return { as_of: null, stale: feed.stale, complete: true, rows: feed.rows.flatMap(({ pr, tap }) => (tap === null ? [] : [{ pr: `#${pr}`, lane_id: null, openable: false }])) };
+  const waiting = feed.rows.filter(({ ready, tap }) => ready === true && !(tap?.step === 'land' && tap.headMatches));
+  return {
+    as_of: feed.exportedAt === null ? null : new Date(feed.exportedAt).toISOString(), stale: feed.stale,
+    complete: !feed.capped && feed.skipped === 0 && feed.rows.every(({ ready }) => ready !== null),
+    rows: waiting.map(({ pr, lane }) => ({ pr: `#${pr}`, lane_id: lane.kind === 'one' ? lane.id : null, openable: lane.kind === 'one' })),
+  };
 }
 
 // ---------------------------------------------------------------- one board
@@ -206,24 +225,35 @@ const toTotals = (totals: RawBoard['totals']): BoardTotals => ({
   unacked_notes: num(totals.unacked_notes), open_proposals: num(totals.open_proposals), needs_dave_proposals: num(totals.needs_dave_proposals),
 });
 
+/** The whole answer before the mask: each id has its flag, and each row stands in its list. */
+function joinBoard(raw: RawBoard, project: string, known: RawBoards, ready: BoardReadyPrs | null, guard: ReturnType<typeof boardGuard>) {
+  const lanes = [...raw.lanes, ...(raw.done ?? [])].map((row) => row.id);
+  const clear = guard.clearIds([...lanes, ...known.boards.map((board) => board.project), ...(ready?.rows ?? []).map((row) => row.lane_id)]);
+  const { schema, as_of, seat, run_order, totals, truncated } = raw;
+  return {
+    schema, as_of, project, seat, run_order, totals, truncated, ...joinLists(raw, clear),
+    boards: known.boards.map((board) => ({ id: board.project, open: board.open, openable: clear.has(board.project) })),
+    ready_prs: ready && { ...ready, rows: ready.rows.map((row) => ({ ...row, openable: clear.has(row.lane_id) })) },
+  };
+}
+
+function toBoardView(masked: ReturnType<typeof joinBoard>): BoardView {
+  const { run_order: order, ready_prs: ready } = masked;
+  return {
+    schema: num(masked.schema), as_of: masked.as_of, project: masked.project,
+    boards: masked.boards.map((board) => { const { id, openable } = shownId(board); return { project: id, openable, open: num(board.open) }; }),
+    seat: toSeat(masked.seat), run_order: order && { by: labelOf(order.by), at: order.at, stale: order.stale, reason: cleanText(order.reason, REASON_MAX) },
+    totals: toTotals(masked.totals), columns: eachColumn((key) => masked.columns[key].map(toLane)), scheduled: masked.scheduled.map(toLane), done: masked.done.map(toLane),
+    truncated: masked.truncated, ready_prs: ready && { ...ready, rows: ready.rows.map((row) => ({ pr: row.pr, ...shownLane(row) })) },
+  };
+}
+
 async function readBoardView(ctx: BoardContext, project: string, known: RawBoards): Promise<BoardView> {
   const guard = boardGuard(ctx);
   const raw = await fromDatabase(() => ctx.modules.read.readBoard(ctx.db, { project, done: true, ...guard.readOptions }));
-  const clear = guard.clearIds([...raw.lanes, ...(raw.done ?? [])].map((row) => row.id).concat(known.boards.map((board) => board.project)));
-  const boards = known.boards.map((board) => ({ id: board.project, open: board.open, openable: clear.has(board.project) }));
-  // The page must not stop because of a list that only adds rows to Needs Dave.
-  const ready_prs = project === PR_BOARD ? await ctx.prFeed().then(readyPrsOf, () => null) : null;
-  const { schema, as_of, seat, run_order, totals, truncated } = raw;
-  return guard.send({ schema, as_of, project, seat, run_order, totals, truncated, boards, ready_prs, ...joinLists(raw, clear) }, (masked) => ({
-    schema: num(masked.schema), as_of: masked.as_of, project: masked.project,
-    boards: masked.boards.map((board) => { const { id, openable } = shownId(board); return { project: id, openable, open: num(board.open) }; }),
-    seat: toSeat(masked.seat),
-    run_order: masked.run_order && {
-      by: labelOf(masked.run_order.by), at: masked.run_order.at, stale: masked.run_order.stale, reason: cleanText(masked.run_order.reason, REASON_MAX),
-    },
-    totals: toTotals(masked.totals), columns: eachColumn((key) => masked.columns[key].map(toLane)), scheduled: masked.scheduled.map(toLane), done: masked.done.map(toLane),
-    truncated: masked.truncated, ready_prs: masked.ready_prs,
-  }));
+  // The page must not stop because of a feed that only adds rows to Needs Dave.
+  const ready = project === PR_BOARD ? await ctx.prFeed().then(readyPrsOf, () => null) : null;
+  return guard.send(joinBoard(raw, project, known, ready, guard), toBoardView);
 }
 
 /** The broadcasts of one board, ascending. An event id that the mask changed cannot come back as a cursor, so the answer stops. */
@@ -282,10 +312,15 @@ export function createBoardStore(context: () => Promise<BoardContext>, { now = D
 /** The board of the running app: one store for the process that imports this file. */
 export const boardStore = createBoardStore(appBoardContext);
 
-/** Writes the reason of a failed read to the server log. */
+/** Writes the reason of a failed read to the server log: at once when it is another reason than the last one, else once a minute. Each open tab asks every 5 seconds. */
 export function createFailureLog(write: (line: string) => void = console.error, now: () => number = Date.now) {
-  void now;
-  return ({ code, detail }: BoardUnavailable): void => write(`/api/board was not read: ${code}${detail === null ? '' : ` ${detail}`}`);
+  let last = { line: '', at: 0 };
+  return ({ code, detail }: BoardUnavailable): void => {
+    const line = `/api/board was not read: ${code}${detail === null ? '' : ` ${detail}`}`;
+    if (line === last.line && now() - last.at < LOG_AGAIN_MS) return;
+    last = { line, at: now() };
+    write(line);
+  };
 }
 const logFailure = createFailureLog();
 
@@ -311,8 +346,8 @@ function badInput(params: URLSearchParams): Answer | null {
 
 /**
  * The answer of GET /api/board for one query. Each text of a problem is fixed: it repeats no input, no path and no message of the database. A failed read
- * also writes one line to the server log, with the code, and with the SQLSTATE or the Node error code when there is one. Without it a missing read
- * right looks the same as a database that is away.
+ * also goes to the server log (createFailureLog), with the code, and with the SQLSTATE or the Node error code when there is one. Without it a missing
+ * read right looks the same as a database that is away.
  */
 export async function answerBoard(params: URLSearchParams, reads: BoardReads, log: (reason: BoardUnavailable) => void = logFailure): Promise<Answer> {
   const bad = badInput(params);
