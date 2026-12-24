@@ -143,6 +143,8 @@ test('9 the goal and the answered asks on the screen follow the notes of the day
   });
   await page.goto('/');
   await expect(page.getByTestId('day-stuck')).toContainText('1 ask is older than 21 days');
+  const laneAsks = page.locator('[data-testid="waiting-item"][data-group="lane-asks"]');
+  await expect(laneAsks).toHaveCount(1);
   writePagesFile('today-notes', {
     day: FACTS.day.date,
     sessions: { 'e2e-redesign': { goal: 'The goal that the seat typed for this lane' } },
@@ -152,6 +154,7 @@ test('9 the goal and the answered asks on the screen follow the notes of the day
   await expect(page.getByTestId('day-session').nth(0)).toContainText('The goal that the seat typed for this lane');
   await expect(page.getByTestId('day-readers')).toBeVisible();
   await expect(page.getByTestId('day-stuck')).toHaveCount(0);
+  await expect(laneAsks).toHaveCount(0);
   const shots = process.env.AGENTIC_OS_SHOT_DIR;
   if (shots) {
     mkdirSync(shots, { recursive: true });

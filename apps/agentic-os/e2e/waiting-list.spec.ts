@@ -230,3 +230,38 @@ test('15 notes are not read as current while the facts are missing or carry no d
     expect(taps?.checked, JSON.stringify(facts)?.slice(0, 40)).toBe(false);
   }
 });
+
+/*
+ * Card app-home-equals-today, part 5 (seat ruling 12-24): the notes' `decisions` map hides an answered ask, by the rule of decideModel in
+ * scripts/pages/today-render.mjs: only an entry with action "none" hides it. The map is the notes' own, never the Finish Line list.
+ * Ways it can fail:
+ *   16 an answered ask stays listed and counted, or an ask with another mark or no entry is lost
+ *   17 notes of another day hide an ask
+ *   18 a lane id named like an Object member is hidden by an inherited value
+ */
+const laneIds = (list: ReturnType<typeof buildWaitingList>) => list.groups.find((g) => g.id === 'lane-asks')?.items.map((i) => i.id);
+const marks = (decisions: unknown) => ({ ...NOTES_TODAY, decisions });
+
+test('16 an ask that the notes mark "none" is not listed or counted; another mark or no entry keeps it', () => {
+  const all = buildWaitingList({ facts: FACTS_TODAY, notes: NOTES_TODAY, decisions: DECISIONS });
+  const list = buildWaitingList({ facts: FACTS_TODAY, notes: marks({ 'old-card': { action: 'none' }, 'mid-card': { action: 'decide' } }), decisions: DECISIONS });
+  expect(laneIds(list)).toEqual(['mid-card', 'new-card']);
+  expect(list.total).toBe(all.total - 1);
+  expect(list.groups.find((g) => g.id === 'finish-decisions')?.items).toHaveLength(2);
+  for (const odd of [null, 'none', [], { 'old-card': 'none' }, { 'old-card': null }, { 'old-card': {} }]) {
+    expect(laneIds(tapsOf(FACTS_TODAY, marks(odd))), JSON.stringify(odd)).toEqual(['old-card', 'mid-card', 'new-card']);
+  }
+});
+
+test('17 notes of another day hide no ask', () => {
+  const list = tapsOf(FACTS_TODAY, { ...marks({ 'old-card': { action: 'none' } }), day: '2026-12-01' });
+  expect(laneIds(list)).toEqual(['old-card', 'mid-card', 'new-card']);
+});
+
+test('18 a lane id named like an Object member is hidden only by its own entry', () => {
+  const ids = ['constructor', 'toString', '__proto__'];
+  const facts = { day: FACTS_TODAY.day, board: { asks: { rows: ids.map((id) => ASK(id, 3)) } }, sources: LANE_EXPORT_OK };
+  expect(laneIds(tapsOf(facts, marks({})))).toEqual(ids);
+  const own = JSON.parse(`{"day": "${TODAY}", "decisions": {"constructor": {"action": "none"}, "__proto__": {"action": "none"}}}`);
+  expect(laneIds(tapsOf(facts, own))).toEqual(['toString']);
+});
