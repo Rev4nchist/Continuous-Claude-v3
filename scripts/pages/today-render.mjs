@@ -18,7 +18,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 const STUCK_TEXT = {
   'asks-over-limit': (n) => `${plural(n, 'ask is', 'asks are')} older than 21 days`,
-  'blocked-no-ask': (n) => `${plural(n, 'blocked lane has', 'blocked lanes have')} no ask to you`,
+  'blocked-no-ask': (n) => `${plural(n, 'blocked lane waits', 'blocked lanes wait')} with no ask to you`,
   'lapsed-lease': (n) => `${plural(n, 'lane has', 'lanes have')} a lapsed lease`,
   'idle-live-lease': (n) => `${plural(n, 'lane is', 'lanes are')} idle with a live lease`,
   'fail-rate': (n) => `pre-pr FAIL rate is ${n} percent`,
@@ -30,6 +30,16 @@ const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
 const BAND_RANK = { P0: 0, P1: 1, P2: 2 };
 /** A session holds a live lease unless its lease time is known and past. collect-facts sets lapsed false when the lease time is missing. */
 export const liveSessions = (board) => (board ? board.sessions.filter((s) => !s.lapsed) : []);
+/** The lanes held: the live sessions without the master card and the reminders (collect-facts marks them `apart`). */
+const heldLanes = (board) => liveSessions(board).filter((s) => !s.apart).length;
+/** The age past which an ask is stuck. The same limit collect-facts counts with. */
+const ASK_LIMIT_DAYS = 21;
+
+/** The Stuck entries of the facts. An old ask that the notes mark "none" is answered, so it is not stuck. */
+function stuckEntries(facts, notes) {
+  const answered = facts.board ? facts.board.asks.rows.filter((r) => r.age_days > ASK_LIMIT_DAYS && notes.decisions?.[r.id]?.action === 'none').length : 0;
+  return (facts.stuck || []).map((s) => (s.kind === 'asks-over-limit' ? { ...s, n: s.n - answered } : s)).filter((s) => s.n !== 0);
+}
 
 /**
  * The decide list of the page, or null when the notes carry no `decisions` map (the old asks-map page then renders as before).
@@ -64,7 +74,7 @@ function heldCounts(facts, notes, v1) {
   add((facts.lands || []).length, 'lands');
   if (facts.board) {
     add(facts.board.asks.count, 'lane asks');
-    add(liveSessions(facts.board).length, 'lanes held');
+    add(heldLanes(facts.board), 'lanes held');
     add(facts.board.new_cards, 'new cards');
   }
   add(facts.taps?.count, 'PR taps');
@@ -128,17 +138,20 @@ function tiles(f) {
   const waits = f.board.asks.count + ((f.notes.open_taps || []).length);
   const taps = (f.notes.open_taps || []).length;
   const oldest = f.board.asks.count ? `oldest ${f.board.asks.oldest_days} d` : taps ? `${taps} open tap${taps === 1 ? '' : 's'}, no lane ask` : 'none waiting';
-  const running = liveSessions(f.board).length;
+  const running = heldLanes(f.board);
+  // The held lanes are of the export's minute, which is not the page's when an older export is read.
+  const exported = (f.sources || []).find((s) => s.name === 'lane-export' && s.ok && Number.isFinite(Date.parse(s.read_at)));
+  const readAt = exported ? stamp(exported.read_at, f.day.date) : String(f.asof?.chicago || '').slice(11, 16);
   const model = decideModel(f, f.notes);
   // With a decisions map the tile counts the decide rows and prints the raw flagged count beside them.
   const waitTile = model
-    ? [model.decide.length + taps, 'decide today', `flagged ${model.flagged}${taps ? `, ${taps} open tap${taps === 1 ? '' : 's'}` : ''}`]
+    ? [model.decide.length + taps, 'open taps and asks', `flagged ${model.flagged}${taps ? `, ${taps} open tap${taps === 1 ? '' : 's'}` : ''}`]
     : [waits, 'wait on you', oldest];
   return [
     [f.lands.length, 'lands', f.day.date],
     waitTile,
     [f.board.new_cards ?? 'not checked', 'new cards', f.day.date],
-    [running, 'lanes held', 'now'],
+    [running, 'lanes held', readAt ? `at ${readAt}` : f.day.date],
   ].map(([n, label, sub]) => `<div class="tile"><b>${esc(n)}</b>${esc(label)}<br><span>${esc(sub)}</span></div>`).join('');
 }
 
@@ -173,13 +186,33 @@ const lastEvent = (s) => [s.last_work_at, s.last_note_at].filter((t) => Number.i
 /** The seat's typed next wins. "no NEXT in note" needs a real false: an export without the flag says nothing. */
 const nextCell = (s, typed) => typed || (s.has_next === false ? 'no NEXT in note' : '');
 
+/** What a listed lane does now. A row that the held count leaves out says why; then a park note, work, or a wait (review, blocked). */
+const laneWord = (s) => (s.apart ? 'not counted' : s.lapsed ? 'lease lapsed' : s.parked_note ? 'parked' : s.state === 'active' ? 'working' : s.state ? 'waits' : '');
+const WORD_ORDER = ['working', 'waits', 'parked', '', 'lease lapsed', 'not counted'];
+/** The title counts what the "lanes held" tile counts, and the named sessions that hold those lanes. */
+const heldTitle = (board) => {
+  const counted = liveSessions(board).filter((s) => !s.apart);
+  const sessions = new Set(counted.map((s) => s.holder).filter(Boolean)).size;
+  return `Held lanes (${counted.length}, by ${sessions} session${sessions === 1 ? '' : 's'}), CCv3 board only`;
+};
+
 function sessionsTable(f, notes) {
   const by = notes.sessions || {};
-  const rows = f.board.sessions.map((s) => {
+  // The lanes in work come first, and the rows that the count leaves out come last.
+  const ordered = [...f.board.sessions].sort((a, b) => WORD_ORDER.indexOf(laneWord(a)) - WORD_ORDER.indexOf(laneWord(b)));
+  const rows = ordered.map((s) => {
     const at = lastEvent(s);
-    return `<tr><td>${esc(s.holder || 'no holder')}</td><td><code>${esc(s.lane)}</code></td><td>${esc((by[s.lane] || {}).goal || s.goal || s.title)}</td><td>${at ? stamp(at, f.day.date) : 'not checked'}</td><td>${esc(nextCell(s, (by[s.lane] || {}).next))}</td></tr>`;
+    return `<tr><td>${esc(s.holder || 'no holder')}</td><td><code>${esc(s.lane)}</code></td><td>${laneWord(s)}</td><td>${esc((by[s.lane] || {}).goal || s.goal || s.title)}</td><td>${at ? stamp(at, f.day.date) : 'not checked'}</td><td>${esc(nextCell(s, (by[s.lane] || {}).next))}</td></tr>`;
   });
-  return `<div class="scroll"><table><thead><tr><th>Session</th><th>Lane</th><th>Goal</th><th>Last event</th><th>Next</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+  return `<div class="scroll"><table><thead><tr><th>Session</th><th>Lane</th><th>State</th><th>Goal</th><th>Last event</th><th>Next</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+}
+
+/** The day's pre-pr runs in one line, each start accounted for. */
+function runsLine(runs) {
+  if (!runs) return 'not checked';
+  const p = runs.pair;
+  if (!p) return `${runs.starts} starts, ${runs.fail} FAIL of ${runs.ends} ended`;
+  return `${p.starts} starts: ${p.pass} PASS, ${p.fail} FAIL, ${p.running} still on${p.error ? `, ${p.error} ERROR` : ''}${p.lost ? `, ${p.lost} lost` : ''}${p.carried ? `; ${p.carried} more ended from the day before` : ''}`;
 }
 
 /**
@@ -192,7 +225,7 @@ function datedRead(tests, facts) {
   const open = tests.filter((t) => t.status !== 'met').map((t) => ({ ...t, date: dueDay(t.due, today) })).filter((t) => t.date)
     .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id, 'en', { numeric: true }));
   const first = open[0];
-  return first ? { ...first, overdue: first.date < today } : null;
+  return first ? { ...first, overdue: first.date < today, past: open.filter((t) => t.date < today).length } : null;
 }
 
 /** The link colour of the theme, written with the v1 lines only: they hold the one link style of the page. */
@@ -204,8 +237,11 @@ function v1Lines(facts, v1) {
   if (v1.broken) return '<p>v1 tests: not checked</p>';
   const link = (text) => `<a href="${esc(v1.url)}">${esc(text)}</a>`;
   const read = datedRead(v1.tests, facts);
-  const line = read ? `<p>${read.overdue ? 'Overdue' : 'Next dated'} read: ${esc(read.date.slice(5))}, ${esc(read.name)} (${esc(read.id)}). ${link('Path to done')}</p>` : '';
-  return `${V1_STYLE}<p>${link(`v1 tests met ${v1.counted.met} of ${v1.counted.total}`)}</p>${line}\n`;
+  const lead = !read ? '' : read.overdue ? `${read.past} dated ${read.past === 1 ? 'read is' : 'reads are'} past, the oldest is ${esc(read.date.slice(5))}: ` : `Next dated read: ${esc(read.date.slice(5))}, `;
+  const line = read ? `<p>${lead}${esc(read.name)} (${esc(read.id)}). ${link('Path to done')}</p>` : '';
+  // The count is as old as its evidence: the v1 notes say the day it was written.
+  const dated = v1.written ? ` (evidence text of ${esc(String(v1.written).slice(5))})` : '';
+  return `${V1_STYLE}<p>${link(`v1 tests met ${v1.counted.met} of ${v1.counted.total}`)}${dated}</p>${line}\n`;
 }
 
 /**
@@ -214,14 +250,18 @@ function v1Lines(facts, v1) {
  */
 export function renderToday(facts, notes = {}, v1 = null) {
   const f = { ...facts, notes };
-  const stuck = (facts.stuck || []).map((s) => (STUCK_TEXT[s.kind] || (() => s.kind))(s.n));
+  const stuck = stuckEntries(facts, notes).map((s) => (STUCK_TEXT[s.kind] || (() => s.kind))(s.n));
   const stuckBox = stuck.length ? `<div class="stuck"><b>Stuck:</b> ${esc(stuck.join('; '))}.${notes.stuck_cause ? ` ${esc(notes.stuck_cause)}` : ''}</div>` : '';
+  // Parked lanes are put aside on purpose: a plain line, never part of the red box.
+  const parkedLine = facts.board?.parked ? `<p class="sub">On the 2027 list: ${esc(facts.board.parked)} open lanes, parked on purpose.</p>` : '';
   const notToday = (notes.not_today || []).slice(0, 5).map((t) => `<li>${esc(t)}</li>`).join('');
   // A day with no land reads no gh data: that is "nothing to read", not a failed source.
   const nothingToRead = (s) => s.name === 'gh' && !s.ok && !facts.lands.length;
   const bad = (facts.sources || []).filter((s) => !s.ok && !nothingToRead(s)).map((s) => s.name);
   // The lane export is refreshed by a /pages-update run (collect --export) or the nightly snapshot, so its own read time prints: one clock stamp would hide an old export.
-  const src = (facts.sources || []).map((s) => (nothingToRead(s) ? 'gh: nothing to read' : `${s.name} ${s.ok ? `${s.stale ? 'stale' : 'ok'}${s.name === 'lane-export' && s.read_at ? ` (exported ${stamp(s.read_at, facts.day.date)})` : ''}` : 'not checked'}`)).join(', ');
+  const src = (facts.sources || []).map((s) => (nothingToRead(s) ? 'gh: nothing to read' : `${s.name} ${s.ok ? `${s.stale ? 'stale' : 'ok'}${s.name === 'lane-export' && s.read_at ? ` (exported ${stamp(s.read_at, facts.day.date)})` : ''}` : 'not checked'}`)).concat(v1 ? [`v1 ${v1.broken ? 'not checked' : 'ok'}`] : []).join(', ');
+  // The time of the read stands beside the date: the numbers below are of that minute, not of now.
+  const readAt = facts.asof?.iso ? stamp(facts.asof.iso, facts.day.date) : String(facts.asof?.chicago || '').slice(11, 16);
   // The T0 banner keys on the age of the lane export, not only on the build age: it shows at build time when the source is stale, and the page
   // script raises it when an open page passes the export limit.
   const laneSrc = (facts.sources || []).find((s) => s.name === 'lane-export' && s.ok && Number.isFinite(Date.parse(s.read_at)));
@@ -235,12 +275,12 @@ export function renderToday(facts, notes = {}, v1 = null) {
 <div class="wrap">
 <div class="banner" id="stale" hidden>This page is older than ${STALE_HOURS} hours. Run /pages-update.</div>
 ${exportBanner}
-<h1>${PAGE_TITLE}</h1><div class="sub">${esc(facts.day.date)}${facts.day.why !== 'today' && facts.day.why !== 'given' ? ` (${esc(facts.day.why)})` : ''}</div>
+<h1>${PAGE_TITLE}</h1><div class="sub">${esc(facts.day.date)}${readAt ? `, as of ${readAt}` : ''}${facts.day.why !== 'today' && facts.day.why !== 'given' ? ` (${esc(facts.day.why)})` : ''}</div>
 <p class="headline">${esc(notes.headline || (f.board ? `${facts.lands.length} lands on ${facts.day.date}. ${f.board.asks.count} lane asks wait on you.` : `${facts.lands.length} lands on ${facts.day.date}. Lane facts are not checked.`))}</p>
-${v1Lines(facts, v1)}<div class="tiles">${tiles(f)}</div>${stuckBox}
+${v1Lines(facts, v1)}<div class="tiles">${tiles(f)}</div>${stuckBox}${parkedLine}
 <h2>Waits on you</h2>${waits(f, notes)}
-<h2>Lands</h2>${landsTable(f)}<p class="sub">PR taps today: ${facts.taps ? facts.taps.count : 'not checked'}. Pre-pr: ${facts.runs ? `${facts.runs.starts} starts, ${facts.runs.fail} FAIL of ${facts.runs.ends} ended` : 'not checked'}.</p>
-<h2>Sessions</h2>${f.board ? sessionsTable(f, notes) : `<p>${NO_BOARD}</p>`}
+<h2>Lands</h2>${landsTable(f)}<p class="sub">PR taps${readAt ? ` by ${readAt}` : ''}: ${facts.taps ? facts.taps.count : 'not checked'}. Pre-pr: ${runsLine(facts.runs)}.</p>
+<h2>${f.board ? esc(heldTitle(f.board)) : 'Sessions'}</h2>${f.board ? sessionsTable(f, notes) : `<p>${NO_BOARD}</p>`}
 ${notToday ? `<h2>Not today</h2><ul>${notToday}</ul>` : ''}
 <footer>Read at ${esc(facts.asof.chicago)} Chicago from the clock. Sources: ${esc(src)}.${bad.length ? ` Not checked: ${esc(bad.join(', '))}.` : ''}</footer>
 </div><script>var a=${JSON.stringify(Date.parse(facts.asof.iso))};var L=${STALE_HOURS * 3600000};var e=${exportMs === null ? 'null' : exportMs};var EL=${LANE_EXPORT_STALE_HOURS * 3600000};function chk(){var n=Date.now();if(n-a>L)document.getElementById('stale').hidden=false;if(e!==null&&n-e>EL){var x=document.getElementById('stale-export');x.hidden=false;x.textContent='The lane export is '+Math.floor((n-e)/3600000)+' hours old, so the asks, sessions and lease numbers may be old. Run /pages-update.';}}chk();setTimeout(chk,Math.max(0,a+L-Date.now())+1000);if(e!==null)setTimeout(chk,Math.max(0,e+EL-Date.now())+1000);document.addEventListener('visibilitychange',chk);</script>`;

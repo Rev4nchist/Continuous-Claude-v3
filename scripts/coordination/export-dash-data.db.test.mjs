@@ -39,7 +39,7 @@ const S2 = 'bbbb2222-0000-4000-8000-000000000002';
 const S3 = 'abcdef12-3456-4890-abcd-ef1234567890';
 const HANDLES = ['aaaa1111', 'bbbb2222', 'abcdef12'];
 
-const state = { url: '', tmp: '', db: null, rules: '', ids: '', idRoot: '' };
+const state = { url: '', tmp: '', db: null, rules: '', ids: '', idRoot: '', mapRoot: '' };
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
 /** An ISO time `days` days and `hours` hours before the clock. Flow fixtures use it so they stay inside the grid. */
@@ -72,7 +72,7 @@ function runExport(args, extraEnv = {}) {
   const url = extraEnv.CONTINUOUS_CLAUDE_DB_URL ?? state.url;
   assertScratchUrl(url);
   // CCV3_IDENTITY_DIR: a temp folder, so the export never reads a live session name.
-  const env = { ...process.env, CONTINUOUS_CLAUDE_DB_URL: url, DATABASE_URL: url, OPC_POSTGRES_URL: url, CCV3_IDENTITY_DIR: state.ids, LANE_EXPORT_ID_ROOT: state.idRoot, ...extraEnv };
+  const env = { ...process.env, CONTINUOUS_CLAUDE_DB_URL: url, DATABASE_URL: url, OPC_POSTGRES_URL: url, CCV3_IDENTITY_DIR: state.ids, LANE_EXPORT_ID_ROOT: state.idRoot, LANE_EXPORT_MAP_ROOT: state.mapRoot, ...extraEnv };
   const r = spawnSync(process.execPath, [EXPORT, ...args], { env, encoding: 'utf8' });
   return { code: r.status, out: r.stdout, err: r.stderr, all: `${r.stdout}${r.stderr}` };
 }
@@ -112,6 +112,15 @@ before(async () => {
   fs.mkdirSync(path.join(state.idRoot, 'scripts', 'eval', 'review-eval'), { recursive: true });
   fs.writeFileSync(path.join(state.idRoot, '.claudedocs', '2026-11-01-pr-review-dataset.json'), JSON.stringify({ findings: [{ pr: 4242, round: 'abcdef1' }] }));
   fs.writeFileSync(path.join(state.idRoot, 'scripts', 'eval', 'review-eval', 'config.json'), '{}');
+  // A map root with its own `main`: a CI checkout has no local main, and the blocked split needs the map from that ref.
+  state.mapRoot = path.join(state.tmp, 'maproot');
+  fs.mkdirSync(path.join(state.mapRoot, 'docs', 'review-engine'), { recursive: true });
+  fs.writeFileSync(path.join(state.mapRoot, 'docs', 'review-engine', 'map.md'), '## Parked to 2027\n');
+  const git = (...args) => spawnSync('git', ['-C', state.mapRoot, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=no-hooks', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' });
+  for (const args of [['init', '-q', '-b', 'main'], ['add', '.'], ['commit', '-q', '-m', 'map']]) {
+    const r = git(...args);
+    assert.equal(r.status, 0, r.stderr);
+  }
   fs.writeFileSync(path.join(state.ids, `${S1}.json`), JSON.stringify({ uuid: S1, name: 'Builder one' }));
   fs.writeFileSync(path.join(state.ids, `${S3}.json`), JSON.stringify({ uuid: S3, name: 'Gone session' }));
   fs.writeFileSync(state.rules, JSON.stringify({
@@ -227,7 +236,7 @@ const ALLOWED_LANE_KEYS = [
 const HELD_LANE_KEYS = [...ALLOWED_LANE_KEYS, 'goal', 'holder', 'holder_label', 'parked'].sort();
 /** The keys that may hold a session handle ("name #sid8"). Nothing else in any document may. */
 const LABEL_KEYS = ['by', 'closed_by', 'holder_label'];
-const laneKeys = (l) => (l.state === 'done' ? [...(l.held ? HELD_LANE_KEYS : ALLOWED_LANE_KEYS), 'closed_by'] : (l.held ? HELD_LANE_KEYS : ALLOWED_LANE_KEYS)).sort();
+const laneKeys = (l) => [...(l.held ? HELD_LANE_KEYS : ALLOWED_LANE_KEYS), ...(l.state === 'done' ? ['closed_by', 'dropped'] : ['later']), ...(l.reopened ? ['reopened'] : []), ...(l.holder_name ? ['holder_name'] : [])].sort();
 
 describe('export-dash-data.mjs against a scratch database', () => {
   let dir;
@@ -944,5 +953,51 @@ describe('B2 ask, note time and NEXT flags', () => {
     for (const d of ['lanes', 'assignments', 'projects', 'targets', 'meta', 'snapshots', 'tiles', 'flow']) {
       assert.ok(fs.statSync(path.join(outDir('run-b2'), `${d}.json`)).size < 256 * 1024, d);
     }
+  });
+});
+
+// Card pages-v2-data-run-export, steps 4 and 5: the two flags and the reopen spans. These lanes are added last, so no earlier count moves.
+describe('parked, dropped and reopened flags', () => {
+  let run;
+  let rows;
+  const get = (id) => rows.find((l) => l.id === id);
+  before(async () => {
+    const blocked = async (id, note, reason) => {
+      await addLane({ id, state: 'blocked', created: '2026-11-19T15:00:00Z', note });
+      await addEvent(id, 'state_changed', '2026-11-20T10:00:00Z', { body: `${id} -> blocked`, detail: { state: 'blocked', ...(reason ? { reason } : {}) } });
+    };
+    await blocked('py-lb-cut', null, '2027 later list (Dave cut list 12-17)');
+    await blocked('py-lb-note', 'DEFERRED: SECRET-DEFER-TEXT', null);
+    await blocked('py-lb-stuck', 'WAITS ON: the seat', 'waits on the seat');
+    for (const [id, body] of [['py-lb-drop', 'py-lb-drop -> done (DROPPED: cut list 12-17)'], ['py-lb-built', 'py-lb-built -> done (merged 0123456789ab)']]) {
+      await addLane({ id, state: 'done', created: '2026-11-19T15:00:00Z' });
+      await addEvent(id, 'done', '2026-11-22T10:00:00Z', { body });
+    }
+    await addLane({ id: 'py-lb-again', state: 'done', created: '2026-11-19T15:00:00Z' });
+    await addEvent('py-lb-again', 'done', '2026-11-20T18:00:00Z');
+    await addEvent('py-lb-again', 'state_changed', '2026-11-22T18:00:00Z', { body: 'py-lb-again -> active', detail: { state: 'active' } });
+    await addEvent('py-lb-again', 'done', '2026-11-24T18:00:00Z');
+    run = runExport(['--out', outDir('run-lb'), '--rules', state.rules]);
+    rows = run.code === 0 ? readDoc(outDir('run-lb'), 'lanes-all').rows : [];
+  });
+
+  it('writes later from the block reason or the deferred note, dropped from the done event, and the reopen spans', () => {
+    assert.equal(run.code, 0, run.all);
+    assert.deepEqual(['py-lb-cut', 'py-lb-note', 'py-lb-stuck'].map((id) => get(id).later), [true, true, false]);
+    assert.deepEqual([get('py-lb-drop').dropped, get('py-lb-built').dropped], [true, false]);
+    assert.deepEqual(get('py-lb-again').reopened, [{ done_day: '2026-11-20', reopen_day: '2026-11-22' }]);
+    assert.equal('reopened' in get('py-lb-built'), false);
+    for (const l of rows) assert.deepEqual(Object.keys(l).sort(), laneKeys(l), l.id);
+    assert.ok(!readAll(outDir('run-lb')).includes('SECRET-DEFER-TEXT'), 'the note text stays in the database');
+  });
+
+  it('the capped lanes.json never carries the whole holder name', () => {
+    for (const l of readDoc(outDir('run-lb'), 'lanes').rows) assert.equal('holder_name' in l, false, l.id);
+  });
+
+  it('the snapshot row of today splits blocked into waiting and parked', () => {
+    const today = readDoc(outDir('run-lb'), 'snapshots').rows.at(-1);
+    assert.equal(typeof today.blocked_waiting, 'number');
+    assert.ok(today.blocked_2027 >= 2, 'py-lb-cut and py-lb-note');
   });
 });

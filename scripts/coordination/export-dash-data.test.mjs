@@ -123,6 +123,30 @@ describe('buildSnapshotRow', () => {
     assert.deepEqual({ p0: r.p0_open, p1: r.p1_open, p2: r.p2_open, none: r.unbanded_open }, { p0: 1, p1: 1, p2: 2, none: 1 });
     assert.equal(r.never_claimed_open, 2); // a and d
   });
+
+  it('splits blocked on one base, parked apart, and writes no split with no map', () => {
+    // Breaks if a reminder or the master card is counted, or if a parked lane reads as waiting (card pages-v2-data-run-export, step 4).
+    const lanes = [
+      lane({ id: 'p', state: 'blocked', later: true }), lane({ id: 'm', state: 'blocked' }), lane({ id: 'w', state: 'blocked' }),
+      lane({ id: 'r', state: 'blocked', track: 'reminders' }), lane({ id: 're-program', state: 'blocked' }),
+    ];
+    const r = buildSnapshotRow(lanes, T1, new Set(['m']));
+    assert.deepEqual([r.blocked, r.blocked_waiting, r.blocked_2027], [5, 1, 2]);
+    assert.equal('blocked_waiting' in buildSnapshotRow(lanes, T1), false);
+  });
+});
+
+describe('reopenSpans', () => {
+  it('keeps one span per reopen, from its earliest close, and drops a done that was never reopened', () => {
+    // Breaks if two done signals before one reopen count the lane as closed twice (card pages-v2-data-run-export, step 5).
+    const rows = [
+      { lane_id: 'a', done_at: '2026-11-03T16:00:00Z', reopen_at: '2026-11-05T16:00:00Z' },
+      { lane_id: 'a', done_at: '2026-11-04T16:00:00Z', reopen_at: '2026-11-05T16:00:00Z' },
+      { lane_id: 'a', done_at: '2026-11-06T16:00:00Z', reopen_at: '2026-11-07T05:00:00Z' },
+      { lane_id: 'b', done_at: '2026-11-03T16:00:00Z', reopen_at: null },
+    ];
+    assert.deepEqual([...exportMod.reopenSpans(rows)], [['a', [{ done_day: '2026-11-03', reopen_day: '2026-11-05' }, { done_day: '2026-11-06', reopen_day: '2026-11-06' }]]]);
+  });
 });
 
 const rules = () => compileRules({
@@ -604,6 +628,17 @@ describe('heldFields and holderName (fleetops-category-expand)', () => {
     const f = heldFields(row({ note: 'PARKED until 2026-11-14 -- waits || GOAL: g. | NEXT: n' }), EXP, nameOf);
     assert.equal(f.parked, true);
     assert.equal(f.goal, 'g.');
+  });
+
+  it('fullName gives a reader the whole name, or a cut at a word with an ellipsis, and no hex id', () => {
+    // Breaks if Today prints a cut name with no sign of the cut (card pages-v2-data-run-export, step 6). holder keeps its value: FleetOps reads it.
+    assert.equal(exportMod.fullName('Lane board handoff plan #b2b46d90'), 'Lane board handoff plan');
+    const long = exportMod.fullName('A very long session name that goes far past forty characters in all');
+    assert.ok(long.endsWith('…') && long.length <= 40, long);
+    assert.equal('holder_name' in heldFields(row(), EXP, () => 'Lane board handoff plan'), false, 'the capped document gets no new field');
+    const whole = (name) => exportMod.wholeHolder(row(), heldFields(row(), EXP, () => name), () => name);
+    assert.deepEqual(whole('Lane board handoff plan'), { holder_name: 'Lane board handoff plan' });
+    assert.deepEqual(whole('Short'), {}, 'nothing was cut');
   });
 
   it('holderName clips to 16 characters and masks hex ids; empty gives null', () => {

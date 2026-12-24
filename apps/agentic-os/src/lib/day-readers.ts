@@ -43,7 +43,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 /** The Stuck texts of today-render.mjs STUCK_TEXT. A Map: a kind named constructor or toString must not read an inherited value. */
 const STUCK_TEXT = new Map<string, (n: number) => string>([
   ['asks-over-limit', (n) => `${plural(n, 'ask is', 'asks are')} older than 21 days`],
-  ['blocked-no-ask', (n) => `${plural(n, 'blocked lane has', 'blocked lanes have')} no ask to you`],
+  ['blocked-no-ask', (n) => `${plural(n, 'blocked lane waits', 'blocked lanes wait')} with no ask to you`],
   ['lapsed-lease', (n) => `${plural(n, 'lane has', 'lanes have')} a lapsed lease`],
   ['idle-live-lease', (n) => `${plural(n, 'lane is', 'lanes are')} idle with a live lease`],
   ['fail-rate', (n) => `pre-pr FAIL rate is ${n} percent`],
@@ -101,12 +101,14 @@ function landsReader(facts: Record<string, unknown>, day: string | null): DayRea
   return reader;
 }
 
+/** The row order of the Today page (today-render.mjs laneWord and WORD_ORDER): working, waits, parked, no state, lapsed, not counted. */
+const rowRank = (row: Record<string, unknown>): number => (row.apart ? 5 : row.lapsed ? 4 : row.parked_note ? 2 : row.state === 'active' ? 0 : row.state ? 1 : 3);
+
 function sessionsReader(facts: Record<string, unknown>, day: string | null): DayReaders['sessions'] {
   const reader: DayReaders['sessions'] = { checked: false, items: [] };
   if (!isRecord(facts.board) || !Array.isArray(facts.board.sessions) || !sourceOk(facts, 'lane-export')) return reader;
   reader.checked = true;
-  for (const row of facts.board.sessions) {
-    if (!isRecord(row)) continue;
+  for (const row of facts.board.sessions.filter(isRecord).sort((a, b) => rowRank(a) - rowRank(b))) {
     const lane = text(row.lane);
     if (lane === null) continue;
     reader.items.push({

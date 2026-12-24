@@ -5,6 +5,27 @@ window.LB = {
   dn: (d) => Math.round(Date.parse(d + 'T00:00:00Z') / 864e5),
   dd: (n) => new Date(n * 864e5).toISOString().slice(0, 10),
   HISTORY_FROM: '2026-01-09',
+  /* The windows end on the last full day. Data from before that cell ends them on the data day. */
+  windowEnd: (fresh) => fresh.window_end || fresh.today,
+  /* Why the data is old for this reader: 'day' (the reader's Chicago day is after the data day), 'hours' (the export is over 3 hours old) or ''. */
+  oldNote: (nowMs, dataDay, exportedAt) => {
+    const at = Date.parse(exportedAt);
+    if (!dataDay || !Number.isFinite(at)) return '';
+    const readerDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(nowMs));
+    return readerDay > dataDay ? 'day' : nowMs - at > 3 * 36e5 ? 'hours' : '';
+  },
+  /* The "Today so far" line shows when its closed count is a row: a held-back count is still a row. Data from before that cell has none. */
+  soFarShown: (closedRow) => !!closedRow,
+  /* Counts that fail to load must not look like counts that still load: the alerts would vanish with no word. */
+  countsFailed: (statusOf) => ['rollup', 'goals'].some((id) => statusOf(id) === 'error'),
+  /* A lane parked to 2027 is not waiting: it is named so, never flagged. Data from before the split has no such cell. */
+  onList: (row) => row.on_2027_list === 'y' && row.state !== 'done',
+  /* The mark of an ask `age` days old: 'alert' over the alert limit, 'mark' over the mark limit, else ''. An unknown limit marks nothing. */
+  askFlag: (row, age, alertD, markD) => {
+    if (window.LB.onList(row)) return '';
+    if (alertD !== null && age > alertD) return 'alert';
+    return markD !== null && age > markD ? 'mark' : '';
+  },
 };
 /* Burn-up per goal: draws the two lines only (the labels print goal cells). */
 dash.calc('burnup', {
@@ -28,7 +49,7 @@ dash.calc('burnup', {
 
 (function () {
   const VIEWS = { overview: 'Overview', goals: 'Goals', assignments: 'Assignments' };
-  const STATE = { done: 'Done', held: 'Held', active: 'Lease lapsed', ready: 'Ready', backlog: 'Backlog', blocked: 'Blocked', master: 'Master card' };
+  const STATE = { done: 'Done', held: 'Held', active: 'Lease lapsed', ready: 'Ready', backlog: 'Backlog', blocked: 'Blocked', master: 'Master card', parked: 'Parked to 2027' };
   const N = LB.N;
   const REM = 16; /* chart sizes in rem steps of 16 px */
   /* Fixed references the words name; the k drawing prints them, so words and arithmetic cannot drift. */
@@ -88,6 +109,8 @@ dash.calc('burnup', {
   const SERIES = { prs: 'PRs landed', commits: 'commits', closed: 'lanes closed' };
   const series = () => (SERIES[P().p_series] ? P().p_series : 'prs');
   const fresh = () => (R('freshness') || [])[0] || {};
+  /* Is day `d` inside the `w` days that end on the window end? */
+  const inDays = (d, w) => { if (!d) return false; const n = LB.dn(LB.windowEnd(fresh())) - LB.dn(d); return n >= 0 && n < w; };
   const resolve = (id) => id.replace('{w}', win()).replace('{s}', series());
 
   /* A drawing that waits for its sources, says in place when one failed, and otherwise draws. */
@@ -118,14 +141,18 @@ dash.calc('burnup', {
     if (r.never_claimed === 'y') { if (r.state !== 'done') out.append(t(' · never claimed')); } else out.append(t(' · '), cell(r.claims, 'lanes', 'claims', w), t(r.claims === '1' ? ' claim' : ' claims'));
     return out;
   }
+  const onList = LB.onList;
   function askPill(r) {
-    const a = N(r.ask_age_d), text = cell(r.ask_age_d, 'lanes', 'ask_age_d', W('k', r.k), 'span', (v) => `${v} d`);
-    const alertD = lim('ask_alert_days'), markD = lim('ask_mark_days');
-    if (alertD !== null && a > alertD) return crit(text, sr(' since the ask'));
-    if (markD !== null && a > markD) return chip('is-hl', text, sr(' since the ask'));
-    return chip('', text, sr(' since the ask'));
+    const text = cell(r.ask_age_d, 'lanes', 'ask_age_d', W('k', r.k), 'span', (v) => `${v} d`);
+    const mark = LB.askFlag(r, N(r.ask_age_d), lim('ask_alert_days'), lim('ask_mark_days'));
+    if (mark === 'alert') return crit(text, sr(' since the ask'));
+    return chip(mark === 'mark' ? 'is-hl' : '', text, sr(' since the ask'));
   }
+  const stateWord = (r) => (onList(r) ? STATE.parked : STATE[r.state] || r.state);
+  /* A finish or gate row carries its state itself; parked is calm like every other parked lane. */
+  const stateMark = (s) => (s === 'parked' ? chip('', STATE.parked) : flag(STATE[s] || s));
   function stateChip(r) {
+    if (onList(r)) return chip('', 'Parked to 2027');
     if (r.state === 'blocked') return flag(STATE.blocked);
     if (r.state === 'held') return chip('is-good', STATE.held);
     if (r.state === 'master') return chip('', STATE.master);
@@ -192,7 +219,7 @@ dash.calc('burnup', {
     const waits = (r.waits_on || '').split(' ').filter(Boolean).map(lane).filter(Boolean);
     if (waits.length) {
       const ul = h('ul', 'lb-links');
-      waits.forEach((x) => ul.append(h('li', null, btn('lb-linkbtn', 'lane', x.k, x.lane), t(` (${STATE[x.state] || x.state})`))));
+      waits.forEach((x) => ul.append(h('li', null, btn('lb-linkbtn', 'lane', x.k, x.lane), t(` (${stateWord(x)})`))));
       box.append(h('div', null, h('p', 'lb-meta', t('Waits on '), cell(r.waits_on_n, 'lanes', 'waits_on_n', w), t(', as of the program read')), ul));
     }
     return box;
@@ -203,22 +230,33 @@ dash.calc('burnup', {
   const SHOW = {
     met: () => rv('goals.met') !== null && rv('goals.met') > 0, notmet: () => rv('goals.met') === 0,
     'al-go': () => N(rv('alert.go_idle')) > 0, 'al-unb': () => N(rv('alert.unbanded')) > 0, parked: () => N(rv('prog.parked')) > 0,
+    'al-idle': () => N(rv('alert.idle')) > 0,
+    /* A blank alert count is unknown, never 0. */
+    'al-unknown': () => ['alert.go_idle', 'alert.unbanded', 'alert.idle'].some((id) => !!RU(id) && rv(id) === null),
+    claimlanes: () => !!RU('board.claim_lanes'), ties: () => N(rv(`lens.${series()}.best_ties`)) > 0, heat: () => !!RU(`lens.${series()}.q3`), mapday: () => !!RU('area.map_day') && RU('area.map_day').text !== '',
     p0over: () => rv('board.p0_open') !== null && rv('limit.p0_cap') !== null && rv('board.p0_open') > rv('limit.p0_cap'),
     replaced: () => !!replacedGoal(),
     's-prs': () => series() === 'prs', 's-commits': () => series() === 'commits', 's-closed': () => series() === 'closed',
     'left-replaced': () => goal(P().p_goal)?.code === 'replaced',
+    sofar: () => LB.soFarShown(RU('today.closed')),
     'left-weeks': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.weeks_left !== ''; },
-    'left-none': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.weeks_left === '' && N(g.open) > 0; },
+    'left-none': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.code !== 'parked' && g.code !== 'closed' && g.weeks_left === '' && N(g.open) > 0; },
+    'left-closed': () => { const g = goal(P().p_goal); return !!g && g.code === 'closed' && N(g.open) > 0; },
     'left-nothing': () => { const g = goal(P().p_goal); return !!g && g.code !== 'replaced' && g.weeks_left === '' && !(N(g.open) > 0); },
+    'left-parked': () => { const g = goal(P().p_goal); return !!g && g.code === 'parked' && N(g.open) > 0; },
+    /* Data from before the parked split has no such row: the page then keeps its old words. A held-back value is still a row. */
+    split: () => !!RU('board.blocked_2027'), nosplit: () => !RU('board.blocked_2027'),
   };
+  /* The goal tab that opens with no tab chosen. Filled in below, where the lane lists are: a sync can run before that. */
+  let defaultTab = () => 'blocked';
   function sync() {
     const p = P(), ok = D('rollup').status === 'ok' && D('goals').status === 'ok';
-    const def = { p_win: '7', p_series: 'prs', p_tab: 'blocked' };
+    const def = { p_win: '7', p_series: 'prs', p_tab: defaultTab() };
     document.querySelectorAll('[data-pgroup]').forEach((b) => { const g = b.getAttribute('data-pgroup'); attr(b, 'aria-pressed', String((p[g] ?? def[g] ?? '') === b.getAttribute('data-val'))); });
     document.querySelectorAll('[data-act="close"]').forEach((b) => { const id = b.getAttribute('data-close'); document.querySelectorAll('#' + id).forEach((x) => hide(x, !p[b.getAttribute('data-param')])); });
     if (!ok) return;
     document.querySelectorAll('[data-show]').forEach((x) => { const f = SHOW[x.getAttribute('data-show')]; if (f) hide(x, !f()); });
-    document.querySelectorAll('#ov-alerts').forEach((x) => hide(x, !['al-go', 'al-unb'].some((k) => SHOW[k]())));
+    document.querySelectorAll('#ov-alerts').forEach((x) => hide(x, !['al-go', 'al-unb', 'al-idle', 'al-unknown'].some((k) => SHOW[k]())));
   }
   function show(v, focus) {
     view = VIEWS[v] ? v : 'overview';
@@ -240,7 +278,7 @@ dash.calc('burnup', {
     if (act === 'win') set({ p_win: val });
     else if (act === 'series') set({ p_series: val });
     else if (act === 'tab') set({ p_tab: val, p_lane: null });
-    else if (act === 'goal') { set({ p_goal: p.p_goal === val ? null : val, p_tab: 'blocked', p_lane: null }); if (view !== 'goals') show('goals', false); }
+    else if (act === 'goal') { set({ p_goal: p.p_goal === val ? null : val, p_tab: null, p_lane: null }); if (view !== 'goals') show('goals', false); }
     else if (act === 'lane') { const d = b.closest('[data-draw]'); const n = d ? d.getAttribute('data-draw') : null; peekIn = PEEK_TO[n] || n; set({ p_lane: p.p_lane === val && !b.closest('.lb-peek') && !PEEK_TO[n] ? null : val }); }
     else if (act === 'metric') set({ p_metric: p.p_metric === val ? null : val, p_lane: null });
     else if (act === 'cell') set({ p_cell: p.p_cell === val ? null : val, p_lane: null });
@@ -287,6 +325,16 @@ dash.calc('burnup', {
   /* one or many: the word that agrees with a count cell */
   draw('pl', ['rollup'], (el) => { el.textContent = rv(el.getAttribute('data-id')) === 1 ? el.getAttribute('data-one') : el.getAttribute('data-many'); }, { inline: true });
   dash.draw('ww', (el) => { el.textContent = win() === '1' ? 'day' : `${win()} days`; });
+  /* The dates of the chosen window, and the day the windows end on. Empty on data with no range cell. */
+  draw('winr', ['rollup'], (el) => { const id = `w${win()}.range`, s = rt(id); fill(el, s ? mark(h('span', null, TXF.range(s)), 'rollup', 'text', W('id', id)) : t('')); }, { inline: true });
+  draw('wend', ['freshness'], (el) => { const f = fresh(); fill(el, mark(h('span', null, day(LB.windowEnd(f))), 'freshness', f.window_end ? 'window_end' : 'today')); }, { inline: true });
+  dash.draw('loadfail', (el) => { fill(el, LB.countsFailed((id) => D(id).status) ? h('p', 'lb-old', 'Counts did not load. Numbers and alerts on this page are missing.') : null); });
+  /* The box is never [hidden]: the host runs no drawing under hidden, so it could not show itself. */
+  draw('old', ['freshness'], (el) => {
+    const f = fresh(), why = LB.oldNote(Date.now(), f.today, f.exported_at);
+    const text = why === 'day' ? `Old data: this page shows the board of ${day(f.today)}, not of today.` : why === 'hours' ? `Old data: it is more than 3 hours old, from ${f.export_shown}.` : '';
+    fill(el, text ? h('p', 'lb-old', text) : null);
+  }, { what: 'the age of the data' });
   dash.draw('sw', (el) => { const s = SERIES[series()]; el.textContent = el.getAttribute('data-cap') ? s[0].toUpperCase() + s.slice(1) : s; });
   /* better: 1 when a higher value is better, -1 when lower is better; better by 10% or more, worse by 25% or more. */
   const BETTER = { closed: 1, net: -1, prs: 1, blocked: -1, cycle: -1 };
@@ -296,6 +344,12 @@ dash.calc('burnup', {
     if (Math.abs(now) < K.min_compare || Math.abs(prior) < K.min_compare) { fill(el, t('too few to compare')); return; }
     const diff = now - prior, rel = diff / Math.abs(prior);
     fill(el, diff * BETTER[m] > 0 && Math.abs(rel) >= K.better_pct / 100 ? chip('is-good', 'better') : diff * BETTER[m] < 0 && Math.abs(rel) >= K.worse_pct / 100 ? flag('worse') : t('about the same'));
+  }, { inline: true });
+  /* An earlier value: the number with the snapshot it comes from, or why there is none. A missing snapshot is never "not shown". */
+  draw('was', ['rollup'], (el) => {
+    const id = resolve(el.getAttribute('data-id')), v = rv(id), why = rt(id);
+    if (v === null) { fill(el, why.startsWith('no ') ? mark(h('span', null, why), 'rollup', 'text', W('id', id)) : notShown()); return; }
+    fill(el, rn(id, fmt, 'span'), why ? t(` (${why})`) : null);
   }, { inline: true });
   draw('cat', ['rollup'], (el) => { const id = el.getAttribute('data-id'), v = rv(id); el.classList.toggle('is-none', v === 0); fill(el, v === 0 ? h('span', null, 'None') : rn(id, fmt, 'span')); }, { inline: true });
   draw('fresh', ['freshness'], (el) => { const f = el.getAttribute('data-f'), v = fresh()[f] ?? '—'; fill(el, mark(h('span', null, el.getAttribute('data-fmt') === 'day' ? day(v) : v), 'freshness', f)); }, { inline: true });
@@ -411,7 +465,9 @@ dash.calc('burnup', {
   /* ================= goals ================= */
   /* Geometry comes from the lane rows (a dropped count cell still draws); the printed numbers are goal cells. */
   const goalLanes = (key) => (R('lanes') || []).filter((l) => l.project === key);
-  const PARTS = [['done', 'Done', 's-done', (l) => l.state === 'done'], ['inwork', 'In work', 's-work', (l) => l.state === 'held' || l.state === 'active'], ['ready', 'Ready', 's-ready', (l) => l.state === 'ready'], ['backlog', 'Backlog', 's-backlog', (l) => l.state === 'backlog'], ['blocked', 'Blocked', 's-blocked', (l) => l.state === 'blocked']];
+  /* The parts do not overlap: a parked lane is in Parked and nowhere else, and the master card has its own part. */
+  const inPart = (...states) => (l) => !onList(l) && states.includes(l.state);
+  const PARTS = [['done', 'Done', 's-done', (l) => l.state === 'done'], ['inwork', 'In work', 's-work', inPart('held', 'active')], ['ready', 'Ready', 's-ready', inPart('ready')], ['backlog', 'Backlog', 's-backlog', inPart('backlog')], ['blocked', 'Blocked', 's-blocked', inPart('blocked')], ['on_list', 'Parked to 2027', 's-parked', onList], ['master', 'Master card', 's-master', inPart('master')]];
   function ringSvg(g, size) {
     const r = size / 2 - 6, sw = 8, gates = g.gates_total !== '' && N(g.gates_total) > 0, ls = goalLanes(g.key);
     const share = gates ? N(g.gates_done) / N(g.gates_total) : ls.filter((l) => l.state === 'done').length / Math.max(1, ls.length);
@@ -421,7 +477,8 @@ dash.calc('burnup', {
     const arc = d3.arc().innerRadius(r - sw / 2).outerRadius(r + sw / 2);
     G.append('path').attr('d', arc({ startAngle: 0, endAngle: 2 * Math.PI })).style('fill', 'var(--lb-raised)').style('stroke', 'var(--lb-edge)').style('stroke-width', 0.75);
     if (share > 0) G.append('path').attr('d', arc({ startAngle: 0, endAngle: 2 * Math.PI * share })).style('fill', 'var(--lb-accent)');
-    const label = gates ? `${g.gates_done}/${g.gates_total}` : g.pct === '' ? '' : `${g.pct}%`;
+    /* A goal with no open lane says so when its share is held back: an empty ring reads as nothing done. */
+    const label = gates ? `${g.gates_done}/${g.gates_total}` : g.pct === '' ? (String(g.open) === '0' ? 'all done' : '') : `${g.pct}%`;
     const tx = G.append('text').attr('text-anchor', 'middle').attr('dy', '0.35em').attr('font-size', gates ? 15 : 16).text(label);
     if (label) tx.attr('data-source', 'goals').attr('data-field', gates ? 'gates_done' : 'pct').attr('data-where', W('key', g.key));
     return svg.node();
@@ -429,7 +486,7 @@ dash.calc('burnup', {
   function stateBar(g, where) {
     const ls = goalLanes(g.key), total = PARTS.reduce((a, p) => a + ls.filter(p[3]).length, 0) || 1;
     const bar = h('div', 'lb-bar'); bar.setAttribute('role', 'img');
-    bar.setAttribute('aria-label', PARTS.map(([k, l]) => `${g[k] === '' ? 'not shown' : g[k]} ${l.toLowerCase()}`).join(', '));
+    bar.setAttribute('aria-label', PARTS.filter(([k]) => g[k] !== undefined).map(([k, l]) => `${g[k] === '' ? 'not shown' : g[k]} ${l.toLowerCase()}`).join(', '));
     const key = h('ul', 'lb-bar-key');
     for (const [k, l, cls, test] of PARTS) {
       const n = ls.filter(test).length; if (!n) continue;
@@ -481,7 +538,7 @@ dash.calc('burnup', {
     svg.append('path').attr('d', line('scope')).style('fill', 'none').style('stroke', 'var(--lb-mu)').style('stroke-width', 2).style('stroke-dasharray', '4 3');
     svg.append('path').attr('d', line('done')).style('fill', 'none').style('stroke', 'var(--lb-c0)').style('stroke-width', 2.5);
     const last = rows[rows.length - 1];
-    const lab = (f, text, yv, dy) => { const tx = svg.append('text').attr('class', 'lb-lab').attr('x', w - m.r + 6).attr('y', y(yv) + dy).text(g[f] === '' ? `${text} not shown` : `${text} ${g[f]}`); if (g[f] !== '') tx.attr('data-source', 'goals').attr('data-field', f).attr('data-where', W('key', key)); };
+    const lab = (f, text, yv, dy) => { const tx = svg.append('text').attr('class', 'lb-lab').attr('x', w - m.r + 6).attr('y', y(yv) + dy).text(g[f] === '' ? `${text} hidden (id rule)` : `${text} ${g[f]}`); if (g[f] !== '') tx.attr('data-source', 'goals').attr('data-field', f).attr('data-where', W('key', key)); };
     const gapPx = y(last.done) - y(last.scope);
     lab('created', 'created', last.scope, 4); lab('done', 'done', last.done, 4);
     if (gapPx >= 34) lab('open', 'open', (last.scope + last.done) / 2, 4); else lab('open', 'open', last.done, 18);
@@ -492,20 +549,22 @@ dash.calc('burnup', {
     if (!rows.length) { fill(el, h('li', 'lb-meta', 'No finish lanes set.')); return; }
     fill(el, ...rows.map((r) => {
       const w = W('k', r.k), name = lane(r.k) ? btn('lb-linkbtn', 'lane', r.k, r.lane) : h('span', null, r.lane);
-      if (r.kind === 'gate') return h('li', null, chip('', 'gate'), name, t(` (${r.note}, wave ${r.wave}): `), flag(STATE[r.state] || r.state), t(' · dependencies '), cell(r.deps_done, 'finish', 'deps_done', w), t(' of '), cell(r.deps_total, 'finish', 'deps_total', w), t(' done'));
-      return h('li', null, name, t(': '), r.state === 'done' ? chip('', 'Done') : flag(STATE[r.state] || r.state), r.note ? flag(r.note) : null);
+      if (r.kind === 'gate') return h('li', null, chip('', 'gate'), name, t(` (${r.note}, wave ${r.wave}): `), stateMark(r.state), t(' · dependencies '), cell(r.deps_done, 'finish', 'deps_done', w), t(' of '), cell(r.deps_total, 'finish', 'deps_total', w), t(' done'));
+      return h('li', null, name, t(': '), r.state === 'done' ? chip('', 'Done') : stateMark(r.state), r.note ? flag(r.note) : null);
     }));
   });
-  const TABS = { blocked: 1, work: 1, ready: 1, backlog: 1, asks: 1, done7: 1 };
-  const tab = () => (TABS[P().p_tab] ? P().p_tab : 'blocked');
-  const tabRows = (g, tb) => goalLanes(g).filter((l) => (tb === 'work' ? l.state === 'held' || l.state === 'active' : tb === 'asks' ? l.state !== 'done' && l.ask_day : tb === 'done7' ? l.state === 'done' && LB.dn(fresh().today) - LB.dn(l.done_day) < (lim('done_tab_days') ?? 7) : l.state === tb));
+  const TABS = { blocked: 1, work: 1, ready: 1, backlog: 1, parked: 1, asks: 1, done7: 1 };
+  const tab = () => (TABS[P().p_tab] ? P().p_tab : defaultTab());
+  const tabRows = (g, tb) => goalLanes(g).filter((l) => (tb === 'work' ? inPart('held', 'active')(l) : tb === 'parked' ? onList(l) : tb === 'asks' ? l.state !== 'done' && l.ask_day : tb === 'done7' ? l.state === 'done' && inDays(l.done_day, lim('done_tab_days') ?? 7) : inPart(tb)(l)));
+  /* The first state tab that holds a lane: a goal whose lanes are all parked does not open on an empty list. */
+  defaultTab = () => ['blocked', 'work', 'ready', 'backlog', 'parked'].find((tb) => tabRows(P().p_goal, tb).length) || 'blocked';
   draw('gd-lanes', LANES, (el) => {
     const g = P().p_goal; if (!g) { fill(el); return; }
     laneList(el, tabRows(g, tab()).sort((a, b) => (a.band || 'P9').localeCompare(b.band || 'P9') || N(a.rank) - N(b.rank)), { ask: tab() === 'asks', empty: 'No lanes in this tab.' });
   }, { what: 'the lanes' });
   draw('wp-lanes', LANES, (el) => {
-    const m = P().p_metric, w = N(win()), T = LB.dn(fresh().today);
-    const inW = (d) => d && T - LB.dn(d) < w && T - LB.dn(d) >= 0;
+    const m = P().p_metric, w = N(win());
+    const inW = (d) => inDays(d, w);
     const ks = new Set((R('claims') || []).filter((c) => c.by === 'session' && inW(c.day)).map((c) => c.k));
     laneList(el, (R('lanes') || []).filter((l) => (m === 'created' ? inW(l.created_day) : m === 'closed' ? l.state === 'done' && inW(l.done_day) : m === 'claimed' ? ks.has(l.k) : inW(l.created_day) || (l.state === 'done' && inW(l.done_day)))).reverse(), { empty: 'No lanes in this window.' });
   }, { what: 'the lanes' });
@@ -576,7 +635,7 @@ dash.calc('burnup', {
         .on('pointermove', function (ev, d) {
           if (ev.pointerType === 'touch') return;
           const wk = d.data.week_end;
-          if (s.key === 'other') showTip(tp, el, ev, h('b', null, 'Other goals'), t(` · week to ${day(wk)} · week total `), cell(wkOf.get(wk)?.closed ?? '', 'weekly', 'closed', W('key', `${wk}~_all`), 'b'));
+          if (s.key === 'other') showTip(tp, el, ev, h('b', null, 'Other goals'), t(` · week to ${day(wk)}`));
           else { const r = rows.find((q) => q.week_end === wk && q.goal === s.key); showTip(tp, el, ev, cell(r ? r.closed : '', 'weekly', 'closed', W('key', `${wk}~${s.key}`), 'b'), t(` closed · ${gname(s.key)} · week to ${day(wk)}`)); }
         })
         .on('pointerleave', () => hideTip(tp));
@@ -623,7 +682,7 @@ dash.calc('burnup', {
       const here = peekHere(el, r.k);
       const tr = h('tr', here ? 'is-sel' : null); tr.setAttribute('data-key', encodeURIComponent(r.k));
       const b = btn('lb-linkbtn', 'lane', r.k, r.title); b.setAttribute('aria-expanded', String(here));
-      tr.append(h('td', null, b), h('td', null, gname(r.project)), h('td', null, STATE[r.state] || r.state), tdc(r.claims), tdc(r.reassigned_n), h('td', null, mark(h('span', null, r.area || 'unmapped'), 'lanes', 'area', W('k', r.k))), flagTd(r, 'has_done_when'), flagTd(r, 'has_next'), flagTd(r, 'has_waits_on'));
+      tr.append(h('td', null, b), h('td', null, gname(r.project)), h('td', null, stateWord(r)), tdc(r.claims), tdc(r.reassigned_n), h('td', null, mark(h('span', null, r.area || 'unmapped'), 'lanes', 'area', W('k', r.k))), flagTd(r, 'has_done_when'), flagTd(r, 'has_next'), flagTd(r, 'has_waits_on'));
       out.push(tr);
       if (here) out.push(peekRow(r));
     }

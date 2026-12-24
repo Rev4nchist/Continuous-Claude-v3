@@ -46,10 +46,12 @@ scripts/pages/build-pages.test.mjs
 scripts/pages/collect-facts.test.mjs
 scripts/pages/csv-changes.test.mjs
 scripts/pages/guide-check.test.mjs
+scripts/pages/lane-base.test.mjs
 scripts/pages/pages-preflight.test.mjs
 scripts/pages/progress/page-code.test.mjs
 scripts/pages/progress/v2-rules.test.mjs
 scripts/pages/publish-count.test.mjs
+scripts/pages/reconcile.test.mjs
 scripts/pages/v1/extract-check.test.mjs
 scripts/pages/v1/v1-check.test.mjs
 scripts/pages/v1/v1-notes.test.mjs

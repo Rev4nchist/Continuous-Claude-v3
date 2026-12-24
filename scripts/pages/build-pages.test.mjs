@@ -385,9 +385,23 @@ test('D1 three asks and one decisions entry marked none render "Decide today (2)
   const html = renderToday(A2_FACTS(), { decisions: { 'card-old': { action: 'none', text: 'No action needed.' } } });
   assert.ok(html.includes('Decide today (2)'), 'the decide group counts 2');
   assert.ok(html.includes('flagged 3'), 'the raw flagged count prints beside it');
-  assert.ok(html.includes('<b>2</b>decide today<br><span>flagged 3</span>'), 'the tile reads decide 2, flagged 3');
+  assert.ok(html.includes('<b>2</b>open taps and asks<br><span>flagged 3</span>'), 'the tile names what it counts: 2, flagged 3');
   assert.ok(html.includes('1 old flag, no action'), 'the none entry is counted on its own line');
   assert.ok(html.includes('card-old'));
+});
+
+test('one base on Today: parked lanes print apart, the master card is no held lane, and an ask marked none is not stuck', () => {
+  const board = {
+    asks: { count: 1, oldest_days: 30, rows: [{ id: 'card-old', title: 'Old flag', band: null, age_days: 30 }] }, new_cards: 0, parked: 134,
+    sessions: [{ lane: 're-program', title: 'seat', lapsed: false, apart: true }, { lane: 'card-x', title: 'x', lapsed: false }],
+  };
+  const facts = A2_FACTS({ board, stuck: [{ kind: 'asks-over-limit', n: 1 }, { kind: 'blocked-no-ask', n: 2 }] });
+  const html = renderToday(facts, { decisions: { 'card-old': { action: 'none', text: 'No action needed.' } } });
+  assert.ok(html.includes('<b>1</b>lanes held'), 'the master card is kept apart');
+  assert.ok(html.includes('2 blocked lanes wait with no ask to you'));
+  assert.ok(!html.includes('older than 21 days'), 'the one old ask is answered with no action');
+  assert.ok(html.includes('On the 2027 list: 134'));
+  assert.ok(renderToday(facts, {}).includes('1 ask is older than 21 days'), 'an unmarked old ask stays stuck');
 });
 
 test('D2 decide rows are ordered by band (P0, P1, P2, none) and then by age', () => {
@@ -791,12 +805,52 @@ test('B2 a headline that types the v1 met or total count is a problem with the v
   assert.equal(TR.headlineProblems({ headline: '12 tests pass' }, facts, { broken: true }).length, 0);
 });
 
+// Card pages-v2-data-run-export, step 6: Today says when it was read and names what each number counts.
+test('the v1 count says the day its evidence was written, and Today words its counts and its time', () => {
+  const facts = A2_FACTS({
+    runs: { starts: 9, ends: 9, fail: 2, pair: { starts: 9, pass: 6, fail: 2, error: 0, running: 1, lost: 0, carried: 1 } },
+    board: {
+      ...A2_FACTS().board,
+      sessions: [
+        { lane: 'a', holder: 'One', title: 't', state: 'active', lapsed: false },
+        { lane: 'b', holder: 'One', title: 't', state: 'review', lapsed: false, parked_note: true },
+        { lane: 'c', holder: 'Two', title: 't', state: 'blocked', lapsed: false },
+      ],
+    },
+  });
+  const html = renderToday(facts, { open_taps: [{ text: 'x' }] }, { ...B_V1(), written: '2026-12-06' });
+  assert.ok(html.includes('2026-12-02, as of 07:00'), 'the read time stands beside the date');
+  assert.ok(html.includes('lanes held<br><span>at 07:00</span>') && !html.includes('<span>now</span>'));
+  assert.ok(html.includes('</a> (evidence text of 12-06)'));
+  const past = renderToday(A2_FACTS({ day: { date: '2026-12-01', why: 'given' } }), { open_taps: [] });
+  assert.ok(past.includes('2026-12-01, as of 12-02 07:00'), 'a past day says the date of the clock time');
+  assert.ok(html.includes('<h2>Held lanes (3, by 2 sessions), CCv3 board only</h2>'));
+  for (const word of ['working', 'parked', 'waits']) assert.ok(html.includes(`<td>${word}</td>`), word);
+  assert.ok(html.includes('Pre-pr: 9 starts: 6 PASS, 2 FAIL, 1 still on; 1 more ended from the day before.'));
+});
+
+test('the held title counts what the tile counts: a lapsed lease and the master card are listed and marked, not counted', () => {
+  const board = {
+    ...A2_FACTS().board,
+    sessions: [
+      { lane: 'a', holder: 'One', title: 't', state: 'active', lapsed: false },
+      { lane: 'b', holder: null, title: 't', state: 'active', lapsed: true },
+      { lane: 're-program', holder: 'Seat', title: 't', state: 'active', lapsed: false, apart: true },
+    ],
+  };
+  const sources = [{ name: 'lane-export', ok: true, read_at: '2026-12-02T12:30:00Z' }];
+  const html = renderToday(A2_FACTS({ board, sources }), {});
+  assert.ok(html.includes('<b>1</b>lanes held<br><span>at 06:30</span>'), 'the time of the export, not of the page');
+  assert.ok(html.includes('<h2>Held lanes (1, by 1 session), CCv3 board only</h2>'));
+  for (const word of ['working', 'lease lapsed', 'not counted']) assert.ok(html.includes(`<td>${word}</td>`), word);
+});
+
 test('B3 one dated read: the oldest overdue open test, else the next due one; a met test is skipped; a tie takes the lowest id', () => {
   // The facts day is 2026-12-02.
   const next = renderToday(A2_FACTS(), {}, B_V1([B_TEST('g.1', '12-12'), B_TEST('g.2', '12-05', 'met'), B_TEST('g.10', '12-09'), B_TEST('g.3', '12-09')]));
   assert.deepEqual(reads(next), ['Next dated read: 12-09, Read g.3 (g.3). ']);
   const late = renderToday(A2_FACTS(), {}, B_V1([B_TEST('g.1', '12-02'), B_TEST('g.2', '11-30'), B_TEST('g.3', '11-28', 'partial'), B_TEST('g.4', '11-20', 'met')]));
-  assert.deepEqual(reads(late), ['Overdue read: 11-28, Read g.3 (g.3). ']);
+  assert.ok(late.includes('2 dated reads are past, the oldest is 11-28: Read g.3 (g.3). '), 'every past read is counted, the oldest is named');
   assert.deepEqual(reads(renderToday(A2_FACTS(), {}, B_V1([B_TEST('g.1', 'Run once'), B_TEST('g.2', '12-09', 'met')]))), []);
   assert.ok(renderToday(A2_FACTS(), {}, B_V1([B_TEST('g.1', '12-09', 'not_met', '<b>x</b>')])).includes('&lt;b&gt;x&lt;/b&gt;'));
 });
@@ -867,7 +921,7 @@ test('B9 a listed id in a test name is masked before today.html is written', (t)
   const s = v1Setup(t, { data, notes: {} });
   const r = build(s.argv('today'));
   assert.equal(r.code, 0, r.err);
-  assert.ok(todayHtml(s).includes('Overdue read: 11-30'), 'the read is drawn');
+  assert.ok(todayHtml(s).includes('the oldest is 11-30'), 'the read is drawn');
   assert.ok(!todayHtml(s).includes('7654321'));
   assert.equal(r.manifest.held_back, 0, 'the mask took it out, not the hold-back');
 });
@@ -875,7 +929,7 @@ test('B9 a listed id in a test name is masked before today.html is written', (t)
 test('B10 overdue is judged by the clock day, not by the page day: a run before 06:00 shows the day before', () => {
   // The page covers 12-01; the clock reads 12-02. A read due 12-01 is overdue.
   const html = renderToday(A2_FACTS({ day: { date: '2026-12-01', why: 'before 06:00' } }), {}, B_V1([B_TEST('g.1', '12-01')]));
-  assert.deepEqual(reads(html), ['Overdue read: 12-01, Read g.1 (g.1). ']);
+  assert.ok(html.includes('1 dated read is past, the oldest is 12-01: Read g.1 (g.1). '));
 });
 
 test('V10 a test entry that is no object with a string id, or a due that is no text, is a broken v1 file with a plain reason', (t) => {

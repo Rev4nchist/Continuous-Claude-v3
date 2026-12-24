@@ -17,7 +17,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseDecisions, parseRuns, tapCounts, runCounts } from '../coordination/friction-counts.mjs';
+import { parseDecisions, parseRuns, tapCounts, runCounts, snapshot, aliveKeys } from '../coordination/friction-counts.mjs';
+import { blockedSplit, isBoardLane, mapParkedIds, onLaterList, MAP_SPEC, MASTER_CARDS } from './lane-base.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO = path.join(HERE, '..', '..');
@@ -82,33 +83,40 @@ export function landRows(text, start, end) {
 }
 
 /** Board facts from the lane export rows: open pile, asks with the oldest age, blocked lanes with no ask. */
-export function boardFacts(rows, nowMs) {
-  const open = rows.filter((r) => r.state !== 'done');
-  const asks = open.filter((r) => r.dave_ask_at);
+export function boardFacts(rows, nowMs, parkIds = new Set(), leaseAtMs = nowMs) {
+  // Leases are judged at the export time, as Lane Progress judges them: the two pages hold one set of held lanes.
+  // One base with Lane Progress (lane-base.mjs): reminder lanes are out of the counts, the master card is apart, parked is not waiting.
+  const board = rows.filter(isBoardLane);
+  const open = board.filter((r) => r.state !== 'done');
+  // The ask list keeps every lane, a reminder too: Dave answers all of them.
+  const asks = rows.filter((r) => r.state !== 'done' && r.dave_ask_at);
   const oldest = asks.reduce((m, r) => Math.min(m, Date.parse(r.dave_ask_at)), Infinity);
   const age = (r) => Math.floor((nowMs - Date.parse(r.dave_ask_at)) / DAY);
   const held = rows.filter((r) => r.held && r.state !== 'done');
   const when = (v) => (v ? Date.parse(v) : NaN);
   const lastSign = (r) => { const t = [when(r.last_work_at), when(r.last_note_at)].filter(Number.isFinite); return t.length ? Math.max(...t) : NaN; };
   return {
-    lanes: rows.length,
+    lanes: board.length,
     open: open.length,
-    done: rows.length - open.length,
+    done: board.length - open.length,
     asks: {
       count: asks.length,
       oldest_days: asks.length ? Math.floor((nowMs - oldest) / DAY) : 0,
       over_limit: asks.filter((r) => age(r) > ASK_LIMIT_DAYS).length,
       rows: asks.map((r) => ({ id: r.id, title: r.title, band: r.band || null, age_days: age(r) })).sort((a, b) => b.age_days - a.age_days),
     },
-    blocked_no_ask: open.filter((r) => r.state === 'blocked' && !r.dave_ask_at).length,
+    blocked_no_ask: blockedSplit(rows, parkIds, leaseAtMs).waiting_no_ask,
+    parked: open.filter((r) => onLaterList(r, parkIds, leaseAtMs)).length,
     sessions: held.map((r) => ({
+      // The master card and a reminder stay in the session list and out of the held count. A park note says the holder put it aside.
+      ...(isBoardLane(r) && !MASTER_CARDS.has(r.id) ? {} : { apart: true }), ...(r.parked === true ? { parked_note: true } : {}),
       // holder is the session's chosen name (the export's `holder`); the label with its handle is the fallback. goal is the GOAL sentence of the note.
-      lane: r.id, holder: r.holder || r.holder_label || null, goal: r.goal || null, title: r.title, band: r.band || null,
+      lane: r.id, holder: r.holder_name || r.holder || r.holder_label || null, goal: r.goal || null, title: r.title, band: r.band || null, state: r.state || null,
       last_work_at: r.last_work_at || null, last_note_at: r.last_note_at || null, lease_expires_at: r.lease_expires_at || null,
       has_next: typeof r.has_next === 'boolean' ? r.has_next : null,
       // B2: a session that wrote a note is not idle. The idle time counts from the newer of the last work and the last note.
       idle_hours: Number.isFinite(lastSign(r)) ? Math.floor((nowMs - lastSign(r)) / HOUR) : null,
-      lapsed: Number.isFinite(when(r.lease_expires_at)) ? when(r.lease_expires_at) < nowMs : false,
+      lapsed: Number.isFinite(when(r.lease_expires_at)) ? when(r.lease_expires_at) <= leaseAtMs : false,
     })),
   };
 }
@@ -118,12 +126,15 @@ export function stuckFrom(board, runs) {
   const out = [];
   if (board.asks.over_limit) out.push({ kind: 'asks-over-limit', n: board.asks.over_limit });
   if (board.blocked_no_ask) out.push({ kind: 'blocked-no-ask', n: board.blocked_no_ask });
-  const lapsed = board.sessions.filter((s) => s.lapsed).length;
+  const lapsed = board.sessions.filter((s) => s.lapsed && !s.apart).length;
   if (lapsed) out.push({ kind: 'lapsed-lease', n: lapsed });
-  const idle = board.sessions.filter((s) => !s.lapsed && s.idle_hours !== null && s.idle_hours >= IDLE_HOURS).length;
+  const idle = board.sessions.filter((s) => !s.lapsed && !s.apart && !s.parked_note && s.idle_hours !== null && s.idle_hours >= IDLE_HOURS).length;
   if (idle) out.push({ kind: 'idle-live-lease', n: idle });
   // The threshold compares the exact rate; only the printed number rounds (7 of 23 is 30.4 percent, over the limit, and prints 30).
-  if (runs && runs.ends > 0 && (100 * runs.fail) / runs.ends > FAIL_PCT_LIMIT) out.push({ kind: 'fail-rate', n: Math.round((100 * runs.fail) / runs.ends) });
+  // The same runs as the pre-pr line of the page: with a pairing, a run that began before the day is not counted.
+  const p = runs?.pair;
+  const ran = p ? p.pass + p.fail + p.error : runs?.ends, failed = p ? p.fail : runs?.fail;
+  if (ran > 0 && (100 * failed) / ran > FAIL_PCT_LIMIT) out.push({ kind: 'fail-rate', n: Math.round((100 * failed) / ran) });
   return out;
 }
 
@@ -131,16 +142,38 @@ const sh = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', 
 
 function readText(file) { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } }
 
-/** The merges on the ref in the window (first parent). Subject "Merge pull request #N ..." gives the PR number. */
+/** The lands on the ref in the window (first parent): a pull request merge of the fork owner, or a squash land, which is one commit whose subject ends in "(#N)". */
 export function landsFromGit(repo, ref, start, end) {
   const iso = (t) => new Date(t).toISOString();
-  const raw = sh('git', ['-C', repo, 'log', ref, '--first-parent', '--merges', `--since=${iso(start)}`, `--until=${iso(end - 1)}`, '--format=%H|%cI|%s'], repo);
-  return raw.split('\n').filter(Boolean).map((l) => {
-    const [sha, at, ...rest] = l.split('|');
+  const raw = sh('git', ['-C', repo, 'log', ref, '--first-parent', `--since=${iso(start)}`, `--until=${iso(end - 1)}`, '--format=%H|%cI|%P|%s'], repo);
+  // The same rule as Lane Progress and the recount. GitHub owner names have no letter case.
+  let owner = '';
+  try { owner = /github\.com[:/]([^/]+)\//.exec(sh('git', ['-C', repo, 'remote', 'get-url', 'fork'], repo))?.[1] ?? ''; } catch { owner = ''; }
+  return raw.split('\n').filter(Boolean).flatMap((l) => {
+    const [sha, at, parents, ...rest] = l.split('|');
     const subject = rest.join('|');
-    const m = /^Merge pull request #(\d+)/.exec(subject);
-    return { sha, merged_at: at, pr: m ? Number(m[1]) : null };
+    const merge = parents.includes(' ');
+    const m = (merge ? /^Merge pull request #(\d+)(?: from ([^/\s]+)\/)?/ : /\(#(\d+)\)\s*$/).exec(subject);
+    const pr = m && (!merge || !owner || m[2]?.toLowerCase() === owner.toLowerCase()) ? Number(m[1]) : null;
+    return pr !== null ? [{ sha, merged_at: at, pr }] : [];
   });
+}
+
+/** The day's pre-pr runs, each start paired with its end by process. A run that began before the day ends apart (`carried`). */
+export function pairRuns(rows, start, end, live) {
+  const out = { starts: 0, pass: 0, fail: 0, error: 0, running: 0, lost: 0, carried: 0 };
+  const open = new Map();
+  for (const r of [...rows].sort((a, b) => a.ts - b.ts)) {
+    if (r.kind !== 'pre-pr' || r.ts < start || r.ts >= end) continue;
+    const key = `${r.kind}:${r.pid}`, n = open.get(key) ?? 0;
+    if (r.event === 'start') { out.starts += 1; open.set(key, n + 1); continue; }
+    if (!n) { out.carried += 1; continue; }
+    open.set(key, n - 1);
+    out[r.error ? 'error' : r.fail ? 'fail' : 'pass'] += 1;
+  }
+  // A start with no end: still on when its process holds the run lock, else lost.
+  for (const [key, n] of open) { const on = n && live.has(key) ? 1 : 0; out.running += on; out.lost += n - on; }
+  return out;
 }
 
 /**
@@ -203,9 +236,13 @@ export function canonicalFolder(p) {
  * Run the lane export into `dir` (a folder of this run). Returns { ok } or { ok: false, line }, line one line for the error.
  * The export program is the repo's export-dash-data.mjs; a test may name another with --exporter (checked by the caller).
  */
-function runExport(dir, exporter, repo, env) {
+function runExport(dir, exporter, repo, env, liveDir) {
   // A path that is a file, or a parent that cannot be made: the failure line goes the same way as a failed exporter (exit 2), with no stack.
   try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { return { ok: false, line: `cannot make the export folder (${e.code || 'error'}): ${path.basename(dir)}`.slice(0, 160) }; }
+  // The exporter adds today's row to the snapshot rows of its --out folder: give it the live rows first, or the page has nothing to compare with.
+  try { fs.copyFileSync(path.join(liveDir, 'snapshots.json'), path.join(dir, 'snapshots.json')); } catch (e) {
+    if (e.code !== 'ENOENT') return { ok: false, line: `cannot copy the live snapshot rows (${e.code || 'error'})` };
+  }
   const r = spawnSync(process.execPath, [exporter, '--out', dir], { cwd: repo, env, encoding: 'utf8', timeout: EXPORT_RUN_MS, windowsHide: true });
   if (r.status === 0 && !r.error) return { ok: true };
   const text = `${r.stderr || ''}${r.stdout || ''}`.trim().split('\n').filter(Boolean).pop() || r.error?.message || `exit ${r.status}`;
@@ -239,7 +276,7 @@ export function collect(argv, env = process.env) {
     const live = [laneDir, path.join(home, '.claude', 'state', 'lane-dash')].map(canonicalFolder);
     if (live.includes(target)) return { code: 1, err: 'collect-facts: --export names the live lane-dash folder; give a folder of this run (the export would overwrite the live files and mark the FleetOps refresh pending)' };
   }
-  const exportRun = exportDir !== undefined ? runExport(path.resolve(exportDir), exporterArg || path.join(repo, 'scripts', 'coordination', 'export-dash-data.mjs'), repo, env) : null;
+  const exportRun = exportDir !== undefined ? runExport(path.resolve(exportDir), exporterArg || path.join(repo, 'scripts', 'coordination', 'export-dash-data.mjs'), repo, env, laneDir) : null;
   const readDir = exportRun ? path.resolve(exportDir) : laneDir;
   const { day, why } = pickDay(nowMs, given);
   const { start, end } = dayBounds(day);
@@ -252,8 +289,15 @@ export function collect(argv, env = process.env) {
   };
   note('clock', true, facts.asof.iso);
 
+  // The ref is resolved once: the lands here, the progress build and the recount (reconcile.mjs) then read the same commit.
   let lands = [];
-  try { lands = landsFromGit(repo, ref, start, end); note('git', true, facts.asof.iso); } catch { note('git', false, null); }
+  facts.ref = ref;
+  facts.ref_sha = null;
+  try {
+    facts.ref_sha = sh('git', ['-C', repo, 'rev-parse', '--verify', `${ref}^{commit}`], repo).trim();
+    lands = landsFromGit(repo, facts.ref_sha, start, end);
+    note('git', true, facts.asof.iso);
+  } catch { note('git', false, null); }
   const decisionText = readText(path.join(stateDir, 'ccv3-mods', 'decision-log.jsonl'));
   const lane = new Map(landRows(decisionText || '', start, end).filter((r) => r.pr !== null).map((r) => [r.pr, r.lanes]));
   const slug = 'Rev4nchist/Continuous-Claude-v3';
@@ -271,11 +315,14 @@ export function collect(argv, env = process.env) {
     note('decision-log', true, facts.asof.iso);
   }
 
-  const runsText = readText(path.join(stateDir, 'run-locks', 'runs.jsonl'));
-  if (runsText === null) note('runs', false, null);
+  // The log and the lock files of one moment: a run that is still on holds a lock, so it is not lost.
+  const lockDir = path.join(stateDir, 'run-locks');
+  const snap = snapshot(() => { try { return fs.readdirSync(lockDir); } catch { return []; } }, () => readText(path.join(lockDir, 'runs.jsonl')), nowMs);
+  if (snap.text === null) note('runs', false, null);
   else {
-    const r = runCounts(parseRuns(runsText).rows, end, (end - start) / DAY);
-    facts.runs = { starts: r.starts, ends: r.ends, fail: r.fail, error: r.error, lost: r.lost, fail_pct: r.ends ? Math.round((100 * r.fail) / r.ends) : null };
+    const rows = parseRuns(snap.text).rows, live = aliveKeys(snap.keys);
+    const r = runCounts(rows, end, (end - start) / DAY, live);
+    facts.runs = { starts: r.starts, ends: r.ends, fail: r.fail, error: r.error, lost: r.lost, fail_pct: r.ends ? Math.round((100 * r.fail) / r.ends) : null, pair: pairRuns(rows, start, end, live) };
     note('runs', true, facts.asof.iso);
   }
 
@@ -285,9 +332,12 @@ export function collect(argv, env = process.env) {
   let board = null;
   try { board = exp && JSON.parse(exp); } catch { /* ok:false below */ }
   let age = null;
-  if (board && Array.isArray(board.rows)) {
-    facts.board = boardFacts(board.rows, nowMs);
-    facts.board.new_cards = board.rows.filter((r) => r.created_day === day).length;
+  // The same park list that the export and the build read. Unreadable is unknown, never empty: no lane facts then.
+  let parkIds = null;
+  try { parkIds = mapParkedIds(sh('git', ['-C', repo, 'show', MAP_SPEC], repo)); } catch { /* unknown */ }
+  if (parkIds && board && Array.isArray(board.rows)) {
+    facts.board = boardFacts(board.rows, nowMs, parkIds, Date.parse(board.exportedAt) || nowMs);
+    facts.board.new_cards = board.rows.filter((r) => isBoardLane(r) && r.created_day === day).length;
     age = exportAge(board.exportedAt, nowMs);
     note('lane-export', age.ok, board.exportedAt || null);
     if (age.stale) sources[sources.length - 1].stale = true;
