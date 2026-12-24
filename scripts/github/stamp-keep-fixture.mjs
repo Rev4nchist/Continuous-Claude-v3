@@ -145,6 +145,7 @@ export const FLOOR_FIXED = [
   'scripts/github/lib/decisions.mjs', '.claude/hooks/src/decision-gate.ts', '.claude/hooks/src/shared/standing-open.ts', '.claude/hooks/src/shared/decisions-store.ts',
   'scripts/coordination/v710-check.mjs', 'scripts/coordination/seat-facts.mjs', 'scripts/github/lib/stamp-keep.mjs', 'scripts/github/stamp-keep.mjs', 'scripts/github/lib/file-lock.mjs',
   'review-router.config.json', 'scripts/github/ship-ask.mjs', 'scripts/github/land-decision.mjs', 'scripts/github/pr-checkpoint.mjs', 'scripts/github/pre-pr.mjs',
+  'scripts/github/lib/live-card.mjs',
 ];
 export const sampleOf = (glob) => glob.replace(/\*\*/g, 'a/b').replace(/\*/g, 'x');
 export const cfg = JSON.parse(REAL_CONFIG);
