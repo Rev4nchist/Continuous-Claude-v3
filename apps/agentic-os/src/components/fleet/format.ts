@@ -10,7 +10,15 @@
  * until it isn't.
  */
 
-/** Compact age: "just now", "4m", "2h", "3d". Null renders as an em-dash. */
+import type { CoreReads } from '@/server/queries/mission-control';
+
+/** What a block shows in place of a number or of its empty words when its read did not answer. */
+export const NOT_CHECKED = 'not checked';
+
+/** Every session read answered: the default for a caller that passes no `reads`. */
+export const ALL_READ: CoreReads = { sessions: true, heldLanes: true, activeLanes: true };
+
+/** Compact age:"just now", "4m", "2h", "3d". Null renders as an em-dash. */
 export function formatAge(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined) return '—';
   // Clock skew or a heartbeat written a moment in the future should read as
