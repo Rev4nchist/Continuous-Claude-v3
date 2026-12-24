@@ -3157,6 +3157,30 @@ test('FX-G6: a failed open-PR read refuses the range (fail closed)', async () =>
   assertRefused(w, await liveRun(w, {}, { readOpenPr: async () => { throw new Error('gh: 502'); } }), /open PR|pull request/i);
 });
 
+// Card small-fixes-failed-runs. Ways it can fail: one network stop ends the run with no record; a read that fails twice leaves no row,
+// so no list shows that the head was never reviewed.
+test('FX-G8: one failed open-PR read is tried again and the run goes on', async () => {
+  const w = liveWorld();
+  let reads = 0;
+  const r = await liveRun(w, {}, { readOpenPr: async () => { reads += 1; if (reads === 1) throw new Error('TLS handshake timeout'); return null; } });
+  assert.equal(r.exit, EXIT.OK, JSON.stringify(r));
+  assert.equal(reads, 2);
+});
+
+test('FX-G9: an open-PR read that fails twice refuses, writes one skip row and prints a line', async () => {
+  const w = liveWorld();
+  let reads = 0;
+  const r = await liveRun(w, {}, { readOpenPr: async () => { reads += 1; throw new Error('TLS handshake timeout'); } });
+  assertRefused(w, r, /open PR/i);
+  assert.equal(reads, 2, 'one retry, not more');
+  const rows = skipRows(w);
+  assert.equal(rows.length, 1, JSON.stringify(rows));
+  assert.match(rows[0].reason, /open-pr-unreadable/);
+  assert.equal(rows[0].head, w.repo.head);
+  assert.equal(rows[0].branch, 'feat/x');
+  assert.ok(w.errLines.some((l) => /skip open-pr-unreadable/.test(l)), w.errLines.join(' | '));
+});
+
 test('FX-G7: an open PR whose author or labels cannot be read refuses the range', async () => {
   const w = liveWorld();
   const bad = {
