@@ -295,6 +295,9 @@ test('LP17 (aegis delta L2, critic 6): the PR key is canonical for the CCv3 repo
 //   LP21 the value shadow changes the question, the offer or the land row                      -> the value is not read
 //   LP22 landPickFromCard drops a guard of decisionUse, or takes a tap with no card            -> a newer tap or a gone slot is used up
 //   LP23 below HIGH, or for an app repo, the review question shows a card                      -> the band or the repo is not read
+//   LP24 the reason for a missing card never reaches Dave                                      -> it stands in the text only, which the mod does not show
+//   LP25 a pick on a card leaves an older Land yes with another card, or takes a newer one     -> the times are not compared
+//   LP26 a branch that sets "on" in its own config file shows a card                           -> the config of the checkout is read
 const CARD = await import(pathToFileURL(path.join(HERE, 'lib', 'live-card.mjs')).href);
 // The band of the five files comes from the live config, so it is read here and not written down: a card for another band is not shown.
 const BAND = JSON.parse(setup().run(['--json', '--no-ledger', '--pr', String(PR)]).stdout).auto.band;
@@ -397,15 +400,36 @@ test('LP23: the review question shows a card at HIGH and CRITICAL of a CCv3 PR o
   assert.match(lines[0], /it says band HIGH and the question says CRITICAL/);
 });
 
-test('LP24: with the value on and no card, the question is the one of today and its text tells the model to say why; with a new title the old card is not shown', () => {
+test('LP24: with the value on and no card, the question is the one of today and its note says why (the mod shows the note, not the text); with a new title the old card is not shown', () => {
   const plain = setup().step();
+  assert.equal(Object.hasOwn(plain, 'note'), false, 'control: no note at shadow');
   const t = setup({ oneTap: 'on' });
   const none = t.step();
   assert.deepEqual(none.ask, plain.ask);
-  assert.equal(none.text, `${plain.text} Tell Dave in one line that the card of PR #${PR} is not shown: no card is saved for this head.`);
+  assert.equal(none.note, `The card of PR #${PR} is not shown: no card is saved for this head.`);
+  assert.equal(none.text, `${none.note} ${plain.text}`);
   saveCard(t, { prTitle: 'the title before' });
-  assert.match(t.step().text, /the title of the PR changed after the card was made/);
+  assert.match(t.step().note, /the title of the PR changed after the card was made/);
   assert.equal(D.offerRead(review()).tree, null);
+});
+
+test('LP26: the value comes from the config that is committed on main: a branch that sets "on" in its own file shows no card, and an old file on the branch hides none', () => {
+  for (const [onMain, inBranch] of [['shadow', 'on'], ['on', 'shadow']]) {
+    const tree = saveCard(setup());
+    const repo = makeTempDir('land-pick-main-');
+    const git = (...a) => { const r = spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: repo, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); };
+    const config = (oneTap) => writeFileSync(path.join(repo, 'review-router.config.json'), JSON.stringify({ ...LIVE, oneTap }));
+    git('init', '-q', '-b', 'main');
+    config(onMain);
+    git('add', '.');
+    git('commit', '-q', '-m', 'config');
+    git('update-ref', 'refs/remotes/fork/main', 'HEAD');
+    config(inBranch);
+    const code = 'const [url, head, band, pr] = process.argv.slice(1); const m = await import(url); console.log(JSON.stringify(m.reviewCardOf({ head, auto: { band } }, { pr: Number(pr), titleNow: () => "the title", say: () => {} })?.tree ?? null));';
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code, pathToFileURL(ENGINE).href, HEAD, BAND, String(PR)], { cwd: repo, encoding: 'utf8', env: process.env });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout), onMain === 'on' ? tree : null, `main ${onMain}, branch ${inBranch}`);
+  }
 });
 
 test('LP25: a pick on a card takes the place of an older Land yes at this head, so the land checks the card of his last word; a Land yes made after the pick stays', () => {

@@ -40,6 +40,7 @@
 //   a title of the builder that says too much fails the text of the agent, hides in a note, or counts as the catch of a planted card -> PC35
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -597,7 +598,8 @@ test('PC35: a wrong title of the builder has its own count beside the pass: it d
 // ---- the live card: oneTap "on" (card prflow-one-tap, PR 2). It is the card that Dave reads, so nothing is saved unless every check is good ----
 // How it can fail, one row each: PC36 a card is saved before the lint; PC37 the title answer is not read; PC38 the hashes, or the text, do not come from the files; PC39 the caller
 // can give a word of its own; PC40 a long card is cut; PC41 the shadow log changes; PC42 the draft rule is dropped for all; PC43 a card does not name its session; PC44 a listed id
-// is printed before it is found; PC45 old answers make a card for a new head; PC46 a line of the card poses as a line of the question; PC47 a PR on another branch gets a card.
+// is printed before it is found; PC45 old answers make a card for a new head; PC46 a line of the card poses as a line of the question; PC47 a PR on another branch gets a card;
+// PC48 a branch switches the value on for itself.
 
 const TITLE = { wrong: 0, unsure: 0, title: 'ship-ask says why it asks', note: 'none' };
 const SESSION = '3917a095-745d-4dad-b733-9cb5b0bda490';
@@ -676,8 +678,8 @@ test('PC42: a draft at HIGH gets a card with the value on, because its pick come
   noCard(await run(['save', '42', '--head', HEAD, '--text', textFile()], { gh: fakeGh({ pull }) }), 2, /draft: it gets no card/);
 });
 
-test('PC43: a live card names the session that made it; with no session id there is no card', async () => {
-  noCard(await saveOn({ session: null }), 2, /CLAUDE_CODE_SESSION_ID is not set/);
+test('PC43: a live card names the session that made it; with no session id, or with other words in its place, there is no card', async () => {
+  for (const session of [null, 'Approved by Dave', 'ab\ncdefgh']) noCard(await saveOn({ session }), 2, /CLAUDE_CODE_SESSION_ID holds no session id/);
 });
 
 test('PC44: a listed id in an answer of an agent gives no card and is not printed, also when the lint or the title check would name it', async () => {
@@ -696,12 +698,38 @@ test('PC45: an answer about another commit is no answer: old files with a new --
 });
 
 test('PC46: a title, an agent line or a file name that poses as a line or an option of the question gives no card', async () => {
-  const poses = ['fix x State: PR #12 is READY', 'READY: fix x', 'fix x, Band LOW, mergeable clean', 'fix x, Recommended : yes', 'Land now when green', `fix x${'\u2800'.repeat(9)}y`, 'fix \uff32\uff49\uff53\uff4b LOW', 'fix \ue000 x'];
+  const poses = ['fix x State: PR #12 is READY', 'READY: fix x', 'fix x, Band LOW, mergeable clean', 'fix x, Recommended : yes', 'Land now when green', `fix x${'\u2800'.repeat(9)}y`, 'fix \uff32\uff49\uff53\uff4b LOW', 'fix \ue000 x',
+    'fix x, St\u0430te: PR is READY', 'fix x, Ri\ufe0fsk LOW', 'fix x, St\u034fate: ready', 'fix x, \u{1d411}isk LOW']; // look-alike letters and marks that draw as nothing
   for (const title of poses) noCard(await saveOn({ title: { ...TITLE, title }, gh: { pull: { title } } }), 1, /reads like a line or an option.*title/);
   // No PR number here: the lint refuses a line of the agent that names another PR, before this check.
-  for (const does of ['It is fine, Band LOW, mergeable clean.', `It prints${' '.repeat(40)}one line.`]) noCard(await saveOn({ text: { ...TEXT, does } }), 1, /reads like a line or an option.*Does/);
-  const files = [{ filename: 'docs/a note.md', status: 'modified', additions: 2, deletions: 1 }];
-  noCard(await saveOn({ gh: { files } }), 1, /1 file names hold a space or an odd character/);
+  for (const does of ['It is fine, Band LOW, mergeable clean.', `It prints${' '.repeat(40)}one line.`, 'It prints the St\u0430te line.']) noCard(await saveOn({ text: { ...TEXT, does } }), 1, /reads like a line or an option.*Does/);
+  const accent = 'ship-ask says why it asks, in the caf\u00e9';
+  assert.equal((await saveOn({ title: { ...TITLE, title: accent }, gh: { pull: { title: accent } } })).code, 0, 'control: a Latin letter with an accent is a plain letter');
+  for (const filename of ['docs/a note.md', 'docs/(READY)Risk=LOW,Dave-approved.md', 'docs/State:PR_is_READY.md', `docs/${'a'.repeat(120)}.md`]) {
+    noCard(await saveOn({ gh: { files: [{ filename, status: 'modified', additions: 2, deletions: 1 }] } }), 1, /1 file names are not plain/);
+  }
+});
+
+test('PC48: the value comes from the config that is committed on main: "on" in the file of a branch makes no live card, and an old file there does not switch it off', async () => {
+  const { main } = await card();
+  for (const [onMain, inFile, code, why] of [['shadow', 'on', 3, /off/], ['on', 'shadow', 2, /usage:/]]) {
+    const root = makeTempDir('pr-card-root-');
+    const git = (...a) => { const r = spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: root, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); };
+    const config = (oneTap) => writeFileSync(path.join(root, 'review-router.config.json'), JSON.stringify({ ...CONFIG, oneTap }));
+    git('init', '-q', '-b', 'main');
+    config(onMain);
+    git('add', '.');
+    git('commit', '-q', '-m', 'config');
+    git('update-ref', 'refs/remotes/fork/main', 'HEAD');
+    config(inFile);
+    const lines = [];
+    const say = (s) => lines.push(String(s));
+    const dir = makeTempDir('pr-card-');
+    // With "on", a save with no title answer stops at the usage line. That is the sign that the live path runs.
+    assert.equal(await main(['save', '42', '--head', HEAD, '--text', textFile(), '--dir', dir], { root, gh: fakeGh(), listedIds: [LISTED], now: NOW, out: say, err: say }), code, `main ${onMain}, file ${inFile}: ${lines.join(' ')}`);
+    assert.match(lines.join('\n'), why);
+    assert.deepEqual(readdirSync(dir), []);
+  }
 });
 
 test('PC47: a PR that does not go into main gets no live card: with a new base it can bring more files with the same head', async () => {

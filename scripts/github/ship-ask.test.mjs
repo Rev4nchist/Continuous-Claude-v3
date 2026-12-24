@@ -1215,6 +1215,7 @@ test('SA16f: the summary lookup runs a bounded number of git calls however many 
 //   CQ2 a Recommended option stands on a card that must hold, or the yes stands first                  -> holdsFirst
 //   CQ3 the real path shows a card with the value shadow, for another head or for another band         -> gatherLand
 //   CQ5 a review pick whose card is gone gives "no question needed", and the land step refuses it: a dead end -> pickLand
+//   CQ6 a branch that sets "on" in its own config file shows a card                                    -> the config of the checkout is read
 //   CQ4 the built hook does not record the tap on such a question, or the tap has no card              -> the text differs from the offer, or the field is lost
 const CARD_TEXT = 'Approve and merge PR 349 at ccccccc?\nTitle, by the builder: x\nDoes: It prints one line.\nRisk LOW\nCard made by session 3917a095.';
 const cardData = (over = {}) => ({ text: CARD_TEXT, tree: `card:${'a'.repeat(64)}`, row: { hold: false, band: 'LOW' }, ...over });
@@ -1245,10 +1246,10 @@ test('CQ2: a card that must hold puts Keep open first and recommends nothing: it
   }
 });
 
-/** The real land path in a CCv3 test repo, with the value `oneTap`: the plan, and what the script said. */
+/** The real land path in a CCv3 test repo, with the value `oneTap` ('' reads the config as in real use): the plan, and what the script said. */
 function landPlan(repo, head, store, oneTap) {
   const status = { pr: 349, head, ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [], branch: 'feat/land' };
-  const code = 'const m = await import(process.argv[1]); console.log(JSON.stringify(m.planOf("land", m.gatherLand({ pr: 349 }, process.env, { config: { oneTap: process.argv[2] }, titleNow: () => "the title" }), { pr: 349 })));';
+  const code = 'const [url, oneTap] = process.argv.slice(1); const m = await import(url); console.log(JSON.stringify(m.planOf("land", m.gatherLand({ pr: 349 }, process.env, { ...(oneTap === "" ? {} : { config: { oneTap } }), titleNow: () => "the title" }), { pr: 349 })));';
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', code, pathToFileURL(SCRIPT).href, oneTap], { cwd: repo, encoding: 'utf8', env: { ...process.env, CCV3_DECISIONS_FILE: store, SHIP_ASK_TEST: '1', SHIP_ASK_STATUS_SCRIPT: fakeStatus(repo, status) } });
   assert.equal(r.status, 0, r.stderr);
   return { ...JSON.parse(r.stdout), said: r.stderr };
@@ -1286,6 +1287,27 @@ test('CQ5: a review pick on a card needs no Land question while the card holds; 
   for (const oneTap of ['on', 'shadow']) assert.match(landPlan(repo, head, store, oneTap).refuse ?? '', /No question needed/, oneTap);
   writeFileSync(path.join(dir, `349-${row.cardSha256}.txt`), 'another text');
   for (const oneTap of ['on', 'shadow']) assert.match(landPlan(repo, head, store, oneTap).spec?.question ?? '', /State: PR #349 is READY/, oneTap);
+});
+
+test('CQ6: the value comes from the config that is committed on main: "on" in the file of the checkout shows no card, and an old file there hides none', async () => {
+  const { writeLiveCard } = await import(pathToFileURL(path.join(HERE, 'lib', 'live-card.mjs')).href);
+  for (const [onMain, inFile] of [['shadow', 'on'], ['on', 'shadow']]) {
+    const { repo, g, cfgText } = bandRepo();
+    const config = (oneTap) => writeFileSync(path.join(repo, 'review-router.config.json'), JSON.stringify({ ...JSON.parse(cfgText), oneTap }));
+    g(repo, 'checkout', '-q', 'main');
+    config(onMain);
+    g(repo, 'add', '-f', 'review-router.config.json');
+    g(repo, 'commit', '-q', '-m', `oneTap ${onMain}`);
+    g(repo, 'update-ref', 'refs/remotes/fork/main', g(repo, 'rev-parse', 'HEAD'));
+    g(repo, 'checkout', '-q', 'feat/land');
+    g(repo, 'merge', '-q', '--no-ff', '-m', 'merge main again', 'main');
+    config(inFile);
+    const head = g(repo, 'rev-parse', 'HEAD');
+    const store = path.join(temp('shipask-main-'), 'decisions.json');
+    const row = writeLiveCard({ dir: path.join(path.dirname(store), 'pr-cards'), pr: 349, head, band: 'LOW', hold: false, prTitle: 'the title', text: CARD_TEXT, writer: '{}', title: '{}', by: '3917a095' });
+    const plan = landPlan(repo, head, store, '');
+    assert.equal(plan.tree, onMain === 'on' ? `card:${row.cardSha256}` : null, `main ${onMain}, file ${inFile}: ${plan.said}`);
+  }
 });
 
 test('CQ4: the built decision-ledger hook records the tap on a question with a card, below HIGH and at HIGH, and the tap names the card', async () => {
