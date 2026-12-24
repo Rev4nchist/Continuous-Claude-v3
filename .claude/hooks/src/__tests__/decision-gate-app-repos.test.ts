@@ -2604,3 +2604,42 @@ describe('RP3 ready-guard-comment-number: a comment is no PR number', () => {
     expect(passes(pwsh('gh pr ready 7')), 'the tap is still unused and a plain numbered call works').toBe(true);
   });
 });
+
+// Card tap-spend-flag-hardening, first fix: a create the old parser does not see passed in a covered app folder, with no tap and no deny.
+describe('H1 a create the gate cannot read is denied in a covered app folder', () => {
+  const rest = (path: string, extra = '') => `gh api ${path} -X POST -f head=feat -f base=main -f title=t${extra}`;
+  const ENCODED = rest('repos/acme/app-x/pul%6cs');
+  const BUILT = `$p='pul'+'ls'; ${rest('"repos/acme/app-x/$p"')}`;
+  const asPwsh = (command: string) => ({ ...bash(command), tool_name: 'PowerShell' });
+
+  it('H1a: an encoded path is denied and the deny names the app folder', () => {
+    // Breaks when: the unread-create rule asks only about CCv3 folders.
+    openX();
+    const r = denyOf(bash(ENCODED));
+    expect(r?.pattern).toBe('create-unread');
+    expect(r?.reason).toContain('/work/app-x');
+  });
+  it('H1b: a path built from a variable is denied', () => {
+    openX();
+    expect(denyOf(asPwsh(BUILT))?.pattern).toBe('create-unread');
+  });
+  it('H1c: an unread create chained after a read one is denied', () => {
+    // Breaks when: one judged create in the command excuses every other create in it.
+    tap('open-pr', 'acme/app-x@feat:main', HEAD, 'Open draft PR (Recommended)');
+    const read = rest('repos/acme/app-x/pulls');
+    expect(passes(bash(read)), 'the read create has its tap').toBe(true);
+    expect(denyOf(bash(`${read}; ${ENCODED}`))?.pattern).toBe('create-unread');
+  });
+  it('H1d: the deny reads decisions.enforce from the home copy, not from a config in the app folder', () => {
+    // Breaks when: the deny lacks homeFlags.
+    expect(denyOf(bash(ENCODED), { appConfig: JSON.stringify({ decisions: { enforce: false } }) })?.pattern).toBe('create-unread');
+  });
+  it('H1e: control: a create the gate reads, with a body file and another base, still passes with its tap', () => {
+    // Breaks when: every create the strict reader refuses is denied in an app folder: a base other than main is normal there.
+    tap('open-pr', 'acme/app-x@feat:dev', HEAD, 'Open draft PR (Recommended)');
+    expect(passes(bash('gh api repos/acme/app-x/pulls -X POST -f head=feat -f base=dev -f title=t -F body=@/work/app-x/b.md'))).toBe(true);
+  });
+  it('H1f: control: an uncovered folder is left alone', () => {
+    expect(passes(bash(rest('repos/acme/stray/pul%6cs'), '/work/stray'))).toBe(true);
+  });
+});
