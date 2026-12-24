@@ -345,3 +345,94 @@ test('P25: no drawing element starts hidden: the host never runs it, so it can n
     .filter((m) => /\shidden(?=[\s>=/])/.test(m[0])).map((m) => m[1]);
   assert.deepEqual(stuck, []);
 });
+
+// ---- the host gives null for an empty CSV cell, and '' was what the page rules read -------------------------------------------------------
+/** Any chart call: every property and every call gives it again. It keeps the texts and the aria-labels that the page sets. */
+function fakeChart(log) {
+  const chain = () => new Proxy(function () {}, {
+    get: (_, key) => (key === Symbol.toPrimitive ? () => 0 : key === 'then' ? undefined : (...args) => {
+      if (key === 'text') log.texts.push(args[0]);
+      if (key === 'attr' && args[0] === 'aria-label') log.labels.push(args[1]);
+      return chain();
+    }),
+    apply: () => chain(),
+  });
+  const MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+  return new Proxy({
+    utcParse: () => (s) => new Date(`${s}T00:00:00Z`),
+    utcFormat: () => (d) => `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`,
+  }, { get: (own, key) => own[key] ?? ((...args) => chain(...args)) });
+}
+
+/** An element with the parts that the page script uses. Its text is the text of its children. */
+class FakeElement {
+  constructor(attrs = {}) { this.attrs = { ...attrs }; this.kids = []; this.className = ''; this.clientWidth = 800; this.style = { setProperty() {} }; this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false }; }
+  append(...kids) { this.kids.push(...kids); }
+  replaceChildren(...kids) { this.kids = [...kids]; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return this.attrs[k] ?? null; }
+  hasAttribute(k) { return k in this.attrs; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener() {}
+  querySelectorAll() { return []; }
+  closest() { return null; }
+  set textContent(v) { this.kids = [String(v)]; }
+  get textContent() { return this.kids.map((k) => (typeof k === 'string' ? k : k instanceof FakeElement ? k.textContent : '')).join(''); }
+}
+
+/** Runs the whole page script on the given datasets, with null for every cell that is ''. Returns draw(name, attrs) and the chart log. */
+function hostPage(datasets) {
+  const nulls = (rows) => rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v === '' ? null : v])));
+  const data = Object.fromEntries(Object.entries(datasets).map(([id, rows]) => [id, nulls(rows)]));
+  const handlers = new Map();
+  const log = { texts: [], labels: [] };
+  const box = {
+    location: { hash: '' }, addEventListener() {},
+    d3: fakeChart(log),
+    document: { createElement: () => new FakeElement(), createTextNode: (s) => String(s), querySelectorAll: () => [], getElementById: () => null, addEventListener() {} },
+    dash: { calc() {}, onData() {}, setParams() {}, params: () => ({}), colors: [], data: (id) => ({ status: 'ok', data: data[id] ?? [] }), draw: (name, fn) => { if (fn) handlers.set(name, fn); } },
+  };
+  box.window = box;
+  for (const part of readText(join(HERE, 'page-script.js')).split(SCRIPT_BREAK)) runInNewContext(part, box);
+  const draw = (name, attrs = {}) => { const el = new FakeElement(attrs); handlers.get(name)(el); return el.textContent; };
+  return { draw, log };
+}
+
+const NO_EARLIER = 'no earlier count: the snapshot of 16 Dec has no parked split';
+const HOST_ROWS = {
+  freshness: [{ today: '2026-12-23', window_end: '2026-12-22', lane_era_day: '2026-10-27', exported_at: '2026-12-24T01:07:44Z', export_shown: '23 Dec 19:07 CST' }],
+  rollup: [
+    { id: 'w7.now.blocked', value: '5', text: '' }, { id: 'w7.prior.blocked', value: '', text: NO_EARLIER }, { id: 'w7.pct.blocked', value: '', text: '' },
+    { id: 'w7.pct.cycle', value: '', text: '' },
+  ],
+  goals: [{ key: 'g1', name: 'Goal one', code: 'open', status: 'Open', why: '', goal: '', next_goal: '', pct: '', open: '0', done: '3', gates_total: '', gates_done: '', finish_total: '', proposed: '', growing: '' }],
+  lanes: [],
+  claims: [],
+  history: [
+    { day: '2026-01-09', created: '', claims: '', reclaims: '', placements: '', open_eod: '' },
+    { day: '2026-10-27', created: '1', claims: '8', reclaims: '0', placements: '0', open_eod: '1' },
+    { day: '2026-10-28', created: '2', claims: '9', reclaims: '1', placements: '0', open_eod: '3' },
+  ],
+};
+
+test('P28: with null for an empty cell, the waiting card, the median card, a goal label and the first day of a chart read as with ""', () => {
+  const page = hostPage(HOST_ROWS);
+  const cards = {
+    waitingEarlier: page.draw('was', { 'data-id': 'w{w}.prior.blocked' }),
+    waitingPercent: page.draw('n', { 'data-id': 'w{w}.pct.blocked', 'data-fmt': 'pctp' }),
+    waitingWord: page.draw('dw', { 'data-m': 'blocked' }),
+    medianPercent: page.draw('n', { 'data-id': 'w{w}.pct.cycle', 'data-fmt': 'pctp' }),
+  };
+  page.draw('goal-cards');
+  cards.goalLabel = page.log.texts.find((s) => ['all done', 'null%', ''].includes(s));
+  page.log.labels.length = 0;
+  page.draw('claims-chart');
+  cards.chartDays = /per day, (.+?)\. The table/.exec(page.log.labels.join(' | '))?.[1];
+  assert.deepEqual(cards, { waitingEarlier: NO_EARLIER, waitingPercent: '', waitingWord: 'no comparison', medianPercent: '', goalLabel: 'all done', chartDays: '27 Oct to 28 Oct' });
+});
+
+test('P29: a plural-word span holds no word before its drawing runs: the host check fails a drawing that starts with text', () => {
+  const spans = [...readText(join(HERE, 'page-src.html')).matchAll(/<span\b[^>]*\bdata-draw="pl"[^>]*>([^<]*)<\/span>/g)];
+  assert.equal(spans.length, 3);
+  assert.deepEqual(spans.map((m) => m[1]), ['', '', '']);
+});
