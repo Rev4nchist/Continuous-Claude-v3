@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { createElement, Fragment, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
+import { AccountingBar } from '../src/components/fleet/AccountingBar';
 import { ActiveSessionsStrip } from '../src/components/fleet/ActiveSessionsStrip';
 import { PrPanel } from '../src/components/fleet/PrPanel';
 import { ReadyForDave } from '../src/components/fleet/ReadyForDave';
@@ -9,8 +10,12 @@ import { SessionCards } from '../src/components/fleet/SessionCards';
 import { SessionsTable } from '../src/components/fleet/SessionsTable';
 import { SpendView } from '../src/components/fleet/SpendView';
 import { StatTiles } from '../src/components/fleet/StatTiles';
+import { UnmatchedPanel } from '../src/components/fleet/UnmatchedPanel';
+import { coreReads } from '../src/server/queries/core-reads';
+import { rowReason, snapshotReason, unavailableOf } from '../src/server/queries/detail-reason';
 import { joinSnapshots } from '../src/server/queries/fleet-join';
 import type { ReadyItem, SessionCard, SpendView as SpendData, StatTiles as StatTilesData } from '../src/server/queries/mission-control';
+import type { FleetOverview } from '../src/server/queries/projects';
 import type { StateSnapshot } from '../src/server/sources/state-files';
 
 /**
@@ -34,6 +39,10 @@ import type { StateSnapshot } from '../src/server/sources/state-files';
  *   U14 the PR panel says that no PR is watched
  *   U15 the Spend tab says that there is no live session
  *   U16 Rule breaks stays red over a dash
+ *   U17 a failed read does not turn its flag off on the server
+ *   U18 the project overview was not read and the unmatched panel says "None"
+ *   U19 the project overview was not read and the accounting bar shows zeros and blames a query
+ *   U20 a failed read behind the session detail shows as "unknown id" or "no state file"
  */
 
 /** Playwright's JSX gives `{ __pw_type, type, props, key }` objects. This calls the function components and keeps the host tags. */
@@ -51,7 +60,7 @@ function toReact(node: unknown): ReactNode {
 const html = (node: unknown) => renderToStaticMarkup(toReact(node) as never).replaceAll('<!-- -->', '');
 const words = (node: unknown) => html(node).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
-const ALL_READ = { sessions: true, heldLanes: true, activeLanes: true, quietAsks: true, stateFiles: true };
+const ALL_READ = { sessions: true, heldLanes: true, activeLanes: true, quietAsks: true, stateFiles: true, fleetOverview: true };
 const noop = () => {};
 
 const card = {
@@ -250,4 +259,61 @@ test('U16 Rule breaks is not red over a dash', () => {
   const markup = (reads: typeof ALL_READ) => html(StatTiles({ tiles: broken, databaseOk: true, reads }));
   expect(markup(ALL_READ)).toContain('data-tone="bad"');
   expect(markup({ ...ALL_READ, sessions: false })).not.toContain('data-tone="bad"');
+});
+
+test('U17 on the server, each read that fails turns off its own flag', () => {
+  type Read = Parameters<typeof coreReads>[0];
+  const answered = {
+    activeRead: { ok: true }, joined: { ok: true, value: { quietAsksRead: true } }, heldLanes: { ok: true }, lanes: { ok: true },
+    files: { ok: true, value: { snapshots: [], stats: { dirUnreadable: false } } }, fleetRead: { ok: true },
+  };
+  const off = (change: object) =>
+    Object.entries(coreReads({ ...answered, ...change } as unknown as Read)).filter(([, ok]) => !ok).map(([name]) => name);
+  const failed = { ok: false };
+  expect(coreReads(answered as unknown as Read)).toEqual(ALL_READ);
+  expect(off({ activeRead: failed })).toEqual(['sessions']);
+  expect(off({ joined: failed })).toEqual(['sessions', 'quietAsks']);
+  expect(off({ joined: { ok: true, value: { quietAsksRead: false } } })).toEqual(['quietAsks']);
+  expect(off({ heldLanes: failed })).toEqual(['heldLanes']);
+  expect(off({ lanes: failed })).toEqual(['activeLanes']);
+  expect(off({ files: failed })).toEqual(['stateFiles']);
+  expect(off({ files: { ok: true, value: { snapshots: [], stats: { dirUnreadable: true } } } })).toEqual(['stateFiles']);
+  expect(off({ fleetRead: failed })).toEqual(['fleetOverview']);
+});
+
+/** What a failed `getFleetOverview` reads as (mission-control.ts). */
+const noFleet = {
+  projects: [], duplicates: 0, nullProject: 0, totalSessionRows: 0, reconciles: false, byHarness: { claude: 0, uuidv7: 0, legacy: 0 },
+  unmatched: {
+    sessionCount: 0, rawCount: 0, rejected: { sessionCount: 0, rawCount: 0 }, notOnboarded: { sessionCount: 0, rawCount: 0 },
+    unseen: { sessionCount: 0, rawCount: 0 },
+  },
+} as unknown as FleetOverview;
+
+test('U18 a project overview that was not read: the unmatched panel never says None', () => {
+  expect(words(UnmatchedPanel({ unmatched: noFleet.unmatched, reads: ALL_READ }))).toContain('None.');
+  const text = words(UnmatchedPanel({ unmatched: noFleet.unmatched, reads: { ...ALL_READ, fleetOverview: false } }));
+  expect(text).not.toContain('None.');
+  expect(text).toContain('not checked');
+});
+
+test('U19 a project overview that was not read: the accounting bar shows no zero and blames no query', () => {
+  // A read that answered still shows its numbers and its verdict.
+  expect(words(AccountingBar({ fleet: { ...noFleet, reconciles: true }, reads: ALL_READ }))).toContain('Reconciled.');
+  const text = words(AccountingBar({ fleet: noFleet, reads: { ...ALL_READ, fleetOverview: false } }));
+  expect(text).not.toContain('query bug');
+  expect(text).not.toContain('FAILED against');
+  expect(text).not.toContain('0 Attributed');
+  expect(text).toContain('not checked');
+});
+
+test('U20 a failed read behind the session detail says not checked, never a reason it does not know', () => {
+  // Controls: what an answered read says.
+  expect(rowReason(null)).toBe('unknown id');
+  expect(rowReason({ hasEnded: true, quietSeconds: 0 })).toBe('ended');
+  expect(snapshotReason({ dirUnreadable: false })).toBe('no state file');
+  // The three failed reads: the session lookup, the state folder, the whole detail read.
+  expect(rowReason(undefined)).toBe('not checked');
+  expect(snapshotReason({ dirUnreadable: true })).toBe('not checked');
+  expect(unavailableOf({ ok: false }, 's1')).toEqual({ id: 's1', reason: 'not checked' });
 });
