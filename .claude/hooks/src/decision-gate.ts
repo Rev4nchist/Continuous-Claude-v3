@@ -255,6 +255,7 @@ import { boundedForMask, logGuardDecision, logGuardError, maskSecrets } from './
 import { blankInertQuotes, docAppendReadable, isDocAppend, isTextOnlyCommand } from './shared/inert-quotes.js';
 import { maskQuoted, quotedSpans } from './shared/mask-quotes.js';
 import { routerFlag } from './shared/router-config.js';
+import { isOpenPrLabel } from './shared/open-pr-label.js';
 import { readShellCommand, mayRunUnderCmd } from './shared/shell-tools.js';
 import { WALKER_BUDGET_MS, parseCalls, progName, watchWalkerChildren, type Call, type ParseOpts, type ParseResult } from './shared/shell-ast.js';
 import { fileURLToPath } from 'node:url';
@@ -360,7 +361,8 @@ export type Decision = { action: 'allow'; warn?: string; scope?: Scope; notice?:
 interface HookInput { tool_name?: string; tool?: string; tool_input?: Record<string, unknown>; cwd?: string; agent_id?: string; session_id?: string }
 
 /** The label of a decision that lets the action run. Any other label (Keep open, Stop here, Show ..., a re-run) does not. */
-export const isOpenPrLabel = (label: string): boolean => /^Open draft PR\b/.test(label);
+// One matcher for both hooks (card tap-spend-after-create, E4): shared/open-pr-label.ts. It is anchored; the old prefix test also took "Open draft PR now".
+export { isOpenPrLabel };
 export const isLandLabel = (label: string): boolean => /^Land (?:now|when READY)\b/.test(label);
 /** The label of the land row that a review pick writes (scripts/github/lib/decisions.mjs LAND_PICK_LABEL). A raw merge does not accept it. */
 const LAND_PICK_LABEL = 'Land when READY (from the review pick)';
