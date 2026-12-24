@@ -322,7 +322,7 @@ const boardEnv = () => ({
   E2E_BR_LEAK_TITLE_CARD: BR.leakTitle, E2E_BR_LEAK_ID_CARD: BR.leakIdOne, E2E_BR_REMIND_NEEDS: BR.remindNeeds, E2E_BR_REMIND_ACKED: BR.remindAcked,
 });
 
-function fixtureFiles(nowMs, inbox, dir =join(tmpdir(), `agentic-os-rd-${randomUUID().slice(0, 8)}`)) {
+function fixtureFiles(nowMs, inbox, dir = join(tmpdir(), `agentic-os-rd-${randomUUID().slice(0, 8)}`)) {
   mkdirSync(dir, { recursive: true });
   const tasksFile = join(dir, 'tasks.json');
   const real = JSON.parse(readFileSync(join(ROOT, 'scripts', 'scheduled', 'tasks.json'), 'utf8'));
