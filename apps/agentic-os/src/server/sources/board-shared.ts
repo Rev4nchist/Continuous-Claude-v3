@@ -60,7 +60,8 @@ async function loadAll(dir: string, importOne: ImportFile): Promise<BoardModules
   const names = Object.keys(FILES) as (keyof BoardModules)[];
   let loaded: unknown[];
   try {
-    loaded = await Promise.all(names.map((name) => importOne(pathToFileURL(join(dir, FILES[name])).href)));
+    // The comment in join keeps the build from tracing the whole repo as if it were files of the app.
+    loaded = await Promise.all(names.map((name) => importOne(pathToFileURL(join(/* turbopackIgnore: true */ dir, FILES[name])).href)));
   } catch {
     throw new BoardUnavailable('modules');
   }
