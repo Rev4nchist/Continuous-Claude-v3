@@ -123,18 +123,37 @@ gitleaks git --pre-commit --staged --redact --verbose --exit-code 1 . \\
   || { echo "pre-commit: gitleaks found a possible secret in the staged changes. Commit blocked." >&2; exit 1; }
 `;
 
-/** The install command CI needs before a gate: `npm ci` with a lock file, `npm install` with dependencies and none, else null (a dependency-free app). */
+const PNPM_LOCK = 'pnpm-lock.yaml';
+/** An exact pnpm version, with an optional hash. The version goes into a `run:` line of the CI file, so nothing else may match. */
+const EXACT_PNPM = /^pnpm@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?:\+[0-9A-Za-z.]+)?$/;
+
+/** { version } of a pnpm app (version null: package.json names no exact one), or null for any other app. The packageManager field wins over the lock files. */
+export function pnpmOf(root) {
+  const has = (f) => fs.existsSync(path.join(root, f));
+  let field;
+  try { field = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).packageManager; } catch { /* no package.json */ }
+  const isPnpm = typeof field === 'string' ? /^pnpm(@|$)/.test(field) : has(PNPM_LOCK) && !has('package-lock.json');
+  return isPnpm ? { version: EXACT_PNPM.exec(field ?? '')?.[1] ?? null } : null;
+}
+
+const pnpmRefusal = (pnpm) => (pnpm && pnpm.version === null
+  ? 'refusing: this is a pnpm app, and package.json names no exact pnpm version, so CI cannot install the same one. Set "packageManager": "pnpm@<x.y.z>". Nothing was written.'
+  : null);
+
+/** The install command CI needs before a gate: the frozen install with a lock file, a plain install with dependencies and none, else null (a dependency-free app). */
 export function installCommand(root) {
-  if (fs.existsSync(path.join(root, 'package-lock.json'))) return 'npm ci';
+  const pnpm = pnpmOf(root) !== null;
+  if (fs.existsSync(path.join(root, pnpm ? PNPM_LOCK : 'package-lock.json'))) return pnpm ? 'pnpm install --frozen-lockfile' : 'npm ci';
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-    if (Object.keys(pkg.dependencies ?? {}).length + Object.keys(pkg.devDependencies ?? {}).length > 0) return 'npm install';
+    if (Object.keys(pkg.dependencies ?? {}).length + Object.keys(pkg.devDependencies ?? {}).length > 0) return pnpm ? 'pnpm install' : 'npm install';
   } catch { /* no package.json */ }
   return null;
 }
 
-function ciWorkflow(gates, install = null) {
-  const installStep = install ? `      - name: install\n        run: ${install}\n` : '';
+function ciWorkflow(gates, install = null, pnpm = null) {
+  const pnpmStep = pnpm ? `      - name: pnpm\n        run: npm install -g pnpm@${pnpm.version}\n` : '';
+  const installStep = pnpmStep + (install ? `      - name: install\n        run: ${install}\n` : '');
   const runs = gates.length > 0
     ? gates.map((g) => `      - name: ${g.id}\n        run: ${[g.cmd, ...g.args].join(' ')}`).join('\n')
     : '      - name: no gate\n        run: echo "no gate is set: add pre_pr.app_gates to review-router.config.json" && exit 1';
@@ -282,7 +301,8 @@ function printOnlySteps({ root, name, key, checks }) {
  */
 export function planInit({ root, name, gates: given = [], git = realGit, force = false }) {
   const base = path.resolve(root);
-  const refusal = refusalFor(base, git) ?? given.map(gateRefusal).find((r) => r !== null) ?? null;
+  const pnpm = pnpmOf(base);
+  const refusal = refusalFor(base, git) ?? given.map(gateRefusal).find((r) => r !== null) ?? pnpmRefusal(pnpm);
   const out = { root: base, name: name ?? 'OWNER/NAME', key: '', gates: [], notes: [], refusal, writes: [], gitConfig: [], printOnly: [] };
   if (refusal) return out;
   const slug = (out.name.split('/').pop() || path.basename(base)).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -307,10 +327,11 @@ export function planInit({ root, name, gates: given = [], git = realGit, force =
     out.gates = ciGates;
     out.notes.push('the existing review-router.config.json stays (no --force): CI follows its pre_pr.app_gates');
   }
+  for (const g of out.gates.filter((x) => x.cmd === 'pnpm')) out.notes.push(`the gate "${[g.cmd, ...g.args].join(' ')}" runs in CI, but the local check cannot start pnpm on Windows: use "npm test" or a node command`);
   const wanted = {
     'review-router.config.json': wantedConfig,
     '.githooks/pre-commit': HOOK,
-    '.github/workflows/ci.yml': ciWorkflow(ciGates, installCommand(base)),
+    '.github/workflows/ci.yml': ciWorkflow(ciGates, installCommand(base), pnpm),
     '.github/workflows/gitleaks.yml': gitleaksYml,
   };
   for (const f of FILES) {
