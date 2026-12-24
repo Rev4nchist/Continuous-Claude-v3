@@ -5,6 +5,8 @@ import { maskSnapshot } from '@/lib/snapshot-mask';
 import type { DayReaders } from '@/lib/day-readers';
 import type { WaitingList } from '@/lib/waiting-list';
 
+import { coreReads } from '@/server/queries/core-reads';
+import { unavailableOf } from '@/server/queries/detail-reason';
 import {
   getActiveLaneCount,
   getFleetSessions,
@@ -417,13 +419,7 @@ export async function getMissionControlSnapshot(
   const { waiting, day } = await homeRead;
 
   const snapshot: MissionControlSnapshot = {
-    reads: {
-      sessions: activeRead.ok && joined.ok,
-      heldLanes: heldLanes.ok,
-      activeLanes: lanes.ok,
-      quietAsks: sessions.quietAsksRead,
-      stateFiles: files.ok && !files.value.stats.dirUnreadable,
-    },
+    reads: coreReads({ activeRead, joined, heldLanes, lanes, files }),
     waiting,
     day,
     fleet,
@@ -443,12 +439,7 @@ export async function getMissionControlSnapshot(
     detail: detailResult?.ok && detailResult.value.detail
       ? { ...detailResult.value.detail, laneNotes: laneNotesForSession(laneNotes.lanes, detailResult.value.detail.id) }
       : null,
-    // A detail read that throws shows as "unknown id", so the panel never waits on it forever.
-    detailUnavailable: !detailResult
-      ? null
-      : detailResult.ok
-        ? detailResult.value.unavailable
-        : { id: sessionId as string, reason: 'unknown id' },
+    detailUnavailable: unavailableOf(detailResult, sessionId),
     prs: sessions.prs,
     board,
     work,

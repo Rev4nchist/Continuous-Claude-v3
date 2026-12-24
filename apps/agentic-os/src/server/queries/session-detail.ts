@@ -7,6 +7,7 @@ import { db } from '@/db';
 import { readSessionNames } from '@/server/sources/identity-names';
 import type { StateFiles, StatePlanStatus, StateSnapshot } from '@/server/sources/state-files';
 
+import { rowReason, snapshotReason, type UnavailableReason } from './detail-reason';
 import {
   askAgeSeconds,
   cardName,
@@ -34,7 +35,6 @@ export function parseSessionId(value: unknown): string | null {
   return typeof first === 'string' && SESSION_ID_FORMAT.test(first) ? first : null;
 }
 
-const QUIET_MAX_SECONDS = 24 * 60 * 60;
 /** Same live window as getActiveSessions(). */
 const LIVE_MAX_SECONDS = 15 * 60;
 
@@ -103,7 +103,7 @@ export type SessionDetail = {
   hasBrief: boolean;
 };
 
-export type UnavailableReason = 'unknown id' | 'no state file' | 'ended' | 'older than 24 h';
+export type { UnavailableReason };
 
 export type DetailUnavailable = { id: string; reason: UnavailableReason };
 
@@ -285,19 +285,16 @@ export async function getSessionDetail(
     unavailable: { id, reason },
   });
 
-  let row: SessionRow | null;
+  let row: SessionRow | null | undefined;
   try {
     row = await lookupSession(id);
   } catch {
-    return unavailable('unknown id');
+    row = undefined;
   }
-  if (row === null) return unavailable('unknown id');
-  if (row.hasEnded) return unavailable('ended');
-  if (row.quietSeconds === null || row.quietSeconds > QUIET_MAX_SECONDS) {
-    return unavailable('older than 24 h');
-  }
+  const reason = rowReason(row);
+  if (reason !== null || !row || row.quietSeconds === null) return unavailable(reason ?? 'unknown id');
   const snapshot = files.snapshots.find((s) => s.sessionId === id);
-  if (snapshot === undefined) return unavailable('no state file');
+  if (snapshot === undefined) return unavailable(snapshotReason());
 
   // Read only after the session passed every check above: an unknown id never touches the folder.
   const sessionName = (await readSessionNames([id])).get(id) ?? null;
