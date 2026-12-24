@@ -214,6 +214,20 @@ describe('G2 land and merge', () => {
     tap('land', prKey(12), HEAD, 'Land now (Recommended)');
     expect(denied(bash(`gh pr merge 12 --merge --match-head-commit ${HEAD}`))).toBe(false);
   });
+  const RAW_MERGES = [`gh pr merge 12 --merge --match-head-commit ${HEAD}`, `gh api repos/${REPO}/pulls/12/merge -X PUT -f sha=${HEAD}`];
+  it.each(['Land now (Recommended)', 'Land when READY (from the review pick)'])('a card tap licenses the land script only: with a card tree the raw form is denied (%s)', (label) => {
+    tap('land', prKey(12), HEAD, label, 'card:0123abcd');
+    expect(denied(bash(LAND))).toBe(false);
+    for (const raw of RAW_MERGES) expect(denied(bash(raw)), raw).toBe(true);
+  });
+  it('the deny of a card tap names the land script as the only way', () => {
+    tap('land', prKey(12), HEAD, 'Land now (Recommended)', 'card:0123abcd');
+    for (const raw of RAW_MERGES) expect(reasonOf(bash(raw)), raw).toContain('a card tap licenses the land script only, because only that script compares the card');
+  });
+  it('a land row whose tree is not a card tree licenses the raw form as before (control)', () => {
+    tap('land', prKey(12), HEAD, 'Land now (Recommended)', TREE);
+    for (const raw of RAW_MERGES) expect(denied(bash(raw)), raw).toBe(false);
+  });
   it('reads a merge endpoint with GET as a read', () => {
     expect(denied(bash(`gh api repos/${REPO}/pulls/12/merge -X GET`))).toBe(false);
   });

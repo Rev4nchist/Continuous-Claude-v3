@@ -850,9 +850,11 @@ describe('C14 F1: a repo is read only where gh takes one, in the gh segment itse
     const d = decide(input, await withParsed(JSON.stringify(input), deps()));
     expect(d.action === 'deny' ? d.pattern : 'allow').toBe('repo-differs');
   });
-  it('a variable -R of another segment does not make a covered create unreadable; its own -R $R does', () => {
+  it('a chain with a covered create is denied as in a CCv3 folder, and the variable -R of the other segment is not read as the repo; the create alone passes, its own -R $R does not', () => {
     openX();
-    expect(passes(bash(`ls -R $D && ${CREATE}`))).toBe(true);
+    // The first hole of the hardening card: a chain is an unread create, so no tap can be tied to it.
+    expect(denyOf(bash(`ls -R $D && ${CREATE}`))?.pattern).toBe('create-unread');
+    expect(passes(bash(CREATE))).toBe(true);
     // Round 3 C1: a $ outside quotes is refused by the create reader first (head-unresolved; still a deny, other text).
     expect(denyOf(bash(`${CREATE} -R $R`))?.pattern).toBe('head-unresolved');
   });
