@@ -51,7 +51,7 @@
 //          growth over 50,000 a day (WARN), growth at the line or a big total alone (PASS), prior under 3 h apart or missing (no growth judged), bad JSON (WARN),
 //          reasons that do not add up to the total whatever sumMatches says (WARN), a non-numeric total (WARN), another root than os.tmpdir() (WARN),
 //          a run time more than 10 minutes in the future (WARN); disk-free says "(test seam)" when the env seam is set; deps.now is a function everywhere
-import { after, test } from 'node:test';
+import { after, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, utimesSync, symlinkSync, rmdirSync, unlinkSync, renameSync, rmSync, appendFileSync, truncateSync } from 'node:fs';
@@ -2681,7 +2681,7 @@ test('memory:embedding-daemon reads a real python process without the seam (Wind
 });
 
 // ---- card state-backup-credential: one row that names a missing or unusable backup credential in plain words ----
-import { backupCredentialCheck } from './harness-doctor.mjs';
+import { backupCredentialCheck, hookTraceFresh } from './harness-doctor.mjs';
 
 const BLOB = '01000000d08c9ddf0115d1118c7a00c04fc297eb' + 'ab'.repeat(20); // the shape of DPAPI text, not a real one
 function credentialHome({ config = true, stored = null } = {}) {
@@ -2730,25 +2730,45 @@ test('BC5 DPAPI text saved as UTF-16 with a byte order mark passes, as the wrapp
 });
 
 // A full day file is not a stopped tracer: the writer drops rows at its cap and leaves a .dropped counter for that day.
-/** Grows the day file of `ms` to the writer's cap, with the given rows at its end. */
-const fillDayFile = (fx, ms, rows) => {
-  const file = join(fx.home, '.claude', 'cache', `hook-trace-${iso(ms).slice(0, 10)}.jsonl`);
-  truncateSync(file, 128 * 1024 * 1024);
-  appendFileSync(file, `\n${jsonl(rows)}`);
-};
 const dropCounter = (fx, ms) => put(join(fx.home, '.claude', 'cache', `hook-trace-${iso(ms).slice(0, 10)}.dropped`), jsonl([{ dropped: 5, ts: iso(ms) }]));
 
-test('hooks:trace-fresh is a WARN that says the day file is full when rows are old, activity is fresh and that day has a drop counter', () => {
-  const fx = fixture();
-  put(probeFile(fx), jsonl([{ ts: iso(60000), hook: 'identity-probe' }]));
-  dropTrace(fx);
-  writeTrace(fx, [{ ts: iso(60000 + 31 * 60000), name: 'identity-probe', source: 'live' }]);
-  fillDayFile(fx, 60000 + 31 * 60000, [{ ts: iso(60000 + 31 * 60000), name: 'identity-probe', source: 'live' }]);
-  dropCounter(fx, 60000);
-  const c = traceCheck(fx);
-  assert.equal(c.status, 'WARN', c.detail);
-  assert.match(c.detail, /full/);
-});
+// The rows below that need a full day file run on a fixed clock, on both sides of midnight UTC. One clock gives every
+// time and the day: the doctor judges the day file of the activity, also when the older rows are dated the day before.
+const CLOCKS = [['just after midnight UTC', Date.UTC(2026, 10, 9, 0, 10)], ['just before midnight UTC', Date.UTC(2026, 10, 9, 23, 50)]];
+const MIN = 60000;
+/** The check on a day file at the writer's cap. Activity is 1 min old; `rows` and `dropMin` are minutes before it. */
+function fullDayCheck(now, { rows, dropMin }) {
+  mock.timers.enable({ apis: ['Date'], now });
+  try {
+    const fx = fixture();
+    put(probeFile(fx), jsonl([{ ts: iso(MIN), hook: 'identity-probe' }]));
+    dropTrace(fx);
+    const day = join(fx.home, '.claude', 'cache', `hook-trace-${iso(MIN).slice(0, 10)}`);
+    put(`${day}.jsonl`, '');
+    truncateSync(`${day}.jsonl`, 128 * 1024 * 1024);
+    appendFileSync(`${day}.jsonl`, `\n${jsonl(rows.map(([ago, name]) => ({ ts: iso((ago + 1) * MIN), name, source: 'live' })))}`);
+    if (dropMin !== undefined) put(`${day}.dropped`, jsonl([{ dropped: 5, ts: iso((dropMin + 1) * MIN) }]));
+    return hookTraceFresh({ home: fx.home, repo: fx.repo });
+  } finally {
+    mock.timers.reset();
+  }
+}
+
+const FULL_DAY = [
+  ['is a WARN that says the day file is full when rows are old and the last drop is fresh', 'WARN', { rows: [[30, 'identity-probe']], dropMin: 0 }],
+  ['is FAIL when a full day file stopped dropping rows more than 30 min before the activity', 'FAIL', { rows: [[39, 'identity-probe']], dropMin: 34 }],
+  ['is a WARN for a full day file when only the row of the active name is old', 'WARN', { rows: [[30, 'identity-probe'], [0, 'other-hook']], dropMin: 0 }],
+  ['stays FAIL for a full day file with no drop counter', 'FAIL', { rows: [[30, 'identity-probe']] }],
+];
+for (const [clock, now] of CLOCKS) {
+  for (const [name, status, fill] of FULL_DAY) {
+    test(`hooks:trace-fresh ${name} (${clock})`, () => {
+      const c = fullDayCheck(now, fill);
+      assert.equal(c.status, status, c.detail);
+      if (status === 'WARN') assert.match(c.detail, /full/);
+    });
+  }
+}
 
 test('hooks:trace-fresh stays FAIL when the day file is small, has a drop counter and holds no live row', () => {
   const fx = fixture();
@@ -2756,40 +2776,6 @@ test('hooks:trace-fresh stays FAIL when the day file is small, has a drop counte
   dropTrace(fx);
   writeTrace(fx, [{ ts: iso(60000), name: 'identity-probe', source: 'test' }]);
   dropCounter(fx, 60000);
-  const c = traceCheck(fx);
-  assert.equal(c.status, 'FAIL', c.detail);
-});
-
-test('hooks:trace-fresh is FAIL when a full day file stopped dropping rows more than 30 min before the activity', () => {
-  const fx = fixture();
-  put(probeFile(fx), jsonl([{ ts: iso(60000), hook: 'identity-probe' }]));
-  dropTrace(fx);
-  writeTrace(fx, [{ ts: iso(60000 + 40 * 60000), name: 'identity-probe', source: 'live' }]);
-  fillDayFile(fx, 60000 + 40 * 60000, [{ ts: iso(60000 + 40 * 60000), name: 'identity-probe', source: 'live' }]);
-  put(join(fx.home, '.claude', 'cache', `hook-trace-${iso(60000).slice(0, 10)}.dropped`), jsonl([{ dropped: 5, ts: iso(60000 + 35 * 60000) }]));
-  const c = traceCheck(fx);
-  assert.equal(c.status, 'FAIL', c.detail);
-});
-
-test('hooks:trace-fresh is a WARN for a full day file when only the row of the active name is old', () => {
-  const fx = fixture();
-  put(probeFile(fx), jsonl([{ ts: iso(60000), hook: 'identity-probe' }]));
-  dropTrace(fx);
-  const rows = [{ ts: iso(60000 + 31 * 60000), name: 'identity-probe', source: 'live' }, { ts: iso(60000), name: 'other-hook', source: 'live' }];
-  writeTrace(fx, rows);
-  fillDayFile(fx, 60000, rows);
-  dropCounter(fx, 60000);
-  const c = traceCheck(fx);
-  assert.equal(c.status, 'WARN', c.detail);
-  assert.match(c.detail, /full/);
-});
-
-test('hooks:trace-fresh stays FAIL for a full day file with no drop counter', () => {
-  const fx = fixture();
-  put(probeFile(fx), jsonl([{ ts: iso(60000), hook: 'identity-probe' }]));
-  dropTrace(fx);
-  writeTrace(fx, [{ ts: iso(60000 + 31 * 60000), name: 'identity-probe', source: 'live' }]);
-  fillDayFile(fx, 60000 + 31 * 60000, [{ ts: iso(60000 + 31 * 60000), name: 'identity-probe', source: 'live' }]);
   const c = traceCheck(fx);
   assert.equal(c.status, 'FAIL', c.detail);
 });
