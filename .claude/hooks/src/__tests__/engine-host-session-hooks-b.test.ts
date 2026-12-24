@@ -131,8 +131,8 @@ const claudeStart = (sessionId: string, tmp: string, source = 'startup') => ({
 const CONTINUE = '{"result":"continue"}';
 const T = 30000;
 
-// The hook asks the database port first. A closed port keeps a real database on 5432 out of these cases.
-const NO_DB = { POSTGRES_PORT: '1' };
+// The hook asks the database of the address first. A closed port keeps a real database out of these cases.
+const NO_DB = { CONTINUOUS_CLAUDE_DB_URL: 'postgresql://claude@127.0.0.1:1/none' };
 
 describe('session-start-docker (empty PATH: docker absent)', () => {
   it('Cursor payload: prints the neutral output, no additionalContext', () => {

@@ -1,5 +1,5 @@
 /**
- * session-start-docker: the database port is checked before any Docker command.
+ * session-start-docker: the database of the address variables is asked before any Docker command.
  *
  * Runs the built hook. A fake `docker` first on PATH logs every call, so no
  * real Docker command runs. The listener stands in for PostgreSQL: it answers
@@ -47,8 +47,12 @@ async function closedPort(): Promise<number> {
   return port;
 }
 
-/** Run the built hook. Async spawn: the listener lives in this process and must be able to answer. */
-async function run(port: number, dockerUp = true): Promise<{ out: unknown; calls: string[] }> {
+const ADDRESS_VARS = ['CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'OPC_POSTGRES_URL', 'POSTGRES_PORT'];
+
+const address = (port: number, host = '127.0.0.1') => `postgresql://claude@${host}:${port}/continuous_claude`;
+
+/** Run the built hook with only the given address variables. Async spawn: the listener lives in this process and must be able to answer. */
+async function run(vars: Record<string, string>, dockerUp = true): Promise<{ out: unknown; calls: string[] }> {
   const dir = mkdtempSync(join(tmpdir(), 'docker-port-'));
   dirs.push(dir);
   const log = join(dir, 'docker.log');
@@ -63,7 +67,9 @@ async function run(port: number, dockerUp = true): Promise<{ out: unknown; calls
   writeFileSync(join(dir, 'docker'), `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`);
   chmodSync(join(dir, 'docker'), 0o755);
 
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: dir, USERPROFILE: dir, POSTGRES_PORT: String(port) };
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  Object.keys(env).filter(k => ADDRESS_VARS.includes(k.toUpperCase())).forEach(k => delete env[k]);
+  Object.assign(env, { HOME: dir, USERPROFILE: dir }, vars);
   const pathKey = Object.keys(env).find(k => k.toUpperCase() === 'PATH') ?? 'PATH';
   env[pathKey] = `${dir}${delimiter}${env[pathKey] ?? ''}`;
 
@@ -78,30 +84,46 @@ async function run(port: number, dockerUp = true): Promise<{ out: unknown; calls
 
 describe('session-start-docker port check', () => {
   it('runs no docker command when the database answers', async () => {
-    const { out, calls } = await run(await listen('N'));
+    const { out, calls } = await run({ CONTINUOUS_CLAUDE_DB_URL: address(await listen('N')) });
     expect(out).toEqual({ result: 'continue' });
     expect(calls).toEqual([]);
   });
 
   it('takes the path of today when the port is closed', async () => {
-    const { out, calls } = await run(await closedPort());
+    const { out, calls } = await run({ CONTINUOUS_CLAUDE_DB_URL: address(await closedPort()) });
     expect(out).toEqual({ result: 'continue' });
     expect(calls).toEqual(['info', 'ps']);
   });
 
   it('keeps the text of today when the port is closed and Docker is down', async () => {
-    const { out, calls } = await run(await closedPort(), false);
+    const { out, calls } = await run({ CONTINUOUS_CLAUDE_DB_URL: address(await closedPort()) }, false);
     expect(JSON.stringify(out)).toContain('Docker not available - memory system will use SQLite fallback');
     expect(calls).toEqual(['info']);
   });
 
   it('takes the path of today when the port answers but is no database', async () => {
-    const { calls } = await run(await listen('HTTP/1.1 400 Bad Request\r\n\r\n'));
+    const { calls } = await run({ CONTINUOUS_CLAUDE_DB_URL: address(await listen('HTTP/1.1 400 Bad Request\r\n\r\n')) });
     expect(calls).toEqual(['info', 'ps']);
   });
 
   it('takes the path of today when the port accepts and says nothing', async () => {
-    const { calls } = await run(await listen(null));
+    const { calls } = await run({ CONTINUOUS_CLAUDE_DB_URL: address(await listen(null)) });
+    expect(calls).toEqual(['info', 'ps']);
+  });
+
+  it('runs the docker commands when another PostgreSQL answers but the address names a closed port', async () => {
+    const { calls } = await run({ POSTGRES_PORT: String(await listen('N')), CONTINUOUS_CLAUDE_DB_URL: address(await closedPort()) });
+    expect(calls).toEqual(['info', 'ps']);
+  });
+
+  it('runs the docker commands when no address is set', async () => {
+    const { calls } = await run({ POSTGRES_PORT: String(await listen('N')) });
+    expect(calls).toEqual(['info', 'ps']);
+  });
+
+  it('runs the docker commands when the address names another host', async () => {
+    const port = await listen('N');
+    const { calls } = await run({ POSTGRES_PORT: String(port), CONTINUOUS_CLAUDE_DB_URL: address(port, 'db.example.invalid') });
     expect(calls).toEqual(['info', 'ps']);
   });
 });

@@ -54,7 +54,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, utimesSync, symlinkSync, rmdirSync, unlinkSync, renameSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, utimesSync, symlinkSync, rmdirSync, unlinkSync, renameSync, rmSync, appendFileSync, truncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -2730,6 +2730,12 @@ test('BC5 DPAPI text saved as UTF-16 with a byte order mark passes, as the wrapp
 });
 
 // A full day file is not a stopped tracer: the writer drops rows at its cap and leaves a .dropped counter for that day.
+/** Grows the day file of `ms` to the writer's cap, with the given rows at its end. */
+const fillDayFile = (fx, ms, rows) => {
+  const file = join(fx.home, '.claude', 'cache', `hook-trace-${iso(ms).slice(0, 10)}.jsonl`);
+  truncateSync(file, 128 * 1024 * 1024);
+  appendFileSync(file, `\n${jsonl(rows)}`);
+};
 const dropCounter = (fx, ms) => put(join(fx.home, '.claude', 'cache', `hook-trace-${iso(ms).slice(0, 10)}.dropped`), '{"dropped":5}\n');
 
 test('hooks:trace-fresh is a WARN that says the day file is full when rows are old, activity is fresh and that day has a drop counter', () => {
@@ -2737,10 +2743,21 @@ test('hooks:trace-fresh is a WARN that says the day file is full when rows are o
   put(probeFile(fx), jsonl([{ ts: iso(60000), hook: 'identity-probe' }]));
   dropTrace(fx);
   writeTrace(fx, [{ ts: iso(60000 + 31 * 60000), name: 'identity-probe', source: 'live' }]);
+  fillDayFile(fx, 60000 + 31 * 60000, [{ ts: iso(60000 + 31 * 60000), name: 'identity-probe', source: 'live' }]);
   dropCounter(fx, 60000);
   const c = traceCheck(fx);
   assert.equal(c.status, 'WARN', c.detail);
   assert.match(c.detail, /full/);
+});
+
+test('hooks:trace-fresh stays FAIL when the day file is small, has a drop counter and holds no live row', () => {
+  const fx = fixture();
+  put(probeFile(fx), jsonl([{ ts: iso(60000), hook: 'identity-probe' }]));
+  dropTrace(fx);
+  writeTrace(fx, [{ ts: iso(60000), name: 'identity-probe', source: 'test' }]);
+  dropCounter(fx, 60000);
+  const c = traceCheck(fx);
+  assert.equal(c.status, 'FAIL', c.detail);
 });
 
 test('hooks:trace-fresh stays FAIL for old rows when only an earlier day has a drop counter', () => {
