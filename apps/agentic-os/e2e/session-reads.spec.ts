@@ -63,7 +63,7 @@ const card = {
 const tiles = {
   liveSessions: 0, working: 0, waiting: 0, needsDave: 0, blocked: 0, quiet: 0, activeLanes: 0,
   openPrs: 1, openPrsCapped: false, openPrsStale: false,
-  quota: { sevenDayPct: null }, spend: { amber: false, engine: { usd: null, noData: 0, resumed: 0 } },
+  quota: { sevenDayPct: null }, spend: { amber: false, engine: { usd: null, noData: 0, resumed: 0 }, est: { usd: 0, unpriced: 0, floor: false } },
   breaks: { distinct: 0, runs: 0, haiku: 0, sonnetLow: 0, drift: 0, driftChecked: 0 },
 } as unknown as StatTilesData;
 
@@ -238,6 +238,11 @@ test('U15 the Spend tab after a failed roster read never says there is no live s
   expect(text).not.toContain('live sessions none');
   expect(text).toContain('not checked');
   expect(words(SpendView({ spend, reads: ALL_READ }))).toContain('live sessions none');
+  // A state folder that was not read: none of the empty words of the tab is a fact.
+  const unread = words(SpendView({ spend, reads: { ...ALL_READ, stateFiles: false } }));
+  expect(unread).not.toContain('No sessions today');
+  expect(unread).not.toContain('quota not reported');
+  expect(unread).toContain('not checked');
 });
 
 test('U16 Rule breaks is not red over a dash', () => {
