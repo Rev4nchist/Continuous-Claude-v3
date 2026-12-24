@@ -2736,7 +2736,7 @@ const fillDayFile = (fx, ms, rows) => {
   truncateSync(file, 128 * 1024 * 1024);
   appendFileSync(file, `\n${jsonl(rows)}`);
 };
-const dropCounter = (fx, ms) => put(join(fx.home, '.claude', 'cache', `hook-trace-${iso(ms).slice(0, 10)}.dropped`), '{"dropped":5}\n');
+const dropCounter = (fx, ms) => put(join(fx.home, '.claude', 'cache', `hook-trace-${iso(ms).slice(0, 10)}.dropped`), jsonl([{ dropped: 5, ts: iso(ms) }]));
 
 test('hooks:trace-fresh is a WARN that says the day file is full when rows are old, activity is fresh and that day has a drop counter', () => {
   const fx = fixture();
@@ -2758,6 +2758,48 @@ test('hooks:trace-fresh stays FAIL when the day file is small, has a drop counte
   dropCounter(fx, 60000);
   const c = traceCheck(fx);
   assert.equal(c.status, 'FAIL', c.detail);
+});
+
+test('hooks:trace-fresh is FAIL when a full day file stopped dropping rows more than 30 min before the activity', () => {
+  const fx = fixture();
+  put(probeFile(fx), jsonl([{ ts: iso(60000), hook: 'identity-probe' }]));
+  dropTrace(fx);
+  writeTrace(fx, [{ ts: iso(60000 + 40 * 60000), name: 'identity-probe', source: 'live' }]);
+  fillDayFile(fx, 60000 + 40 * 60000, [{ ts: iso(60000 + 40 * 60000), name: 'identity-probe', source: 'live' }]);
+  put(join(fx.home, '.claude', 'cache', `hook-trace-${iso(60000).slice(0, 10)}.dropped`), jsonl([{ dropped: 5, ts: iso(60000 + 35 * 60000) }]));
+  const c = traceCheck(fx);
+  assert.equal(c.status, 'FAIL', c.detail);
+});
+
+test('hooks:trace-fresh is a WARN for a full day file when only the row of the active name is old', () => {
+  const fx = fixture();
+  put(probeFile(fx), jsonl([{ ts: iso(60000), hook: 'identity-probe' }]));
+  dropTrace(fx);
+  const rows = [{ ts: iso(60000 + 31 * 60000), name: 'identity-probe', source: 'live' }, { ts: iso(60000), name: 'other-hook', source: 'live' }];
+  writeTrace(fx, rows);
+  fillDayFile(fx, 60000, rows);
+  dropCounter(fx, 60000);
+  const c = traceCheck(fx);
+  assert.equal(c.status, 'WARN', c.detail);
+  assert.match(c.detail, /full/);
+});
+
+test('hooks:trace-fresh stays FAIL for a full day file with no drop counter', () => {
+  const fx = fixture();
+  put(probeFile(fx), jsonl([{ ts: iso(60000), hook: 'identity-probe' }]));
+  dropTrace(fx);
+  writeTrace(fx, [{ ts: iso(60000 + 31 * 60000), name: 'identity-probe', source: 'live' }]);
+  fillDayFile(fx, 60000 + 31 * 60000, [{ ts: iso(60000 + 31 * 60000), name: 'identity-probe', source: 'live' }]);
+  const c = traceCheck(fx);
+  assert.equal(c.status, 'FAIL', c.detail);
+});
+
+test('the day file limit of the doctor equals DAY_CAP_BYTES of the writer', () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const value = (file, name) => new RegExp(`const ${name} = ([0-9 *]+);`).exec(readFileSync(join(here, ...file), 'utf8'))?.[1];
+  const writer = value(['..', '.claude', 'hooks', 'src', 'lib', 'trace-boot.ts'], 'DAY_CAP_BYTES');
+  assert.ok(writer, 'DAY_CAP_BYTES not found');
+  assert.equal(value(['harness-doctor.mjs'], 'TRACE_DAY_CAP_BYTES'), writer);
 });
 
 test('hooks:trace-fresh stays FAIL for old rows when only an earlier day has a drop counter', () => {

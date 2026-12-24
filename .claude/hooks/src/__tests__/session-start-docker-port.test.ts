@@ -9,7 +9,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { spawn } from 'child_process';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync } from 'fs';
-import { createServer, type Server, type Socket } from 'net';
+import { connect, createServer, type Server, type Socket } from 'net';
 import { tmpdir } from 'os';
 import { join, delimiter, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -27,16 +27,22 @@ afterEach(async () => {
 });
 
 /** A listener on a free port. `reply` null means it accepts and says nothing. */
-async function listen(reply: string | null): Promise<number> {
+async function listen(reply: string | null, host = '127.0.0.1', on = 0): Promise<number> {
   const server = createServer(socket => {
     sockets.push(socket);
     socket.on('error', () => {});
     socket.once('data', () => { if (reply !== null) socket.write(reply); });
   });
   servers.push(server);
-  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  await new Promise<void>(done => server.listen(on, host, done));
   return (server.address() as { port: number }).port;
 }
+
+/** True when something already listens on the port. */
+const taken = (port: number) => new Promise<boolean>(done => {
+  const socket = connect(port, '127.0.0.1', () => { socket.destroy(); done(true); });
+  socket.once('error', () => done(false));
+});
 
 /** A port that nothing listens on. */
 async function closedPort(): Promise<number> {
@@ -47,7 +53,7 @@ async function closedPort(): Promise<number> {
   return port;
 }
 
-const ADDRESS_VARS = ['CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'OPC_POSTGRES_URL', 'POSTGRES_PORT'];
+const ADDRESS_VARS = ['CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'OPC_POSTGRES_URL', 'AGENTICA_POSTGRES_URL', 'POSTGRES_PORT'];
 
 const address = (port: number, host = '127.0.0.1') => `postgresql://claude@${host}:${port}/continuous_claude`;
 
@@ -125,5 +131,44 @@ describe('session-start-docker port check', () => {
     const port = await listen('N');
     const { calls } = await run({ POSTGRES_PORT: String(port), CONTINUOUS_CLAUDE_DB_URL: address(port, 'db.example.invalid') });
     expect(calls).toEqual(['info', 'ps']);
+  });
+
+  it('runs no docker command when all four variables name the same database', async () => {
+    const url = address(await listen('N'));
+    const { calls } = await run({ CONTINUOUS_CLAUDE_DB_URL: url, DATABASE_URL: url, OPC_POSTGRES_URL: url, AGENTICA_POSTGRES_URL: url });
+    expect(calls).toEqual([]);
+  });
+
+  it.each(['DATABASE_URL', 'AGENTICA_POSTGRES_URL'])('runs the docker commands when %s names another local port', async name => {
+    const { calls } = await run({ CONTINUOUS_CLAUDE_DB_URL: address(await listen('N')), [name]: address(await closedPort()) });
+    expect(calls).toEqual(['info', 'ps']);
+  });
+
+  it('runs the docker commands when a second variable cannot be read', async () => {
+    const { calls } = await run({ CONTINUOUS_CLAUDE_DB_URL: address(await listen('N')), DATABASE_URL: 'host=localhost dbname=x' });
+    expect(calls).toEqual(['info', 'ps']);
+  });
+
+  it('runs the docker commands when the first variable is remote and the second is local', async () => {
+    const port = await listen('N');
+    const { calls } = await run({ CONTINUOUS_CLAUDE_DB_URL: address(port, 'db.example.invalid'), DATABASE_URL: address(port) });
+    expect(calls).toEqual(['info', 'ps']);
+  });
+
+  it('runs the docker commands when the query names another host', async () => {
+    const { calls } = await run({ CONTINUOUS_CLAUDE_DB_URL: `${address(await listen('N'))}?host=db.example.invalid` });
+    expect(calls).toEqual(['info', 'ps']);
+  });
+
+  it('asks an address on [::1]', async () => {
+    const { calls } = await run({ CONTINUOUS_CLAUDE_DB_URL: address(await listen('N', '::1'), '[::1]') });
+    expect(calls).toEqual([]);
+  });
+
+  it('reads an address without a port as 5432', async () => {
+    // A machine with a real database on 5432 answers there itself.
+    if (!(await taken(5432))) await listen('N', '127.0.0.1', 5432);
+    const { calls } = await run({ CONTINUOUS_CLAUDE_DB_URL: 'postgresql://claude@127.0.0.1/continuous_claude' });
+    expect(calls).toEqual([]);
   });
 });
