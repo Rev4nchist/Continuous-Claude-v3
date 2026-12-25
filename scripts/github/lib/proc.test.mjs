@@ -2,6 +2,7 @@
 // No test here stops a real process: each call passes a `kill` recorder, and the process table is synthetic.
 // Run: node --test scripts/github/lib/proc.test.mjs
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -65,6 +66,32 @@ test('with the root gone and no born window, nothing is stopped', () => {
 test('with the root number reused, the children of the new owner survive', () => {
   const rows = [[10, 1, T + 60_000], [11, 10, T + 30], [70, 10, T + 61_000]];
   assert.deepEqual(run(10, rows, { born: BORN }), [11]);
+});
+
+// Breaks if the exit time of the root is not an upper bound: after the exit its number is free, and a stranger can spawn under it.
+test('with the root gone and its exit seen, a child born after the exit survives', () => {
+  const rows = [[11, 10, T + 30], [70, 10, T + 60_000]];
+  assert.deepEqual(run(10, rows, { born: [...BORN, T + 1000] }), [11]);
+});
+
+// Breaks if recordBorn stops noting when the exit of the child was seen.
+test('recordBorn keeps the spawn window and adds the time of the exit', () => {
+  const child = new EventEmitter();
+  const born = proc.recordBorn(child, T);
+  assert.equal(child.born, born);
+  assert.equal(born.length, 2);
+  child.emit('exit', 0);
+  assert.ok(born[2] >= born[1], JSON.stringify(born));
+});
+
+// Breaks if the guard on a root with no start time is removed: without born it would be stopped by number alone.
+test('a root with no readable start time is not stopped', () => {
+  assert.deepEqual(run(10, [[10, 1, null], [11, 10, T + 30]]), []);
+});
+
+// Breaks if the slack on the spawn window is removed: the two clocks are not read at the same instant.
+test('a root that started a few ms before the window is still ours', () => {
+  assert.deepEqual(run(10, [[10, 1, T - 50]], { born: BORN }), [10]);
 });
 
 // Breaks if the second read before the stops is removed: a number reused after the plan would be stopped.
