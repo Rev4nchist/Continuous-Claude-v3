@@ -58,11 +58,17 @@ export function gateRefusal(text) {
   return bad ? `refusing --gate "${s}": the shell character '${bad}' is not allowed (no shell runs a gate, so put arguments in plain words)` : null;
 }
 
-/** Words that only a shell can run: CI would pass them, pre-pr (no shell) cannot start them. */
-const SHELL_WORDS = new Set(['.', ':', 'source', 'cd', 'eval', 'exec', 'exit', 'export', 'read', 'return', 'set', 'shift', 'trap', 'ulimit', 'umask', 'unset', 'wait']);
+/** Every bash builtin with no program of the same name, and `time` and `coproc`: CI would run them, pre-pr (no shell) cannot. */
+const SHELL_WORDS = new Set(('. : alias bg bind break builtin caller cd command compgen complete compopt continue coproc declare dirs disown enable eval exec exit export '
+  + 'fc fg getopts hash help history jobs let local logout mapfile popd pushd read readarray readonly return set shift shopt source suspend time times trap type '
+  + 'typeset ulimit umask unalias unset wait').split(' '));
+
+/** A program name as a shell reads it unchanged: no quote, backslash or `=`, which would hide a shell word or assign a variable. */
+const PROGRAM = /^[A-Za-z0-9_@+.:/-]+$/;
 
 /** Why the command of a gate is refused, or null. */
-const shellWordRefusal = (cmd) => (SHELL_WORDS.has(cmd) ? `refusing the gate command '${cmd}': only a shell has it, so pre-pr cannot start it. Use a program` : null);
+const shellWordRefusal = (cmd) => (PROGRAM.test(cmd) && !SHELL_WORDS.has(cmd) ? null
+  : `refusing the gate command '${cmd}': a shell would not run it as a program, so CI could pass with no test run and pre-pr cannot start it. Use a program name`);
 
 /** A word that the shell, YAML and pre-pr (no shell) all read the same way. */
 const PLAIN_WORD = /^[A-Za-z0-9_@%+,./:=-]+$/;
