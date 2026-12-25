@@ -236,6 +236,10 @@ test('8 a line about pull requests says of what time the feed is when it is olde
   expect(lineAt(NOW - 13 * MIN, [])).toBe('none open at 16:41');
   expect(lineAt(NOW - 13 * MIN)).toBe('1 ready to merge at 16:41');
   expect(lineAt(NOW - 13 * MIN, [pull(17, false)])).toBe('1 open at 16:41');
+  // On the phone a long line breaks at its comma. The time belongs to the first number, so it stands there.
+  const failed = { kind: 'ci-failed' as const, subject: 'PR 18', sentence: 'A check failed.', certainty: 'sure' as const, sinceMs: NOW };
+  const both = home({ pulls: ok([pull(17)], { atMs: NOW - 13 * MIN }), stalls: ok([failed]) }, { pulls: ok({ open: 1, landedToday: 0 }, { atMs: NOW - 13 * MIN }) });
+  expect(sectionsOf(both).pulls.line).toBe('1 ready to merge at 16:41, 1 failed');
   expect([lineAt(NOW - 5 * MIN, []), lineAt(NOW - 5 * MIN - 1, [])], 'the border').toEqual(['none open', 'none open at 16:48']);
   expect(lineAt(NOW - 13 * MIN, [], { partial: true }), 'nothing is known, so no time').toBe(NOT_WHOLE);
   const merge = (view: HomeView) => view.groups.find(({ key }) => key === 'merge')?.last_ok;
