@@ -1010,6 +1010,8 @@ describe('G4 the model writes the store', () => {
     // A copy is judged as a write in both directions (as for the GO store): a shell reader of copy forms is too easy to fool.
     for (const file of [reservations, log]) expect(denied(bash(`cp ${file} /tmp/copy.json`)), file).toBe(true);
     expect(denied(bash(`cp /tmp/copy.json ${log}`))).toBe(true);
+    // The same kind of write with the parameter bound by a colon.
+    expect(denied(pwsh(`Set-Content -Path:${log} -Value x`))).toBe(true);
     expect(denied(bash(`node -e "require('fs').createWriteStream('${log}',{flags:'a'}).end('x')"`))).toBe(true);
     expect(denied(bash(`node -e "console.log(require('fs').readFileSync('${log}','utf8'))"`))).toBe(false);
   });
