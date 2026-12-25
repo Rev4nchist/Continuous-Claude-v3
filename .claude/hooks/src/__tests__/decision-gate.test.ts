@@ -1015,6 +1015,75 @@ describe('G4 the model writes the store', () => {
     expect(denied(bash(`node -e "require('fs').createWriteStream('${log}',{flags:'a'}).end('x')"`))).toBe(true);
     expect(denied(bash(`node -e "console.log(require('fs').readFileSync('${log}','utf8'))"`))).toBe(false);
   });
+  const GUARD_LOG = 'C:/Users/dave/.claude/logs/guard-decisions.jsonl';
+  const LOGS_CD = 'cd C:/Users/dave/.claude/logs &&';
+  it('passes a plain command that reads the guard log: no write, or a write that is clearly to another file', () => {
+    const log = GUARD_LOG;
+    const reads = [
+      bash(`grep decision-gate ${log} | sed -n '1,5p'`),
+      bash(`sed -i 's/a/b/' /tmp/notes.md; grep x ${log}`),
+      pwsh(`Get-Date -Format 'MM-dd'; Get-Content ${log} -Tail 5`),
+      bash(`gh pr comment 5 --body 'we cp the file' && tail -n 5 ${log}`),
+      bash(`${LOGS_CD} sed -n '778,782p' guard-decisions.jsonl`),
+      bash(`cat > notes.md <<'EOF'\nrm nothing, the deny log is ${log}\nEOF`),
+      bash(`grep x ${log} > out.txt`),
+      bash(`grep x ${log} 2>/dev/null > "C:/tmp/out.txt"`),
+      bash(`cat ${log} | tee /tmp/seen.txt`),
+      pwsh(`Get-Content ${log} | ConvertFrom-Json | Where-Object { $_.tool -eq 'Bash' } | Select-Object -Last 3`),
+      pwsh(`Get-Content ${log} -Tail 20 | Set-Content C:/tmp/tail.txt`),
+      pwsh(`Get-Content ${log} > $null`),
+    ];
+    for (const input of reads) expect(denied(input), input.tool_input.command).toBe(false);
+  });
+  it('still denies a command that may write the guard log', () => {
+    const log = GUARD_LOG;
+    const writes = [
+      bash(`echo x > "${log}"`),
+      bash(`echo x >| ${log}`),
+      bash(`cat notes.md 2> ${log}`),
+      bash(`${LOGS_CD} echo x >> guard-decisions.jsonl`),
+      bash(`${LOGS_CD} sed -i 's/a/b/' guard-decisions.jsonl`),
+      bash(`f=${log}; echo x >> "$f"`),
+      pwsh(`$f = '${log}'; Add-Content -Path $f -Value x`),
+      bash(`bash -c "echo x >> ${log}"`),
+      pwsh(`pwsh -Command "Add-Content ${log} x"`),
+      bash(`sed -i 's/a/b/' ${log}`),
+      bash(`sed -n 'w /tmp/out' ${log}`),
+      bash(`echo x | tee -a ${log}`),
+      bash(`mv /tmp/new.jsonl ${log}`),
+      bash(`cp /tmp/guard-decisions.jsonl C:/Users/dave/.claude/logs/`),
+      bash(`cp /tmp/new.jsonl C:/Users/dave/.claude/logs && cat ${log}`),
+      pwsh(`Get-Item ${log} | Remove-Item`),
+      bash(`rm C:/Users/dave/.claude/logs/guard-decisions.jsonl`),
+      bash(`rm -f C:/Users/dave/.claude/logs/*.jsonl; cat ${log}`),
+      bash(`echo \\" > ${log}`),
+      bash(`cat ${log} # don't\necho y > ${log}`),
+      bash(`echo "$(echo x >> ${log})"`),
+      bash(`echo x | xargs -I{} sh -c 'echo {} >> ${log}'`),
+      { tool_name: `${DC}start_process`, tool_input: { command: `sed -n 1p ${log}` }, cwd: '/repo', session_id: 'test-session' },
+      bash(`node -e "const p=require('os').homedir()+'/.claude/logs/guard-decisions.jsonl';console.log(require('fs').readFileSync(p,'utf8'))"`),
+      bash(`node -e "require('fs').createReadStream('${log}').pipe(process.stdout)"`),
+      bash(`cat ${log} | node -e "process.stdin.resume()"`),
+    ];
+    for (const input of writes) expect(denied(input), JSON.stringify(input.tool_input)).toBe(true);
+  });
+  it('protects the reservation file and the guard log at the paths the environment moves them to, and names both in the reason', () => {
+    const moved = join(dir, 'moved-guard.jsonl');
+    const saved = process.env.CCV3_GUARD_DECISIONS_LOG;
+    process.env.CCV3_GUARD_DECISIONS_LOG = moved;
+    try {
+      const write = (file_path: string) => ({ tool_name: 'Write', tool_input: { file_path }, cwd: '/repo' });
+      expect(denied(write(moved))).toBe(true);
+      expect(denied(write(join(dir, 'cli-skip-reservations.json')))).toBe(true);
+      expect(denied(write(join(dir, 'other.json')))).toBe(false);
+      const d = decide(write(GUARD_LOG), deps());
+      const reason = d.action === 'deny' ? d.reason : '';
+      expect(reason).toContain('cli-skip-reservations.json');
+      expect(reason).toContain('guard-decisions.jsonl');
+    } finally {
+      if (saved === undefined) delete process.env.CCV3_GUARD_DECISIONS_LOG; else process.env.CCV3_GUARD_DECISIONS_LOG = saved;
+    }
+  });
   it('denies shell text that writes the store, and passes a read of it', () => {
     expect(denied(bash(`echo '{}' > ${storeFile}`))).toBe(true);
     expect(denied(pwsh(`Set-Content -Path ${storeFile} -Value '{}'`))).toBe(true);
