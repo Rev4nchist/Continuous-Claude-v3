@@ -1748,12 +1748,15 @@ describe('B: the checkpoint gate (PR B)', () => {
     }
   });
 
-  it('D9 (C3): a readable config keeps its own value for a self-confirm: enforce false is warn mode (allowed, one warn row), enforce true denies', () => {
+  it('D9 (C3): a self-confirm takes warn mode only from a CCv3 checkout (allowed, one warn row); another folder cannot turn it off', () => {
     let out = '';
-    const rows = logged(() => { out = handle(payload(SELF_ABS), gdeps({ config: JSON.stringify({ checkpoint: { enforce: false } }), remotes: FOREIGN_REMOTES })); });
+    const off = JSON.stringify({ checkpoint: { enforce: false } });
+    const rows = logged(() => { out = handle(payload(SELF_ABS), gdeps({ config: off })); });
     expect(out).toBe('{}');
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ decision: 'warn', reason: 'self-confirm' });
+    // Breaks when: a folder that is no CCv3 checkout can turn a CCv3 command to warn mode with its own config.
+    expect(denied(SELF_ABS, { config: off, remotes: FOREIGN_REMOTES })?.pattern).toBe('self-confirm');
     expect(denied(SELF_ABS, { config: ENFORCE, remotes: FOREIGN_REMOTES })?.pattern).toBe('self-confirm');
   });
 

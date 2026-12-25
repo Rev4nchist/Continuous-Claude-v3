@@ -91,6 +91,12 @@ describe('E3: the open-pr tap is demanded only where decisions.enforce is true',
     // Breaks when: the flag is read from the folder after the cd: Dave is asked a question no gate needs.
     expect(run(split(false, true), { command: CD_CREATE }).action).toBe('allow');
   });
+
+  it('E3f: only the home copy enforces and the folder config says nothing: held-tap deny, as decision-gate would refuse', () => {
+    // Breaks when: the home floor is dropped from this hook alone: the tap is used up at the allow and decision-gate then refuses the create.
+    const out = run((file) => JSON.stringify(file.startsWith('/work/') ? {} : { decisions: { enforce: true } }));
+    expect(out.pattern).toBe('held-tap');
+  });
 });
 
 describe('H1: the held-tap text speaks only when the tap is all that is missing', () => {
