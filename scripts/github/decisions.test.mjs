@@ -378,7 +378,9 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
     const fake = path.join(slowDir, `fake-gate-${i}.cjs`);
     const out = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: text } });
     writeFileSync(fake, `const fs = require('node:fs'); const mark = __filename + '.ran';\nif (fs.existsSync(mark)) process.stdout.write('{}'); else { fs.writeFileSync(mark, ''); process.stdout.write(${JSON.stringify(out)}); }\n`);
+    clocks.length = 0;
     assert.equal(denied([], fake), false, `a deny of the clock is tried again: ${text}`);
+    assert.equal(clocks.length, 1, `the stand-in gate denied the first try: ${text}`); // no deny at all also reads as false
   }
 });
 
