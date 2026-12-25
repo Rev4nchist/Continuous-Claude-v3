@@ -316,7 +316,23 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
   const card = `card:${'c'.repeat(64)}`;
   const label = 'Commit and push (Recommended)';
   const gate = path.join(HERE, '..', '..', '.claude', 'hooks', 'dist', 'decision-gate.mjs');
-  const denied = (rows, hook = gate) => {
+  // A git read that runs out of time, as on a busy machine: call N of the gate takes longer than the limit of the gate.
+  const slowDir = makeTempDir('decisions-slow-');
+  const slow = (n) => {
+    const file = path.join(slowDir, `slow-${n}.cjs`);
+    writeFileSync(file, [
+      "const cp = require('node:child_process');",
+      'const real = cp.spawnSync;',
+      'let n = 0;',
+      'cp.spawnSync = function (cmd, args, opts) {',
+      `  if (cmd === 'git' && ++n === ${n}) return real.call(cp, process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], opts);`,
+      '  return real.apply(cp, arguments);',
+      '};',
+      "require('node:module').syncBuiltinESMExports();",
+    ].join('\n'));
+    return ['--require', file];
+  };
+  const denied = (rows, hook = gate, nodeArgs = () => []) => {
     fresh();
     for (const [step, value] of rows) {
       const key = step === 'ship' ? d.decisionKey({ branch: 'feat/x' }) : KEY;
@@ -325,7 +341,7 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
     }
     const payload = { session_id: '45a61c13-7739-4f3e-b80f-55c082105b49', cwd: repo, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push fork feat/x' } };
     const { CLAUDE_AGENT_ID: _agent, ...env } = process.env; // a push of a subagent is judged by another rule
-    const r = spawnSync(process.execPath, [hook], { cwd: repo, input: JSON.stringify(payload), encoding: 'utf8', env });
+    const r = spawnSync(process.execPath, [...nodeArgs(1), hook], { cwd: repo, input: JSON.stringify(payload), encoding: 'utf8', env });
     assert.deepEqual([r.error, r.status], [undefined, 0], `the gate did not run: ${r.stderr}`); // a gate that stops gives no answer, and no answer reads as "allowed"
     return /"permissionDecision":\s*"deny"/.test(r.stdout);
   };
@@ -335,6 +351,9 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
   assert.equal(denied([['land', card], ['review', card]]), true, 'taps on a card');
   assert.equal(denied([['land', tree]]), true, 'a land tap that holds the tree of the push');
   assert.equal(denied([['ship', card]]), true, 'a ship tap that names a card');
+  // The first call of the gate and the second end on two different clock texts.
+  for (const n of [1, 2]) assert.equal(denied([['ship', tree]], gate, (tries) => (tries === 1 ? slow(n) : [])), false, `git call ${n} too slow once: the push is tried again`);
+  assert.throws(() => denied([], gate, () => slow(1)), /3 tries ended on the clock/, 'a deny of the clock is no deny of a rule');
 });
 
 test('D11: an offer older than a week is dropped on the next write', async () => {
