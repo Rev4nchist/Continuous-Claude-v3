@@ -8,13 +8,15 @@ import { withServer } from './home-fixture';
 import { IDS, IDS_WITH_WORD } from './listed-id-fixtures';
 
 /**
- * Card app-home-page, step 3: the store of the answer of Home (contract section 3, point 7). PURE: no server and no database run.
+ * Card app-home-page, step 3: the store of the answer of Home, and the address of a session (contract section 3, points 7 and 8). PURE: no server and no
+ * database run.
  *
  * Ways it can fail:
  *   7a each open tab reads all sources for itself, or an answer stays for longer than 3 seconds
  *   7b a failed read stays, and Home does not come back when its sources do
  *   7c an answer that was masked with an old id list goes out after the list changed, or an answer goes out while there is no list
  *   7d the route does not use the store
+ *   8  the 8 characters that Home gives open no session, or open one of two that start with them
  */
 
 const good = (ids: string[]): ListedIds => ({ ok: true, ids });
@@ -72,4 +74,28 @@ test('7d the route answers from the store', async () => {
   });
   expect(answers[0]).toEqual({ status: 200, cache: 'no-store', readAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) });
   expect(answers[1]).toEqual(answers[0]);
+});
+
+test('8 the first 8 characters of a session id open that session, and never one of two', async () => {
+  // Breaks when page.tsx does not ask fullSessionId, when the first of two files wins, or when a file that is no session counts.
+  test.setTimeout(60_000);
+  const [one, twin, other] = ['aaaa1111-0000-4000-8000-000000000001', 'bbbb2222-0000-4000-8000-000000000002', 'bbbb2222-0000-4000-8000-000000000003'];
+  const files = Object.fromEntries([one, twin, other, 'aaaa1111 copy', 'dddd4444-old'].map((name) => [`state/${name}.json`, { sessionId: name, at: Date.now() }]));
+  const opened = await withServer(files, async () => {
+    const { fullSessionId } = await import('../src/server/sources/state-files');
+    const asked = ['aaaa1111', 'AAAA1111', one, 'bbbb2222', 'cccc3333', 'dddd4444', '../../aa', 'aaaa1111-0000'];
+    const ids = Object.fromEntries(await Promise.all(asked.map(async (id) => [id, await fullSessionId(id)] as const)));
+    const { default: Page } = await import('../src/app/(mission-control)/page');
+    const page = await Page({ searchParams: Promise.resolve({ view: 'sessions', session: 'aaaa1111' }) });
+    return { ids, none: await fullSessionId(null), page: page.props as { initialSession: string | null; initialView: string } };
+  });
+  expect(opened.ids).toEqual({
+    aaaa1111: one, AAAA1111: one, [one]: one,
+    // Two files, or none: the text stays as it is, and the page says "not available" as before.
+    bbbb2222: 'bbbb2222', cccc3333: 'cccc3333', dddd4444: 'dddd4444',
+    // Not 8 hex characters: no file name is looked at.
+    '../../aa': '../../aa', 'aaaa1111-0000': 'aaaa1111-0000',
+  });
+  expect(opened.none).toBeNull();
+  expect(opened.page).toMatchObject({ initialSession: one, initialView: 'sessions' });
 });
