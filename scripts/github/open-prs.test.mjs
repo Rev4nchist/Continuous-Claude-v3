@@ -60,7 +60,7 @@ const item = (n, over = {}) => ({
   draft: false,
   labels: [],
   updated_at: new Date(T0 - n * 60_000).toISOString(), // PR 1 is the newest: the processing order is 1, 2, 3, ...
-  head: { ref: `feat/p${n}`, sha: sha(n) },
+  head: { ref: `feat/p${n}`, sha: sha(n), repo: { full_name: 'Rev4nchist/Continuous-Claude-v3' } },
   ...over,
 });
 const items = (count, over = () => ({})) => Array.from({ length: count }, (_, k) => item(k + 1, over(k + 1)));
@@ -155,6 +155,21 @@ const OLD = 'OLD-FILE-CONTENT-must-stay\n';
 // Token shapes are built at run time: no secret-looking literal sits in this file.
 const TOK = { ghp: `ghp${'_'}${'Aa1'.repeat(12)}`, gho: `gho${'_'}${'Bb2'.repeat(12)}`, ghs: `ghs${'_'}${'Cc3'.repeat(12)}`, pat: `github${'_'}pat${'_'}${'Dd4'.repeat(15)}`, bearer: `Bearer ${'Ee5Zz9'.repeat(6)}` };
 const tokenTails = ['Aa1Aa1Aa1', 'Bb2Bb2Bb2', 'Cc3Cc3Cc3', 'Dd4Dd4Dd4', 'Ee5Zz9Ee5Zz9'];
+
+// ---------------------------------------------------------------- a pull request from another repo (card checks-fail-closed)
+
+test('a pull request from another repo takes no branch name, no branch tap and no READY', async () => {
+  const other = (repo) => ({ head: { ref: 'feat/p2', sha: sha(2), ...(repo === undefined ? {} : { repo }) } });
+  for (const repo of [{ full_name: 'someone/Continuous-Claude-v3' }, null, undefined]) {
+    const r = await run({
+      prs: [item(1), item(2, other(repo))],
+      store: storeOf([tap('open-pr', 'Rev4nchist/Continuous-Claude-v3@feat/p2', sha(2), new Date(T0).toISOString())]),
+    });
+    assert.equal(r.code, 0, r.errs.join(' '));
+    assert.deepEqual([rowOf(r, 2).headRef, rowOf(r, 2).lastTap, rowOf(r, 2).ready], ['fork:2', null, false], JSON.stringify(repo));
+    assert.deepEqual([rowOf(r, 1).headRef, rowOf(r, 1).ready], ['feat/p1', true], 'our own pull request keeps both');
+  }
+});
 
 // ---------------------------------------------------------------- the abort rule (condition d)
 
