@@ -81,8 +81,9 @@ test('a table that cannot be read stops nothing', () => {
 
 // Breaks if the guard on this process and its ancestors is removed.
 test('this process and its ancestors are never stopped', () => {
-  const rows = [[10, 1, T + 5], [SELF, 8000, T + 30], [8000, 10, T + 10], [11, 10, T + 40]];
-  assert.deepEqual(run(10, rows, { born: BORN }), [11, 10]);
+  const rows = [[10, 1, T + 5], [8000, 10, T + 10], [SELF, 8000, T + 30], [11, 10, T + 40]];
+  assert.deepEqual(run(10, rows, { born: BORN }), []);
+  assert.deepEqual(run(SELF, rows), []);
 });
 
 // Breaks if the `seen` set is removed from the walk: a pid that lists an ancestor as a child would loop for ever.

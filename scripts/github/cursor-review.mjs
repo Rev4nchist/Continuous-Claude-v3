@@ -797,8 +797,8 @@ const KILL_GRACE_MS = 8000;
 /** Extra life for a slot entry beyond the run time-out and the kill grace. */
 const SLOT_MARGIN_MS = 60_000;
 
-function defaultKiller(pid) {
-  killTree(pid);
+function defaultKiller(pid, born) {
+  killTree(pid, { born });
 }
 
 /**
@@ -866,6 +866,7 @@ function spawnAgent({ command, args, cwd, timeoutMs, env = process.env }, { spaw
     let settled = false;
     let error;
     let child;
+    let born;
     let stallMs = null;
     const tracker = isStreamJson(args) ? createToolTracker() : null;
     const finish = (status) => {
@@ -883,18 +884,20 @@ function spawnAgent({ command, args, cwd, timeoutMs, env = process.env }, { spaw
       stallMs = times;
       error = 'tool-stall';
       clearTimeout(limit);
-      try { await killer(child?.pid); } catch { /* the grace timer below ends the wait */ }
+      try { await killer(child?.pid, born); } catch { /* the grace timer below ends the wait */ }
       try { child?.kill('SIGKILL'); } catch { /* already gone */ }
       setTimeout(() => finish(1), killGraceMs).unref();
     };
     const limit = setTimeout(async () => {
       timedOut = true;
-      try { await killer(child?.pid); } catch { /* the grace timer below ends the wait */ }
+      try { await killer(child?.pid, born); } catch { /* the grace timer below ends the wait */ }
       try { child?.kill('SIGKILL'); } catch { /* already gone */ }
       setTimeout(() => finish(null), killGraceMs).unref();
     }, timeoutMs);
     try {
+      const spawnedFrom = Date.now();
       child = spawnFn(command, args, { cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+      born = [spawnedFrom, Date.now()];
     } catch (err) {
       error = String(err.message);
       finish(null);

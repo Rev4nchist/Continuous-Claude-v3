@@ -141,7 +141,7 @@ const failure = (e) => ({ status: null, stdout: '', stderr: asText(e?.message), 
 async function settle(fn) {
   try {
     const r = await fn();
-    return { status: r?.status ?? null, stdout: asText(r?.stdout), stderr: asText(r?.stderr), timedOut: r?.timedOut === true, pid: r?.pid };
+    return { status: r?.status ?? null, stdout: asText(r?.stdout), stderr: asText(r?.stderr), timedOut: r?.timedOut === true, pid: r?.pid, born: r?.born, kill: r?.kill };
   } catch (e) { return failure(e); }
 }
 
@@ -182,7 +182,8 @@ async function statusOf(ctx, pr) {
   const res = await settle(() => ctx.d.runStatus(pr, { repo: REPO, timeoutMs: Math.max(1, Math.min(STATUS_MS, leftMs(ctx))) }));
   // Kill a timed-out child first: a rate-limit abort must not leave its gh tree alive.
   if (res.timedOut && Number.isInteger(res.pid) && res.pid > 0) {
-    try { await ctx.d.killTree(res.pid); } catch { /* already gone */ }
+    try { await ctx.d.killTree(res.pid, { born: res.born }); } catch { /* already gone */ }
+    res.kill?.(); // by handle: killTree leaves a process with no readable start time
   }
   const answered = res.status === 0 || res.status === 1;
   if (!answered && RATE.test(res.stderr)) throw new GhAbort(maskTail(res.stderr, RATE));
@@ -413,7 +414,9 @@ function defaultRunGh(args, { timeoutMs }) {
 /** A child with its own timer. At the timer it returns timedOut with the pid; the caller kills the tree. */
 export function runChild(command, args, timeoutMs) {
   return new Promise((resolve) => {
+    const spawnedFrom = Date.now();
     const child = spawn(command, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: ghEnv(), detached: process.platform !== 'win32' });
+    const born = [spawnedFrom, Date.now()];
     let stdout = '';
     let stderr = '';
     let timer = null;
@@ -421,7 +424,7 @@ export function runChild(command, args, timeoutMs) {
       clearTimeout(timer);
       child.stdout?.destroy();
       child.stderr?.destroy();
-      resolve({ pid: child.pid, stdout, stderr, ...r });
+      resolve({ pid: child.pid, born, kill: () => child.kill('SIGKILL'), stdout, stderr, ...r });
     };
     timer = setTimeout(() => finish({ status: null, timedOut: true }), timeoutMs);
     child.stdout.on('data', (c) => { stdout += c; });

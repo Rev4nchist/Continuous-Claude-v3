@@ -20,7 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TREE_EXCLUDES } from '../../github/cursor-review.mjs';
 import { withLock } from '../../github/lib/file-lock.mjs';
-import { killTree } from '../../github/lib/proc.mjs';
+import { killChild } from '../../github/lib/proc.mjs';
 import { countDay, defaultHeadlessLedger, HEADLESS_LEDGER, readHeadlessLedger, readResult, runClaude, servedMatches, servedModelOf } from '../../lib/headless.mjs';
 import { setOf } from './dataset.mjs';
 import { GOLD_DIR, loadGold, validateRow } from './gold.mjs';
@@ -919,7 +919,9 @@ export function runTestOnce(cwd, file, timeoutMs, baseEnv = process.env) {
   const home = mkdtempSync(path.join(os.tmpdir(), 'seed-home-'));
   try {
     const env = testChildEnv(baseEnv, home);
+    const spawnedFrom = Date.now();
     const child = spawn(process.execPath, ['--test', '--test-reporter=tap', file], { cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+    child.born = [spawnedFrom, Date.now()];
     return collectRun(child, home, timeoutMs);
   } catch (e) {
     rmSync(home, { recursive: true, force: true });
@@ -942,7 +944,8 @@ function collectRun(child, home, timeoutMs) {
     };
     const timer = setTimeout(() => {
       timedOut = true;
-      try { killTree(child.pid); } catch { /* already gone */ }
+      try { killChild(child); } catch { /* already gone */ }
+      try { child.kill(); } catch { /* already gone */ }
       setTimeout(() => finish({ status: null }), 2000).unref();
     }, timeoutMs);
     for (const s of [child.stdout, child.stderr]) s.on('data', (c) => { output += c; });

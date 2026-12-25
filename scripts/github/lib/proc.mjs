@@ -1,48 +1,91 @@
-// Process-tree helpers shared by pre-pr.mjs and cursor-review.mjs.
-// Moved unchanged from pre-pr.mjs so the review engine does not import pre-pr (and review-router, review-status, cr-paid, cr-fix).
+// Process-tree helpers shared by the review tools (pre-pr, cr-early, cursor-review, open-prs, the eval seed).
+// Windows gives old pid numbers again, so a parent number alone does not prove a child: every rule here also reads the start time
+// (card killtree-start-time). When a start time cannot be read, the process is left alone.
 import { spawnSync } from 'node:child_process';
 
+/** The clock of Date.now() and the start time of the process table are not read at the same instant. */
+const SLACK_MS = 100;
+
 /**
- * A lookup from a pid to the pids of its direct children, from CIM through powershell (Windows only). The process table is read
- * once, on the first lookup. It runs only when a review is stopped by its time limit.
+ * Map of pid to { parent, started } from CIM through powershell (Windows only). started is Unix ms, or null when it cannot be read.
+ * With `pids`, only those rows. A failed read gives an empty map, so nothing is stopped.
  */
-export function processChildren() {
-  let table = null;
-  const load = () => {
-    // One CIM call (about 5 s on this machine) lists every pid with its parent pid; the tree is then walked in memory.
-    const query = `Get-CimInstance Win32_Process | ForEach-Object { '{0} {1}' -f $_.ProcessId, $_.ParentProcessId }`;
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', query], { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
-    const byParent = new Map();
-    for (const line of (r.stdout ?? '').split(/\r?\n/)) {
-      const [pid, parent] = line.trim().split(' ').map(Number);
-      if (Number.isInteger(pid) && Number.isInteger(parent) && pid > 0) byParent.set(parent, [...(byParent.get(parent) ?? []), pid]);
+export function processTable(pids) {
+  const filter = pids ? `-Filter '${pids.map((p) => `ProcessId=${Number(p)}`).join(' OR ')}' ` : '';
+  const started = `$(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 })`;
+  const query = `Get-CimInstance Win32_Process ${filter}| ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, ${started} }`;
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', query], { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
+  const rows = new Map();
+  for (const line of (r.stdout ?? '').split(/\r?\n/)) {
+    const [pid, parent, at] = line.trim().split(' ').map(Number);
+    if (Number.isInteger(pid) && Number.isInteger(parent) && pid > 0) rows.set(pid, { parent, started: at > 0 ? at : null });
+  }
+  return rows;
+}
+
+/** This process and its ancestors. A parent that is younger than its child is a reused number, so the climb ends there. */
+function protectedPids(rows, self) {
+  const safe = new Set([0, 4]);
+  let pid = self;
+  while (pid > 0 && !safe.has(pid)) {
+    safe.add(pid);
+    const row = rows.get(pid);
+    const parent = row && rows.get(row.parent);
+    if (!row || (parent && parent.started > row.started && row.started !== null)) break;
+    pid = row.parent;
+  }
+  return safe;
+}
+
+/** The pids to stop, children first. born is [before the spawn, after the spawn] of the root, or null. */
+function planTree(rows, pid, born, self) {
+  const safe = protectedPids(rows, self);
+  const root = rows.get(pid);
+  if (safe.has(pid) || (root && root.started === null)) return [];
+  const ours = Boolean(root) && (!born || (root.started >= born[0] - SLACK_MS && root.started <= born[1] + SLACK_MS));
+  if (!ours && !born) return [];
+  const kids = new Map();
+  for (const [id, { parent }] of rows) kids.set(parent, [...(kids.get(parent) ?? []), id]);
+  const seen = new Set([pid]);
+  const plan = [];
+  // A child counts only when it started in [from, to). For a gone or reused root: since our spawn, and before the new owner.
+  const walk = (p, from, to) => {
+    for (const c of kids.get(p) ?? []) {
+      const { started } = rows.get(c);
+      if (seen.has(c) || safe.has(c) || started === null || started < from || started >= to) continue;
+      seen.add(c);
+      walk(c, started, Infinity);
+      plan.push(c);
     }
-    return byParent;
   };
-  return (pid) => {
-    if (!Number.isInteger(pid) || pid <= 0) return [];
-    table ??= load();
-    return table.get(pid) ?? [];
-  };
+  if (ours) walk(pid, root.started, Infinity);
+  else walk(pid, born[0] - SLACK_MS, root?.started ?? Infinity);
+  if (ours) plan.push(pid);
+  return plan;
 }
 
 /**
  * Stops a process and everything it started, children first. The tree-kill switch of the Windows task killer is forbidden on
- * this machine, so Windows walks the tree through `children` and stops each pid. POSIX kills the process group (the child
- * is spawned detached, so it leads one). A pid that is already gone is ignored.
+ * this machine, so Windows walks the process table. `born` is [Date.now() before the spawn, Date.now() after it]: with it, the
+ * walk also works when the root already ended, and a new owner of its number is left alone. Without it, a gone root stops
+ * nothing. The planned rows are read a second time right before the stops. POSIX kills the process group (the child is spawned
+ * detached, so it leads one). A pid that is already gone is ignored.
  */
-export function killTree(pid, { platform = process.platform, children = processChildren(), kill = (p) => process.kill(p, 'SIGKILL') } = {}) {
+export function killTree(pid, { born = null, platform = process.platform, table = processTable, self = process.pid, kill = (p) => process.kill(p, 'SIGKILL') } = {}) {
   const stop = (p) => { try { kill(p); } catch { /* already gone */ } };
   if (platform !== 'win32') {
     try { kill(-pid); } catch { stop(pid); }
     return;
   }
-  const seen = new Set();
-  const walk = (p) => {
-    if (seen.has(p)) return;
-    seen.add(p);
-    for (const c of children(p)) walk(c);
-    stop(p);
-  };
-  walk(pid);
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  const rows = table();
+  const plan = planTree(rows, pid, born, self);
+  if (!plan.length) return;
+  const now = table(plan);
+  for (const p of plan) if (now.get(p)?.started === rows.get(p).started) stop(p);
+}
+
+/** killTree for a child handle whose spawn site recorded `born` on it. */
+export function killChild(child, opts) {
+  killTree(child.pid, { born: child.born, ...opts });
 }
