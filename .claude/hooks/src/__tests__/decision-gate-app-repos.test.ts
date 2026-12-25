@@ -2635,6 +2635,9 @@ describe('H1 a create the gate cannot read is denied in a covered app folder', (
   it('H1d: the deny reads decisions.enforce from the home copy, not from a config in the app folder', () => {
     // Breaks when: the deny lacks homeFlags.
     expect(denyOf(bash(ENCODED), { appConfig: JSON.stringify({ decisions: { enforce: false } }) })?.pattern).toBe('create-unread');
+    // The other direction: with no enforce key in the home copy, a config in the app folder cannot turn this deny on.
+    const soft = verdict(bash(ENCODED), { config: JSON.stringify({ decisions: {} }), appConfig: JSON.stringify({ decisions: { enforce: true } }) });
+    expect(soft.action === 'allow' && soft.warn).toBeTruthy();
   });
   it('H1e: control: a create the gate reads, with a body file and another base, still passes with its tap', () => {
     // Breaks when: every create the strict reader refuses is denied in an app folder: a base other than main is normal there.
