@@ -5,7 +5,7 @@
 // more than RERUN_MAX_FILES files).
 // vitest gates are never rerun: their retry and flake ledger rule stays as it is.
 // Counsel 2026-12-08: a file passed alone only when each test that failed in it is seen passing there, and the reruns have a time cap.
-import { realpathSync, statSync } from 'node:fs';
+import { readdirSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 export const RERUN_MAX_FILES = 3;
@@ -27,6 +27,17 @@ const FLAG = /^--test$|^--[\w-]+=/;
 const textOf = (r) => `${r.stdout ?? ''}\n${r.stderr ?? ''}`.replace(ANSI, '');
 const real = (p) => { try { return realpathSync.native(p); } catch { return p; } };
 const isFile = (p) => { try { return statSync(p).isFile(); } catch { return false; } };
+
+const CASES_FILE = /\.cases\.mjs$/;
+const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The shard test files that import a cases file (x.cases.mjs: x-shard-<n>.test.mjs beside it). TAP names the cases file, and it is no test file. */
+function shardsOf(file) {
+  if (!CASES_FILE.test(file)) return [];
+  const shard = new RegExp(`^${literal(path.basename(file).replace(CASES_FILE, ''))}-shard-\\d+\\.test\\.mjs$`);
+  const dir = path.dirname(file);
+  try { return readdirSync(dir).filter((n) => shard.test(n)).sort().map((n) => path.join(dir, n)).filter(isFile); } catch { return []; }
+}
 
 /** The TAP lines without the bodies of YAML "|-" blocks: an error text can hold lines that look like results. */
 function tapLines(text) {
@@ -103,7 +114,7 @@ export function failedFiles(output, root) {
   const mixed = files.find((f) => ownSuite.has(f));
   if (mixed) return { reason: `${path.basename(mixed)} has a suite failure (a describe body or a hook) beside a named test failure` };
   const outside = (f) => { const rel = path.relative(base, f); return rel.startsWith('..') || path.isAbsolute(rel); };
-  const bad = files.find((f) => !TEST_FILE.test(f) || !isFile(f) || outside(f));
+  const bad = files.find((f) => !isFile(f) || outside(f) || !(TEST_FILE.test(f) || shardsOf(f).length > 0));
   if (bad) return { reason: `${path.basename(bad)} is not a test file of this checkout` };
   if (files.length > RERUN_MAX_FILES) return { reason: `${files.length} files failed (limit ${RERUN_MAX_FILES})` };
   return { files, base, names };
@@ -148,7 +159,11 @@ export async function rerunAlone({ gate, first, root, exec, log = () => {}, limi
       continue;
     }
     log(`pre-pr: gate ${gate.id} failed; running ${name} alone`);
-    const args = [...flags, path.relative(real(cwd), file).replace(/\\/g, '/')];
+    const fromCwd = (f) => path.relative(real(cwd), f).replace(/\\/g, '/');
+    // A cases file runs through all its shards at once: the name filter (TAP escapes # and \) leaves the one shard that holds the row.
+    const shards = shardsOf(file);
+    const only = found.names.get(file).map((n) => `--test-name-pattern=^${literal(n.replace(/\\([#\\])/g, '$1'))}$`);
+    const args = shards.length ? [...flags, ...only, ...shards.map(fromCwd)] : [...flags, fromCwd(file)];
     const r = await exec({ id: gate.id, cmd: gate.cmd, args, cwd, timeoutMs: Math.min(gate.timeoutMs ?? limits.fileMs, limits.fileMs, left), root });
     (passedAlone(r, found.names.get(file)) ? flaky : broken).push(name);
     output += `\n---------- alone: ${name} ----------\n${textOf(r)}`;
