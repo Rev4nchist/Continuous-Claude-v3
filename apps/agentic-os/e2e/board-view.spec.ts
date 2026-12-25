@@ -8,9 +8,8 @@ import { expect, test } from '@playwright/test';
 import { BOARD_COLUMN_KEYS, needsDaveOf, type BoardProblem, type BoardView } from '../src/lib/board-types';
 import type { ListedIds } from '../src/lib/listed-id-mask';
 import { readCardView } from '../src/server/queries/board-card';
-import * as boardViewModule from '../src/server/queries/board-view';
 import {
-  TITLE_MAX, answerBoard, boardGuard, createBoardStore, createFailureLog, listedOrStop, nameLookup, readActivityView, readyPrsOf, type BoardContext, type BoardReads,
+  TITLE_MAX, answerBoard, boardGuard, checkedNames, createBoardStore, createFailureLog, listedOrStop, nameLookup, readActivityView, readyPrsOf, type BoardContext, type BoardReads,
 } from '../src/server/queries/board-view';
 import type { PrFeedView, PrRowView } from '../src/server/queries/pr-feed-parse';
 import { BOARD_CONTRACT, BoardUnavailable, createBoardLoader, type BoardModules } from '../src/server/sources/board-shared';
@@ -567,22 +566,18 @@ test('27 while the database is away, a listed card and any other card get the sa
  *   29 a file of any size is read whole, or something that is no file is opened
  *   30 a board with very many holders reads one file for each of them on every poll
  */
-type ReadName = (sessionId: string) => unknown;
 const sid = (n: number): string => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
 
 /** A folder with name files, and the reader that the app uses for it. */
-async function nameFolder() {
+function nameFolder() {
   const dir = mkdtempSync(join(tmpdir(), 'agentic-os-names-'));
-  const { label } = await createBoardLoader(REAL)();
-  const { checkedNames } = boardViewModule as { checkedNames?: (folder: string) => ReadName };
-  const present: ReadName = (id) => label.readIdentity(id, dir)?.name; // the reader of today, as appBoardContext calls it
   const write = (id: string, value: unknown) => writeFileSync(join(dir, `${id}.json`), JSON.stringify(value));
-  return { dir, write, read: checkedNames ? checkedNames(dir) : present, remove: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, write, read: checkedNames(dir), remove: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 test('28 a session name is not read through a link', async () => {
   // Breaks when the file is opened with no lstat before it.
-  const { dir, write, read, remove } = await nameFolder();
+  const { dir, write, read, remove } = nameFolder();
   try {
     write(sid(1), { name: 'lion' });
     writeFileSync(join(dir, 'other-file.txt'), JSON.stringify({ name: 'not a session' }));
@@ -595,7 +590,7 @@ test('28 a session name is not read through a link', async () => {
 
 test('29 a name file over 16 KiB, a folder in its place, a broken file and a bad id give no name', async () => {
   // Breaks when one of the checks of identity-names.ts is missing here.
-  const { dir, write, read, remove } = await nameFolder();
+  const { dir, write, read, remove } = nameFolder();
   try {
     write(sid(1), { name: 'big', filler: 'x'.repeat(16 * 1024) });
     mkdirSync(join(dir, `${sid(2)}.json`));
@@ -611,7 +606,7 @@ test('29 a name file over 16 KiB, a folder in its place, a broken file and a bad
 
 test('30 one read opens at most 300 name files', async () => {
   // Breaks when the number of files has no limit. The page then shows the first 8 characters of the id, as for a session with no name.
-  const { write, read, remove } = await nameFolder();
+  const { write, read, remove } = nameFolder();
   try {
     for (let n = 1; n <= 301; n += 1) write(sid(n), { name: `n${n}` });
     const names = Array.from({ length: 301 }, (_, i) => read(sid(i + 1)) ?? null);
