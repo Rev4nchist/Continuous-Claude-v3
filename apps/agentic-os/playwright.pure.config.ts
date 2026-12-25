@@ -21,6 +21,7 @@ export default defineConfig({
     'home-parts.spec.ts',
     // card app-home-page, step 3: the corrections of the list behind the page
     'home-fixes.spec.ts',
+    'home-server.spec.ts',
     'keel-model.spec.ts',
     'keel-history.spec.ts',
     'pr-feed-parse.spec.ts',

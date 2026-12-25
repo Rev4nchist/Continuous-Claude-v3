@@ -1,6 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { register } from 'node:module';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { expect, test } from '@playwright/test';
@@ -12,6 +10,7 @@ import { parseStepFields } from '../src/lib/open-question';
 import { maskString } from '../src/lib/listed-id-mask';
 import { buildWaitingList, textHash } from '../src/lib/waiting-list';
 import { readAnswers } from '../src/server/sources/tap-log';
+import { HOUR, MIN, NOW, withDir, withEnv, withServer, withServerFiles } from './home-fixture';
 import { IDS, SHA } from './listed-id-fixtures';
 
 /**
@@ -26,9 +25,6 @@ import { IDS, SHA } from './listed-id-fixtures';
  *   6 the line Sessions says "quiet", with no word of when or of how that differs from "live"
  */
 
-const NOW = Date.parse('2026-12-24T22:54:00.000Z'); // 16:54 Central, a Thursday
-const MIN = 60_000;
-const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const REPO = 'rev4nchist/continuous-claude-v3';
 const HEAD = 'a1b2c3d4'.repeat(5);
@@ -49,30 +45,6 @@ const pull = (pr: number, ready = true) => ({ pr, head: HEAD, draft: false, read
 const placeOf = (view: HomeView, id: string): string => view.groups.find((group) => group.items.some((item) => item.id === id))?.key ?? 'gone';
 const sectionsOf = (view: HomeView) => Object.fromEntries(view.sections.map((section) => [section.key, section]));
 const statesOf = (view: HomeView) => Object.fromEntries(view.groups.map(({ key, state }) => [key, state]));
-
-/** `server-only` exists only in a Next server build. Here it is an empty module, so that the real readers load in plain Node. */
-const withServerFiles = (): void => {
-  register(`data:text/javascript,${encodeURIComponent("export const resolve = (name, context, next) => (name === 'server-only' ? { url: 'data:text/javascript,', shortCircuit: true } : next(name, context));")}`);
-};
-/** Runs with other environment values, and puts the old ones back. */
-async function withEnv<T>(names: Record<string, string>, run: () => Promise<T>): Promise<T> {
-  const kept = Object.keys(names).map((name) => [name, process.env[name]] as const);
-  Object.assign(process.env, names);
-  try {
-    return await run();
-  } finally {
-    for (const [name, value] of kept) if (value === undefined) delete process.env[name]; else process.env[name] = value;
-  }
-}
-/** An own folder for one test. It goes away after it. */
-async function withDir<T>(run: (dir: string) => T | Promise<T>): Promise<T> {
-  const dir = mkdtempSync(join(tmpdir(), 'agentic-os-fixes-'));
-  try {
-    return await run(dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
 
 test('1 with a store that cannot be read no answer closes a row, and the groups say that a part is missing', async () => {
   // Breaks when readAnswers gives the rows of the log although the store of the open questions was not read: the question can stand open again.
@@ -198,23 +170,11 @@ test('4c a row of an earlier day goes with its answer, and stands once beside it
   expect(placeOf(home({ typed: UNREAD, olderTyped: { day: '2026-12-24', rows }, pulls: ok([pull(18, false)]) }), 'review:18'), 'control: no answer').toBe('old');
 });
 
-/** The answer of the server, with files in an own folder. No database answers here, so the lanes and the sessions are not looked up. */
-async function serverHome(files: Record<string, unknown>): Promise<HomeView> {
-  withServerFiles();
-  return withDir((dir) => {
-    for (const name of ['state', 'names', 'dash', 'pages', 'taps']) mkdirSync(join(dir, name));
-    for (const [name, value] of Object.entries(files)) writeFileSync(join(dir, name), JSON.stringify(value));
-    return withEnv({
-      AGENTIC_OS_DATABASE_URL: 'postgresql://nobody@127.0.0.1:1/none', AGENTIC_OS_STATE_DIR: join(dir, 'state'), AGENTIC_OS_IDENTITY_DIR: join(dir, 'names'),
-      AGENTIC_OS_LANE_DASH_DIR: join(dir, 'dash'), AGENTIC_OS_PAGES_DIR: join(dir, 'pages'), AGENTIC_OS_DECISIONS_FILE: join(dir, 'taps', 'store.json'),
-    }, async () => (await import('../src/server/queries/home')).getHomeView(NOW, { ok: true, ids: IDS }));
-  });
-}
-
 test('4d the server gives the list of the seat from an earlier day', async () => {
   // Breaks when home.ts does not hand the older rows on.
   test.setTimeout(60_000);
-  const view = await serverHome({ 'pages/facts.json': FACTS_DAY, 'pages/today-notes.json': { day: '2026-12-24', open_taps: OLD_TAPS } });
+  const view = await withServer({ 'pages/facts.json': FACTS_DAY, 'pages/today-notes.json': { day: '2026-12-24', open_taps: OLD_TAPS } }, async () =>
+    (await import('../src/server/queries/home')).getHomeView(NOW, { ok: true, ids: IDS }));
   expect(placeOf(view, 'review:18')).toBe('old');
   expect(view.problems).toContainEqual({ name: 'The list of the seat', text: 'of 24 December' });
 });

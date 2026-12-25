@@ -1,0 +1,75 @@
+import { expect, test } from '@playwright/test';
+
+import { createHomeStore } from '../src/lib/home-store';
+import type { HomeView } from '../src/lib/home-types';
+import type { ListedIds } from '../src/lib/listed-id-mask';
+import { ListedIdsUnavailable } from '../src/lib/snapshot-mask';
+import { withServer } from './home-fixture';
+import { IDS, IDS_WITH_WORD } from './listed-id-fixtures';
+
+/**
+ * Card app-home-page, step 3: the store of the answer of Home (contract section 3, point 7). PURE: no server and no database run.
+ *
+ * Ways it can fail:
+ *   7a each open tab reads all sources for itself, or an answer stays for longer than 3 seconds
+ *   7b a failed read stays, and Home does not come back when its sources do
+ *   7c an answer that was masked with an old id list goes out after the list changed, or an answer goes out while there is no list
+ *   7d the route does not use the store
+ */
+
+const good = (ids: string[]): ListedIds => ({ ok: true, ids });
+
+/** A store on a made-up clock, and a reader that counts. Each answer names the read that made it. */
+function storeWith() {
+  const at = { now: 1000 };
+  const used: string[][] = [];
+  const get = createHomeStore({ now: () => at.now, keepMs: 3000 });
+  const read = async (list: { ids: string[] }): Promise<HomeView> => {
+    used.push(list.ids);
+    return { sentence: `read ${used.length}` } as HomeView;
+  };
+  return { at, used, get: async (list: ListedIds = good(IDS)) => (await get(list, read)).sentence, raw: get };
+}
+
+test('7a calls at the same time share one read, and a good answer stays for 3 seconds', async () => {
+  // Breaks when each call reads for itself, or when the 3 seconds count from the start of the read or never end.
+  const { at, get } = storeWith();
+  expect(await Promise.all([get(), get(), get()])).toEqual(['read 1', 'read 1', 'read 1']);
+  at.now += 2999;
+  expect(await get(), 'inside the 3 seconds').toBe('read 1');
+  at.now += 1;
+  expect(await get(), 'after them').toBe('read 2');
+});
+
+test('7b a failed read is not kept', async () => {
+  // Breaks when a rejected promise stays in the store: Home would be blind for longer than its sources are.
+  const { get, raw } = storeWith();
+  const broken = () => Promise.reject(new TypeError('away'));
+  expect((await Promise.allSettled([raw(good(IDS), broken), raw(good(IDS), broken)])).map(({ status }) => status)).toEqual(['rejected', 'rejected']);
+  expect(await get()).toBe('read 1');
+});
+
+test('7c a new id list empties the store, and with no list nothing goes out', async () => {
+  // Breaks when the kept answer does not look at the list that masked it, or when two bundles with the same list empty the store of each other.
+  const { used, get } = storeWith();
+  expect(await get()).toBe('read 1');
+  expect(await get(good([...IDS])), 'the same ids in another array').toBe('read 1');
+  expect(await get(good(IDS_WITH_WORD)), 'one id more').toBe('read 2');
+  expect(used[1], 'the read gets the new list').toEqual(IDS_WITH_WORD);
+  // A list that changes while a read is open: the caller of now does not get the answer of then.
+  expect(await Promise.all([get(good(IDS)), get(good(IDS_WITH_WORD))])).toEqual(['read 3', 'read 4']);
+  for (const list of [{ ok: false, reason: 'absent' }, good([])] as ListedIds[]) await expect(get(list)).rejects.toThrow(ListedIdsUnavailable);
+  expect(used.length, 'no read without a list').toBe(4);
+});
+
+test('7d the route answers from the store', async () => {
+  // Breaks when the route reads the sources for each request: the time of the read is another one then.
+  test.setTimeout(60_000);
+  const answers = await withServer({}, async () => {
+    const { GET } = await import('../src/app/api/home/route');
+    const one = async () => { const response = await GET(); return { status: response.status, cache: response.headers.get('cache-control'), readAt: ((await response.json()) as HomeView).read_at }; };
+    return [await one(), await one()];
+  });
+  expect(answers[0]).toEqual({ status: 200, cache: 'no-store', readAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) });
+  expect(answers[1]).toEqual(answers[0]);
+});
