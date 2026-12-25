@@ -24,8 +24,10 @@
 //   the peek and the claim read the value in two ways                                              -> RN12, RN22
 //   preflight asks for a tap that nobody reads, or a paid run comes with no word                   -> RN22
 //   ship-ask gives Dave a question with no effect                                                  -> RN23
-//   a config on main that cannot be read counts as "on"                                            -> RN24
-//   a rule text still says that run 2 always needs a tap                                           -> RN25
+//   a config on main that cannot be read, or the main of a clone with no fork, counts as "on"      -> RN24
+//   a rule text still says that run 2 always needs a tap, or the note of the value hides the cost  -> RN25
+//   a run that died uses no slot, so paid runs start again and again with no question              -> RN21, RN26
+//   nobody can see later which paid run had no tap                                                 -> RN18, RN27
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -36,7 +38,7 @@ import { fileURLToPath } from 'node:url';
 import { DECISIONS_ENV, decisionKey, decisionRead, decisionRecord, offerWrite } from './lib/decisions.mjs';
 import { CAP_LIFT_LABEL, capOverrideKey } from './lib/cap-override.mjs';
 import { run2Needed } from './lib/cli-run2.mjs';
-import { ANSWER_KEY_GLOBS, crPaths, peekCliRun2, run2BeforeLock, runCodeRabbit, runPreflight } from './pre-pr.mjs';
+import { ANSWER_KEY_GLOBS, countedRuns, crPaths, peekCliRun2, run2BeforeLock, runCodeRabbit, runPreflight } from './pre-pr.mjs';
 import { CLI_RUN2_LABEL, capOverrideSpec, gatherCliRun2, planOf } from './ship-ask.mjs';
 import { WORD_ONLY } from '../coordination/tap-table.mjs';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
@@ -98,8 +100,8 @@ const SHADOW = JSON.stringify({ oneTap: 'shadow' });
 const gitIn = (cwd) => (args) => spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
 /** One git folder for each pair of texts: made one time, then copied, because each git call costs time on Windows. */
 const folders = new Map();
-function folderOf(text, mine) {
-  const key = JSON.stringify([text, mine]);
+function folderOf(text, mine, ref) {
+  const key = JSON.stringify([text, mine, ref]);
   if (folders.has(key)) return folders.get(key);
   const root = makeTempDir('run2-git-');
   const git = (...a) => { const r = gitIn(root)(['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a]); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
@@ -109,16 +111,18 @@ function folderOf(text, mine) {
   writeFileSync(path.join(root, '.gitignore'), '.claude/\nREVIEW.md\n');
   if (text !== null) writeFileSync(file, text);
   commit('main');
-  if (text !== null) git('update-ref', 'refs/remotes/fork/main', 'HEAD');
+  if (text !== null) git('update-ref', ref, 'HEAD');
   if (mine !== null) writeFileSync(file, mine);
   for (const name of ['a.mjs', 'b.mjs', 'c.mjs']) writeFileSync(path.join(root, name), 'export const x = 1;\n');
   commit('work');
   folders.set(key, { root, head: git('rev-parse', 'HEAD') });
   return folders.get(key);
 }
-/** Makes `root` a real git folder. `text` is the router config committed on fork/main, null for a folder with no main. `mine` is the file of the branch. */
-function mainSays(root, text, { mine = text } = {}) {
-  const made = folderOf(text, mine);
+const FORK_MAIN = 'refs/remotes/fork/main';
+const LOCAL_MAIN = 'refs/heads/main';
+/** Makes `root` a real git folder. `text` is the router config committed on main (`ref`), null for a folder with no main. `mine` is the file of the branch. */
+function mainSays(root, text, { mine = text, ref = FORK_MAIN } = {}) {
+  const made = folderOf(text, mine, ref);
   cpSync(made.root, root, { recursive: true });
   return { head: made.head, git: gitIn(root) };
 }
@@ -350,6 +354,7 @@ test('RN18: with "on" on main, run 2 starts one time with no claim; a tap in the
   assert.notEqual(tapOf(key), null, 'the tap is not used');
   assert.deepEqual(counterRows(f).map((row) => [row.outcome, row.newCode, row.standing]), [['finished', true, undefined], ['finished', true, true]]);
   assert.match(said.join('\n'), /CLI review run 2 starts with no question \(oneTap is on\)/);
+  assert.equal(r.notes.filter((n) => /^CLI review run 2 starts with no question \(oneTap is on\)$/.test(n)).length, 1, 'the notes go into the saved log of the run');
   assert.equal((await runCodeRabbit(opts(f, { head: OTHER, claimRun2: never(seen) }))).skipReason, 'cap', 'it uses the last counted run');
 });
 
@@ -396,6 +401,8 @@ test('RN21: in run2Needed each reason of today keeps its words when the value is
   assert.deepEqual([last.needed, last.standing], [false, true]);
   assert.match(last.reason, /oneTap is on/);
   for (const standing of [false, undefined, 'on', 1]) assert.equal(run2Needed({ ...base, standing }).needed, true, `only true counts: ${standing}`);
+  const after = (row) => run2Needed({ ...base, standing: true, runs: [...base.runs, { head: '2'.repeat(40), outcome: 'started', ...row }] }).needed;
+  assert.deepEqual([after({ standing: true }), after({})], [true, false], 'an earlier start with no question brings the tap back; another killed run does not');
 });
 
 test('RN22: with "on" the check before the lock lets run 2 pass, and preflight says in one NOTE that it starts with no question and what it can cost at most', async () => {
@@ -414,6 +421,9 @@ test('RN22: with "on" the check before the lock lets run 2 pass, and preflight s
   assert.match((await noteOf(shadow))[0].detail, /will need Dave's tap/, 'control');
   const [capped] = await noteOf(on, { config: { coderabbit: { cli_daily_cap_usd: 3 } }, peek: () => ({ needed: false, standing: true, tapped: false }) }); // no read of the real spend ledger
   assert.match(capped.detail, /; the daily cap is \$3\.00$/);
+  const noList = (args) => (args[0] === 'diff' && args.includes('--name-only') ? { status: 128, stdout: '', stderr: 'fatal: no diff' } : on.git(args));
+  const [blind] = await noteOf({ root: on.root, git: noList }, { peek: () => ({ needed: false, standing: true, tapped: false }) });
+  assert.match(blind.detail, /: cost unknown, the changed files cannot be read; no daily cap is set$/);
 });
 
 test('RN23: with "on" ship-ask gives no run 2 question; its three refusals of today come first with their own words; without it the question is the one of RN9', async () => {
@@ -437,14 +447,14 @@ test('RN23: with "on" ship-ask gives no run 2 question; its three refusals of to
   } finally { process.chdir(here); }
 });
 
-test('RN24: a config on main that cannot be read, or a folder with no main, is not "on": run 2 needs the tap', async () => {
+test('RN24: a config on main that cannot be read, a folder with no main, or "on" on a local main with no fork is not "on": run 2 needs the tap', async () => {
   freshStore();
-  for (const text of ['{not json', '[]', null]) {
+  for (const [text, ref] of [['{not json', FORK_MAIN], ['[]', FORK_MAIN], [null, FORK_MAIN], [ON, LOCAL_MAIN]]) {
     const f = fixture({ runs: 1 });
-    mainSays(f.root, text, { mine: ON });
-    assert.equal(peekOf(f).needed, true, String(text));
+    mainSays(f.root, text, { mine: ON, ref });
+    assert.equal(peekOf(f).needed, true, `${text} on ${ref}`);
     const r = await runCodeRabbit(opts(f));
-    assert.equal(r.status, 'FAIL', String(text));
+    assert.equal(r.status, 'FAIL', `${text} on ${ref}`);
     assert.match(r.detail, /no Dave tap for CLI review run 2/);
     assert.equal(f.calls.length, 0);
   }
@@ -462,5 +472,56 @@ test('RN25: each rule text that says that run 2 needs the tap also says what one
     assert.match(text, /\btaps?\b/, name);
     assert.match(text, /oneTap/, name);
   }
-  assert.match(read('.claude', 'rules-ondemand', 'pr-review-loop.md'), /^### When oneTap is on\r?\n[\s\S]*?run 2/m, 'the ship flow says it too');
+  const [flow] = /^### When oneTap is on\r?\n[\s\S]*?(?=^###? )/m.exec(read('.claude', 'rules-ondemand', 'pr-review-loop.md')) ?? [''];
+  assert.match(flow, /run 2/, 'the ship flow says it too');
+  for (const [name, text] of Object.entries({ 'V7.11': standard, 'seat-rules, by hand': texts['seat-rules, by hand'], 'the ship flow': flow })) assert.match(text, /one time for each branch/, name);
+  assert.match(standard, /limit of 2 counted runs/);
+  assert.doesNotMatch(standard, /the one exception/, 'the calls under the pool cap are an exception too');
+  for (const file of [['docs', 'coordination', 'standard.md'], ['.claude', 'rules-ondemand', 'lane-board-reference.md']]) assert.match(only(read(...file), /^\| V7\.8 \|/, file.at(-1)), /paid CLI tap stays \(V7\.11 names the exception\)\./, file.at(-1));
+  assert.match(WORD_ONLY.find((row) => row.id === 'spend').tap, /row cli-run-2/);
+  const [note] = JSON.parse(read('review-router.config.json'))._doc.filter((l) => l.startsWith('oneTap:'));
+  assert.match(note, /CLI review run 2 .*no question.*one time for each branch.*up to \$0\.25 for each changed file.*cli_daily_cap_usd/, 'the note of the value says what "on" can cost');
+});
+
+test('RN26: run 2 starts with no question one time for each branch: after such a run died, failed a test gate, reviewed nothing or was reused, the next one needs the tap in the peek, the run and ship-ask', async () => {
+  freshStore();
+  const here = process.cwd();
+  const died = { killed: { outcome: 'started' }, 'a test gate failed': { outcome: 'failed', complete: false, gateFailed: true }, 'nothing reviewed': { outcome: 'failed', complete: false, reviewedNothing: true }, reused: { outcome: 'reused', complete: false, reused: true } };
+  for (const [name, row] of Object.entries(died)) {
+    for (const standing of [true, false]) {
+      const f = fixture({ runs: 1 });
+      const { head } = mainSays(f.root, ON);
+      const rows = [...counterRows(f), { head: OTHER, at: '2026-11-22T12:00:00.000Z', newCode: true, ...row, ...(standing ? { standing } : {}) }];
+      writeFileSync(f.counter, JSON.stringify({ branch: BRANCH, runs: rows }));
+      const which = `${name}, ${standing ? 'started with no question' : 'control: started with a tap'}`;
+      assert.equal(countedRuns(rows), 1, `${which}: the row uses no slot`);
+      assert.equal(peekOf(f).needed, standing, which);
+      try {
+        process.chdir(f.root);
+        const data = await gatherCliRun2({ branch: undefined });
+        assert.deepEqual([data.head, data.standing], [head, !standing], which);
+        assert.equal(Boolean(planOf('cli-run2', data, {}).spec), standing, `${which}: the question of today`);
+      } finally { process.chdir(here); }
+      if (!standing) continue;
+      assert.equal((await runCodeRabbit(opts(f))).status, 'FAIL', which);
+      assert.deepEqual([f.calls.length, counterRows(f)], [0, rows], `${which}: no CLI call, no new row`);
+      assert.equal((await runCodeRabbit(opts(f, { claimRun2: () => ({ ok: true, tapAt: 'x' }) }))).status, 'PASS', `${which}: the tap opens it`);
+      assert.equal(counterRows(f).at(-1).standing, undefined, 'a run with a tap has no mark');
+    }
+  }
+});
+
+test('RN27: a billed run 2 with no question has the mark in the paid ledger; one with a tap has no such key and no such note', async () => {
+  freshStore();
+  const billed = { ...DONE, usageCost: { billedFilesCount: 4, costCents: 100, unitPriceCents: 25, billingMethod: 'usage_credits' } };
+  for (const [main, want] of [[ON, true], [SHADOW, undefined]]) {
+    const f = fixture({ runs: 1 });
+    mainSays(f.root, main);
+    const runner = (o) => (o.args[0] === 'usage' ? f.runner(o) : { status: 0, stdout: ev(CONTEXT, billed), stderr: '' });
+    const r = await runCodeRabbit(opts(f, { runner, claimRun2: () => ({ ok: true, tapAt: 'x' }) }));
+    assert.equal(r.status, 'PASS', JSON.stringify(r));
+    const rows = readFileSync(f.ledgerPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    assert.deepEqual(rows.map((row) => [row.cost, row.standing, Object.hasOwn(row, 'standing')]), [[1, want, want === true]], String(main));
+    assert.equal(r.notes.some((n) => /starts with no question/.test(n)), want === true, String(main));
+  }
 });
