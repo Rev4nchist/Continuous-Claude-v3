@@ -239,7 +239,7 @@
       "sha256": "e75f807c902a4fc1a192412f184d346e6b55c05c7b3ac96f46f9a00d722bda15"
     },
     "scripts/github/lib/decisions.mjs": {
-      "sha256": "f995d8cacbe643afe105bafcb6c8f529a434c37013b27047c01a099c41b81ac8"
+      "sha256": "b2a598829137b984434ebd99e6f6d2bf2693d9c0ea5eb423bad2b9176e176e1b"
     },
     "scripts/github/lib/file-lock.mjs": {
       "sha256": "919e371d4b10bbfff7904a1e84933ccc02b34379a2072f827e297fffc5c30927"
@@ -254,7 +254,7 @@
       "sha256": "1159d80e75cdb1aa09d92e22f8dfaabf8c1596946dbbff98539432956b151ace"
     },
     "scripts/github/lib/stamp-keep.mjs": {
-      "sha256": "550384d7c326d99b2bfc6ed19fffbdf0c3972b6447cd0ae42cd37a5dc72ac9ec"
+      "sha256": "e45f1b274cf031f7f445049774c3b1fcc4cf58e458fddabc31baf9556cd73925"
     },
     "scripts/ratchets/lib/review-md.mjs": {
       "sha256": "7aa0e85a921cd543a0dd42f2eef50b6a5c5d265d41ca01e7750fb47fad511cdc"
