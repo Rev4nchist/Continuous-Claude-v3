@@ -128,7 +128,7 @@ import { netCheck } from './lib/net-check.mjs';
 import { findOsv as defaultFindOsv, osvAdvisory } from './lib/osv-advisory.mjs';
 import { findPssa as defaultFindPssa, pssaAdvisory } from './lib/pssa-advisory.mjs';
 import { findZizmor as defaultFindZizmor, zizmorAdvisory } from './lib/zizmor-advisory.mjs';
-import { killTree, processChildren } from './lib/proc.mjs';
+import { killChild, killTree, recordBorn, stopByHandle } from './lib/proc.mjs';
 import { withLock } from './lib/file-lock.mjs';
 import { childEnv, envPrefix, envStep } from './lib/env-step.mjs';
 import { primaryRoot, primaryRootStrict } from '../lib/resolve-deps.mjs';
@@ -152,8 +152,8 @@ import { BAND_SET_FILES, REVIEWER_SET_DIR, REVIEWER_SET_FILES } from '../eval/re
 import { demotedDecision, liveRecordsRoot, savePair } from '../eval/review-eval/band-state.mjs';
 import { acquire as acquireRunLock, lockMode, logRun, releaseSync as releaseRunLockSync, setHeavy, setPhase, waitForGrant } from '../coordination/run-lock.mjs';
 
-// killTree and processChildren moved to lib/proc.mjs so cursor-review.mjs need not import this file. Kept here for existing importers.
-export { killTree, processChildren };
+// killTree moved to lib/proc.mjs so cursor-review.mjs need not import this file. Kept here for existing importers.
+export { killTree };
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT_ROOT = path.resolve(HERE, '..', '..');
@@ -1245,9 +1245,11 @@ export function defaultExecAsync(spec) {
     const env = withRunTemp(spec.root ? childEnv(spec.root) : null);
     const cap = spec.maxBuffer ?? GATE_MAX_BUFFER;
     let child;
+    const spawnedFrom = Date.now();
     try {
       child = spawn(s.cmd, s.args, { cwd: spec.cwd, windowsHide: true, shell: false, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env } : {}) });
     } catch (err) { fail(String(err.message)); return; }
+    recordBorn(child, spawnedFrom);
     activeGates.add(child);
     const bufs = { out: [], err: [] };
     const sizes = { out: 0, err: 0 };
@@ -1263,7 +1265,10 @@ export function defaultExecAsync(spec) {
       noteGateEnd({ timedOut, signal, overflow });
       resolve({ status, stdout: Buffer.concat(bufs.out).toString('utf8'), stderr: Buffer.concat(bufs.err).toString('utf8'), timedOut, error });
     };
-    const stop = () => { try { killTree(child.pid); } catch { /* the child may be gone */ } };
+    const stop = () => {
+      try { killChild(child); } catch { /* the child may be gone */ }
+      try { child.kill(); } catch { /* already gone */ } // by handle: killTree leaves a process with no readable start time
+    };
     const collect = (key) => (chunk) => {
       if (overflow) return;
       const room = Math.max(cap - sizes[key], 0);
@@ -1557,7 +1562,7 @@ function streamDone(stream) {
  * The second argument is for tests: another binary, a faster tick, a fake spawn, killer or stream.
  */
 export function defaultCrRunner({ cwd, args, timeoutMs, streamTo = null, onTick = null, fileStdio = false }, {
-  command = 'cr', prefixArgs = [], tickMs = CR_TICK_MS, killGraceMs = 5000, spawnFn = spawn, killer = (c) => killTree(c.pid), openStream = createWriteStream,
+  command = 'cr', prefixArgs = [], tickMs = CR_TICK_MS, killGraceMs = 5000, spawnFn = spawn, killer = (c) => killChild(c), openStream = createWriteStream,
 } = {}) {
   return new Promise((resolve) => {
     assertSafeCrArgs(args);
@@ -1609,6 +1614,7 @@ export function defaultCrRunner({ cwd, args, timeoutMs, streamTo = null, onTick 
       if (file) streamDone(file).then(() => resolve({ ...outcome, streamError: outcome.streamError ?? streamError }));
       else resolve(outcome);
     }
+    const spawnedFrom = Date.now();
     try {
       if (useFiles) { fds.push(openSync(streamTo, 'w')); fds.push(openSync(`${streamTo}.err`, 'w')); } // one push per open: a failed second open leaves the first for closeFds
       const stdio = useFiles ? ['ignore', fds[0], fds[1]] : ['ignore', 'pipe', 'pipe'];
@@ -1620,6 +1626,7 @@ export function defaultCrRunner({ cwd, args, timeoutMs, streamTo = null, onTick 
       finish(null);
       return;
     }
+    recordBorn(child, spawnedFrom);
     closeFds(); // the child holds its own copies of the two files
     activeCr = child;
     crChildren.add(child);
@@ -3189,7 +3196,7 @@ function dropCarriedForSignal(d = {}) {
 }
 
 /**
- * What a handled signal does (SIGINT, SIGTERM, SIGHUP, SIGBREAK). The old order stays (seat ruling 11:56, card coord-prepr-close-in-gate): 1. the live children by pid, 2. the END row and the lock
+ * What a handled signal does (SIGINT, SIGTERM, SIGHUP, SIGBREAK). The old order stays (seat ruling 11:56, card coord-prepr-close-in-gate): 1. the live children by their handles, 2. the END row and the lock
  * (file work, milliseconds), then the carried-row drop (bounded, never throws), 3. the tree walk, then the exit. `d` holds the seams of a test: the five actions, exit and the drop seams.
  */
 export function handleRunSignal(code, d = {}) {
@@ -3207,7 +3214,7 @@ export function handleRunSignal(code, d = {}) {
  * Stop the live CodeRabbit child and its process tree, then forget it. Returns false when none runs. Never throws: the caller
  * is a signal handler and must reach process.exit. killer is a test seam.
  */
-export function killActiveCr(killer = (c) => killTree(c.pid)) {
+export function killActiveCr(killer = (c) => killChild(c)) {
   const child = activeCr;
   if (!child) return false;
   activeCr = null;
@@ -3222,7 +3229,7 @@ export function killActiveCr(killer = (c) => killTree(c.pid)) {
  * next acquire drops it (dead pid).
  * A signal handler runs at once: the CodeRabbit step and the gates (defaultExecAsync) are async, so the event loop is free
  * (a gate used to run with spawnSync and blocked the loop, so a closed terminal freed nothing: card coord-prepr-close-in-gate).
- * The handler stops the live children by pid, writes the END row, frees the lock, then walks the process trees and exits.
+ * The handler stops the live children by their handles, writes the END row, frees the lock, then walks the process trees and exits.
  * The 'exit' handler stops the same children again and frees the lock if the handler did not. Before this function runs no handler
  * exists, so a signal ends the process at once and a lock written by then stays. The next acquire drops it (dead pid).
  */
@@ -3241,7 +3248,7 @@ export function installRunLockHandlers({ handle = handleRunSignal } = {}) {
   const signals = [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ...(process.platform === 'win32' ? [['SIGBREAK', 149]] : [])];
   for (const [signal, code] of signals) {
     // Order (seat ruling 11:56, card coord-prepr-close-in-gate): Windows ends node about 5 s after CTRL_CLOSE and the tree walk reads the process
-    // table for about 5 s. So: 1. the live children by pid (instant), 2. the END row and the lock (file work, milliseconds), 3. the tree walk.
+    // table for about 5 s, two times when there is something to stop. So: 1. the live children by their handles (instant), 2. the END row and the lock (file work, milliseconds), 3. the tree walk.
     // The carried-row drop sits between 2 and 3 (handleRunSignal).
     on(signal, () => handle(code));
   }
@@ -3249,16 +3256,16 @@ export function installRunLockHandlers({ handle = handleRunSignal } = {}) {
   return () => { for (const [event, listener] of installed) process.off(event, listener); };
 }
 
-/** Stop the live CodeRabbit child and the live gate children by their own pid at once: a POSIX child leads a process group, so its group goes with it. Never throws. */
+/** Stop the live CodeRabbit child and the live gate children at once: a POSIX child leads a process group, so its group goes with it. Never throws. */
 function stopLiveChildren() {
   for (const child of [activeCr, ...activeGates]) {
     if (!child?.pid) continue;
-    try { process.kill(process.platform === 'win32' ? child.pid : -child.pid, 'SIGKILL'); } catch { try { process.kill(child.pid, 'SIGKILL'); } catch { /* gone */ } }
+    stopByHandle(child);
   }
 }
 
 /** Walk the tree of each live gate child and stop what is left (a grandchild), then forget them. Never throws: the caller is a signal handler. */
-export function killActiveGates(killer = (c) => killTree(c.pid)) {
+export function killActiveGates(killer = (c) => killChild(c)) {
   const live = [...activeGates];
   activeGates.clear();
   for (const child of live) {

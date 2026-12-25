@@ -11,7 +11,7 @@
 //                                        ['api', 'repos/<repo>/pulls?state=open&per_page=100&page=<n>']
 //                                        ['api', '--paginate', '--slurp', 'repos/<repo>/pulls/<n>/files?per_page=100']  (slurp: an array of pages)
 //   deps.runStatus(pr, { repo, timeoutMs }) -> { status, stdout, stderr, timedOut?, pid? }  (review-status.mjs <pr> --json as a child;
-//                                        timedOut true means the 60 s timer fired: the script then calls deps.killTree(pid))
+//                                        timedOut true means the 60 s timer fired: the script then calls deps.killTree(pid, { born }))
 //   deps.killTree(pid), deps.readConfig() -> the parsed review-router.config.json, deps.rename(from, to), deps.log(line), deps.err(line)
 // Exit codes: 0 written (or skipped by a live lock), 10 gh abort with the old file kept, 1 write failure.
 //
@@ -266,13 +266,14 @@ test('4 review-status exit 2 with plain stderr gives a review-status-failed row,
   assert.ok(r.lines.includes('open-prs: 3 rows, ok 2, capped 0, deadline 0, failed 1'), r.lines.join('\n'));
 });
 
-test('5 review-status that hangs past its timer gives review-status-timeout, and killTree gets the child pid', async () => {
-  // Breaks when a timed-out child is not killed (an orphan gh lives on), the pid is not passed, or the timeout aborts the run.
-  const r = await run({ status: { 2: { status: null, stdout: '', stderr: '', timedOut: true, pid: 4242 } } });
+test('5 review-status that hangs past its timer gives review-status-timeout, and killTree gets the child pid and born', async () => {
+  // Breaks when a timed-out child is not killed (an orphan gh lives on), the pid or born window is not passed, or the timeout aborts the run.
+  const seen = [];
+  const r = await run({ status: { 2: { status: null, stdout: '', stderr: '', timedOut: true, pid: 4242, born: [5, 6] } }, deps: { killTree: (pid, o) => seen.push([pid, o?.born]) } });
   assert.equal(r.code, 0);
   assert.equal(rowOf(r, 2).status, 'review-status-timeout');
   assert.equal(rowOf(r, 2).ready, null);
-  assert.deepEqual(r.calls.kill, [4242]);
+  assert.deepEqual(seen, [[4242, [5, 6]]]);
   assert.deepEqual(statusPrs(r), [1, 2, 3]);
   assert.ok(r.calls.status.every((c) => c.opts.timeoutMs > 0 && c.opts.timeoutMs <= 60_000), 'the per-child limit is at most 60 s');
   assert.ok(r.calls.status.every((c) => c.opts.repo === REPO));
@@ -735,13 +736,15 @@ test('18 runChild: a hung child gives timedOut and its pid at the timer; killTre
   // Breaks when the timer does not fire, the pid is not handed back, or the child is spawned so that killTree cannot reach it.
   const { runChild } = await load();
   const { killTree } = await import('./lib/proc.mjs');
+  const before = Date.now();
   const res = await runChild(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], 300);
   try {
     assert.equal(res.timedOut, true);
     assert.equal(res.status, null);
     assert.ok(Number.isInteger(res.pid) && res.pid > 0, `pid ${res.pid}`);
     assert.doesNotThrow(() => process.kill(res.pid, 0), 'the child is still alive at the timer');
-    killTree(res.pid);
+    assert.ok(res.born?.[0] >= before && res.born[1] >= res.born[0] && res.born[1] <= Date.now(), `born ${JSON.stringify(res.born)}`);
+    killTree(res.pid, { born: res.born });
     assert.ok(await gone(res.pid, 30_000), 'killTree must remove the child');
   } finally {
     try { process.kill(res.pid, 'SIGKILL'); } catch { /* gone */ }

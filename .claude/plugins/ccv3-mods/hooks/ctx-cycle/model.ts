@@ -47,8 +47,13 @@ export type CycleRecord = {
   phaseAt: number
   loadToken: string
   askedAt?: number
-  /** The level before the question was drawn. An unanswered question goes back to it, so the question comes again (card ctx-cycle-failed-unmute). */
+  /** The level before the question was drawn. */
   prevLevel?: AskLevel
+  /**
+   * Set when nobody answered the question of `level`: the level of before it. The mod stays silent at `level` until Dave types in this session
+   * (afterDaveTyped gives this level back) or the next line comes. Unset: the last question was answered (card team-duty-states).
+   */
+  unanswered?: AskLevel
   tapAt?: number
   handoffTurns?: number
   /** The id of the turn that began with the handoff text. Only that turn is the answer. Unset until it starts. */
@@ -112,17 +117,25 @@ export const DEADLINE_MS: Readonly<Record<ActivePhase, number>> = {
 export const onDeadline = (phase: ActivePhase): Phase => (phase === 'asking' ? 'idle' : 'failed')
 
 /**
- * A question nobody answered: the record goes to idle with the level it had before the question, so the next answer turn can ask again.
- * "Not now" is an answer and keeps the level (index.ts). Before this card the level stayed raised and the mod stayed silent until the second line (then 70 percent, now 60).
+ * A question nobody answered: the record goes to idle, the level stays, and `unanswered` keeps the level of before the question. So a turn that a timer, a peer
+ * or a background task starts asks nothing. Before card team-duty-states the level went back at once: one session drew 21 questions in one night (12-24).
+ * "Not now" is an answer and leaves no `unanswered` (index.ts).
  */
-export const afterNoAnswer = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: rec.prevLevel ?? 0, prevLevel: undefined })
+export const afterNoAnswer = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, unanswered: rec.prevLevel ?? 0, prevLevel: undefined })
+
+/**
+ * Dave typed in this session: a question that nobody answered may come again, so the level goes back to the one of before it. Never up: a level that was reset
+ * meanwhile stays. Null when no question is unanswered or a cycle runs (then nothing is written).
+ */
+export const afterDaveTyped = (rec: CycleRecord): CycleRecord | null =>
+  rec.phase !== 'idle' || rec.unanswered === undefined ? null : { ...rec, level: rec.unanswered < rec.level ? rec.unanswered : rec.level, unanswered: undefined }
 
 /**
  * A failed record on a later answer turn: idle, the reason cleared, the level reset. Before card ctx-cycle-failed-unmute only a session start ended a
  * failed cycle. Run 2 (12-17) resets the level too: a cycle that failed at level 50 left a session at 55.8 percent silent for 5 hours, because the kept
  * level was already at the first ask line. With level 0 the next reading decides at the current percent.
  */
-export const afterFailed = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: 0, prevLevel: undefined, failReason: undefined })
+export const afterFailed = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined, failReason: undefined })
 
 /** The phases of a running cycle. A compact in one of them leaves the record alone: the end of the cycle resets the level (afterDone, afterFailed). */
 const IN_CYCLE: readonly Phase[] = ['handoff', 'ready', 'compacting', 'resuming']
@@ -133,10 +146,10 @@ const IN_CYCLE: readonly Phase[] = ['handoff', 'ready', 'compacting', 'resuming'
  * closed: its percent is no longer true, so a late Yes starts nothing. A failed record stays failed until a later turn. Null when the record must not move.
  */
 export const afterCompact = (rec: CycleRecord, now: number, tokens: number | undefined): CycleRecord | null =>
-  IN_CYCLE.includes(rec.phase) ? null : { ...clearDefer(rec), phase: rec.phase === 'failed' ? 'failed' : 'idle', phaseAt: now, level: 0, prevLevel: undefined, compactedFrom: tokens }
+  IN_CYCLE.includes(rec.phase) ? null : { ...clearDefer(rec), phase: rec.phase === 'failed' ? 'failed' : 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined, compactedFrom: tokens }
 
 /** A finished cycle on a later answer turn: idle, the level reset. Only a completed compact leads to done, and the resume turn has given a new count. */
-export const afterDone = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: 0, prevLevel: undefined })
+export const afterDone = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined })
 
 export const STALE_MS = 30 * 60_000
 
@@ -149,7 +162,8 @@ export const recover = (rec: CycleRecord, now: number): CycleRecord => {
   const to = (phase: Phase, failReason?: string): CycleRecord => ({ ...rec, phase, phaseAt: now, ...(failReason === undefined ? {} : { failReason }) })
   switch (rec.phase) {
     case 'asking':
-      return to('idle')
+      // The reload took the question away before anyone answered it.
+      return afterNoAnswer(rec, now)
     case 'resuming':
       return rec.resumeSentAt === undefined ? to('failed', 'reload before the resume was sent; run the resume command yourself') : to('done')
     case 'compacting':
