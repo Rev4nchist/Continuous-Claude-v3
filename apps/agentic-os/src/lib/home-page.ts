@@ -240,7 +240,7 @@ function placeText({ id, kind, section, answer_in }: HomeItem): string | null {
 
 function sourceText({ id, source, source_at, certainty }: HomeItem, readAt: string): string {
   const at = timeOf(source_at, readAt);
-  const guess = id.startsWith('dialog:') ? 'guessed, the session wrote nothing since' : 'guessed from the words of a note';
+  const guess = id.startsWith('dialog:') ? 'guessed: the session wrote nothing after the dialog opened' : 'guessed from the words of a note';
   return [source, ...(at === null ? [] : [`read ${at}`]), ...(certainty === 'guessed' ? [guess] : [])].join(', ');
 }
 

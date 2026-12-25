@@ -2,7 +2,7 @@
  * The types of Home (card app-home-page, step 2): what waits for Dave now, and one line for each section of the app.
  * Types and fixed lists only: no server code, no function. The builder of the list is home-items.ts, the sentence is home-sentence.ts.
  *
- * Two halves. HomeView is the answer of GET /api/home: names with an underscore, times as ISO text in UTC, no full session id, no path, no head sha.
+ * Two halves. HomeView, with `masked_since` beside it (HomeAnswer), is the answer of GET /api/home: names with an underscore, times as ISO text in UTC, no full session id, no path, no head sha.
  * HomeSources is what the server read, before the join: times as epoch milliseconds, and heads and numbers in the clear. It never leaves the server.
  */
 
@@ -84,6 +84,12 @@ export type HomeView = {
   /** What does not report at all, for example the sessions of another account. */
   silent: string[];
 };
+
+/**
+ * The answer that leaves the server. `masked_since`: since when the present list of protected ids is in use. A new time tells the page that a text which it
+ * kept has passed an older mask only. It is a time and nothing else: it says nothing about the list.
+ */
+export type HomeAnswer = HomeView & { masked_since: string };
 
 // ---------------------------------------------------------------- the sources
 

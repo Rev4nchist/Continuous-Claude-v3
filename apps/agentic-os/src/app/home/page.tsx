@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 
 import { HomePage } from '@/components/home/HomePage';
-import type { HomeView } from '@/lib/home-types';
+import type { HomeAnswer } from '@/lib/home-types';
 import { LISTED_IDS_MESSAGE, ListedIdsUnavailable } from '@/lib/snapshot-mask';
 import { readHome } from '@/server/queries/home';
 
@@ -16,7 +16,7 @@ export const metadata: Metadata = { title: 'Home, Agentic OS' };
 export const viewport: Viewport = { colorScheme: 'dark', themeColor: '#0f1419', viewportFit: 'cover' };
 
 /** The only call of the list on this page. The two fixed texts are the ones of src/app/api/home/route.ts. */
-async function readList(): Promise<{ view: HomeView | null; failure: string | null }> {
+async function readList(): Promise<{ view: HomeAnswer | null; failure: string | null }> {
   try {
     return { view: await readHome(), failure: null };
   } catch (error) {

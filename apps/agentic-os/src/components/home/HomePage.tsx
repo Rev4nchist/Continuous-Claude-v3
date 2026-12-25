@@ -6,7 +6,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 
 import { useLiveData } from '@/hooks/useLiveData';
 import { findItem, footText, goneText, HOME_MENU, openItemAddress } from '@/lib/home-page';
-import type { HomeItem as Item, HomeView } from '@/lib/home-types';
+import type { HomeAnswer, HomeItem as Item } from '@/lib/home-types';
 import { cn } from '@/lib/utils';
 
 import s from './Home.module.css';
@@ -34,12 +34,16 @@ function focusBack(opener: HTMLElement | null, id: string): void {
 /**
  * The item of the address. An item that leaves the list while it is open keeps its last text, because Dave can be reading it. An id that no list of this
  * visit held has no text at all: then `item` is undefined, and the page says so in one line.
+ *
+ * `outdated`: the list of protected ids changed since that last text came. It passed an older mask only, so nothing may show it any more.
  */
-function useShownItem(view: HomeView, id: string | null): { item: Item | undefined; gone: boolean } {
+function useShownItem(view: HomeAnswer, id: string | null): { item: Item | undefined; gone: boolean; outdated: boolean } {
   const found = id === null ? undefined : findItem(view, id);
-  const [last, setLast] = useState(found);
-  if (found !== last && (found !== undefined || id === null)) setLast(found);
-  return { item: found ?? (last?.id === id ? last : undefined), gone: id !== null && found === undefined };
+  const [last, setLast] = useState(found && { item: found, since: view.masked_since });
+  if (found !== last?.item && (found !== undefined || id === null)) setLast(found && { item: found, since: view.masked_since });
+  const kept = found === undefined && last?.item.id === id ? last : undefined;
+  const outdated = kept !== undefined && kept.since !== view.masked_since;
+  return { item: found ?? (outdated ? undefined : kept?.item), gone: id !== null && found === undefined && !outdated, outdated };
 }
 
 /**
@@ -55,9 +59,9 @@ function goTo(id: string, isOpen: boolean): void {
   window.history.pushState({ homeItem: true }, '', openItemAddress(id));
 }
 
-function useOpenItem(view: HomeView) {
+function useOpenItem(view: HomeAnswer) {
   const openId = useSearchParams().get('item') || null;
-  const { item, gone } = useShownItem(view, openId);
+  const { item, gone, outdated } = useShownItem(view, openId);
   // Not the id of the address: that one can name an item that is gone, and then nothing is open.
   const shownId = item?.id ?? null;
   const isOpen = shownId !== null;
@@ -77,6 +81,17 @@ function useOpenItem(view: HomeView) {
     leaving.current = true;
     window.history.back();
   }, []);
+
+  // An outdated text goes from the address too. The address is cleaned before the step back, so that Forward does not bring the old id again.
+  useEffect(() => {
+    if (!outdated) return;
+    const ours = window.history.state?.homeItem === true;
+    window.history.replaceState(null, '', window.location.pathname);
+    // A Close can be on its way already: a second step back would leave the page.
+    if (!ours || leaving.current) return;
+    leaving.current = true;
+    window.history.back();
+  }, [outdated]);
 
   // The step back is done when the browser says so. The id is no sign of it: the step before can name the same item.
   useEffect(() => {
@@ -115,7 +130,7 @@ const TopLine = memo(function TopLine() {
   );
 });
 
-const Book = memo(function Book({ view, stopped }: { view: HomeView; stopped: boolean }) {
+const Book = memo(function Book({ view, stopped }: { view: HomeAnswer; stopped: boolean }) {
   const { item, gone, open, close } = useOpenItem(view);
   const line = gone ? goneText(view.problems, item?.source ?? null) : null;
   return (
@@ -134,8 +149,8 @@ const Book = memo(function Book({ view, stopped }: { view: HomeView; stopped: bo
   );
 });
 
-export function HomePage({ initial, failure }: { initial: HomeView | null; failure: string | null }) {
-  const { data: view, consecutiveFailures } = useLiveData<HomeView | null>({ endpoint: '/api/home', initialData: initial });
+export function HomePage({ initial, failure }: { initial: HomeAnswer | null; failure: string | null }) {
+  const { data: view, consecutiveFailures } = useLiveData<HomeAnswer | null>({ endpoint: '/api/home', initialData: initial });
   return (
     <div className={s.page} data-testid="home-page">
       <TopLine />

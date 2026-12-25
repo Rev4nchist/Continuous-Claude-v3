@@ -6,7 +6,7 @@ import { buildHome } from '@/lib/home-items';
 import { createReadMemory } from '@/lib/home-reads';
 import { notSeen, sessionWaits, toAsks, toDialogs, weekOf } from '@/lib/home-sessions';
 import { createHomeStore, type HomeStore } from '@/lib/home-store';
-import type { HomeFacts, HomeSources, HomeStall, HomeTyped, HomeView } from '@/lib/home-types';
+import type { HomeAnswer, HomeFacts, HomeSources, HomeStall, HomeTyped, HomeView } from '@/lib/home-types';
 import { maskStringWith, prepareMask, type ListedIds } from '@/lib/listed-id-mask';
 import { buildProgressView } from '@/lib/progress-view';
 import { prFeedFresh, prFeedPartial } from '@/lib/reader-sources';
@@ -227,7 +227,7 @@ export async function getHomeView(nowMs: number = Date.now(), list: ListedIds = 
 const holder = globalThis as typeof globalThis & { __agenticOsHomeStore?: HomeStore };
 
 /** The answer of Home for the route and for the page, 3 seconds old at most (home-store.ts). It throws as getHomeView does. */
-export function readHome(): Promise<HomeView> {
+export function readHome(): Promise<HomeAnswer> {
   holder.__agenticOsHomeStore ??= createHomeStore();
   return holder.__agenticOsHomeStore(readListedIds(), (list) => getHomeView(Date.now(), list));
 }

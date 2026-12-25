@@ -1,5 +1,5 @@
-import type { HomeView } from './home-types';
-import { keeper } from './keeper';
+import type { HomeAnswer, HomeView } from './home-types';
+import { keeper, type Keep } from './keeper';
 import type { ListedIds } from './listed-id-mask';
 import { ListedIdsUnavailable } from './snapshot-mask';
 
@@ -14,16 +14,19 @@ import { ListedIdsUnavailable } from './snapshot-mask';
 const KEEP_MS = 3000;
 
 export type GoodList = Extract<ListedIds, { ok: true }>;
-export type HomeStore = (list: ListedIds, read: (list: GoodList) => Promise<HomeView>) => Promise<HomeView>;
+export type HomeStore = (list: ListedIds, read: (list: GoodList) => Promise<HomeView>) => Promise<HomeAnswer>;
+
+/** One id list in use: its ids, since when, and the answer that was masked with it. */
+type InUse = { ids: string; sinceMs: number; keep: Keep<HomeAnswer> };
 
 export function createHomeStore({ now = Date.now, keepMs = KEEP_MS }: { now?: () => number; keepMs?: number } = {}): HomeStore {
-  let keep = keeper<HomeView>(now, keepMs);
-  let maskedWith: string | null = null;
+  let inUse: InUse | null = null;
   return async (list, read) => {
     if (!list.ok || list.ids.length === 0) throw new ListedIdsUnavailable();
     const ids = list.ids.join('\n');
-    if (ids !== maskedWith) keep = keeper(now, keepMs);
-    maskedWith = ids;
-    return keep(() => read(list));
+    // Always a later time than before, also for two changes in one moment. A read that runs keeps the time of the list that it was started with.
+    if (inUse?.ids !== ids) inUse = { ids, sinceMs: Math.max(now(), (inUse?.sinceMs ?? 0) + 1), keep: keeper(now, keepMs) };
+    const masked_since = new Date(inUse.sinceMs).toISOString();
+    return inUse.keep(async () => ({ ...await read(list), masked_since }));
   };
 }
