@@ -13,12 +13,14 @@
 //   LV12 the newest version of a card was refused and the older card still shows                           -> the refusal is not saved or not read
 //   LV13 a refusal voids the tap that Dave gave on the earlier card of the same head                       -> the land step reads the refusals
 //   LV14 a refusal holds a text of an answer, or a refusal that cannot be read counts as none              -> the shape is not checked, or a bad file is skipped
+//   LV15 the config on main cannot be read, so a card is not shown and nobody hears why                    -> it reads as "not on" with no word
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { makeTempDir, registerTempCleanup } from '../../lib/temp-tracker.mjs';
 import { isCardTree } from './decisions.mjs';
+import { readMainConfig } from '../config-stricter.mjs';
 import * as live from './live-card.mjs'; // a missing export fails its own row
 import { MAX_CARD, cardForQuestion, cardTapProblem, cardTreeOf, cardsDir, liveCardFor, writeLiveCard } from './live-card.mjs';
 
@@ -204,4 +206,19 @@ test('LV14: a refusal holds names of rules and never a text; one with an odd sha
   writeFileSync(path.join(dir, name), '{ half');
   assert.match(liveCardFor({ dir, pr: 42, head: HEAD }).problem, /row of this PR cannot be read/);
   assert.throws(() => live.refusalCount({ dir, pr: 42, head: HEAD }), /row of this PR cannot be read/);
+});
+
+test('LV15: when the config on main cannot be read, the question has no card and one line says why; a value that can be read and is not "on" says nothing', () => {
+  const dir = folder();
+  save(dir);
+  const lines = [];
+  const ask = (config) => cardForQuestion({ config, dir, pr: 42, head: HEAD, band: 'MID', titleNow: () => 'the title', say: (line) => lines.push(line) });
+  const git = (main) => (args) => (args[0] === 'show' ? { status: 0, stdout: main } : { status: 0, stdout: `${HEAD}\n` });
+  const broken = readMainConfig({ git: git('{not json') });
+  assert.equal(broken.source, 'fork-main-unreadable', 'control: the reader sees a broken file');
+  assert.equal(ask(broken.config), null);
+  assert.deepEqual(lines, ['the card of PR #42 is not shown: the value of oneTap on main cannot be read']);
+  lines.length = 0;
+  for (const config of [null, {}, { oneTap: 'shadow' }, { oneTap: 'off' }, readMainConfig({ git: git('{"oneTap":"shadow"}') }).config]) assert.equal(ask(config), null);
+  assert.deepEqual(lines, []);
 });

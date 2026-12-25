@@ -16,8 +16,19 @@
 //   a refused run leaves a counter row                                            -> RN1
 //   the constants moved into lib/cli-run2.mjs change the ship-ask question        -> RN9
 //   the refusal text does not name the ship-ask line to run                       -> RN1
+// Card prflow-one-tap, part 3B: with oneTap "on" on main, run 2 starts with no question.
+//   the value is not read, Dave's tap is used up for nothing, or the row is not marked            -> RN18
+//   the value of the branch counts                                                                 -> RN19
+//   run 2 with no tap goes around the run limit, the daily cap or the cap-override tap             -> RN20
+//   the new reason stands before another one, so a stop loses its own words                        -> RN21
+//   the peek and the claim read the value in two ways                                              -> RN12, RN22
+//   preflight asks for a tap that nobody reads, or a paid run comes with no word                   -> RN22
+//   ship-ask gives Dave a question with no effect                                                  -> RN23
+//   a config on main that cannot be read counts as "on"                                            -> RN24
+//   a rule text still says that run 2 always needs a tap                                           -> RN25
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -26,7 +37,11 @@ import { DECISIONS_ENV, decisionKey, decisionRead, decisionRecord, offerWrite } 
 import { CAP_LIFT_LABEL, capOverrideKey } from './lib/cap-override.mjs';
 import { run2Needed } from './lib/cli-run2.mjs';
 import { ANSWER_KEY_GLOBS, crPaths, peekCliRun2, run2BeforeLock, runCodeRabbit, runPreflight } from './pre-pr.mjs';
-import { CLI_RUN2_LABEL, capOverrideSpec, planOf } from './ship-ask.mjs';
+import { CLI_RUN2_LABEL, capOverrideSpec, gatherCliRun2, planOf } from './ship-ask.mjs';
+import { WORD_ONLY } from '../coordination/tap-table.mjs';
+import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
+
+registerTempCleanup();
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
@@ -75,6 +90,42 @@ function fixture({ runs = 0, finished = true } = {}) {
 }
 const opts = (f, extra = {}) => ({ root: f.root, branch: BRANCH, head: HEAD, base: 'main', now: f.now, runner: f.runner, ledgerPath: f.ledgerPath, crStore: null, baseCommit: BASE40, guardPaths: ['src/clean.mjs'], cliCapUsd: 3, claimOverride: () => ({ ok: true, tapAt: '2026-11-22T19:00:00.000Z' }), ...extra });
 const counterRows = (f) => JSON.parse(readFileSync(f.counter, 'utf8')).runs;
+
+// ---------- the value of oneTap on main (card prflow-one-tap, part 3B) ----------
+
+const ON = JSON.stringify({ oneTap: 'on' });
+const SHADOW = JSON.stringify({ oneTap: 'shadow' });
+const gitIn = (cwd) => (args) => spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
+/** One git folder for each pair of texts: made one time, then copied, because each git call costs time on Windows. */
+const folders = new Map();
+function folderOf(text, mine) {
+  const key = JSON.stringify([text, mine]);
+  if (folders.has(key)) return folders.get(key);
+  const root = makeTempDir('run2-git-');
+  const git = (...a) => { const r = gitIn(root)(['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a]); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  const file = path.join(root, 'review-router.config.json');
+  const commit = (name) => { git('add', '.'); git('commit', '-q', '-m', name); };
+  git('init', '-q', '-b', BRANCH);
+  writeFileSync(path.join(root, '.gitignore'), '.claude/\nREVIEW.md\n');
+  if (text !== null) writeFileSync(file, text);
+  commit('main');
+  if (text !== null) git('update-ref', 'refs/remotes/fork/main', 'HEAD');
+  if (mine !== null) writeFileSync(file, mine);
+  for (const name of ['a.mjs', 'b.mjs', 'c.mjs']) writeFileSync(path.join(root, name), 'export const x = 1;\n');
+  commit('work');
+  folders.set(key, { root, head: git('rev-parse', 'HEAD') });
+  return folders.get(key);
+}
+/** Makes `root` a real git folder. `text` is the router config committed on fork/main, null for a folder with no main. `mine` is the file of the branch. */
+function mainSays(root, text, { mine = text } = {}) {
+  const made = folderOf(text, mine);
+  cpSync(made.root, root, { recursive: true });
+  return { head: made.head, git: gitIn(root) };
+}
+/** An empty decision store, so no tap of an earlier row stands in the way. */
+function freshStore() { process.env[DECISIONS_ENV] = path.join(makeTempDir('run2-store-'), 'decisions.json'); }
+/** A claim that no row below may reach. */
+const never = (seen) => () => { seen.claimed = (seen.claimed ?? 0) + 1; return { ok: false, reason: 'must not be called' }; };
 
 test('RN1: run 2 with no recorded tap is refused with the ship-ask line to run, starts no CLI and leaves the counter as it was', async () => {
   const f = fixture({ runs: 1 });
@@ -205,13 +256,17 @@ test('RN11: run2Needed says needed only for a finished run, new code, a counted 
   assert.equal(run2Needed({ ...base, runs: null }).needed, 'unknown');
 });
 
-test('RN12: over counter fixtures the peek says needed exactly when the run calls the claim', async () => {
-  for (const [name, spec] of [['no runs', { runs: 0 }], ['one finished', { runs: 1 }], ['one unfinished', { runs: 1, finished: false }], ['two finished', { runs: 2 }]]) {
-    const f = fixture(spec);
-    const peek = peekOf(f);
-    let claimed = 0;
-    await runCodeRabbit(opts(f, { claimRun2: () => { claimed += 1; return { ok: true, tapAt: 'x' }; } }));
-    assert.equal(peek.needed, claimed === 1, `${name}: peek ${JSON.stringify(peek)}, claimed ${claimed}`);
+test('RN12: over counter fixtures, for no main and for "on" on main, the peek says needed exactly when the run calls the claim', async () => {
+  for (const main of [null, ON]) {
+    for (const [name, spec] of [['no runs', { runs: 0 }], ['one finished', { runs: 1 }], ['one unfinished', { runs: 1, finished: false }], ['two finished', { runs: 2 }]]) {
+      const f = fixture(spec);
+      if (main) mainSays(f.root, main);
+      const peek = peekOf(f);
+      let claimed = 0;
+      await runCodeRabbit(opts(f, { claimRun2: () => { claimed += 1; return { ok: true, tapAt: 'x' }; } }));
+      assert.equal(peek.needed, claimed === 1, `${name}, main ${main}: peek ${JSON.stringify(peek)}, claimed ${claimed}`);
+      assert.equal(claimed, name === 'one finished' && main !== ON ? 1 : 0, `${name}, main ${main}`);
+    }
   }
 });
 
@@ -278,4 +333,132 @@ test('RN17: preflight names the tap in a NOTE, and says nothing with a tap or no
   assert.equal(noted?.status, 'NOTE');
   assert.match(noted.detail, /ask ship-ask cli-run2 before START/);
   for (const peek of [answers(true, true), answers(false, false), answers('unknown', false)]) assert.equal((await run(peek)).results.some((x) => x.step === 'coderabbit:run2'), false);
+});
+
+// ---------- card prflow-one-tap, part 3B: with "on" on main, run 2 starts with no question ----------
+
+test('RN18: with "on" on main, run 2 starts one time with no claim; a tap in the store stays there; its row says standing and counts as run 2', async () => {
+  freshStore();
+  const f = fixture({ runs: 1 });
+  mainSays(f.root, ON);
+  const key = tapRun2();
+  const seen = {};
+  const said = [];
+  const r = await runCodeRabbit(opts(f, { claimRun2: never(seen), log: (line) => { said.push(line); } }));
+  assert.equal(r.status, 'PASS', JSON.stringify(r));
+  assert.deepEqual([f.calls.length, seen.claimed], [1, undefined]);
+  assert.notEqual(tapOf(key), null, 'the tap is not used');
+  assert.deepEqual(counterRows(f).map((row) => [row.outcome, row.newCode, row.standing]), [['finished', true, undefined], ['finished', true, true]]);
+  assert.match(said.join('\n'), /CLI review run 2 starts with no question \(oneTap is on\)/);
+  assert.equal((await runCodeRabbit(opts(f, { head: OTHER, claimRun2: never(seen) }))).skipReason, 'cap', 'it uses the last counted run');
+});
+
+test('RN19: only the value that is committed on main counts: "on" in the file of the branch opens nothing, "shadow" there closes nothing', async () => {
+  freshStore();
+  const mine = fixture({ runs: 1 });
+  mainSays(mine.root, SHADOW, { mine: ON });
+  const before = counterRows(mine);
+  assert.equal((await runCodeRabbit(opts(mine))).status, 'FAIL');
+  assert.equal(mine.calls.length, 0);
+  assert.deepEqual(counterRows(mine), before, 'no counter row is kept');
+  const main = fixture({ runs: 1 });
+  mainSays(main.root, ON, { mine: SHADOW });
+  assert.equal((await runCodeRabbit(opts(main))).status, 'PASS');
+  assert.equal(main.calls.length, 1);
+});
+
+test('RN20: with "on" on main the run limit, the daily cap and the cap-override tap hold as before', async () => {
+  freshStore();
+  const on = (spec) => { const f = fixture(spec); mainSays(f.root, ON); return f; };
+  const seen = {};
+  const limit = on({ runs: 2 });
+  assert.equal((await runCodeRabbit(opts(limit, { claimRun2: never(seen) }))).skipReason, 'cap');
+  let lifts = 0;
+  const lift = { capOverride: { usd: null, extraRun: true }, claimOverride: () => { lifts += 1; return { ok: false, reason: 'no-decision' }; } };
+  const third = await runCodeRabbit(opts(limit, { claimRun2: never(seen), ...lift }));
+  assert.equal(third.status, 'FAIL', 'a run 3 needs its own tap');
+  assert.match(third.detail, /the cap override was refused/);
+  const noMoney = on({ runs: 1 });
+  assert.equal((await runCodeRabbit(opts(noMoney, { cliCapUsd: 0, claimRun2: never(seen) }))).skipReason, 'cli-cap');
+  const dear = on({ runs: 1 });
+  const runner = (o) => (o.args[0] === 'usage' ? { status: 0, stdout: '', stderr: '' } : dear.runner(o)); // no count: the run may bill
+  const over = await runCodeRabbit(opts(dear, { runner, cliCapUsd: 0.5, changedPaths: ['a.mjs', 'b.mjs', 'c.mjs'], claimRun2: never(seen) }));
+  assert.equal(over.skipReason, 'cli-cap', JSON.stringify(over));
+  assert.deepEqual([limit.calls.length, lifts, noMoney.calls.length, dear.calls.length, seen.claimed], [0, 1, 0, 0, undefined]);
+});
+
+test('RN21: in run2Needed each reason of today keeps its words when the value is "on"; only the last case changes', () => {
+  const base = { runs: [{ head: '1'.repeat(40), complete: true }], newCode: true, counted: 1, limit: 2 };
+  for (const over of [{ skip: true }, { savedHead: true }, { runs: null }, { runs: [] }, { newCode: false }, { counted: 0 }, { counted: 2 }, { extraRun: true }, { usageBlocked: true }]) {
+    assert.deepEqual(run2Needed({ ...base, ...over, standing: true }), run2Needed({ ...base, ...over }), JSON.stringify(over));
+  }
+  const last = run2Needed({ ...base, standing: true });
+  assert.deepEqual([last.needed, last.standing], [false, true]);
+  assert.match(last.reason, /oneTap is on/);
+  for (const standing of [false, undefined, 'on', 1]) assert.equal(run2Needed({ ...base, standing }).needed, true, `only true counts: ${standing}`);
+});
+
+test('RN22: with "on" the check before the lock lets run 2 pass, and preflight says in one NOTE that it starts with no question and what it can cost at most', async () => {
+  freshStore();
+  const at = (main) => { const f = fixture({ runs: 1 }); return { root: f.root, ...mainSays(f.root, main) }; };
+  const [on, shadow] = [at(ON), at(SHADOW)];
+  const lock = ({ root, git }) => run2BeforeLock({ root, git, config: {} });
+  assert.equal(lock(on), null);
+  assert.equal(lock(shadow)?.status, 'FAIL', 'control: at shadow the same folder is stopped');
+  const noteOf = async ({ root, git }) => (await runPreflight({ root, git, config: {}, bodyText: '', fetch: () => ({ state: 'ok' }), summaryCheck: () => ({ result: { step: 'summary', status: 'PASS', detail: '', notes: [] } }), envCheck: () => ({ gates: [], blocked: new Set() }) })).results.filter((x) => x.step === 'coderabbit:run2');
+  const [note, ...more] = await noteOf(on);
+  assert.deepEqual([note?.status, more], ['NOTE', []]);
+  assert.match(note.detail, /CLI review run 2 starts with no question \(oneTap is on\)/);
+  assert.match(note.detail, /3 file\(s\) x \$0\.25 = up to \$0\.75/);
+  assert.doesNotMatch(note.detail, /tap: ask|ship-ask/);
+  assert.match((await noteOf(shadow))[0].detail, /will need Dave's tap/, 'control');
+});
+
+test('RN23: with "on" ship-ask gives no run 2 question; its three refusals of today come first with their own words; without it the question is the one of RN9', async () => {
+  const plan = (over) => planOf('cli-run2', { ...askData(HEAD), ...over }, {});
+  assert.match(plan({ standing: true }).refuse ?? '', /^No question needed: .*oneTap is on/);
+  for (const over of [{ lastReviewed: null }, { newCode: false }, { counted: 2 }]) {
+    assert.ok(plan(over).refuse);
+    assert.equal(plan({ ...over, standing: true }).refuse, plan(over).refuse, JSON.stringify(over));
+  }
+  assert.deepEqual(plan({ standing: false }), plan({}));
+  const here = process.cwd();
+  try {
+    for (const [text, want] of [[ON, true], [SHADOW, false], ['{not json', false], [null, false]]) {
+      const f = fixture({ runs: 1 });
+      const { head } = mainSays(f.root, text, { mine: ON });
+      process.chdir(f.root);
+      const data = await gatherCliRun2({ branch: undefined });
+      assert.deepEqual([data.head, data.counted, data.standing], [head, 1, want], String(text));
+      assert.equal(Boolean(planOf('cli-run2', data, {}).refuse), want, String(text));
+    }
+  } finally { process.chdir(here); }
+});
+
+test('RN24: a config on main that cannot be read, or a folder with no main, is not "on": run 2 needs the tap', async () => {
+  freshStore();
+  for (const text of ['{not json', '[]', null]) {
+    const f = fixture({ runs: 1 });
+    mainSays(f.root, text, { mine: ON });
+    assert.equal(peekOf(f).needed, true, String(text));
+    const r = await runCodeRabbit(opts(f));
+    assert.equal(r.status, 'FAIL', String(text));
+    assert.match(r.detail, /no Dave tap for CLI review run 2/);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+test('RN25: each rule text that says that run 2 needs the tap also says what oneTap "on" changes, and the two copies of V7.11 are equal', () => {
+  const read = (...p) => readFileSync(path.join(REPO, ...p), 'utf8');
+  const only = (text, re, name) => { const hits = text.split(/\r?\n/).filter((line) => re.test(line)); assert.equal(hits.length, 1, `${name}: one line`); return hits[0]; };
+  const ruleOf = (text, name) => { const [rule] = /CLI run 2 after a fix push is a code ask.*?Run 1 starts by default, with no question\./.exec(only(text, /^\| V7\.11 \|/, name)) ?? []; assert.ok(rule, name); return rule; };
+  const standard = ruleOf(read('docs', 'coordination', 'standard.md'), 'standard.md');
+  assert.equal(ruleOf(read('.claude', 'rules-ondemand', 'lane-board-reference.md'), 'lane-board-reference.md'), standard);
+  const seat = read('docs', 'coordination', 'seat-rules.md');
+  const texts = { 'V7.11': standard, 'seat-rules, by hand': only(seat, /^\| CLI run 2 \|/, 'by hand'), 'seat-rules, by the script': only(seat, /^\| cli-run-2 \|/, 'by the script'), 'tap-table': WORD_ONLY.find((row) => row.id === 'cli-run-2').tap };
+  for (const [name, text] of Object.entries(texts)) {
+    assert.match(text, /\btaps?\b/, name);
+    assert.match(text, /oneTap/, name);
+  }
+  assert.match(read('.claude', 'rules-ondemand', 'pr-review-loop.md'), /^### When oneTap is on\r?\n[\s\S]*?run 2/m, 'the ship flow says it too');
 });
