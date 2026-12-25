@@ -223,22 +223,23 @@ test('8b an item that is gone says so, and the page stays usable', async ({ page
 });
 
 const SHEET = 'on the phone the sheet covers the rows, so no second item can open over the first';
+/** The place in the history of the tab. Close must go back to the step before the item, not leave a second one with the same page. */
+const stepOf = (page: Page): Promise<number> => page.evaluate(() => (window as unknown as { navigation: { currentEntry: { index: number } } }).navigation.currentEntry.index);
 
 test('8c a second item takes the place of the first one, and one Back closes it', async ({ page }, testInfo) => {
-  // Breaks when each item adds its own step to the history: then Back shows the first item again.
+  // Breaks when each item adds its own step to the history: then Back shows the first item again, or the same page a second time.
   test.skip(testInfo.project.name === 'phone', SHEET);
   await openHome(page, SAMPLES.now);
+  const before = await stepOf(page);
   await page.getByTestId('home-question').tap();
   await expectOpen(page, QUESTION);
   await itemRow(page, LAND.id).tap();
   await expectOpen(page, LAND);
+  expect(await stepOf(page), 'two items, one step').toBe(before + 1);
   await page.goBack();
   await expectClosed(page);
   await expect(itemRow(page, LAND.id), 'the focus is on the row of the second item').toBeFocused();
 });
-
-/** The place in the history of the tab. Close must go back to the step before the item, not leave a second one with the same page. */
-const stepOf = (page: Page): Promise<number> => page.evaluate(() => (window as unknown as { navigation: { currentEntry: { index: number } } }).navigation.currentEntry.index);
 
 test('8d after a reload, Close still goes back to the step before the item', async ({ page }) => {
   // Breaks when the page keeps in its own memory that it opened the item: a reload empties that memory, and then Close adds nothing but a copy of the page.
