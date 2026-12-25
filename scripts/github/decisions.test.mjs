@@ -315,8 +315,8 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
   const tree = git('rev-parse', 'HEAD^{tree}');
   const card = `card:${'c'.repeat(64)}`;
   const label = 'Commit and push (Recommended)';
-  const hook = path.join(HERE, '..', '..', '.claude', 'hooks', 'dist', 'decision-gate.mjs');
-  const denied = (rows) => {
+  const gate = path.join(HERE, '..', '..', '.claude', 'hooks', 'dist', 'decision-gate.mjs');
+  const denied = (rows, hook = gate) => {
     fresh();
     for (const [step, value] of rows) {
       const key = step === 'ship' ? d.decisionKey({ branch: 'feat/x' }) : KEY;
@@ -326,8 +326,10 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
     const payload = { session_id: '45a61c13-7739-4f3e-b80f-55c082105b49', cwd: repo, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push fork feat/x' } };
     const { CLAUDE_AGENT_ID: _agent, ...env } = process.env; // a push of a subagent is judged by another rule
     const r = spawnSync(process.execPath, [hook], { cwd: repo, input: JSON.stringify(payload), encoding: 'utf8', env });
+    assert.deepEqual([r.error, r.status], [undefined, 0], `the gate did not run: ${r.stderr}`); // a gate that stops gives no answer, and no answer reads as "allowed"
     return /"permissionDecision":\s*"deny"/.test(r.stdout);
   };
+  assert.throws(() => denied([['ship', tree]], path.join(repo, 'no-gate.mjs')), /the gate did not run/, 'a gate that is not there is no "allowed"');
   assert.equal(denied([['ship', tree]]), false, 'control: a ship tap for this tree opens the push');
   assert.equal(denied([]), true, 'control: no tap');
   assert.equal(denied([['land', card], ['review', card]]), true, 'taps on a card');
