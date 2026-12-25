@@ -1,11 +1,17 @@
 export type Keep<T> = (read: () => Promise<T>) => Promise<T>;
 
-/** One kept value. Calls at the same time share one read. A good value stays for `keepMs` after it came, a failed read is not kept. PURE but for that value. */
+/** Longer than any good read of this app, and than the 15 seconds after which a page gives up (useLiveData.ts). */
+const READ_MAX_MS = 30_000;
+
+/**
+ * One kept value. Calls at the same time share one read. A good value stays for `keepMs` after it came, a failed read is not kept, and a read that does not
+ * end gives its place to a new one after READ_MAX_MS. PURE but for that value.
+ */
 export function keeper<T>(now: () => number, keepMs: number): Keep<T> {
   let entry: { value: Promise<T>; until: number } | null = null;
   return (read) => {
     if (entry !== null && now() < entry.until) return entry.value;
-    const mine = { value: read(), until: Infinity };
+    const mine = { value: read(), until: now() + READ_MAX_MS };
     entry = mine;
     mine.value.then(() => { mine.until = now() + keepMs; }, () => { if (entry === mine) entry = null; });
     return mine.value;
