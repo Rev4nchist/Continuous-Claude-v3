@@ -1,53 +1,122 @@
 // Tests for scripts/github/lib/proc.mjs. Every test names the source change that would break it.
-// killTree moved here unchanged from pre-pr.mjs; the first test is the pre-pr T6 test, ported.
+// No test here stops a real process: each call passes a `kill` recorder, and the process table is synthetic.
 // Run: node --test scripts/github/lib/proc.test.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { killTree, processChildren } from './proc.mjs';
+import * as proc from './proc.mjs';
 import * as prePr from '../pre-pr.mjs';
 
+const { killTree } = proc;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const T = 1_700_000_000_000; // any start time in Unix ms
+const BORN = [T, T + 20]; // the caller saw the spawn between these two times
+const SELF = 9000;
 
-// Breaks if the Windows walk stops going children-first, stops ignoring a pid that is already gone, or the POSIX path stops
-// signalling the process group (-pid).
-test('killTree stops the children first, then the parent, ignores a process that is gone, and kills the group on POSIX', () => {
-  const tree = { 10: [11, 12], 11: [13], 12: [], 13: [] };
+/** A table reader over rows [pid, parent, started]. `later` is what every read after the first one gives. */
+const reader = (rows, later = rows) => {
+  let reads = 0;
+  return () => new Map((reads++ === 0 ? rows : later).map(([pid, parent, started]) => [pid, { parent, started }]));
+};
+const run = (pid, rows, opts = {}) => {
   const killed = [];
-  killTree(10, { platform: 'win32', children: (p) => tree[p] ?? [], kill: (p) => { killed.push(p); if (p === 12) throw Object.assign(new Error('gone'), { code: 'ESRCH' }); } });
+  killTree(pid, { platform: 'win32', self: SELF, table: reader(rows, opts.later), kill: (p) => killed.push(p), ...opts });
+  return killed;
+};
+
+// Breaks if the walk stops going children-first (the root first would orphan the rest), or a gone pid ends the walk.
+test('killTree stops the children first, then the root, and ignores a process that is gone', () => {
+  const rows = [[10, 1, T + 5], [11, 10, T + 30], [12, 10, T + 40], [13, 11, T + 50]];
+  const killed = [];
+  killTree(10, { platform: 'win32', self: SELF, born: BORN, table: reader(rows), kill: (p) => { killed.push(p); if (p === 12) throw Object.assign(new Error('gone'), { code: 'ESRCH' }); } });
   assert.deepEqual(killed, [13, 11, 12, 10]);
+});
+
+// Breaks if the order check is removed: a stranger whose old parent number is reused would be stopped, with all it started.
+test('a child older than its parent is a reused number: it and its subtree survive', () => {
+  const rows = [[10, 1, T + 5], [11, 10, T + 30], [50, 10, T - 60_000], [51, 50, T - 50_000]];
+  assert.deepEqual(run(10, rows, { born: BORN }), [11, 10]);
+});
+
+// Breaks if an unreadable start time is read as 0, or accepted.
+test('a child with no readable start time survives', () => {
+  assert.deepEqual(run(10, [[10, 1, T + 5], [11, 10, null], [12, 11, T + 30]], { born: BORN }), [10]);
+});
+
+// Breaks if the window check on the root is removed: a new owner of the root number would be stopped.
+test('a root number that now belongs to another process is not stopped', () => {
+  assert.deepEqual(run(10, [[10, 1, T + 60_000]], { born: BORN }), []);
+});
+
+// Breaks if a gone root ends the walk (a grandchild stays alive), or the lower bound is dropped (a stranger dies).
+test('with the root gone, only a child born since the spawn is stopped', () => {
+  const rows = [[11, 10, T + 30], [13, 11, T + 40], [50, 10, T - 60_000]];
+  assert.deepEqual(run(10, rows, { born: BORN }), [13, 11]);
+});
+
+// Breaks if a gone root with no born window falls back to the walk by parent number.
+test('with the root gone and no born window, nothing is stopped', () => {
+  assert.deepEqual(run(10, [[11, 10, T + 30]]), []);
+});
+
+// Breaks if the upper bound is dropped: the children of the new owner of the root number would be stopped.
+test('with the root number reused, the children of the new owner survive', () => {
+  const rows = [[10, 1, T + 60_000], [11, 10, T + 30], [70, 10, T + 61_000]];
+  assert.deepEqual(run(10, rows, { born: BORN }), [11]);
+});
+
+// Breaks if the second read before the stops is removed: a number reused after the plan would be stopped.
+test('a number whose start time changes before the stop is not stopped, and a gone one is not signalled', () => {
+  const rows = [[10, 1, T + 5], [11, 10, T + 30], [12, 10, T + 40]];
+  const later = [[10, 1, T + 5], [11, 500, T + 90_000]];
+  assert.deepEqual(run(10, rows, { born: BORN, later }), [10]);
+});
+
+// Breaks if a failed table read still stops the root: with no start time the number cannot be trusted.
+test('a table that cannot be read stops nothing', () => {
+  assert.deepEqual(run(10, [], { born: BORN }), []);
+});
+
+// Breaks if the guard on this process and its ancestors is removed.
+test('this process and its ancestors are never stopped', () => {
+  const rows = [[10, 1, T + 5], [SELF, 8000, T + 30], [8000, 10, T + 10], [11, 10, T + 40]];
+  assert.deepEqual(run(10, rows, { born: BORN }), [11, 10]);
+});
+
+// Breaks if the `seen` set is removed from the walk: a pid that lists an ancestor as a child would loop for ever.
+test('killTree stops a pid once even when the process table holds a cycle', () => {
+  assert.deepEqual(run(10, [[10, 11, T + 5], [11, 10, T + 5]], { born: BORN }), [11, 10]);
+});
+
+// Breaks if killChild stops passing the born window of the child to killTree.
+test('killChild passes the born window that the spawn site recorded on the child', () => {
+  const killed = [];
+  proc.killChild({ pid: 10, born: BORN }, { platform: 'win32', self: SELF, table: reader([[11, 10, T + 30]]), kill: (p) => killed.push(p) });
+  assert.deepEqual(killed, [11]);
+});
+
+// Breaks if the POSIX path stops signalling the process group (-pid), or its fallback after a failed group kill is dropped.
+test('killTree on POSIX kills the group, and falls back to the single pid', () => {
   const posix = [];
   killTree(10, { platform: 'linux', kill: (p) => posix.push(p) });
   assert.deepEqual(posix, [-10]);
-});
-
-// Breaks if the `seen` set is removed from the walk: a pid that lists itself or an ancestor as a child would loop for ever.
-test('killTree stops a pid once even when the process table holds a cycle', () => {
-  const tree = { 1: [2], 2: [1] };
-  const killed = [];
-  killTree(1, { platform: 'win32', children: (p) => tree[p] ?? [], kill: (p) => killed.push(p) });
-  assert.deepEqual(killed, [2, 1]);
-});
-
-// Breaks if the POSIX fallback after a failed group kill is dropped: a child that does not lead a group must still be stopped.
-test('killTree on POSIX falls back to the single pid when the group kill fails', () => {
   const seen = [];
   killTree(10, { platform: 'linux', kill: (p) => { seen.push(p); if (p < 0) throw new Error('no such group'); } });
   assert.deepEqual(seen, [-10, 10]);
 });
 
-// Breaks if processChildren stops refusing a bad pid before it reads the process table (a CIM call of about 5 s).
-test('processChildren answers an invalid pid with no children and does not read the process table', () => {
-  const lookup = processChildren();
-  for (const bad of [undefined, null, 0, -4, 1.5, '12']) assert.deepEqual(lookup(bad), []);
+// Breaks if a bad pid reaches the process table (a CIM call of about 5 s) or a stop.
+test('killTree answers an invalid pid with no stop and no table read', () => {
+  for (const bad of [undefined, null, 0, -4, 1.5, '12']) {
+    killTree(bad, { platform: 'win32', table: () => assert.fail('table read'), kill: () => assert.fail('a stop') });
+  }
 });
 
 // Breaks if pre-pr.mjs gets its own copy of killTree again (two copies would drift), or stops re-exporting it for old importers.
-test('pre-pr.mjs re-exports the same killTree and processChildren', () => {
+test('pre-pr.mjs re-exports the same killTree', () => {
   assert.equal(prePr.killTree, killTree);
-  assert.equal(prePr.processChildren, processChildren);
 });
 
 // Breaks if the Windows tree-kill switch of the task killer is used: it is forbidden on this machine.
