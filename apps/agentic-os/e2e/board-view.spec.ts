@@ -113,6 +113,7 @@ test('4 a failed load is not kept, and its error text holds no path', async () =
  *   24 a reason is cut before a secret or a session id is taken out of it, and the first part goes out
  *   25 a listed number with an invisible character inside is joined after the mask, and a cut leaves its first digits
  *   26 a flag that says "this is not all" or "this is old" is lost on the way
+ *   27 the card of a listed id is answered with no read, so its time, or its status while the database is away, names the id
  */
 
 type RawBoard = Awaited<ReturnType<BoardModules['read']['readBoard']>>;
@@ -273,6 +274,8 @@ test('11 a card text goes out with no secret, no path, no full session id, and a
   const firstTen = (v: unknown) => (typeof v === 'string' ? v.slice(0, 10) : null);
   expect(nameLookup(() => `job ${COMMENT} x`, mask, firstTen)(SESSION)).toBe('job masked');
   expect(nameLookup(() => undefined, mask, firstTen)(SESSION), 'a session with no name').toBeNull();
+  const drop = (v: unknown) => (typeof v === 'string' ? v.split('\u0001').join('').slice(0, 10) : null);
+  expect(nameLookup(() => `j ${COMMENT.slice(0, 4)}\u0001${COMMENT.slice(4)}`, mask, drop)(SESSION), 'an invisible character in the number').toBe('j masked-i');
 });
 
 test('12 every read of the board module gets the mask', async () => {
@@ -327,7 +330,7 @@ test('14 the activity keeps its order and its cursor, and a cursor that the mask
 });
 
 test('15 a card shows its scope parts and its dependencies; a masked card is no card, and a masked dependency does not open', async () => {
-  // Breaks when the detail looks a shown id up, when null dependencies become [], or when a masked id reaches the read.
+  // Breaks when the detail looks a shown id up, when null dependencies become [], or when the card of a masked id goes out.
   const deps = [{ id: 'met-one', met: true, sha8: 'fedcba98', state: 'done' }, { id: `fix-${COMMENT}`, met: false, sha8: null, state: 'ready' }, { id: 'gone', met: false, sha8: null, state: null }];
   const { context, calls } = await fakeContext({ card: rawCard({ scope: `GOAL: read #${PR}. OWNS: one.ts. NEVER: two.ts`, note: `head ${SHA} pushed` }, deps) });
   const view = await readCardView(context, 'made-up-board', 'one');
@@ -338,7 +341,7 @@ test('15 a card shows its scope parts and its dependencies; a masked card is no 
   expect(unknown?.deps, 'unknown dependencies').toBeNull();
   calls.length = 0;
   for (const id of [`fix-${COMMENT}`, 'fix-masked-id']) expect(await readCardView(context, 'made-up-board', id), 'a masked card').toBeNull();
-  expect(calls, 'no read for a masked card').toEqual([]);
+  expect(calls.length, 'a masked card is read like any other, or its time would name it').toBe(2);
 });
 
 // ---------------------------------------------------------------- the store
@@ -515,6 +518,10 @@ test('24 a reason is cut only after the secrets and the session ids are out of i
       expect([place.column, place.why.includes(first)], `${name} after ${before} characters`).toEqual(['blocked', false]);
     }
   }
+  for (const [name, secret, first] of [['a session id', SESSION, SESSION.slice(0, 13)], ['a token', token, token.slice(0, 8)]] as const) {
+    const long = mask(`${'word '.repeat(4100).slice(0, 19_975)} ${secret}`);
+    expect([long.length > 15_000, long.includes(first)], `${name} across the end of a very long text`).toEqual([true, false]);
+  }
   expect(mask(`PR ${PR}`), 'control: the listed ids are still masked').toBe('PR masked-id');
 });
 
@@ -538,4 +545,21 @@ test('26 each flag that says "this is not all" or "this is old" reaches the answ
   const raw = rawCard();
   const card = await readCardView((await fakeContext({ card: { ...raw, more: { ...raw.more, events: true } } })).context, 'made-up-board', 'one');
   expect(card?.events_more).toBe(true);
+});
+
+test('27 while the database is away, a listed card and any other card get the same answer', async () => {
+  // Breaks when a masked card is answered before the read: 404 for a listed number and 503 for another one.
+  const { context } = await fakeContext({});
+  context.modules.read.readCard = async () => { throw Object.assign(new Error('away'), { code: 'ECONNREFUSED' }); };
+  const reads: BoardReads = { ...noteReads().reads, card: (project, id) => readCardView(context, project, id) };
+  const answers = await Promise.all([`fix-${COMMENT}`, `pr-${PR}`, 'fix-1000000001'].map((card) => answerBoard(new URLSearchParams({ part: 'card', card }), reads, silent)));
+  expect(answers.map((a) => [a.status, (a.body as BoardProblem).code])).toEqual([[503, 'database'], [503, 'database'], [503, 'database']]);
+});
+
+test('a lane id with an invisible character cannot be opened, and a value that is no plain object is not turned into an empty one', async () => {
+  // Breaks when the characters go out before the check of the ids, or when a Date becomes {} and the mask has nothing to stop on.
+  const { context } = await fakeContext({});
+  const guard = boardGuard(context);
+  expect([...guard.clearIds(['one', 'on\u0001e', `fix-${COMMENT.slice(0, 4)}\u0001${COMMENT.slice(4)}`])]).toEqual(['one']);
+  expect(await codeOf((async () => guard.send({ at: new Date(TIME) } as never, (v) => v))())).toBe('mask');
 });
