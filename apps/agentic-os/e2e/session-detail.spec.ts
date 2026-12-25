@@ -733,6 +733,16 @@ test.describe('URL state', () => {
     );
   });
 
+  test('the first 8 characters of an id, the address that Home gives, open the same session', async ({ page, request }) => {
+    // Breaks when the page does not look for the full id, or does not take it over with the detail (card app-home-page). home-server.spec.ts has the cases with no detail.
+    const live = await liveSession(request);
+    writeDetailFixture(live.id);
+    await page.goto(`/?view=sessions&session=${live.id.slice(0, 8)}`);
+    await expect(detailPanel(page)).toHaveAttribute('data-session-id', live.id);
+    await waitForHydration(page);
+    await expect(sessionRow(page, live.id).getByTestId('session-row-select')).toHaveAttribute('aria-pressed', 'true');
+  });
+
   test('a view or session value of the wrong format is ignored', async ({ page, request }) => {
     const errors = watchErrors(page);
     const live = await liveSession(request);

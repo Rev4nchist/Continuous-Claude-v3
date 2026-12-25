@@ -130,11 +130,27 @@ test('3 a partial read says "at least", and with nothing found it says that not 
   const empty = sectionsOf(home({}, nothing));
   for (const key of ['lanes', 'sessions', 'pulls', 'projects', 'clock']) expect([empty[key].line, empty[key].more, empty[key].state], key).toEqual([NOT_WHOLE, [], 'plain']);
   // Another fact takes the line, and the doubt stays behind it.
-  expect(sectionsOf(home({ pulls: ok([pull(17)]) }, nothing)).pulls).toMatchObject({ line: '1 ready to merge', more: [NOT_WHOLE] });
+  expect(sectionsOf(home({ pulls: ok([pull(17)]) }, nothing)).pulls).toMatchObject({ line: 'at least 1 ready to merge', more: [NOT_WHOLE] });
 
   // Control: a whole read names a zero.
   const whole = sectionsOf(home({}, { pulls: ok({ open: 0, landedToday: 0 }), clock: ok([]), lanes: ok({ boards: 1, inProgress: 0, next: 0, blocked: 0, later: 1 }) }));
   expect([whole.pulls, whole.clock, whole.lanes].map(({ line, more }) => [line, more])).toEqual([['none open', ['0 landed today']], ['nothing planned', []], ['0 in progress', ['0 next', '0 blocked', '1 later']]]);
+});
+
+test('3b a line that counts items says "at least" too, when their source was read in part or not at all', () => {
+  // Breaks when the line of a section takes the number of its items for the whole one: the sentence says "at least 1 question", and the line below it "1 waits for you".
+  const ask = { sid8: 'aaaa1111', session: 'lion', project: null, text: 'Which color?', recommend: null, sinceMs: NOW, lastSignMs: NOW };
+  const mark = { board: 'x', lane: 'free', title: 'Free card', ask: 'Dave picks', sinceMs: NOW, atLeast: false, holderSid8: null };
+  const stuck = { kind: 'lease-ran-out' as const, subject: 'old-card', sentence: 'It stands still.', certainty: 'sure' as const, sinceMs: NOW };
+  const line = (key: string, patch: Partial<HomeSources>, facts: Partial<HomeFacts> = {}) => sectionsOf(home(patch, facts))[key].line;
+  expect(line('sessions', { asks: ok([ask], PARTIAL) })).toBe('at least 1 waits for you');
+  expect(line('sessions', { asks: ok([ask]), dialogs: { ok: false, lastOkMs: null } }), 'the dialogs were not read').toBe('at least 1 waits for you');
+  expect(line('lanes', { laneAsks: ok([mark, { ...mark, lane: 'two' }], PARTIAL) })).toBe('at least 2 wait for you');
+  expect(line('pulls', { pulls: ok([pull(17)], PARTIAL) })).toBe('at least 1 ready to merge');
+  expect(line('lanes', { stalls: ok([stuck], PARTIAL) })).toBe('at least 1 stuck');
+  expect(line('sessions', { asks: ok([ask]) }, { sessions: ok({ live: 9, working: 5, quiet: 6 }, PARTIAL) }), 'the fact of the section').toBe('at least 1 waits for you');
+  // Control: a whole read, and a source that gives nothing to this line.
+  expect(line('sessions', { asks: ok([ask]), laneAsks: ok([], PARTIAL) })).toBe('1 waits for you');
 });
 
 const UNREAD = { ok: false as const, lastOkMs: null };
@@ -160,10 +176,12 @@ test('4a the list of the seat from an earlier day stands apart, and the group st
 
 test('4b the rows of an earlier day are old marks, each with its own id, and nothing counts them', () => {
   // Breaks when a row of yesterday is a question or a to-do of today, when the problem line says "not read yet", or when the groups read as whole.
-  const olderTyped = { day: '2026-12-24', rows: [typedRow({ id: 'todo:x', kind: 'todo', when: 'now' }), typedRow({ id: 'pick-day', text: 'Pick a day', kind: 'question', recommend: 'Friday' })] };
+  const olderTyped = { day: '2026-12-24', rows: [typedRow({ id: 'todo:x', kind: 'todo', when: 'now' }), typedRow({ id: 'pick-day', text: 'Pick a day', kind: 'question', recommend: 'Friday', condition: 'This evening' })] };
   const view = home({ typed: UNREAD, olderTyped });
-  expect(view.groups.flatMap(({ items }) => items).map(({ id, kind, sentence, recommend, section }) => [id, kind, sentence, recommend, section])).toEqual([
-    ['todo:x', 'old', 'Look at it.', null, 'seat'], ['pick-day', 'old', 'Pick a day', 'Friday', 'seat'],
+  // "This evening" and "Friday" were words for that day. Beside an old mark of today they would be wrong advice, so they stand behind their day.
+  expect(view.groups.flatMap(({ items }) => items).map(({ id, kind, sentence, section, detail, recommend, condition, when }) => [id, kind, sentence, section, detail, recommend, condition, when])).toEqual([
+    ['pick-day', 'old', 'Pick a day', 'seat', 'From the list of 24 December, when: This evening, recommended: Friday', null, null, null],
+    ['todo:x', 'old', 'Look at it.', 'seat', 'From the list of 24 December', null, null, null],
   ]);
   expect(statesOf(view)).toEqual({ question: 'part', merge: 'ok', todo: 'part', stall: 'ok', old: 'part' });
   expect(view.problems).toEqual([{ name: 'The list of the seat', text: 'of 24 December' }]);
@@ -176,12 +194,12 @@ test('4b the rows of an earlier day are old marks, each with its own id, and not
 
 test('4c a row of an earlier day goes with its answer, and stands once beside its pull request', () => {
   // Breaks when an answered question of yesterday comes back in the morning, or when land:17 stands as a merge and as an old mark too.
-  const rows = [typedRow({ id: 'review:18', kind: 'question' }), typedRow({ id: 'land:17', text: 'Land the chart card', recommend: 'Land it' })];
+  const rows = [typedRow({ id: 'review:18', kind: 'question' }), typedRow({ id: 'land:17', text: 'Land the chart card', recommend: 'Land it', condition: 'after the run' })];
   const answer: TapAnswer = { step: 'review', repo: REPO, pr: 18, head: HEAD, label: 'Free review', atMs: NOW - HOUR };
   const view = home({ typed: UNREAD, olderTyped: { day: '2026-12-24', rows }, pulls: ok([pull(17), pull(18, false)]), taps: ok([answer]) });
   expect(view.groups.flatMap(({ items }) => items).map(({ id, kind, detail, recommend }) => [id, kind, detail, recommend])).toEqual([
     // The words of yesterday stay with their day. They are no recommendation for the pull request of today.
-    ['land:17', 'merge', 'The list of 24 December: Land the chart card (recommended: Land it)', null],
+    ['land:17', 'merge', 'The list of 24 December: Land the chart card (when: after the run, recommended: Land it)', null],
   ]);
   expect(placeOf(home({ typed: UNREAD, olderTyped: { day: '2026-12-24', rows }, pulls: ok([pull(18, false)]) }), 'review:18'), 'control: no answer').toBe('old');
 });

@@ -97,8 +97,17 @@ function plainOf(key: HomeSectionKey, facts: HomeFacts, feedRepo: string, nowMs:
   }
 }
 
+type ItemLine = Pick<HomeSection, 'line' | 'state'>;
+/** The sources of the questions of a section. A merge comes from the pull requests, a stall from the stalls. */
+const QUESTIONS_FROM: Partial<Record<HomeSectionKey, SourceKey[]>> = { lanes: ['laneAsks'], sessions: ['asks', 'dialogs'], seat: ['typed'] };
+/** Was a source of the counted items not read, or read in part? Then the number of the line is a lower limit. */
+function isLowerLimit(key: HomeSectionKey, state: ItemLine['state'], sources: HomeSources): boolean {
+  const from: SourceKey[] = state === 'question' ? (QUESTIONS_FROM[key] ?? []) : state === 'merge' ? ['pulls'] : ['stalls'];
+  return from.some((name) => { const read: HomeRead<unknown> = sources[name]; return !read.ok || read.partial; });
+}
+
 /** The fact that an item gives to its section, or null when no item in it needs Dave or stands still. */
-function itemLine(key: HomeSectionKey, items: readonly HomeItem[]): Pick<HomeSection, 'line' | 'state'> | null {
+function itemLine(key: HomeSectionKey, items: readonly HomeItem[]): ItemLine | null {
   const n = (kind: HomeItem['kind']): number => items.filter((item) => item.kind === kind).length;
   const [questions, merges, stalls] = [n('question'), n('merge'), n('stall')];
   const failed = items.filter(({ id }) => id.startsWith('stall:ci-failed:')).length;
@@ -124,7 +133,9 @@ export function homeSections(sources: HomeSources, groups: readonly HomeGroup[])
     const found = itemLine(key, mine);
     const { line, scope, more, warn } = plain;
     const base = { key, scope, at: isoOf(fact.atMs), items };
-    return found ? { ...base, ...found, more: [line, ...more] } : { ...base, line, state: warn ? 'stall' : 'plain', more };
+    if (!found) return { ...base, line, state: warn ? 'stall' : 'plain', more };
+    const atLeast = fact.partial || isLowerLimit(key, found.state, sources) ? 'at least ' : '';
+    return { ...base, state: found.state, line: `${atLeast}${found.line}`, more: [line, ...more] };
   });
 }
 
