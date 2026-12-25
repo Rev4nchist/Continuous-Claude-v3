@@ -597,8 +597,10 @@ const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, 
     return
   }
   if (answer !== YES) {
-    // Not now, a dismissal or a failed question keep the level raised and leave no `unanswered`: typing does not bring them back (the deadline does set it).
-    if ((await save($, { ...at.rec, phase: 'idle', phaseAt: now, prevLevel: undefined }, at.version)) !== null) {
+    // The level stays raised. An answer in words (Not now) ends it there. A dismissal, or a question that could not be drawn, is no answer: it may come again once
+    // Dave types, because a session that stays silent over 60 percent runs full.
+    const isAnswer = typeof answer === 'string' && answer !== ''
+    if ((await save($, isAnswer ? { ...at.rec, phase: 'idle', phaseAt: now, prevLevel: undefined } : afterNoAnswer(at.rec, now), at.version)) !== null) {
       await logOutcome($, sessionId, threw ? 'throw' : answer === NOT_NOW ? 'not-now' : 'no-answer', level, pct, now)
     }
     return

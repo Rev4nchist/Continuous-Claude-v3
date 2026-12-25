@@ -120,6 +120,12 @@ const endedId = atom({ plugin: 'ccv3-mods', key: 'endedId' } as const, null as s
 const endedIds = new Set<string>()
 /** When this copy last handed a snapshot to the filesystem (the engine clock). The pulse reads it to keep the file of an open dialog fresh. */
 let wroteAt = 0
+/**
+ * The order of the snapshots: `begun` counts them at their start, before they read any state, and `landed` is the newest one handed to the filesystem.
+ * A snapshot that began before that one is dropped: it could say that a dialog is open after its close was written, or the other way round.
+ */
+let begun = 0
+let landed = 0
 /** The throttle of the snapshot wishes (hooks/shared/snapshot-port.ts): one write per 2 s of the engine clock, and one trailing write. */
 const wishes = openThrottle()
 
@@ -369,6 +375,7 @@ export const hudForState = (
  */
 const writeSnapshot = async ($: EngineInterface, opts: { working?: boolean; except?: string; only?: string; end?: { sessionId: string; at: number } } = {}): Promise<void> => {
   try {
+    const mine = ++begun
     const home = await homeDir($)
     if (!home) return
     const sessionId = opts.end?.sessionId ?? (await $.session.id())
@@ -395,6 +402,9 @@ const writeSnapshot = async ($: EngineInterface, opts: { working?: boolean; exce
     }
     const endedAtom = opts.end === undefined ? await read($, endedId) : null
     if (opts.end === undefined && (endedIds.has(sessionId) || sessionId === endedAtom)) return
+    // The final snapshot of a session is never dropped.
+    if (opts.end === undefined && mine < landed) return
+    landed = Math.max(landed, mine)
     // Before the write: a disk that fails is tried again after the same wait, not at every pulse.
     wroteAt = at
     await $.fs.write(`${home}/.claude/state/agentic-os/${sessionId}.json`, JSON.stringify(snapshot, null, 2))
@@ -416,7 +426,7 @@ const worthSnapshot = async ($: EngineInterface): Promise<boolean> =>
 /** A dialog opened or closed: the file says so at once. Before this a question was in the file only after Dave's answer (12-25: open for 46 minutes, not seen). Never throws. */
 const writeDialog = async ($: EngineInterface): Promise<void> => {
   try {
-    if (await worthSnapshot($)) await writeSnapshot($)
+    if (!(await isOff($)) && (await worthSnapshot($))) await writeSnapshot($)
   } catch {
     // Observer only.
   }
@@ -1078,9 +1088,10 @@ export const agenticOs = (on: On) => {
     await update($, activeAt, () => startedAt)
     // AskUserQuestion only: how many questions the dialog holds (the input is model-written; 4 is the dialog limit). Any other tool holds no field.
     const dialog = tool === DIALOG ? { questions: Array.isArray(input.questions) ? Math.min(4, Math.max(1, input.questions.length)) : 1 } : {}
-    await update($, steps, list => [...list, { id, tool, label: stepLabel(input), startedAt, ...dialog }])
-    // Awaited, so this write cannot land after the one at the close.
-    if (tool === DIALOG) await writeDialog($)
+    // A dialog has no label: nothing of its text goes to the file.
+    await update($, steps, list => [...list, { id, tool, label: tool === DIALOG ? '' : stepLabel(input), startedAt, ...dialog }])
+    // Not awaited: the dialog must not wait for the disk. A write that is late cannot land after the one at the close (`landed`).
+    if (tool === DIALOG) void writeDialog($)
     const headBefore = await headOf($, tool, input).catch(() => null)
     let ran: Awaited<ReturnType<typeof next>>
     try {

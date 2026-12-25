@@ -12,8 +12,9 @@ import type { Engine } from 'claude-code/testing'
 // OD6  the question text or an option reaches the file
 // OD7  a run with no person and no brief, a subagent's dialog or the kill switch leaves a file
 // OD8  a file write that fails, or one that never ends, stops the dialog
-// OD9  (tests/ctx-cycle.test.ts DT13) a dialog of a mod drops out of the file when another turn ends
-// OD10 a write that read the state before the dialog closed (or opened) lands after the newer one: the file says the old thing
+// OD9  a write that read the state before the dialog closed (or opened) lands after the newer one: the file says the old thing
+// Not covered: a dialog that a mod raises ($.ui.ask). The kit shows our tool.call hook no dialog that this plugin raises itself (the context question), and it
+// lets no other plugin raise one. Known limit: such a dialog holds no turn, so if the live engine does show it to the hook, the end of another turn drops its step.
 
 const FILE = 'C:/home/.claude/state/agentic-os/test-session.json'
 const APP_FRESH_MS = 10 * 60_000
@@ -167,7 +168,7 @@ describe('an open question is in the state file', () => {
   })
 
   test('OD7 the kill switch turned on while the dialog is open: no further write', async ($, on) => {
-    const w = world(on)
+    const w = world(on, { dismiss: true })
     await start($)
     const { pending } = await open($, w)
     const before = w.writes.length
@@ -204,7 +205,7 @@ describe('an open question is in the state file', () => {
     expect(opened).toBe(1)
   })
 
-  test('OD10 a write that read an open dialog does not land after the write of its close', async ($, on) => {
+  test('OD9 a write that read an open dialog does not land after the write of its close', async ($, on) => {
     const o: Opts = {}
     const w = world(on, o)
     await start($)
