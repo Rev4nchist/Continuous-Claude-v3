@@ -31,15 +31,49 @@ export function bytesRead(diskBytes: number, text: string): number {
   return Math.max(diskBytes, new TextEncoder().encode(text).length);
 }
 
-/** A short reason when the state-file read skipped files or the folder (counts only, never the folder path); null when it lost nothing. */
-export function stateFilesPartial(stats: { unreadable: number; oversize: number; tooMany: number; dirUnreadable: boolean }): string | null {
+/** How many files a read of the state files left out, by reason. */
+export type SkipCounts = { unreadable: number; oversize: number; tooMany: number };
+export type SkippedFile = { why: keyof SkipCounts; mtimeMs: number };
+
+/** A session file with no write for this long holds no question for now: the same 24 hours that an ask stays open (STALE_ASK_SECONDS). */
+const RECENT_FILE_MS = 24 * 60 * 60_000;
+
+/** The skipped files that are younger than 24 hours, by reason. A time in the future counts as young. */
+export function recentSkips(skipped: readonly SkippedFile[], nowMs: number): SkipCounts {
+  const counts: SkipCounts = { unreadable: 0, oversize: 0, tooMany: 0 };
+  for (const { why, mtimeMs } of skipped) if (nowMs - mtimeMs < RECENT_FILE_MS) counts[why] += 1;
+  return counts;
+}
+
+/**
+ * A short reason when the state-file read lost something that can matter now (counts only, never the folder path); null when it lost nothing. The writer
+ * never removes old files, so more than the limit is normal: only a skipped file younger than 24 hours counts. Stats with no `recent` count every file.
+ */
+export function stateFilesPartial(stats: SkipCounts & { dirUnreadable: boolean; recent?: SkipCounts }): string | null {
+  const lost = stats.recent ?? stats;
   const parts = [
     stats.dirUnreadable ? 'directory unreadable' : '',
-    stats.unreadable > 0 ? `${stats.unreadable} unreadable` : '',
-    stats.oversize > 0 ? `${stats.oversize} oversize` : '',
-    stats.tooMany > 0 ? `${stats.tooMany} over the file limit` : '',
+    lost.unreadable > 0 ? `${lost.unreadable} unreadable` : '',
+    lost.oversize > 0 ? `${lost.oversize} oversize` : '',
+    lost.tooMany > 0 ? `${lost.tooMany} over the file limit` : '',
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(', ') : null;
+}
+
+/** What the listed ids are made of: digits, hex letters and the colon of a key. */
+const NUMBER_PART = /[0-9a-f:]/i;
+
+/**
+ * The first `max` characters of a text, and never the first part of a number. A mask knows a listed number only when it is whole, so a cut inside a run of
+ * digits, hex letters and colons that holds a digit drops the whole run. A run with no digit is a word: it is cut as before.
+ */
+export function cutOutsideNumber(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let from = max;
+  let to = max;
+  while (from > 0 && NUMBER_PART.test(text[from - 1])) from -= 1;
+  while (to < text.length && NUMBER_PART.test(text[to])) to += 1;
+  return text.slice(0, from < max && to > max && /\d/.test(text.slice(from, to)) ? from : max);
 }
 
 /** Rows cut to `limit`. The caller asks for limit + 1 rows, so one extra row proves a cut that the limit alone would hide. */

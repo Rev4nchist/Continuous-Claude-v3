@@ -2002,11 +2002,11 @@ describe('a tap in the mod', () => {
     const { seen } = tapWorld(on, [{ raw: { result: resultOf([auth()], { 'Which auth?': 'OAuth' }), isError: true } }])
     await startMod($, true)
     await $.tool.call({ tool: BRIEF_TOOL, goal: 'g' })
-    const before = snapshots(seen).length
+    const before = lastSnapshot(seen).brief
     await askModel($, [auth()])
     expect(tapRows(seen)).toEqual([])
     expect(everyWrite(seen)).not.toContain(TAP_BY)
-    expect(snapshots(seen)).toHaveLength(before)
+    expect(lastSnapshot(seen).brief).toEqual(before)
   })
 
   test('TAP22 a ship-ask or pr_checkpoint question the mod told the model to ask stores no tap row; an ordinary question in the same session does', async ($, on) => {
@@ -2023,24 +2023,24 @@ describe('a tap in the mod', () => {
     ])
     await startMod($, true)
     await $.tool.call({ tool: BRIEF_TOOL, goal: 'g' })
-    const before = snapshots(seen).length
+    const before = lastSnapshot(seen).brief
     await askModel($, [paid])
     await askModel($, [review])
     expect(tapRows(seen)).toEqual([])
     expect(everyWrite(seen)).not.toContain(TAP_BY)
-    expect(snapshots(seen)).toHaveLength(before)
+    expect(lastSnapshot(seen).brief).toEqual(before)
     await askModel($, [auth()])
     expect(tapRows(seen).map(one => one.text)).toEqual(['Auth: OAuth'])
   })
 
-  test('TAP6 an empty result stores nothing and writes no snapshot of its own', async ($, on) => {
+  test('TAP6 an empty result stores nothing in the brief', async ($, on) => {
     const { seen } = tapWorld(on, [{ raw: { result: { questions: [], answers: {} } } }])
     await startMod($, true)
     await $.tool.call({ tool: BRIEF_TOOL, goal: 'g' })
-    const before = snapshots(seen).length
+    const before = lastSnapshot(seen).brief
     await askModel($, [auth()])
     expect(tapRows(seen)).toEqual([])
-    expect(snapshots(seen)).toHaveLength(before)
+    expect(lastSnapshot(seen).brief).toEqual(before)
   })
 
   test('TAP7 two questions with one answer give one decision; both answered give two, in question order', async ($, on) => {

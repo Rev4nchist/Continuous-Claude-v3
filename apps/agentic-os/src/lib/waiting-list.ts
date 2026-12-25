@@ -3,7 +3,7 @@
  *
  * Three inputs, all plain JSON that other tools write, so each one may be missing or wrong:
  *   facts      output of scripts/pages/collect-facts.mjs. The lane asks are facts.board.asks.rows, already oldest first.
- *   notes      today-notes.json that the seat types, saved by scripts/pages/save-notes.mjs with a `day` (read only when it is the day of the facts): `open_taps` ({ text, recommendation } objects, as scripts/pages/today-render.mjs:71 reads them, or plain strings) and `asks` ({ laneId: recommendation }). The `decisions` map of the notes ({ laneId: { action } }) marks answered asks: see answeredAsks.
+ *   notes      today-notes.json that the seat types, saved by scripts/pages/save-notes.mjs with a `day` (read only when it is the day of the facts): `open_taps` ({ text, recommendation } objects, as scripts/pages/today-render.mjs:71 reads them, or plain strings; an object may also hold id, kind, when, condition and until, see WaitingItem) and `asks` ({ laneId: recommendation }). The `decisions` map of the notes ({ laneId: { action } }) marks answered asks: see answeredAsks.
  *   decisions  the `decisions` array of the kept Finish Line criteria.json: { id, area, q, r, decided? }.
  *
  * A source that is missing gives a group with `checked: false` and no items. It never reads as "none waiting": a list that
@@ -18,6 +18,15 @@ export type WaitingItem = {
   /** Lane ask: whole days since the ask, or null when the facts give none. Other groups: null. */
   ageDays: number | null;
   recommended?: string;
+  /** The whole text. Only there when `title` was cut. */
+  full?: string;
+  // The next four stand only on an open tap, and only when the seat typed them (card app-home-page). A row without them is a to do for later.
+  kind?: 'question' | 'todo';
+  when?: 'now' | 'later';
+  /** The condition in words, for example "after the last run of today". */
+  condition?: string;
+  /** Epoch milliseconds. Never typed: save-notes.mjs makes it from a length, with its own clock. */
+  until?: number;
 };
 
 export type WaitingGroupId = 'lane-asks' | 'open-taps' | 'finish-decisions';
@@ -36,6 +45,23 @@ const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() !
 
 function cut(value: string): string {
   return value.length <= MAX_TITLE ? value : `${value.slice(0, MAX_TITLE - 1)}…`;
+}
+
+/** The title of a row, with the whole text beside it when the title is only its start. */
+const titled = (value: string): Pick<WaitingItem, 'title' | 'full'> => ({ title: cut(value), ...(value.length > MAX_TITLE ? { full: value } : {}) });
+
+/**
+ * 8 hex characters for a text, the same for the same words: FNV-1a over the text with its white space joined. It names a row that has no id of its
+ * own, so that the row keeps its id when the list around it changes. It is no secret: hash a masked text when the text can hold a listed id.
+ */
+export function textHash(value: string): string {
+  let hash = 0x811c9dc5;
+  const joined = value.replace(/\s+/g, ' ').trim();
+  for (let i = 0; i < joined.length; i += 1) {
+    const unit = joined.charCodeAt(i);
+    for (const byte of [unit & 0xff, unit >> 8]) hash = Math.imul(hash ^ byte, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
 /** A Map, not a plain object: a lane id named constructor, toString or __proto__ must not read an inherited value. */
@@ -102,16 +128,38 @@ function laneAsks(facts: unknown, recs: Map<string, string>, answered: Set<strin
   return group;
 }
 
+/** An id that the seat may type: "land:1201", "todo:defender". The same form as TAP_ID of scripts/pages/today-render.mjs, which refuses any other at the save. */
+const TAP_ID = /^[A-Za-z][A-Za-z0-9-]{0,39}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,79})?$/;
+
+/** The typed fields of one open tap. A value that is not one of the known words is left out, and the row still shows. */
+function tapFields(raw: Record<string, unknown>): Partial<WaitingItem> {
+  const rec = text(raw.recommendation);
+  const condition = text(raw.condition);
+  return {
+    ...(rec !== null ? { recommended: rec } : {}),
+    ...(raw.kind === 'question' || raw.kind === 'todo' ? { kind: raw.kind } : {}),
+    ...(raw.when === 'now' || raw.when === 'later' ? { when: raw.when } : {}),
+    ...(condition !== null ? { condition } : {}),
+    ...(typeof raw.until === 'number' && Number.isFinite(raw.until) ? { until: raw.until } : {}),
+  };
+}
+
+/** The id of a row never comes from its place: the typed one, else a hash of the text. Two rows with one id both stay: the page needs two keys. */
 function openTaps(notes: unknown): WaitingGroup {
   const group: WaitingGroup = { id: 'open-taps', title: 'Open taps the seat typed', checked: false, items: [] };
   if (!isRecord(notes) || !Array.isArray(notes.open_taps)) return group;
   group.checked = true;
-  notes.open_taps.forEach((raw, i) => {
-    const t = isRecord(raw) ? text(raw.text) : text(raw);
-    if (t === null) return;
-    const rec = isRecord(raw) ? text(raw.recommendation) : null;
-    group.items.push({ id: `tap-${i + 1}`, title: cut(t), band: null, ageDays: null, ...(rec !== null ? { recommended: rec } : {}) });
-  });
+  const taken = new Set<string>();
+  for (const raw of notes.open_taps) {
+    const row: Record<string, unknown> = isRecord(raw) ? raw : { text: raw };
+    const t = text(row.text);
+    if (t === null) continue;
+    const base = typeof row.id === 'string' && TAP_ID.test(row.id) ? row.id : `typed:${textHash(t)}`;
+    let id = base;
+    for (let n = 2; taken.has(id); n += 1) id = `${base}:${n}`;
+    taken.add(id);
+    group.items.push({ id, ...titled(t), band: null, ageDays: null, ...tapFields(row) });
+  }
   return group;
 }
 
@@ -125,7 +173,7 @@ function finishDecisions(decisions: unknown): WaitingGroup {
     const q = text(row.q);
     if (id === null || q === null) continue;
     const r = text(row.r);
-    group.items.push({ id, title: cut(q), band: null, ageDays: null, ...(r !== null ? { recommended: r } : {}) });
+    group.items.push({ id, ...titled(q), band: null, ageDays: null, ...(r !== null ? { recommended: r } : {}) });
   }
   return group;
 }

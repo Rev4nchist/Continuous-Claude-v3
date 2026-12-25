@@ -118,6 +118,14 @@ const endedId = atom({ plugin: 'ccv3-mods', key: 'endedId' } as const, null as s
  * `endedHere` in hooks/hud/seed.ts). A plugin reload drops it; the atom still holds the last id then. A resume back to an ended id removes it (classic.SessionStart).
  */
 const endedIds = new Set<string>()
+/** When this copy last handed a snapshot to the filesystem (the engine clock). The pulse reads it to keep the file of an open dialog fresh. */
+let wroteAt = 0
+/**
+ * The order of the snapshots: `begun` counts them at their start, before they read any state, and `landed` is the newest one handed to the filesystem.
+ * A snapshot that began before that one is dropped: it could say that a dialog is open after its close was written, or the other way round.
+ */
+let begun = 0
+let landed = 0
 /** The throttle of the snapshot wishes (hooks/shared/snapshot-port.ts): one write per 2 s of the engine clock, and one trailing write. */
 const wishes = openThrottle()
 
@@ -132,6 +140,9 @@ const BRIEF_TOOL = 'mcp__ccv3-mods__brief_set'
 const PULSE_MS = 5000
 /** Idle, the band still redraws this often: the cache countdown is in minutes. */
 const IDLE_PULSE_MS = 60_000
+const DIALOG = 'AskUserQuestion'
+/** The app trusts a state file for 10 minutes (apps/agentic-os/src/lib/open-question.ts). While a dialog is open the file is written again this long after the last write. */
+const DIALOG_REFRESH_MS = 4 * 60_000
 const LIVE_AGENT = new Set(['pending', 'running', 'waiting', 'idle'])
 
 // TONE, SVG_TRACK and svgHex live in ../shared/tones.ts: the ledger, files and skin modules draw with them too.
@@ -364,6 +375,7 @@ export const hudForState = (
  */
 const writeSnapshot = async ($: EngineInterface, opts: { working?: boolean; except?: string; only?: string; end?: { sessionId: string; at: number } } = {}): Promise<void> => {
   try {
+    const mine = ++begun
     const home = await homeDir($)
     if (!home) return
     const sessionId = opts.end?.sessionId ?? (await $.session.id())
@@ -390,6 +402,11 @@ const writeSnapshot = async ($: EngineInterface, opts: { working?: boolean; exce
     }
     const endedAtom = opts.end === undefined ? await read($, endedId) : null
     if (opts.end === undefined && (endedIds.has(sessionId) || sessionId === endedAtom)) return
+    // The final snapshot of a session is never dropped.
+    if (opts.end === undefined && mine < landed) return
+    landed = Math.max(landed, mine)
+    // Before the write: a disk that fails is tried again after the same wait, not at every pulse.
+    wroteAt = at
     await $.fs.write(`${home}/.claude/state/agentic-os/${sessionId}.json`, JSON.stringify(snapshot, null, 2))
   } catch {
     // Observer only: a snapshot is best effort.
@@ -405,6 +422,20 @@ const worthSnapshot = async ($: EngineInterface): Promise<boolean> =>
   (await read($, tasks)).length > 0 ||
   (await read($, plan)) !== null ||
   (await read($, brief)) !== null
+
+/** A dialog opened or closed: the file says so at once. Before this a question was in the file only after Dave's answer (12-25: open for 46 minutes, not seen). Never throws. */
+const writeDialog = async ($: EngineInterface): Promise<void> => {
+  try {
+    if (!(await isOff($)) && (await worthSnapshot($))) await writeSnapshot($)
+  } catch {
+    // Observer only.
+  }
+}
+
+/** Keeps the file fresh while a dialog stays open, so the app does not take the session for a crashed one. A session that died has no pulse, so its file does get old. */
+const refreshDialog = async ($: EngineInterface, now: number): Promise<void> => {
+  if (now - wroteAt >= DIALOG_REFRESH_MS && (await read($, steps)).some(one => one.tool === DIALOG)) await writeDialog($)
+}
 
 /** The trailing write of a burst of snapshot wishes, for the session that armed it. The writer's own guards (worthSnapshot, the session-end check) still apply. Never throws. */
 const writeTrailing = async ($: EngineInterface, due: number, sessionId: string): Promise<void> => {
@@ -561,6 +592,7 @@ const pulse = async ($: EngineInterface): Promise<void> => {
     return
   }
   await update($, tick, () => now)
+  await refreshDialog($, now)
   await refreshAgents($)
 }
 
@@ -1055,20 +1087,26 @@ export const agenticOs = (on: On) => {
     const startedAt = await $.clock.now()
     await update($, activeAt, () => startedAt)
     // AskUserQuestion only: how many questions the dialog holds (the input is model-written; 4 is the dialog limit). Any other tool holds no field.
-    const dialog = tool === 'AskUserQuestion' ? { questions: Array.isArray(input.questions) ? Math.min(4, Math.max(1, input.questions.length)) : 1 } : {}
-    await update($, steps, list => [...list, { id, tool, label: stepLabel(input), startedAt, ...dialog }])
+    const dialog = tool === DIALOG ? { questions: Array.isArray(input.questions) ? Math.min(4, Math.max(1, input.questions.length)) : 1 } : {}
+    // A dialog has no label: nothing of its text goes to the file.
+    await update($, steps, list => [...list, { id, tool, label: tool === DIALOG ? '' : stepLabel(input), startedAt, ...dialog }])
+    // Not awaited: the dialog must not wait for the disk. An older snapshot that comes late is dropped (`landed`). Only a disk write
+    // that is itself slow can end after the one at the close; the next snapshot repairs the file.
+    if (tool === DIALOG) void writeDialog($)
     const headBefore = await headOf($, tool, input).catch(() => null)
     let ran: Awaited<ReturnType<typeof next>>
     try {
       ran = await next(e)
     } finally {
       await update($, steps, list => list.filter(one => one.id !== id)).catch(() => undefined)
+      // Every end, a dismissal and an error too (`captureTaps` writes for a tap only).
+      if (tool === DIALOG) await writeDialog($)
     }
     await watch($, tool, input, headBefore, ran)
     // A refusal (not Dave dismissing his own question) blocks the chip until the next turn.
-    if (ran.deny !== undefined && tool !== 'AskUserQuestion') await update($, refused, () => true)
+    if (ran.deny !== undefined && tool !== DIALOG) await update($, refused, () => true)
     if (await record($, tool, input, ran)) await writeSnapshot($)
-    if (tool === 'AskUserQuestion') await captureTaps($, next.origin, ran)
+    if (tool === DIALOG) await captureTaps($, next.origin, ran)
     refreshAfter($, tool, input)
     return ran
   }).catch(($, e, next) => next(e))

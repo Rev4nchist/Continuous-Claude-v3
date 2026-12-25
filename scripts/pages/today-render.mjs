@@ -155,9 +155,50 @@ function tiles(f) {
   ].map(([n, label, sub]) => `<div class="tile"><b>${esc(n)}</b>${esc(label)}<br><span>${esc(sub)}</span></div>`).join('');
 }
 
+/** The form of an id that the seat types: "land:1201", "todo:defender". The Agentic OS home reads the same form (TAP_ID of apps/agentic-os/src/lib/waiting-list.ts). */
+const TAP_ID = /^[A-Za-z][A-Za-z0-9-]{0,39}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,79})?$/;
+/** A row that waits longer than a week is no row for today: the seat types it again. */
+const TAP_HOURS_MAX = 168;
+const filled = (v) => typeof v === 'string' && v.trim() !== '';
+
+/**
+ * What is wrong with the optional fields of one open tap, or null (card app-home-page): id, kind, when, condition and ends_after_hours. The seat types a
+ * length, never a time: `until` comes from the clock of save-notes.mjs, so a typed one is refused.
+ */
+function tapProblem(tap) {
+  if (tap.id !== undefined && !(typeof tap.id === 'string' && TAP_ID.test(tap.id))) return 'id must be a word, or a word, a colon and a name, such as land:1201';
+  if (tap.kind !== undefined && !['question', 'todo'].includes(tap.kind)) return 'kind must be "question" or "todo"';
+  if (tap.when !== undefined && !['now', 'later'].includes(tap.when)) return 'when must be "now" or "later"';
+  if (tap.condition !== undefined && !filled(tap.condition)) return 'condition must be text';
+  if (tap.until !== undefined) return 'until is not typed: type a length in hours as ends_after_hours, and the save makes the time';
+  const hours = tap.ends_after_hours;
+  if (hours !== undefined && !(typeof hours === 'number' && hours > 0 && hours <= TAP_HOURS_MAX)) return `ends_after_hours must be a number of hours above 0, at most ${TAP_HOURS_MAX}`;
+  return null;
+}
+
+/** One line for the first bad field of the open taps, or null. Two rows with one id are refused: an id names one row. */
+export function openTapsProblem(taps) {
+  const ids = new Set();
+  for (const [i, tap] of taps.entries()) {
+    const problem = tapProblem(tap);
+    if (problem) return `open_taps[${i}]: ${problem}`;
+    if (tap.id !== undefined && ids.has(tap.id)) return `open_taps[${i}]: another row has this id already`;
+    ids.add(tap.id);
+  }
+  return null;
+}
+
+/** "Now", "Later", or the condition in words. Nothing for a row of the old form. */
+const tapWhen = (tap) => {
+  const word = { now: 'Now', later: 'Later' }[tap.when] ?? '';
+  const condition = filled(tap.condition) ? tap.condition.trim() : '';
+  const line = word && condition ? `${word}: ${condition}` : word || condition;
+  return line ? `<br><span class="sub">${esc(line)}</span>` : '';
+};
+
 function waits(f, notes) {
   const recs = notes.asks || {};
-  const taps = (notes.open_taps || []).map((t) => `<li>${esc(t.text)}${t.recommendation ? `<br><span class="rec">Recommended: ${esc(t.recommendation)}</span>` : ''}</li>`);
+  const taps = (notes.open_taps || []).map((t) => `<li>${esc(t.text)}${tapWhen(t)}${t.recommendation ? `<br><span class="rec">Recommended: ${esc(t.recommendation)}</span>` : ''}</li>`);
   const head = (label, n) => `<p class="group">${esc(label)} (${n})</p>`;
   // The lane asks need the lane export; the open taps do not. Without the export only the lane-ask group reads not checked.
   let lane = `<p class="group">Lane asks, oldest first: not checked</p><p>${NO_BOARD}</p>`;

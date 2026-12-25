@@ -17,7 +17,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as prePr from './pre-pr.mjs';
-import { STAMP_REL, crPaths, run2BeforeLock, runCodeRabbit, runPreflight } from './pre-pr.mjs';
+import { STAMP_REL, crPaths, defaultCrRunner, run2BeforeLock, runCodeRabbit, runPreflight } from './pre-pr.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
@@ -279,4 +279,26 @@ test('a signal during the review sends one END line, and a run with no signal se
     await mod.announced({ ...f.opts, ...f.seams, ...READY, runner: async (o) => { const out = runner(o); await null; return out; }, proc, stopChild: () => {} }, async () => {}, mod.earlyReview, (text) => last.push(text.split(' ').slice(0, 4).join(' ')));
     assert.deepEqual(last, signalled ? ['EARLY CR END INTERRUPTED'] : [], `signalled ${signalled}`);
   }
+});
+
+// Breaks if the default stopChild goes by number again. The tree walk that follows finds no process for this pid, so it stops nothing.
+test('a signal stops the live review child on Windows by its handle', { skip: process.platform !== 'win32' }, async () => {
+  const f = fixture();
+  const proc = Object.assign(new EventEmitter(), { exit: () => {} });
+  const calls = [];
+  const stream = () => Object.assign(new EventEmitter(), { setEncoding: () => {} });
+  const child = Object.assign(new EventEmitter(), { pid: 2 ** 30, stdout: stream(), stderr: stream(), kill: (signal) => calls.push(signal) });
+  const runner = (o) => {
+    if (o.args[0] !== 'usage') {
+      defaultCrRunner({ cwd: f.root, args: o.args, timeoutMs: 60_000 }, { spawnFn: () => child, tickMs: 60_000 });
+      proc.emit('SIGTERM');
+      child.emit('close', 0); // ends that run and its timers
+    }
+    return f.opts.runner(o);
+  };
+  const realKill = process.kill;
+  const byNumber = [];
+  process.kill = (pid, signal) => (pid === child.pid ? byNumber.push(signal) > 0 : realKill.call(process, pid, signal));
+  try { await early(f, { runner, proc }); } finally { process.kill = realKill; }
+  assert.deepEqual([calls[0], byNumber], ['SIGKILL', []], JSON.stringify(calls));
 });

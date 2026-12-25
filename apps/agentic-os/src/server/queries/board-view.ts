@@ -1,3 +1,6 @@
+import { lstatSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { BOARD_COLUMN_KEYS } from '@/lib/board-types';
 import type {
   BoardActivity, BoardCard, BoardColumnKey, BoardEvent, BoardLane, BoardProblem, BoardReadyPrs, BoardSeat, BoardTotals, BoardView,
@@ -85,18 +88,48 @@ export function nameLookup(readName: (sessionId: string) => unknown, mask: (text
   };
 }
 
+/** The limits of identity-names.ts, which holds the same rules for a list of ids. Change both when one changes. */
+const NAME_ID = /^[0-9a-fA-F-]{8,64}$/;
+const NAME_BYTES = 16 * 1024;
+const NAME_FILES = 300;
+
+/** The `name` of one identity file, or null: never through a link, never a folder, never a file over the size limit. */
+function readName(path: string): unknown {
+  try {
+    const info = lstatSync(path);
+    if (info.isSymbolicLink() || !info.isFile() || info.size > NAME_BYTES) return null;
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as { name?: unknown }).name : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The raw session names of one folder, for one read of the board. The board module asks for a name in the middle of a row, so this cannot wait as
+ * readSessionNames does. It gives the name as it stands in the file, because the mask must come before the cut (nameLookup). At most NAME_FILES files
+ * are opened, each one once: a session over the limit shows as one with no name.
+ */
+export function checkedNames(dir: string): (sessionId: string) => unknown {
+  const seen = new Map<string, unknown>();
+  return (sessionId) => {
+    if (!NAME_ID.test(sessionId)) return null;
+    if (!seen.has(sessionId) && seen.size < NAME_FILES) seen.set(sessionId, readName(join(dir, `${sessionId}.json`)));
+    return seen.get(sessionId) ?? null;
+  };
+}
+
 /** Everything that a read needs, from the running app. The id list comes before the database: with no list nothing is read. */
 export async function appBoardContext(): Promise<BoardContext> {
   const modules = await loadBoardModules();
   const ids = listedOrStop((await import('@/server/sources/listed-ids')).readListedIds());
   const { cleanName, identityDir } = await import('@/server/sources/identity-names');
   const { db } = await fromDatabase(() => import('@/db'));
-  const dir = identityDir(); // the folder of the app: readIdentity alone would follow a variable of the hook tests
   return {
     modules,
     ids,
     db: db.$client,
-    nameOf: nameLookup((id) => modules.label.readIdentity(id, dir)?.name, (text) => modules.mask.maskText(text, ids).text, cleanName),
+    nameOf: nameLookup(checkedNames(identityDir()), (text) => modules.mask.maskText(text, ids).text, cleanName),
     prFeed: async () => (await import('@/server/sources/pr-feed')).readPrFeed(),
   };
 }
@@ -317,6 +350,9 @@ function keeper<T>(now: () => number, keepMs: number): Keep<T> {
   };
 }
 
+/** One board has lanes, or it does not exist. An index scan on project_key (lane_project_track_priority_idx) that stops at the first row. */
+const ONE_BOARD_SQL = 'SELECT 1 AS found FROM agentic_os.lane l WHERE l.project_key = $1::text LIMIT 1';
+
 /**
  * The answers of part=board, each kept for about 3 seconds, so that open tabs do not each read the board. A key goes in only when readBoards returned it:
  * a request cannot make the store grow. A new id list empties it, because the kept answers were masked with the old one.
@@ -328,9 +364,17 @@ export function createBoardStore(context: () => Promise<BoardContext>, { now = D
   const boardsOf = (ctx: BoardContext) => boards(() => fromDatabase(() => ctx.modules.read.readBoards(ctx.db)));
   return {
     size: (): number => views.size,
-    /** Is there a board with this key? The default board always counts: a new database has no lane yet. readBoards gives the first 50 boards. */
+    /**
+     * Is there a board with this key? The default board always counts: a new database has no lane yet. readBoards gives the first 50 boards, so a full
+     * list proves nothing about a key that is not in it: then the database is asked for that one board.
+     */
     async knows(project: string): Promise<boolean> {
-      return project === DEFAULT_BOARD || (await boardsOf(await context())).boards.some((board) => board.project === project);
+      if (project === DEFAULT_BOARD) return true;
+      const ctx = await context();
+      const { boards: first } = await boardsOf(ctx);
+      if (first.some((board) => board.project === project)) return true;
+      if (first.length < ctx.modules.read.CAPS.boards) return false;
+      return (await fromDatabase(() => ctx.db.query(ONE_BOARD_SQL, [project]))).rows.length > 0;
     },
     async board(project: string): Promise<BoardView> {
       const ctx = await context();

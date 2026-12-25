@@ -3,6 +3,8 @@ import 'server-only';
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { cutOutsideNumber, recentSkips, type SkipCounts, type SkippedFile } from '@/lib/reader-sources';
+
 import { parseResetsAt } from './hud-parse';
 import { redact } from './redact';
 import { scrubPathsInText, stripControl } from './safe-message';
@@ -135,6 +137,8 @@ export type StateFileStats = {
   unreadable: number;
   oversize: number;
   tooMany: number;
+  /** The same three counts for the skipped files younger than 24 hours: only these make the read partial (stateFilesPartial). */
+  recent?: SkipCounts;
   /** The directory exists but cannot be listed (not ENOENT). A missing directory is zero files. */
   dirUnreadable: boolean;
 };
@@ -148,8 +152,9 @@ type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** The mask of the listed ids comes later, on the cut text: so a cut never leaves a part of a number (cutOutsideNumber). */
 function clip(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 3))}...`;
+  return text.length <= max ? text : `${cutOutsideNumber(text, Math.max(0, max - 3))}...`;
 }
 
 /**
@@ -442,10 +447,9 @@ async function listEntries(dir: string): Promise<Listing> {
     dirents
       .filter((dirent) => dirent.name.endsWith('.json'))
       .map(async (dirent): Promise<Entry | null> => {
-        if (dirent.isSymbolicLink()) return { name: dirent.name, size: 0, mtimeMs: 0, link: true };
         try {
-          const info = await lstat(join(dir, dirent.name));
-          if (info.isSymbolicLink()) return { name: dirent.name, size: 0, mtimeMs: 0, link: true };
+          const info = await lstat(join(dir, dirent.name)); // of a link: the time of the link itself
+          if (info.isSymbolicLink()) return { name: dirent.name, size: 0, mtimeMs: info.mtimeMs, link: true };
           return info.isFile()
             ? { name: dirent.name, size: info.size, mtimeMs: info.mtimeMs, link: false }
             : null;
@@ -461,7 +465,7 @@ async function listEntries(dir: string): Promise<Listing> {
  * Read every state file in the state dir. Never throws: a missing directory is zero files,
  * an unlistable one sets `dirUnreadable`, a broken file or a symbolic link is `unreadable`.
  */
-export async function readStateFiles(): Promise<StateFiles> {
+export async function readStateFiles(nowMs: number = Date.now()): Promise<StateFiles> {
   const dir = stateDir();
   const { entries, dirUnreadable } = await listEntries(dir);
   // Newest first, so a pile of old files cannot push a live session out of the cap.
@@ -479,26 +483,31 @@ export async function readStateFiles(): Promise<StateFiles> {
 
   const snapshots: StateSnapshot[] = [];
   const bySession = new Map<string, StateSnapshot>();
+  const skipped: SkippedFile[] = entries.slice(MAX_FILES).map(({ mtimeMs }) => ({ why: 'tooMany', mtimeMs }));
+  const skip = (why: 'unreadable' | 'oversize', { mtimeMs }: Entry): void => {
+    stats[why] += 1;
+    skipped.push({ why, mtimeMs });
+  };
 
   for (const entry of chosen) {
     if (entry.link) {
-      stats.unreadable += 1;
+      skip('unreadable', entry);
       continue;
     }
     if (entry.size > MAX_BYTES) {
-      stats.oversize += 1;
+      skip('oversize', entry);
       continue;
     }
     let text: string;
     try {
       text = await readFile(join(dir, entry.name), 'utf8');
     } catch {
-      stats.unreadable += 1;
+      skip('unreadable', entry);
       continue;
     }
     const snapshot = parseSnapshot(text);
     if (snapshot === null) {
-      stats.unreadable += 1;
+      skip('unreadable', entry);
       continue;
     }
     // Two files for one session (a copy, a leftover): keep the newer write.
@@ -506,6 +515,7 @@ export async function readStateFiles(): Promise<StateFiles> {
     if (previous === undefined || snapshot.at > previous.at) bySession.set(snapshot.sessionId, snapshot);
   }
   snapshots.push(...bySession.values());
+  stats.recent = recentSkips(skipped, nowMs);
 
   return { snapshots, stats };
 }
