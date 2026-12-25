@@ -34,11 +34,11 @@ import { fileURLToPath } from 'node:url';
 import { loadStricterConfig, readMainConfig, stricterFromRead, viewOf } from './config-stricter.mjs';
 import { cliCapOf } from './cr-paid.mjs';
 import { CAP_KEEP_LABEL, CAP_LIFT_LABEL, CAP_STEP, FLAG_EXTRA, FLAG_USD, capOverrideKey, takeCapFlags } from './lib/cap-override.mjs';
-import { CLI_RUN2_KEEP_LABEL, CLI_RUN2_LABEL, run2Key, standingRun2, standingUsed } from './lib/cli-run2.mjs';
+import { CLI_RUN2_KEEP_LABEL, CLI_RUN2_LABEL, run2Key } from './lib/cli-run2.mjs';
 import { DECISIONS_ENV, LAND_PICK_LABEL, decisionKey, decisionRowRead, decisionsPath, offerWrite } from './lib/decisions.mjs';
 import { cardForQuestion, cardTapProblem } from './lib/live-card.mjs';
 import { bandOf, makeGh } from './review-router.mjs';
-import { CR_CENTS_PER_FILE, CR_RUN_LIMIT, carriesNewCode, crPaths, makeGit, runUsesSlot } from './pre-pr.mjs';
+import { CR_CENTS_PER_FILE, CR_RUN_LIMIT, carriesNewCode, crPaths, makeGit, runUsesSlot, standingFor } from './pre-pr.mjs';
 import { SUMMARY_REL, changeOf, hashOf, summaryFieldsOf } from './lib/pr-summary.mjs';
 import { canonRepo, repoOfFolder } from './lib/repo-of-folder.mjs';
 import { checkGo, readRows } from '../coordination/seat-facts.mjs';
@@ -173,7 +173,8 @@ export function cliSkipSpec(d) {
 export { CLI_RUN2_KEEP_LABEL, CLI_RUN2_LABEL };
 
 /**
- * cli-run2: Dave decides that pre-pr may start a real CLI review run 2 on a branch that has no PR yet. data: { branch, head, lastReviewed, files (a number or null) }.
+ * cli-run2: Dave decides that pre-pr may start a real CLI review run 2 on a branch that has no PR yet. data: { branch, head, lastReviewed, files (a number or null), standing }.
+ * With `standing` 'used' one more line says why he gets the question although oneTap is on.
  * The question is built only when pre-pr would start a run (planOf checks that). The cost is the unfiltered file count x the per-file price, as in cap-override.
  */
 export function cliRun2Spec(d) {
@@ -182,6 +183,7 @@ export function cliRun2Spec(d) {
   const lines = [
     `CLI review run 2 of ${CR_RUN_LIMIT} for ${clip(d.branch, 60)} at ${String(d.head).slice(0, 7)}: new code since ${String(d.lastReviewed).slice(0, 7)}, the last reviewed head.`,
     `pre-pr starts a real CLI run and uses the last counted run on this branch. Cost: ${cost}.`,
+    ...(d.standing === 'used' ? ['The plain card is on, but this branch already had its one second review with no question.'] : []),
     'Run the CLI review now?',
   ];
   return { header: 'CLI run 2', question: lines.join('\n'), options: [
@@ -851,7 +853,7 @@ export async function gatherCliSkip({ branch }) {
  * { branch, head, missing, lastReviewed, counted, newCode, files, standing } for cli-run2, read the way pre-pr.mjs reads them (reviewUnderLock): the run counter of the
  * branch, the head the CLI last reviewed to the end, and carriesNewCode (the same call) against the config pre-pr uses. A config that cannot be read, or a git
  * failure, gives newCode true: the safe side is to ask. `files` is the changed file count against the base, null when the diff cannot be read.
- * `standing` is true when the next run 2 starts with no tap: oneTap is "on" on main and no run of the branch used that yet (standingRun2 and standingUsed, as in pre-pr).
+ * `standing` is the answer of standingFor in pre-pr.mjs: true when run 2 starts with no tap (oneTap is "on" on main), 'used' when this branch had that start before.
  */
 export async function gatherCliRun2({ branch }) {
   const t = branchTarget(branch, process.cwd());
@@ -868,7 +870,7 @@ export async function gatherCliRun2({ branch }) {
   const newCode = carriesNewCode(git, 'main', lastReviewed, t.head, config);
   const base = ['refs/remotes/fork/main', 'refs/heads/main'].find((ref) => gitOk(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root));
   const { files } = capFactsOf({ readTotal: () => 0, readNames: () => (base && t.head ? gitText(['diff', '--no-renames', '--name-only', `${base}...${t.head}`], root) : null) });
-  return { branch: t.name, head: t.head, missing: t.missing === true, lastReviewed, counted: countedRuns(runs), newCode, files, standing: standingRun2({ git }) && !standingUsed(runs) };
+  return { branch: t.name, head: t.head, missing: t.missing === true, lastReviewed, counted: countedRuns(runs), newCode, files, standing: standingFor({ root, branch: t.name, git }) };
 }
 
 /**
