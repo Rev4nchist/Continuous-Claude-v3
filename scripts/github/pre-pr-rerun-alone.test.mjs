@@ -384,6 +384,17 @@ test('CM1: a failed row of a cases file runs alone through its shard files and i
   assert.equal(result.status, 'PASS', `${result.detail} ${result.notes.join(' | ')}`);
   assert.deepEqual(result.flakes, ['scripts/skills/x.cases.mjs']);
   assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].args, SHARDS, 'the alone run holds every shard file, whole');
+});
+
+test('CM4: a row that fails only after an earlier row of its shard is REAL: the alone run runs the shard files whole', async () => {
+  const dir = casesRepo("if (globalThis.LEAK) throw new Error('state of an earlier row');");
+  const cases = path.join(dir, 'scripts/skills/x.cases.mjs');
+  // Rows 0 and 2 go to one shard, rows 1 and 3 to the other: the leaker is row 1, the failing row moves to row 3.
+  writeFileSync(cases, readFileSync(cases, 'utf8').replace(`row(${JSON.stringify(NAME)}`, `row('leaker', () => { globalThis.LEAK = true; });\nrow('pad', () => {});\nrow(${JSON.stringify(NAME)}`));
+  const { result } = await direct(dir, SHARDS);
+  assert.equal(result.status, 'FAIL', result.detail);
+  assert.match(result.detail, /^REAL scripts\/skills\/x\.cases\.mjs/);
 });
 
 test('CM2: a row of a cases file that fails alone too stays REAL', async () => {
@@ -394,5 +405,6 @@ test('CM2: a row of a cases file that fails alone too stays REAL', async () => {
 
 test('CM3: the note of a failed row holds its error text, also when the output of the gate is long', async () => {
   const { first } = await direct(casesRepo("throw new Error('the hook denied at its deadline');"), SHARDS);
-  assert.ok(first.notes.some((l) => /error:.*the hook denied at its deadline/.test(l)), first.notes.join('\n'));
+  // Anchored: the raw TAP line of the output tail starts with spaces and names no row.
+  assert.ok(first.notes.some((l) => /^error: B1k .*the hook denied at its deadline/.test(l)), first.notes.join('\n'));
 });
