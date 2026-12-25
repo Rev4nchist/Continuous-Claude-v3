@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { buildHome } from '@/lib/home-items';
 import { createReadMemory } from '@/lib/home-reads';
 import { olderFiles, sessionWaits, toAsks, toDialogs, weekOf } from '@/lib/home-sessions';
+import { createHomeStore, type HomeStore } from '@/lib/home-store';
 import type { HomeFacts, HomeSources, HomeStall, HomeTyped, HomeView } from '@/lib/home-types';
 import { maskStringWith, prepareMask, type ListedIds } from '@/lib/listed-id-mask';
 import { buildProgressView } from '@/lib/progress-view';
@@ -222,4 +223,13 @@ export async function getHomeView(nowMs: number = Date.now(), list: ListedIds = 
   const view = buildHome(await readHomeSources(nowMs), maskOf(list.ids));
   // The one boundary of every page: whatever a later field brings, each string of the answer passes here.
   return maskSnapshot(view, list).value;
+}
+
+/** One store for the process, on globalThis: Next can evaluate this module more than once, as src/db/index.ts says. */
+const holder = globalThis as typeof globalThis & { __agenticOsHomeStore?: HomeStore };
+
+/** The answer of Home for the route and for the page, 3 seconds old at most (home-store.ts). It throws as getHomeView does. */
+export function readHome(): Promise<HomeView> {
+  holder.__agenticOsHomeStore ??= createHomeStore();
+  return holder.__agenticOsHomeStore(readListedIds(), (list) => getHomeView(Date.now(), list));
 }
