@@ -60,6 +60,22 @@ export function stateFilesPartial(stats: SkipCounts & { dirUnreadable: boolean; 
   return parts.length > 0 ? parts.join(', ') : null;
 }
 
+/** What the listed ids are made of: digits, hex letters and the colon of a key. */
+const NUMBER_PART = /[0-9a-f:]/i;
+
+/**
+ * The first `max` characters of a text, and never the first part of a number. A mask knows a listed number only when it is whole, so a cut inside a run of
+ * digits, hex letters and colons that holds a digit drops the whole run. A run with no digit is a word: it is cut as before.
+ */
+export function cutOutsideNumber(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let from = max;
+  let to = max;
+  while (from > 0 && NUMBER_PART.test(text[from - 1])) from -= 1;
+  while (to < text.length && NUMBER_PART.test(text[to])) to += 1;
+  return text.slice(0, from < max && to > max && /\d/.test(text.slice(from, to)) ? from : max);
+}
+
 /** Rows cut to `limit`. The caller asks for limit + 1 rows, so one extra row proves a cut that the limit alone would hide. */
 export function capRows<T>(rows: T[], limit: number): { rows: T[]; truncated: boolean } {
   return rows.length > limit ? { rows: rows.slice(0, limit), truncated: true } : { rows, truncated: false };

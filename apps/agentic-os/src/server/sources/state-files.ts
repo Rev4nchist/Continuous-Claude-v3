@@ -3,7 +3,7 @@ import 'server-only';
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { recentSkips, type SkipCounts, type SkippedFile } from '@/lib/reader-sources';
+import { cutOutsideNumber, recentSkips, type SkipCounts, type SkippedFile } from '@/lib/reader-sources';
 
 import { parseResetsAt } from './hud-parse';
 import { redact } from './redact';
@@ -152,8 +152,9 @@ type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** The mask of the listed ids comes later, on the cut text: so a cut never leaves a part of a number (cutOutsideNumber). */
 function clip(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 3))}...`;
+  return text.length <= max ? text : `${cutOutsideNumber(text, Math.max(0, max - 3))}...`;
 }
 
 /**

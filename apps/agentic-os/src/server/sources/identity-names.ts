@@ -3,6 +3,8 @@ import 'server-only';
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { cutOutsideNumber } from '@/lib/reader-sources';
+
 import { redact } from './redact';
 import { scrubPathsInText, stripControl } from './safe-message';
 
@@ -32,7 +34,7 @@ const MAX_IDS = 300;
 const MAX_BYTES = 16 * 1024;
 /** A string longer than this is cut BEFORE redaction, only to bound regex work. */
 const PRE_REDACT_CAP = 512;
-/** Code points. The same rule as clipName() in .claude/hooks/src/shared/session-identity.ts: no ellipsis. */
+/** Code points. The rule of clipName() in .claude/hooks/src/shared/session-identity.ts (no ellipsis), with one more: no cut inside a number (cleanName). */
 const NAME_CLIP = 16;
 
 export function identityDir(): string {
@@ -42,13 +44,18 @@ export function identityDir(): string {
   return join(home, '.claude', 'state', 'identity');
 }
 
-/** Null when the value is not a string or is empty after cleaning. */
+/**
+ * Null when the value is not a string or is empty after cleaning. A cut that falls inside a number takes the whole number away: the mask of the listed ids
+ * runs on the cut name, and it does not know the first digits of a listed number.
+ */
 export function cleanName(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const stripped = stripControl(value.slice(0, PRE_REDACT_CAP));
   const flat = scrubPathsInText(redact(stripped).text).replace(/\s+/g, ' ').trim();
   if (flat === '') return null;
-  return Array.from(flat).slice(0, NAME_CLIP).join('');
+  const shown = Array.from(flat).slice(0, NAME_CLIP).join('');
+  const cut = cutOutsideNumber(flat, shown.length);
+  return cut.length === shown.length ? shown : cut.trimEnd() || null;
 }
 
 async function readOne(dir: string, id: string): Promise<string | null> {
