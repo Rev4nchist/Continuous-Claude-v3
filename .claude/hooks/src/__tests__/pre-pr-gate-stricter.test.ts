@@ -66,6 +66,26 @@ function deps({ branch, main = null, localMain = null, primary = null, calls = [
 }
 const act = (s: Setup) => decide({ tool_name: 'Bash', tool_input: { command: READY }, cwd: ROOT }, deps(s));
 
+// Card tap-spend-flag-hardening, second hole: a ready that names CCv3 from a folder that is no CCv3 checkout reads that folder's flag.
+describe('H2 a ready that names CCv3 is denied from a folder whose own config has no checkpoint key', () => {
+  const STRAY = '/work/stray';
+  const NAMED = 'gh pr ready 201 -R Rev4nchist/Continuous-Claude-v3';
+  const fromStray = () => {
+    const base = deps({ branch: '{}', localMain: '{}' });
+    const d: Deps = {
+      ...base,
+      git: (cwd, args) => (args.join(' ') === 'remote -v' ? { status: 0, stdout: 'up\thttps://github.com/acme/stray.git (fetch)\n' } : base.git(cwd, args)),
+      readFile: (p) => (p === join(STRAY, 'review-router.config.json') ? '{}' : null),
+    };
+    return decide({ tool_name: 'Bash', tool_input: { command: NAMED }, cwd: STRAY }, d);
+  };
+  it('H2 ready', () => {
+    // Breaks when: the flag of a ready that names CCv3 is read from the folder the command starts in.
+    expect(decide({ tool_name: 'Bash', tool_input: { command: NAMED }, cwd: ROOT }, deps({ branch: cfg(true), main: cfg(true) })).action, 'control: denied in the CCv3 folder').toBe('deny');
+    expect(fromStray().action).toBe('deny');
+  });
+});
+
 describe('the hook reads the stricter checkpoint.enforce', () => {
   it('A8: main enforces and the branch config says false: the deny stays', () => {
     expect(act({ branch: cfg(false), main: cfg(true) }).action).toBe('deny');

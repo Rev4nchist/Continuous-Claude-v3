@@ -285,6 +285,32 @@ describe('TS: the cli-skip tap is spent after the create (card tap-spend-after-c
     expect(st.s.spent).toBe(1);
   });
 
+  it('S22: a Desktop Commander answer that says the process still runs spends the tap: one tap, one pull request', () => {
+    // Breaks when: a running answer keeps the tap. No later event settles that row, so after ten minutes the same tap pays for a second create.
+    const st = store();
+    const tool = 'mcp__plugin_desktop-commander_desktop-commander__start_process';
+    const call = (event: string, more: Record<string, unknown> = {}) => JSON.stringify({ hook_event_name: event, tool_name: tool, tool_use_id: 't1', session_id: 'ts', tool_input: { command: CREATE }, cwd: ROOT, ...more });
+    expect(verdict(call('PreToolUse'), st)).toBe('allow');
+    expect(st.s.reserved?.toolUseId).toBe('t1');
+    // The answer text of Desktop Commander's start_process for a process that has not ended.
+    const running = [{ type: 'text', text: 'Process started with PID 4321 (shell: powershell.exe)\nInitial output:\n\n\u23f3 Process is running. Use read_process_output to get more output.' }];
+    handlePost(call('PostToolUse', { tool_response: running }), st);
+    expect(st.s.spent).toBe(1);
+    expect(st.s.tapLeft).toBe(false);
+  });
+
+  it('S23: a Desktop Commander answer is a list of text parts: an "already exists" refusal in it spends nothing', () => {
+    // Breaks when: the reader takes only top-level strings, so the list reads as empty and a refused create costs the tap.
+    const st = store();
+    const tool = 'mcp__plugin_desktop-commander_desktop-commander__start_process';
+    const call = (event: string, more: Record<string, unknown> = {}) => JSON.stringify({ hook_event_name: event, tool_name: tool, tool_use_id: 't1', session_id: 'ts', tool_input: { command: CREATE }, cwd: ROOT, ...more });
+    expect(verdict(call('PreToolUse'), st)).toBe('allow');
+    const refused = [{ type: 'text', text: 'Process started with PID 7 (shell: powershell.exe)\nInitial output:\nA pull request already exists: https://github.com/Rev4nchist/Continuous-Claude-v3/pull/9' }];
+    handlePost(call('PostToolUse', { tool_response: refused }), st);
+    expect(st.s.spent).toBe(0);
+    expect(st.s.tapLeft).toBe(true);
+  });
+
   it('S9: a Post for another tool_use_id settles nothing', () => {
     // Breaks when: any Post spends the one reservation.
     const st = store();
