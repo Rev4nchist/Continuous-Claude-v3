@@ -1372,9 +1372,9 @@ setInterval(() => console.log('{"type":"heartbeat"}'), 100);`);
 });
 
 test('T6: killTree stops the children first, then the parent, ignores a process that is gone, and kills the group on POSIX', () => {
-  const tree = { 10: [11, 12], 11: [13], 12: [], 13: [] };
+  const table = () => new Map([[10, { parent: 1, started: 1000 }], [11, { parent: 10, started: 1001 }], [12, { parent: 10, started: 1002 }], [13, { parent: 11, started: 1003 }]]);
   const killed = [];
-  killTree(10, { platform: 'win32', children: (p) => tree[p] ?? [], kill: (p) => { killed.push(p); if (p === 12) throw Object.assign(new Error('gone'), { code: 'ESRCH' }); } });
+  killTree(10, { platform: 'win32', table, kill: (p) => { killed.push(p); if (p === 12) throw Object.assign(new Error('gone'), { code: 'ESRCH' }); } });
   assert.deepEqual(killed, [13, 11, 12, 10]);
   const posix = [];
   killTree(10, { platform: 'linux', kill: (p) => posix.push(p) });

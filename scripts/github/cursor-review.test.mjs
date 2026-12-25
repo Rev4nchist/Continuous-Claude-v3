@@ -1994,6 +1994,19 @@ async function streamRun(chunks, { args = STREAM } = {}) {
   return { r, kills: () => kills, log };
 }
 
+// Breaks if spawnAgent stops recording when it started the agent, or stops giving that window to the killer.
+test('the killer gets the agent pid and the born window of the spawn', async () => {
+  const { gate } = spyGate();
+  const child = fakeChild();
+  const got = [];
+  const before = Date.now();
+  const killer = (...args) => { got.push(args); setTimeout(() => child.emit('close', null), 10); };
+  await runAgent({ ...spec(30), args: STREAM }, { gate, spawnFn: () => child, killer, killGraceMs: 2000, gateEnv: {} });
+  const [pid, born] = got[0];
+  assert.equal(pid, child.pid);
+  assert.ok(Array.isArray(born) && born[0] >= before && born[1] >= born[0] && born[1] <= Date.now(), `born ${JSON.stringify(born)}`);
+});
+
 test('constants: a stalled call is 30 s or more, and 3 of them in a row stop the run', () => {
   assert.equal(cr.STALL_MS, 30_000);
   assert.equal(cr.STALL_CALLS, 3);

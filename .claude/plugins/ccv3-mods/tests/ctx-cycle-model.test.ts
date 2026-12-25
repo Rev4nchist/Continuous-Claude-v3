@@ -229,6 +229,30 @@ describe('verifyHandoff url (aegis MID-1)', () => {
 describe('run 2: levels, migration, failed, deferral', () => {
   const rec = (over: Partial<model.CycleRecord> = {}): model.CycleRecord => ({ v: 2, sessionId: SID, lane: null, phase: 'idle', level: 0, phaseAt: 1000, loadToken: 'tok', ...over })
 
+  // Card team-duty-states. NA1 no answer gives the level back at once; NA2 a prompt raises a level, or moves a record with no unanswered question; NA3 a reset keeps the mark.
+  test('NA1 no answer keeps the level and notes the level of before the question', () => {
+    const r = model.afterNoAnswer(rec({ phase: 'asking', level: 60, prevLevel: 40 }), 9000)
+    expect(r).toMatchObject({ phase: 'idle', phaseAt: 9000, level: 60, unanswered: 40 })
+    expect(r.prevLevel).toBeUndefined()
+    expect(model.afterNoAnswer(rec({ phase: 'asking', level: 40 }), 9000)).toMatchObject({ level: 40, unanswered: 0 })
+  })
+
+  test('NA2 afterDaveTyped gives the level back once, never raises it, and leaves every other record alone', () => {
+    const r = model.afterDaveTyped(rec({ level: 60, unanswered: 40 }))
+    expect(r).toMatchObject({ phase: 'idle', level: 40, phaseAt: 1000 })
+    expect(r?.unanswered).toBeUndefined()
+    expect(model.afterDaveTyped(rec({ level: 0, unanswered: 40 }))?.level).toBe(0)
+    expect(model.afterDaveTyped(rec({ level: 40 }))).toBeNull()
+    for (const phase of ['asking', 'handoff', 'ready', 'compacting', 'resuming', 'done', 'failed'] as const) expect(model.afterDaveTyped(rec({ phase, level: 60, unanswered: 40 })), phase).toBeNull()
+  })
+
+  test('NA3 a compact, a failed cycle and a finished cycle drop the mark; a reload with an open question sets it', () => {
+    expect(model.afterCompact(rec({ level: 60, unanswered: 40 }), 9000, 1)?.unanswered).toBeUndefined()
+    expect(model.afterFailed(rec({ phase: 'failed', level: 60, unanswered: 40 }), 9000).unanswered).toBeUndefined()
+    expect(model.afterDone(rec({ phase: 'done', level: 60, unanswered: 40 }), 9000).unanswered).toBeUndefined()
+    expect(model.recover(rec({ phase: 'asking', level: 60, prevLevel: 40 }), 9000)).toMatchObject({ phase: 'idle', level: 60, unanswered: 40 })
+  })
+
   test('Y2 a stored level 50 becomes 40 and 70 becomes 60, level and prevLevel; every other level is left alone', () => {
     expect(model.migrateRecord(rec({ level: 50 as never })).level).toBe(40)
     expect(model.migrateRecord(rec({ level: 70 as never })).level).toBe(60)
