@@ -1,12 +1,11 @@
 /**
- * SessionStart Hook - Ensures PostgreSQL Docker container and daemons are running.
+ * SessionStart Hook - Ensures the PostgreSQL Docker container is running.
  *
  * This hook:
- * 1. Checks if continuous-claude-postgres container is running
- * 2. If not, starts it via docker compose
- * 3. Waits for it to be healthy before continuing
- * 4. Spawns tree_daemon for current project (if not running)
- * 5. Spawns memory_daemon globally (if not running)
+ * 1. Asks the local database that the address variables name. An answer ends the hook.
+ * 2. Else checks if the continuous-claude-postgres container is running
+ * 3. If not, starts it (docker start, or docker compose when it does not exist)
+ * 4. Waits for it to be healthy before continuing
  *
  * Part of the memory system infrastructure.
  */
@@ -15,9 +14,11 @@ import { execSync, spawn } from 'child_process';
 import { readFileSync, existsSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
+import { connect } from 'net';
 import type { SessionStartInput, HookOutput } from './shared/types.js';
 import { isCompactSource } from './shared/session-source.js';
 import { isEngineHost } from './shared/engine-host.js';
+import { DB_URL_VARS } from './shared/db-url-vars.js';
 
 /**
  * Async sleep using setTimeout (non-blocking)
@@ -161,6 +162,53 @@ async function startContainerWithRetry(): Promise<{ success: boolean; message: s
   return { success: false, message: `Failed after ${MAX_RETRIES} attempts` };
 }
 
+const PORT_LIMIT_MS = 500;
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '::1'];
+
+// The hooks read DB_URL_VARS. opc (postgres_pool.py URL_VARS) reads one more name, in another order.
+const ASKED_URL_VARS = [...DB_URL_VARS, 'AGENTICA_POSTGRES_URL'];
+
+type Target = { host: string; port: number };
+
+/** The local host and port of one address; null when it is remote or cannot be read. */
+function localTarget(value: string): Target | null {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    // A host or port in the query overrides the address part: not judged here.
+    if (!LOCAL_HOSTS.includes(host) || url.searchParams.has('host') || url.searchParams.has('port')) return null;
+    return { host, port: Number(url.port || 5432) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The database on this machine that every set address variable names; else null, so no reader of
+ * another address loses the Docker check. The port is never guessed from anything but an address.
+ */
+function localDatabase(): Target | null {
+  const values = ASKED_URL_VARS.map(name => process.env[name]?.trim()).filter((v): v is string => Boolean(v));
+  const targets = values.map(localTarget);
+  const [first] = targets;
+  if (!first) return null;
+  return targets.every(t => t?.host === first.host && t.port === first.port) ? first : null;
+}
+
+/** True when the PostgreSQL of the address answers: an SSLRequest gets one byte, S or N. */
+function databaseAnswers(): Promise<boolean> {
+  const target = localDatabase();
+  if (!target) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const socket = connect(target, () => socket.write(Buffer.from([0, 0, 0, 8, 4, 210, 22, 47])));
+    const done = (answer: boolean) => { clearTimeout(timer); socket.destroy(); resolve(answer); };
+    const timer = setTimeout(() => done(false), PORT_LIMIT_MS);
+    socket.once('data', data => done(data.length === 1 && (data[0] === 0x53 || data[0] === 0x4e)));
+    socket.once('error', () => done(false));
+    socket.once('close', () => done(false));
+  });
+}
+
 /**
  * Print a context output. Under cursor-agent (the review engine) print the neutral output instead:
  * SessionStart text can reach the review model (seat ruling, Tier B). The docker work above still
@@ -199,6 +247,12 @@ export async function main(): Promise<void> {
       console.log(JSON.stringify({ result: 'continue' }));
       return;
     }
+  }
+
+  // The database answers: no Docker command is needed.
+  if (await databaseAnswers()) {
+    console.log(JSON.stringify({ result: 'continue' }));
+    return;
   }
 
   // Check if Docker is available
