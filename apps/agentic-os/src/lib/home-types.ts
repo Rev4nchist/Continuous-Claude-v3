@@ -98,8 +98,8 @@ export type HomeAsk = {
   lastSignMs: number;
 };
 
-/** The flag "a dialog is open", which holds no text. */
-export type HomeDialog = { sid8: string; session: string | null; project: string | null; certainty: 'sure' | 'guessed'; sinceMs: number | null };
+/** The flag "a dialog is open", which holds no text. `questions`: how many questions the dialog holds, 1 to 4. Null: not known. */
+export type HomeDialog = { sid8: string; session: string | null; project: string | null; certainty: 'sure' | 'guessed'; sinceMs: number | null; questions: number | null };
 
 /** A lane in the column Waiting on Dave, on any board. */
 export type HomeLaneAsk = {

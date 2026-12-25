@@ -3,6 +3,7 @@ import 'server-only';
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { parseStepFields } from '@/lib/open-question';
 import { cutOutsideNumber, recentSkips, type SkipCounts, type SkippedFile } from '@/lib/reader-sources';
 
 import { parseResetsAt } from './hud-parse';
@@ -93,7 +94,11 @@ export type StateSnapshot = {
   prs: { pr: number; state: string | null }[];
   brief: StateBrief | null;
   /** The newest running tool call (epoch ms start). */
-  step: { tool: string; label: string; startedAt: number } | null;
+  step: {
+    tool: string; label: string; startedAt: number;
+    /** AskUserQuestion only: how many questions the dialog holds. Null or absent: not known. */
+    questions?: number | null;
+  } | null;
   agents: { id: string; description: string; type: string; status: string }[];
   agentRuns: {
     id: string;
@@ -312,7 +317,7 @@ function parseStep(value: unknown): StateSnapshot['step'] {
   const tool = str(value.tool, CLIP.kind);
   const startedAt = num(value.startedAt);
   if (tool === null || startedAt === null) return null;
-  return { tool, label: strScrubbed(value.label, CLIP.label) ?? '', startedAt };
+  return { tool, label: strScrubbed(value.label, CLIP.label) ?? '', startedAt, questions: parseStepFields(value)?.questions ?? null };
 }
 
 function parseAgents(value: unknown): StateSnapshot['agents'] {
