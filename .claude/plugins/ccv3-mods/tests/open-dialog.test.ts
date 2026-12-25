@@ -137,6 +137,8 @@ describe('an open question is in the state file', () => {
     await $.turn.start({ turnId: 't1' } as never)
     w.writes.length = 0
     await $.tool.call({ tool: 'Bash', command: 'ls' } as never)
+    // The write at the start of a dialog is not awaited: give one the time to land.
+    await w.clock.settle()
     expect(w.writes).toEqual([])
   })
 

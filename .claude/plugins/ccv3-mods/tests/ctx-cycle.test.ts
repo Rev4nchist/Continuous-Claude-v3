@@ -2182,8 +2182,10 @@ describe('ctx-cycle one question for each level (engine)', () => {
     const { o, w } = await unanswered($, on, 620_000, AT_40)
     expect(await asksAt($, w, o, 200_000)).toBe(1)
     expect(levelOf(w)).toBe(0)
+    // Before he types: his prompt clears the mark too.
+    expect((w.kv.get(KEY)?.value as { unanswered?: number }).unanswered).toBeUndefined()
     await type($)
-    expect(w.kv.get(KEY)?.value).not.toHaveProperty('unanswered')
+    expect(levelOf(w)).toBe(0)
     expect(await asksAt($, w, o, 450_000)).toBe(2)
   })
 
