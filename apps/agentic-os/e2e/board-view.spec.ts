@@ -1,3 +1,5 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -7,7 +9,7 @@ import { BOARD_COLUMN_KEYS, needsDaveOf, type BoardProblem, type BoardView } fro
 import type { ListedIds } from '../src/lib/listed-id-mask';
 import { readCardView } from '../src/server/queries/board-card';
 import {
-  TITLE_MAX, answerBoard, boardGuard, createBoardStore, createFailureLog, listedOrStop, nameLookup, readActivityView, readyPrsOf, type BoardContext, type BoardReads,
+  TITLE_MAX, answerBoard, boardGuard, checkedNames, createBoardStore, createFailureLog, listedOrStop, nameLookup, readActivityView, readyPrsOf, type BoardContext, type BoardReads,
 } from '../src/server/queries/board-view';
 import type { PrFeedView, PrRowView } from '../src/server/queries/pr-feed-parse';
 import { BOARD_CONTRACT, BoardUnavailable, createBoardLoader, type BoardModules } from '../src/server/sources/board-shared';
@@ -383,6 +385,33 @@ test('17 a key that is no board gives an empty board and does not grow the store
   expect(store.size()).toBe(1);
 });
 
+/**
+ * The board list ends at 50 (CAPS.boards of board-read.mjs), so it cannot say that a board does not exist (review of pull request 1199). The real
+ * readBoards runs here on a made-up database with 51 boards, which answers the list with its LIMIT, and any other statement with the board it asks for.
+ */
+async function manyBoards(count: number) {
+  const { context } = await fakeContext({ board: rawBoard([]) });
+  const { read } = await createBoardLoader(REAL)();
+  const keys = Array.from({ length: count }, (_, i) => `made-up-${String(i + 1).padStart(3, '0')}`);
+  const asked: string[] = [];
+  context.modules.read.readBoards = read.readBoards;
+  context.db = { query: async (sql, params = []) => {
+    if (sql.includes('to_regclass')) return { rows: [{ now: TIME, has_dep: true, has_0007: false }] };
+    asked.push(sql);
+    const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? Infinity);
+    return { rows: keys.filter((key) => params.length === 0 || params.includes(key)).slice(0, limit).map((project) => ({ project, open: 1 })) };
+  } };
+  return { store: createBoardStore(async () => context), asked };
+}
+
+test('31 board 51 is a board, and a key that is none stays unknown', async () => {
+  // Breaks when "is there such a board" is answered from the list, which stops at 50.
+  const { store } = await manyBoards(51);
+  expect([await store.knows('made-up-050'), await store.knows('made-up-051'), await store.knows('made-up-052')]).toEqual([true, true, false]);
+  const whole = await manyBoards(3);
+  expect([await whole.store.knows('made-up-004'), whole.asked.length], 'a list that is not full holds every board: one read is enough').toEqual([false, 1]);
+});
+
 // ---------------------------------------------------------------- the answers of the route
 
 /** Reads that note what they were asked for. There is no card. */
@@ -554,6 +583,71 @@ test('27 while the database is away, a listed card and any other card get the sa
   const reads: BoardReads = { ...noteReads().reads, card: (project, id) => readCardView(context, project, id) };
   const answers = await Promise.all([`fix-${COMMENT}`, `pr-${PR}`, 'fix-1000000001'].map((card) => answerBoard(new URLSearchParams({ part: 'card', card }), reads, silent)));
   expect(answers.map((a) => [a.status, (a.body as BoardProblem).code])).toEqual([[503, 'database'], [503, 'database'], [503, 'database']]);
+});
+
+// ---------------------------------------------------------------- the files of the session names (review of pull request 1199)
+
+/**
+ * The names stand in one small file for each session, written by the hooks. Ways the read of one can go wrong:
+ *   28 a link in the folder makes the page show the "name" of any other JSON file on the disk
+ *   29 a file of any size is read whole, or something that is no file is opened
+ *   30 a board with very many holders reads one file for each of them on every poll
+ */
+const sid = (n: number): string => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
+
+/** A folder with name files, and the reader that the app uses for it. */
+function nameFolder() {
+  const dir = mkdtempSync(join(tmpdir(), 'agentic-os-names-'));
+  const write = (id: string, value: unknown) => writeFileSync(join(dir, `${id}.json`), JSON.stringify(value));
+  return { dir, write, read: checkedNames(dir), remove: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('28 a session name is not read through a link', async () => {
+  // Breaks when the file is opened with no lstat before it.
+  const { dir, write, read, remove } = nameFolder();
+  try {
+    write(sid(1), { name: 'lion' });
+    writeFileSync(join(dir, 'other-file.txt'), JSON.stringify({ name: 'not a session' }));
+    let linked = true;
+    try {
+      symlinkSync(join(dir, 'other-file.txt'), join(dir, `${sid(2)}.json`), 'file');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+      linked = false;
+    }
+    test.skip(!linked, 'Creating a symbolic link needs a privilege this account lacks (EPERM).');
+    expect([read(sid(1)), read(sid(2)) ?? null]).toEqual(['lion', null]);
+  } finally {
+    remove();
+  }
+});
+
+test('29 a name file over 16 KiB, a folder in its place, a broken file and a bad id give no name', async () => {
+  // Breaks when one of the checks of identity-names.ts is missing here.
+  const { dir, write, read, remove } = nameFolder();
+  try {
+    write(sid(1), { name: 'big', filler: 'x'.repeat(16 * 1024) });
+    mkdirSync(join(dir, `${sid(2)}.json`));
+    writeFileSync(join(dir, `${sid(3)}.json`), '{');
+    write(sid(4), ['name']);
+    write(sid(5), { name: 'edge', filler: 'x'.repeat(16 * 1024 - 27) });
+    expect([sid(1), sid(2), sid(3), sid(4), '../other-file', ''].map((id) => read(id) ?? null)).toEqual([null, null, null, null, null, null]);
+    expect(read(sid(5)), 'control: a file of just 16 KiB').toBe('edge');
+  } finally {
+    remove();
+  }
+});
+
+test('30 one read opens at most 300 name files', async () => {
+  // Breaks when the number of files has no limit. The page then shows the first 8 characters of the id, as for a session with no name.
+  const { write, read, remove } = nameFolder();
+  try {
+    for (let n = 1; n <= 301; n += 1) write(sid(n), { name: `n${n}` });
+    const names = Array.from({ length: 301 }, (_, i) => read(sid(i + 1)) ?? null);
+    expect([names[299], names[300], read(sid(1))]).toEqual(['n300', null, 'n1']);
+  } finally {
+    remove();
+  }
 });
 
 test('a lane id with an invisible character cannot be opened, and a value that is no plain object is not turned into an empty one', async () => {
