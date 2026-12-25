@@ -28,7 +28,7 @@
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { checkGoldShape, countIdsIn, holdoutIdsOf } from '../github/lib/holdout-ids.mjs';
+import { checkGoldShape, checkHoldoutShape, countIdsIn, holdoutIdsOf } from '../github/lib/holdout-ids.mjs';
 
 export const DATASET_REL = '.claudedocs/2026-11-01-pr-review-dataset.json';
 export const EVAL_CONFIG_REL = 'scripts/eval/review-eval/config.json';
@@ -49,7 +49,6 @@ const LINE_JSON = 'render-board: a JSON data block of the page does not parse; n
 // Every hex run of 7 or more: the run set of countIdsIn (holdout-ids.mjs hexRuns). A run over 40 holds a sha anywhere inside it.
 const HEX_RUN = /(?<![0-9a-f])[0-9a-f]{7,}(?![0-9a-f])/gi;
 const DIGIT_RUN = /\d+/g;
-const KEY_RUN = /\d+:\d+/g;
 const isShaId = (id) => /^[0-9a-f]{7,40}$/i.test(id) && /[a-f]/i.test(id);
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -74,15 +73,22 @@ export function readIdList(root, read = (p) => readFileSync(p, 'utf8'), list = (
     if (err && err.code === 'ENOENT') throw listError('absent', MSG_ABSENT);
     throw listError('bad', MSG_BAD);
   }
+  let ds;
+  let cfg;
   let ids;
   try {
-    const ds = JSON.parse(datasetText);
-    const cfg = JSON.parse(read(join(root, EVAL_CONFIG_REL)));
+    ds = JSON.parse(datasetText);
+    cfg = JSON.parse(read(join(root, EVAL_CONFIG_REL)));
     ids = holdoutIdsOf(ds, cfg);
   } catch {
     throw listError('bad', MSG_BAD);
   }
-  if (!Array.isArray(ids) || ids.length === 0) throw listError('empty', MSG_EMPTY);
+  if (!Array.isArray(ids) || ids.length === 0) throw listError('empty', MSG_EMPTY); // before the shape check: an empty list stays "empty"
+  try {
+    checkHoldoutShape(ds, cfg); // a renamed field gives a short list that passes ids unseen
+  } catch {
+    throw listError('bad', MSG_BAD);
+  }
   return [...new Set([...ids, ...readGoldIds(root, read, list)])];
 }
 
@@ -140,30 +146,27 @@ function replaceWhere(text, re, listed) {
 
 /**
  * The text with every listed id replaced by TOKEN, and how many were replaced. Pure: no file, no output. Exactly as wide as countIdsIn (card
- * coord-board-mask-ids, seat ruling: parity): the masked text has a count of 0, and a text with a count of 0 is not changed. Four passes,
+ * coord-board-mask-ids, seat ruling: parity): the masked text has a count of 0, and a text with a count of 0 is not changed. Three passes,
  * longest form first:
- *   1. the digit keys <pr>:<id>;
- *   2. every other id that is not digits and not a sha (a non-digit comment id, a <pr>:<string id> key), longest first, in any letter case,
- *      where the tokenHit boundary of countIdsIn holds (no 0-9, a-f or ':' on either side);
- *   3. the shas: every hex run of 7 or more that the sha rule accepts (shaHit), the whole run;
- *   4. the digit ids, only where countIdsIn accepts the run in its place (a short number after #, PR, pull/; a long id anywhere).
+ *   1. every id that is not digits and not a sha (a <pr>:<id> key, a non-digit comment id), longest first, in any letter case, where the
+ *      tokenHit boundary of countIdsIn holds (no 0-9 and no a-f on either side). Each key is searched on its own: "7:<key>" holds the key;
+ *   2. the shas: every hex run of 7 or more that the sha rule accepts (shaHit), the whole run;
+ *   3. the digit ids, only where countIdsIn accepts the run in its place (a short number after #, PR, pull/; a long id anywhere).
  */
 export function maskListed(text, ids) {
   const src = String(text ?? '');
   if (src === '' || !Array.isArray(ids) || ids.length === 0) return { text: src, masked: 0 };
   const shas = shasOf(ids);
-  const keys = new Set(ids.filter((id) => /^\d+:\d+$/.test(id)));
   const digits = new Set(ids.filter((id) => /^\d+$/.test(id)));
   const words = ids
-    .filter((id) => typeof id === 'string' && id !== '' && !isShaId(id) && !/^\d+$/.test(id) && !/^\d+:\d+$/.test(id))
+    .filter((id) => typeof id === 'string' && id !== '' && !isShaId(id) && !/^\d+$/.test(id))
     .sort((a, b) => b.length - a.length);
   let total = 0;
 
-  let out = replaceWhere(src, KEY_RUN, (m) => keys.has(m));
-  total += out.n;
+  let out = { text: src, n: 0 };
   for (const w of words) {
     // 'u' too: the matcher lowercases with toLowerCase, which folds the Kelvin sign to k; /i alone does not (critic pass 2, item 6).
-    out = replaceWhere(out.text, new RegExp(`(?<![0-9a-f:])${escapeRe(w)}(?![0-9a-f:])`, 'giu'), () => true);
+    out = replaceWhere(out.text, new RegExp(`(?<![0-9a-f])${escapeRe(w)}(?![0-9a-f])`, 'giu'), () => true);
     total += out.n;
   }
   out = replaceWhere(out.text, HEX_RUN, (m) => shaHit(m, shas));
