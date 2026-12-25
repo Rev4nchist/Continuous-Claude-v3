@@ -1,3 +1,5 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -6,6 +8,7 @@ import { expect, test } from '@playwright/test';
 import { BOARD_COLUMN_KEYS, needsDaveOf, type BoardProblem, type BoardView } from '../src/lib/board-types';
 import type { ListedIds } from '../src/lib/listed-id-mask';
 import { readCardView } from '../src/server/queries/board-card';
+import * as boardViewModule from '../src/server/queries/board-view';
 import {
   TITLE_MAX, answerBoard, boardGuard, createBoardStore, createFailureLog, listedOrStop, nameLookup, readActivityView, readyPrsOf, type BoardContext, type BoardReads,
 } from '../src/server/queries/board-view';
@@ -554,6 +557,68 @@ test('27 while the database is away, a listed card and any other card get the sa
   const reads: BoardReads = { ...noteReads().reads, card: (project, id) => readCardView(context, project, id) };
   const answers = await Promise.all([`fix-${COMMENT}`, `pr-${PR}`, 'fix-1000000001'].map((card) => answerBoard(new URLSearchParams({ part: 'card', card }), reads, silent)));
   expect(answers.map((a) => [a.status, (a.body as BoardProblem).code])).toEqual([[503, 'database'], [503, 'database'], [503, 'database']]);
+});
+
+// ---------------------------------------------------------------- the files of the session names (review of pull request 1199)
+
+/**
+ * The names stand in one small file for each session, written by the hooks. Ways the read of one can go wrong:
+ *   28 a link in the folder makes the page show the "name" of any other JSON file on the disk
+ *   29 a file of any size is read whole, or something that is no file is opened
+ *   30 a board with very many holders reads one file for each of them on every poll
+ */
+type ReadName = (sessionId: string) => unknown;
+const sid = (n: number): string => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
+
+/** A folder with name files, and the reader that the app uses for it. */
+async function nameFolder() {
+  const dir = mkdtempSync(join(tmpdir(), 'agentic-os-names-'));
+  const { label } = await createBoardLoader(REAL)();
+  const { checkedNames } = boardViewModule as { checkedNames?: (folder: string) => ReadName };
+  const present: ReadName = (id) => label.readIdentity(id, dir)?.name; // the reader of today, as appBoardContext calls it
+  const write = (id: string, value: unknown) => writeFileSync(join(dir, `${id}.json`), JSON.stringify(value));
+  return { dir, write, read: checkedNames ? checkedNames(dir) : present, remove: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('28 a session name is not read through a link', async () => {
+  // Breaks when the file is opened with no lstat before it.
+  const { dir, write, read, remove } = await nameFolder();
+  try {
+    write(sid(1), { name: 'lion' });
+    writeFileSync(join(dir, 'other-file.txt'), JSON.stringify({ name: 'not a session' }));
+    symlinkSync(join(dir, 'other-file.txt'), join(dir, `${sid(2)}.json`), 'file');
+    expect([read(sid(1)), read(sid(2)) ?? null]).toEqual(['lion', null]);
+  } finally {
+    remove();
+  }
+});
+
+test('29 a name file over 16 KiB, a folder in its place, a broken file and a bad id give no name', async () => {
+  // Breaks when one of the checks of identity-names.ts is missing here.
+  const { dir, write, read, remove } = await nameFolder();
+  try {
+    write(sid(1), { name: 'big', filler: 'x'.repeat(16 * 1024) });
+    mkdirSync(join(dir, `${sid(2)}.json`));
+    writeFileSync(join(dir, `${sid(3)}.json`), '{');
+    write(sid(4), ['name']);
+    write(sid(5), { name: 'edge', filler: 'x'.repeat(16 * 1024 - 27) });
+    expect([sid(1), sid(2), sid(3), sid(4), '../other-file', ''].map((id) => read(id) ?? null)).toEqual([null, null, null, null, null, null]);
+    expect(read(sid(5)), 'control: a file of just 16 KiB').toBe('edge');
+  } finally {
+    remove();
+  }
+});
+
+test('30 one read opens at most 300 name files', async () => {
+  // Breaks when the number of files has no limit. The page then shows the first 8 characters of the id, as for a session with no name.
+  const { write, read, remove } = await nameFolder();
+  try {
+    for (let n = 1; n <= 301; n += 1) write(sid(n), { name: `n${n}` });
+    const names = Array.from({ length: 301 }, (_, i) => read(sid(i + 1)) ?? null);
+    expect([names[299], names[300], read(sid(1))]).toEqual(['n300', null, 'n1']);
+  } finally {
+    remove();
+  }
 });
 
 test('a lane id with an invisible character cannot be opened, and a value that is no plain object is not turned into an empty one', async () => {
