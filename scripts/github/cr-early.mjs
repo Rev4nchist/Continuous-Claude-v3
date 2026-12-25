@@ -70,7 +70,7 @@ function refusal({ treeClean, goHead, head, v710Exit, rows }) {
 
 const readPasses = (r) => r.freeGB >= MIN_FREE_GB && r.loadPct < MAX_LOAD;
 
-/** Stop the live review child. By pid first: a closed terminal gives node about 5 s, and the tree walk takes that long. */
+/** Stop the live review child. By pid first: a closed terminal gives node about 5 s, and each table read of the tree walk can take that long. */
 const stopReviewChild = () => killActiveCr((c) => {
   try { process.kill(c.pid, 'SIGKILL'); } catch { /* gone already */ }
   killChild(c);

@@ -11,7 +11,7 @@
 //                                        ['api', 'repos/<repo>/pulls?state=open&per_page=100&page=<n>']
 //                                        ['api', '--paginate', '--slurp', 'repos/<repo>/pulls/<n>/files?per_page=100']  (slurp: an array of pages)
 //   deps.runStatus(pr, { repo, timeoutMs }) -> { status, stdout, stderr, timedOut?, pid? }  (review-status.mjs <pr> --json as a child;
-//                                        timedOut true means the 60 s timer fired: the script then calls deps.killTree(pid))
+//                                        timedOut true means the 60 s timer fired: the script then calls deps.killTree(pid, { born }))
 //   deps.killTree(pid), deps.readConfig() -> the parsed review-router.config.json, deps.rename(from, to), deps.log(line), deps.err(line)
 // Exit codes: 0 written (or skipped by a live lock), 10 gh abort with the old file kept, 1 write failure.
 //

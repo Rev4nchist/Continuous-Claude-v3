@@ -50,7 +50,7 @@ import { fileURLToPath } from 'node:url';
 import { withLock } from './lib/file-lock.mjs';
 import { filterFindingPaths, repairJsonText } from './lib/findings-repair.mjs';
 import { acquireGrokSlot } from './lib/grok-slots.mjs';
-import { killTree } from './lib/proc.mjs';
+import { killTree, recordBorn } from './lib/proc.mjs';
 
 export const EXIT = { OK: 0, FAILED: 1, REFUSED: 2, CAP: 3 };
 /** The fixed reason word of the refusal for a range with no reviewable file. It is the start of `reason` and the value of `reasonCode`. */
@@ -897,7 +897,7 @@ function spawnAgent({ command, args, cwd, timeoutMs, env = process.env }, { spaw
     try {
       const spawnedFrom = Date.now();
       child = spawnFn(command, args, { cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
-      born = [spawnedFrom, Date.now()];
+      born = recordBorn(child, spawnedFrom);
     } catch (err) {
       error = String(err.message);
       finish(null);

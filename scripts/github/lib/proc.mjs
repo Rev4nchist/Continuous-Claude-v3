@@ -15,6 +15,7 @@ export function processTable(pids) {
   const started = `$(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 })`;
   const query = `Get-CimInstance Win32_Process ${filter}| ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, ${started} }`;
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', query], { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
+  if (r.error || r.status !== 0) process.stderr.write('killTree: the process table could not be read; a process tree may still run\n');
   const rows = new Map();
   for (const line of (r.stdout ?? '').split(/\r?\n/)) {
     const [pid, parent, at] = line.trim().split(' ').map(Number);
@@ -37,7 +38,7 @@ function protectedPids(rows, self) {
   return safe;
 }
 
-/** The pids to stop, children first. born is [before the spawn, after the spawn] of the root, or null. */
+/** The pids to stop, children first. born is [before the spawn, after the spawn, exit seen (optional)] of the root, or null. */
 function planTree(rows, pid, born, self) {
   const safe = protectedPids(rows, self);
   const root = rows.get(pid);
@@ -48,7 +49,8 @@ function planTree(rows, pid, born, self) {
   for (const [id, { parent }] of rows) kids.set(parent, [...(kids.get(parent) ?? []), id]);
   const seen = new Set([pid]);
   const plan = [];
-  // A child counts only when it started in [from, to). For a gone or reused root: since our spawn, and before the new owner.
+  // A child counts only when it started in [from, to). For a gone or reused root: since our spawn, before our exit was seen
+  // (the number is free from then on) and before the new owner.
   const walk = (p, from, to) => {
     for (const c of kids.get(p) ?? []) {
       const { started } = rows.get(c);
@@ -59,7 +61,7 @@ function planTree(rows, pid, born, self) {
     }
   };
   if (ours) walk(pid, root.started, Infinity);
-  else walk(pid, born[0] - SLACK_MS, root?.started ?? Infinity);
+  else walk(pid, born[0] - SLACK_MS, Math.min(root?.started ?? Infinity, born[2] === undefined ? Infinity : born[2] + SLACK_MS));
   if (ours) plan.push(pid);
   return plan;
 }
@@ -83,6 +85,17 @@ export function killTree(pid, { born = null, platform = process.platform, table 
   if (!plan.length) return;
   const now = table(plan);
   for (const p of plan) if (now.get(p)?.started === rows.get(p).started) stop(p);
+}
+
+/**
+ * Records on a child handle when it was spawned (`from` is Date.now() before the spawn) and, later, when its exit was seen.
+ * Call it right after the spawn. Returns the array, which the exit adds to.
+ */
+export function recordBorn(child, from) {
+  const born = [from, Date.now()];
+  child.born = born;
+  child.once?.('exit', () => { born[2] = Date.now(); });
+  return born;
 }
 
 /** killTree for a child handle whose spawn site recorded `born` on it. */

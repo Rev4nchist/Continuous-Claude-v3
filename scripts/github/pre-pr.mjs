@@ -128,7 +128,7 @@ import { netCheck } from './lib/net-check.mjs';
 import { findOsv as defaultFindOsv, osvAdvisory } from './lib/osv-advisory.mjs';
 import { findPssa as defaultFindPssa, pssaAdvisory } from './lib/pssa-advisory.mjs';
 import { findZizmor as defaultFindZizmor, zizmorAdvisory } from './lib/zizmor-advisory.mjs';
-import { killChild, killTree } from './lib/proc.mjs';
+import { killChild, killTree, recordBorn } from './lib/proc.mjs';
 import { withLock } from './lib/file-lock.mjs';
 import { childEnv, envPrefix, envStep } from './lib/env-step.mjs';
 import { primaryRoot, primaryRootStrict } from '../lib/resolve-deps.mjs';
@@ -1249,7 +1249,7 @@ export function defaultExecAsync(spec) {
     try {
       child = spawn(s.cmd, s.args, { cwd: spec.cwd, windowsHide: true, shell: false, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env } : {}) });
     } catch (err) { fail(String(err.message)); return; }
-    child.born = [spawnedFrom, Date.now()];
+    recordBorn(child, spawnedFrom);
     activeGates.add(child);
     const bufs = { out: [], err: [] };
     const sizes = { out: 0, err: 0 };
@@ -1626,7 +1626,7 @@ export function defaultCrRunner({ cwd, args, timeoutMs, streamTo = null, onTick 
       finish(null);
       return;
     }
-    child.born = [spawnedFrom, Date.now()];
+    recordBorn(child, spawnedFrom);
     closeFds(); // the child holds its own copies of the two files
     activeCr = child;
     crChildren.add(child);
@@ -3248,7 +3248,7 @@ export function installRunLockHandlers({ handle = handleRunSignal } = {}) {
   const signals = [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ...(process.platform === 'win32' ? [['SIGBREAK', 149]] : [])];
   for (const [signal, code] of signals) {
     // Order (seat ruling 11:56, card coord-prepr-close-in-gate): Windows ends node about 5 s after CTRL_CLOSE and the tree walk reads the process
-    // table for about 5 s. So: 1. the live children by pid (instant), 2. the END row and the lock (file work, milliseconds), 3. the tree walk.
+    // table for about 5 s, two times when there is something to stop. So: 1. the live children by pid (instant), 2. the END row and the lock (file work, milliseconds), 3. the tree walk.
     // The carried-row drop sits between 2 and 3 (handleRunSignal).
     on(signal, () => handle(code));
   }

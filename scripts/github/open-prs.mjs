@@ -30,7 +30,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bandOf } from './review-router.mjs';
-import { killTree as killProcessTree } from './lib/proc.mjs';
+import { killTree as killProcessTree, recordBorn } from './lib/proc.mjs';
 import { pidAlive } from './lib/file-lock.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -416,7 +416,7 @@ export function runChild(command, args, timeoutMs) {
   return new Promise((resolve) => {
     const spawnedFrom = Date.now();
     const child = spawn(command, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: ghEnv(), detached: process.platform !== 'win32' });
-    const born = [spawnedFrom, Date.now()];
+    const born = recordBorn(child, spawnedFrom);
     let stdout = '';
     let stderr = '';
     let timer = null;
