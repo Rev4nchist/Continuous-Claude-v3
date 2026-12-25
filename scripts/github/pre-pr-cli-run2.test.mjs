@@ -452,7 +452,10 @@ test('RN24: a config on main that cannot be read, a folder with no main, or "on"
   for (const [text, ref] of [['{not json', FORK_MAIN], ['[]', FORK_MAIN], [null, FORK_MAIN], [ON, LOCAL_MAIN]]) {
     const f = fixture({ runs: 1 });
     mainSays(f.root, text, { mine: ON, ref });
-    assert.equal(peekOf(f).needed, true, `${text} on ${ref}`);
+    const { counter } = crPaths(f.root, BRANCH); // a local main gives the counter file another name
+    if (counter !== f.counter) cpSync(f.counter, counter);
+    const peek = peekOf(f);
+    assert.deepEqual([peek.needed, peek.reason], [true, 'run 2: new code since the last reviewed head'], `${text} on ${ref}`);
     const r = await runCodeRabbit(opts(f));
     assert.equal(r.status, 'FAIL', `${text} on ${ref}`);
     assert.match(r.detail, /no Dave tap for CLI review run 2/);
@@ -513,7 +516,7 @@ test('RN26: run 2 starts with no question one time for each branch: after such a
 
 test('RN27: a billed run 2 with no question has the mark in the paid ledger; one with a tap has no such key and no such note', async () => {
   freshStore();
-  const billed = { ...DONE, usageCost: { billedFilesCount: 4, costCents: 100, unitPriceCents: 25, billingMethod: 'usage_credits' } };
+  const billed = { ...DONE, usageCost: { billedFilesCount: 2, costCents: 50, unitPriceCents: 25, billingMethod: 'usage_credits' } };
   for (const [main, want] of [[ON, true], [SHADOW, undefined]]) {
     const f = fixture({ runs: 1 });
     mainSays(f.root, main);
@@ -521,7 +524,7 @@ test('RN27: a billed run 2 with no question has the mark in the paid ledger; one
     const r = await runCodeRabbit(opts(f, { runner, claimRun2: () => ({ ok: true, tapAt: 'x' }) }));
     assert.equal(r.status, 'PASS', JSON.stringify(r));
     const rows = readFileSync(f.ledgerPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-    assert.deepEqual(rows.map((row) => [row.cost, row.standing, Object.hasOwn(row, 'standing')]), [[1, want, want === true]], String(main));
+    assert.deepEqual(rows.map((row) => [row.cost, row.standing, Object.hasOwn(row, 'standing')]), [[0.5, want, want === true]], String(main));
     assert.equal(r.notes.some((n) => /starts with no question/.test(n)), want === true, String(main));
   }
 });
