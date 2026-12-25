@@ -5,6 +5,8 @@ import { maskSnapshot } from '@/lib/snapshot-mask';
 import type { DayReaders } from '@/lib/day-readers';
 import type { WaitingList } from '@/lib/waiting-list';
 
+import { coreReads } from '@/server/queries/core-reads';
+import { unavailableOf } from '@/server/queries/detail-reason';
 import {
   getActiveLaneCount,
   getFleetSessions,
@@ -140,10 +142,18 @@ export type SpendView = Omit<SpendFoldView, 'bySession'> & { bySession: SpendSes
 export type CoreReads = {
   /** The live roster, and its join with the state files and the held lanes. */
   sessions: boolean;
+  /** The live roster alone. What is folded from it and the state files (quota, spend) needs no join. */
+  roster: boolean;
   /** The lanes each session holds. */
   heldLanes: boolean;
   /** The count of active lanes. */
   activeLanes: boolean;
+  /** The lookup of quiet sessions. Their asks count, so "nothing waits" needs it. */
+  quietAsks: boolean;
+  /** The folder of session state files: asks, briefs, plans, watched PRs and cost all come from it. */
+  stateFiles: boolean;
+  /** The project overview: the unmatched panel and the accounting bar come from it. */
+  fleetOverview: boolean;
 };
 
 export type MissionControlSnapshot = {
@@ -221,7 +231,8 @@ export type MissionControlSnapshot = {
 
 const NO_FILES: StateFiles = {
   snapshots: [],
-  stats: { dir: '', filesSeen: 0, unreadable: 0, oversize: 0, tooMany: 0, dirUnreadable: false },
+  // Used only when the read threw: the folder was not read.
+  stats: { dir: '', filesSeen: 0, unreadable: 0, oversize: 0, tooMany: 0, dirUnreadable: true },
 };
 
 const NO_FLEET: FleetSessions = {
@@ -229,6 +240,7 @@ const NO_FLEET: FleetSessions = {
   ready: [],
   join: { matched: 0, quiet: 0, noSessionRow: 0, droppedEnded: 0, droppedStale: 0, unchecked: 0, lookupFailed: 0 },
   prs: [],
+  quietAsksRead: false,
 };
 
 /**
@@ -412,7 +424,7 @@ export async function getMissionControlSnapshot(
   const { waiting, day } = await homeRead;
 
   const snapshot: MissionControlSnapshot = {
-    reads: { sessions: activeRead.ok && joined.ok, heldLanes: heldLanes.ok, activeLanes: lanes.ok },
+    reads: coreReads({ activeRead, joined, heldLanes, lanes, files, fleetRead }),
     waiting,
     day,
     fleet,
@@ -432,12 +444,7 @@ export async function getMissionControlSnapshot(
     detail: detailResult?.ok && detailResult.value.detail
       ? { ...detailResult.value.detail, laneNotes: laneNotesForSession(laneNotes.lanes, detailResult.value.detail.id) }
       : null,
-    // A detail read that throws shows as "unknown id", so the panel never waits on it forever.
-    detailUnavailable: !detailResult
-      ? null
-      : detailResult.ok
-        ? detailResult.value.unavailable
-        : { id: sessionId as string, reason: 'unknown id' },
+    detailUnavailable: unavailableOf(detailResult, sessionId),
     prs: sessions.prs,
     board,
     work,

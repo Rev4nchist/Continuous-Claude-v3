@@ -2,7 +2,7 @@ import type { CoreReads, SessionCard } from '@/server/queries/mission-control';
 
 import { cn } from '@/lib/utils';
 
-import { ALL_READ, chipTone, chipWord, formatAgo, formatLease, leaseTone, waitingLine } from './format';
+import { ALL_READ, chipTone, chipWord, formatAgo, formatLease, leaseTone, NOT_CHECKED, waitingLine } from './format';
 import { SessionLabel } from './SessionLabel';
 
 /** A state file older than this is shown as stale on the card. */
@@ -90,6 +90,7 @@ export function SessionCards({
                 selected={card.id === selectedId}
                 onSelect={onSelect}
                 lanesRead={reads.heldLanes}
+                filesRead={reads.stateFiles}
               />
             ))}
           </ul>
@@ -104,12 +105,16 @@ function SessionCardItem({
   selected,
   onSelect,
   lanesRead,
+  filesRead,
 }: {
   card: SessionCard;
   selected: boolean;
   onSelect: (id: string) => void;
   lanesRead: boolean;
+  filesRead: boolean;
 }) {
+  // A lane title outranks a goal parsed from a prompt: with the lanes not read, the parsed one is not known to be the goal.
+  const goal = !lanesRead && card.goalSource === 'parsed' ? null : card.goal;
   // One rule for "waits on Dave": an open, fresh ask. The Ready for Dave strip and the Needs Dave tile use it
   // too (fleet-sessions.ts). The chip alone does not count: it is a state word, not a question.
   const waiting = card.askOpen > 0;
@@ -174,12 +179,12 @@ function SessionCardItem({
         <span
           data-testid="session-card-goal"
           data-goal-source={card.goalSource}
-          title={card.goal ?? undefined}
-          className={cn('min-w-0 flex-1 truncate', card.goal === null && 'text-muted-foreground')}
+          title={goal ?? undefined}
+          className={cn('min-w-0 flex-1 truncate', goal === null && 'text-muted-foreground')}
         >
-          {card.goal ?? (lanesRead ? 'No goal yet' : 'Goal not checked')}
+          {goal ?? (lanesRead && filesRead ? 'No goal yet' : 'Goal not checked')}
         </span>{' '}
-        {(card.goalSource === 'lane' || card.goalSource === 'parsed') && (
+        {goal !== null && (card.goalSource === 'lane' || card.goalSource === 'parsed') && (
           <span data-testid="session-card-goal-tag" className="shrink-0 text-[0.6875rem] text-muted-foreground">
             {`[${card.goalSource}]`}
           </span>
@@ -192,7 +197,7 @@ function SessionCardItem({
           data-waiting={waiting ? 'true' : 'false'}
           className={waiting ? 'font-medium text-warn' : 'text-muted-foreground'}
         >
-          {waitingLine(waiting, card.chip)}
+          {filesRead ? waitingLine(waiting, card.chip) : 'Asks not checked'}
         </span>{' '}
         <span data-testid="session-card-heartbeat" className="text-muted-foreground">
           {`last prompt ${formatAgo(card.heartbeatSecondsAgo)}`}
@@ -229,7 +234,7 @@ function SessionCardItem({
       </span>{' '}
       {!card.hasBrief && (
         <span className="block text-xs text-muted-foreground">
-          No brief yet{' '}
+          {filesRead ? 'No brief yet' : 'Brief not checked'}{' '}
           {!showCounts && card.ctxPct !== null && (
             <span className="ml-2 font-mono">{`ctx ${card.ctxPct}%`}</span>
           )}
@@ -282,7 +287,9 @@ function SessionCardItem({
       <span className="flex min-w-0 items-baseline gap-2 text-xs">
         <RowLabel testId="session-card-label-answered">ANSWERED</RowLabel>{' '}
         <span data-testid="session-card-answered" className="min-w-0 flex-1 text-muted-foreground">
-          {card.answered.decision === null && card.answered.cleared === 0 ? (
+          {!filesRead ? (
+            NOT_CHECKED
+          ) : card.answered.decision === null && card.answered.cleared === 0 ? (
             'nothing recorded'
           ) : (
             <>

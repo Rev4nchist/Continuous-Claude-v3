@@ -47,7 +47,7 @@ export async function joinSnapshots(
   liveIds: Set<string>,
   endedIds: Set<string>,
   lookup: (ids: string[]) => Promise<Map<string, LookupRow> | null>,
-): Promise<{ join: JoinStats; quietRows: Map<string, LookupRow> }> {
+): Promise<{ join: JoinStats; quietRows: Map<string, LookupRow>; lookupOk: boolean }> {
   const join: JoinStats = {
     matched: 0,
     quiet: 0,
@@ -100,7 +100,8 @@ export async function joinSnapshots(
       }
     }
   }
-  return { join, quietRows };
+  // False only for a failed query. The cap (`unchecked`) is a limit, not a failure.
+  return { join, quietRows, lookupOk: known !== null };
 }
 
 /** The "Session state files" row of the source list: the reader's counts and the join's counts. */
