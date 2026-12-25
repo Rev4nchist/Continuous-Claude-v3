@@ -1,10 +1,16 @@
 // Process-tree helpers shared by the review tools (pre-pr, cr-early, cursor-review, open-prs, the eval seed).
 // Windows gives old pid numbers again, so a parent number alone does not prove a child: every rule here also reads the start time
-// (card killtree-start-time). When a start time cannot be read, the process is left alone.
+// (card killtree-start-time). When a start time cannot be read, the process is left alone. One exception: a killTree call with no
+// `born` takes a live root by its number. Every caller in these tools passes `born`.
 import { spawnSync } from 'node:child_process';
 
 /** The clock of Date.now() and the start time of the process table are not read at the same instant. */
 const SLACK_MS = 100;
+/** The kernel stamps a start time at a clock tick of up to 16 ms: how far before the spawn a child of a gone root may seem to start. */
+const TICK_MS = 20;
+
+/** Node has seen this child end. Its number can belong to another process from then on. */
+const hasExited = (child) => (child.exitCode ?? child.signalCode ?? null) !== null;
 
 /**
  * Map of pid to { parent, started } from CIM through powershell (Windows only). started is Unix ms, or null when it cannot be read.
@@ -15,8 +21,11 @@ export function processTable(pids) {
   const started = `$(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 })`;
   const query = `Get-CimInstance Win32_Process ${filter}| ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, ${started} }`;
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', query], { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
-  if (r.error || r.status !== 0) process.stderr.write('killTree: the process table could not be read; a process tree may still run\n');
   const rows = new Map();
+  if (r.error || r.status !== 0) {
+    process.stderr.write('killTree: the process table could not be read; a process tree may still run\n');
+    return rows;
+  }
   for (const line of (r.stdout ?? '').split(/\r?\n/)) {
     const [pid, parent, at] = line.trim().split(' ').map(Number);
     if (Number.isInteger(pid) && Number.isInteger(parent) && pid > 0) rows.set(pid, { parent, started: at > 0 ? at : null });
@@ -45,7 +54,7 @@ function planTree(rows, pid, born, self) {
   if (safe.has(pid) || (root && root.started === null)) return [];
   // After its exit was seen the number is free, so a process that started later is not ours. No slack on that bound.
   const exitSeen = born?.[2] ?? Infinity;
-  const ours = Boolean(root) && (!born || (root.started >= born[0] - SLACK_MS && root.started <= Math.min(born[1] + SLACK_MS, exitSeen)));
+  const ours = Boolean(root) && (!born || (root.started >= born[0] - SLACK_MS && root.started <= born[1] + SLACK_MS && root.started < exitSeen));
   if (!ours && !born) return [];
   const kids = new Map();
   for (const [id, { parent }] of rows) kids.set(parent, [...(kids.get(parent) ?? []), id]);
@@ -63,7 +72,7 @@ function planTree(rows, pid, born, self) {
     }
   };
   if (ours) walk(pid, root.started, Infinity);
-  else walk(pid, born[0] - SLACK_MS, Math.min(root?.started ?? Infinity, exitSeen));
+  else walk(pid, born[0] - TICK_MS, Math.min(root?.started ?? Infinity, exitSeen));
   if (ours) plan.push(pid);
   return plan;
 }
@@ -75,13 +84,13 @@ function planTree(rows, pid, born, self) {
  * nothing. The planned rows are read a second time right before the stops. POSIX kills the process group (the child is spawned
  * detached, so it leads one). A pid that is already gone is ignored.
  */
-export function killTree(pid, { born = null, platform = process.platform, table = processTable, self = process.pid, kill = (p) => process.kill(p, 'SIGKILL') } = {}) {
+export function killTree(pid, { born = null, platform = process.platform, table = processTable, self = process.pid, kill = (p) => process.kill(p, 'SIGKILL'), exited = false } = {}) {
   const stop = (p) => { try { kill(p); } catch { /* already gone */ } };
+  if (!Number.isInteger(pid) || pid <= 0) return; // -0 is the group of this process
   if (platform !== 'win32') {
-    try { kill(-pid); } catch { stop(pid); }
+    try { kill(-pid); } catch { if (!exited) stop(pid); }
     return;
   }
-  if (!Number.isInteger(pid) || pid <= 0) return;
   const rows = table();
   const plan = planTree(rows, pid, born, self);
   if (!plan.length) return;
@@ -98,7 +107,10 @@ export function stopByHandle(child, { platform = process.platform, kill = (p) =>
     try { child.kill('SIGKILL'); } catch { /* already gone */ }
     return;
   }
-  try { kill(-child.pid); } catch { try { kill(child.pid); } catch { /* already gone */ } }
+  try { kill(-child.pid); } catch {
+    if (hasExited(child)) return;
+    try { kill(child.pid); } catch { /* already gone */ }
+  }
 }
 
 /**
@@ -114,5 +126,5 @@ export function recordBorn(child, from) {
 
 /** killTree for a child handle whose spawn site recorded `born` on it. */
 export function killChild(child, opts) {
-  killTree(child.pid, { born: child.born, ...opts });
+  killTree(child.pid, { born: child.born, exited: hasExited(child), ...opts });
 }

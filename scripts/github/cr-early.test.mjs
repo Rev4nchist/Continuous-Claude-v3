@@ -296,6 +296,9 @@ test('a signal stops the live review child on Windows by its handle', { skip: pr
     }
     return f.opts.runner(o);
   };
-  await early(f, { runner, proc });
-  assert.equal(calls[0], 'SIGKILL', JSON.stringify(calls));
+  const realKill = process.kill;
+  const byNumber = [];
+  process.kill = (pid, signal) => (pid === child.pid ? byNumber.push(signal) > 0 : realKill.call(process, pid, signal));
+  try { await early(f, { runner, proc }); } finally { process.kill = realKill; }
+  assert.deepEqual([calls[0], byNumber], ['SIGKILL', []], JSON.stringify(calls));
 });

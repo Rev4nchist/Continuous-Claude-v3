@@ -156,11 +156,15 @@ test('a handled signal stops a live child on Windows by its handle', { skip: pro
   const calls = [];
   const child = Object.assign(new EventEmitter(), { pid: 2 ** 30, stdout: new PassThrough(), stderr: new PassThrough(), kill: (signal) => calls.push(signal) });
   const run = defaultCrRunner({ cwd: mk('prepr-signal-'), args: REVIEW, timeoutMs: 60_000 }, { spawnFn: () => child, tickMs: 60_000 });
+  const realKill = process.kill;
+  const byNumber = [];
   try {
     const none = () => {};
+    process.kill = (pid) => { byNumber.push(pid); return true; };
     handleRunSignal(130, { endRow: none, release: none, keepTemp: none, killTrees: none, exit: none, root: null, headNow: () => null });
-    assert.deepEqual(calls, ['SIGKILL']);
+    assert.deepEqual([calls, byNumber], [['SIGKILL'], []]);
   } finally {
+    process.kill = realKill;
     child.emit('close', 0);
     await run;
   }
