@@ -1,7 +1,12 @@
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { register } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { expect, test } from '@playwright/test';
 
 import { DECISIONS_MAX_BYTES, decisionsOpenCount, parseDecisionsStore } from '../src/lib/decisions-parse';
-import { buildReaderSources, bytesRead, READER_IDS, readerSource, settleReader, stateFilesPartial, type ReaderOutcome } from '../src/lib/reader-sources';
+import { buildReaderSources, bytesRead, READER_IDS, readerSource, recentSkips, settleReader, stateFilesPartial, type ReaderOutcome, type SkippedFile } from '../src/lib/reader-sources';
 
 /**
  * Pure checks of the source rows of the readers (card agentic-os-readers, reader 6).
@@ -88,6 +93,25 @@ test.describe('rows that must not say ok when they are not (CodeRabbit CLI run 1
     expect(row.detail).not.toContain('someone');
   });
 
+  test('R11 a skipped file makes a read partial only when it is younger than 24 hours', () => {
+    // Breaks when the old files over the limit of 200 count: on 24 December 266 of 466 files were older than 6 days, every file of the last day was
+    // read, and the page still said "Open questions read in part".
+    const old = { unreadable: 1, oversize: 1, tooMany: 266, dirUnreadable: false };
+    const none = { unreadable: 0, oversize: 0, tooMany: 0 };
+    expect(stateFilesPartial({ ...old, recent: none })).toBeNull();
+    expect(stateFilesPartial({ ...old, recent: { ...none, tooMany: 3 } })).toBe('3 over the file limit');
+    expect(stateFilesPartial({ ...old, recent: { unreadable: 1, oversize: 1, tooMany: 0 } })).toBe('1 unreadable, 1 oversize');
+    expect(stateFilesPartial({ ...old, dirUnreadable: true, recent: none })).toBe('directory unreadable');
+  });
+
+  test('R12 the age of a skipped file is the time of its last write, and a file of just 24 hours is old', () => {
+    // Breaks when the limit is off by one, when a time in the future reads as old, or when two reasons are mixed up.
+    const HOUR = 60 * MIN;
+    const aged = (why: SkippedFile['why'], hours: number): SkippedFile => ({ why, mtimeMs: NOW - hours * HOUR });
+    const skipped = [aged('tooMany', 30), aged('tooMany', 3), aged('oversize', 24), aged('unreadable', 23.99), aged('oversize', -1)];
+    expect(recentSkips(skipped, NOW)).toEqual({ unreadable: 1, oversize: 1, tooMany: 1 });
+  });
+
   test('R10 the size of a read is the bigger of the disk size and the bytes read, so a file that grew after lstat is too large', () => {
     // Breaks when the size stays the lstat size (small-file.ts:17): a grown decisions.json would pass the size check.
     expect(bytesRead(10, 'x'.repeat(2_000_000))).toBe(2_000_000);
@@ -111,6 +135,60 @@ test.describe('settleReader', () => {
       expect(bad.error.length).toBeGreaterThan(0);
     }
     expect(good).toEqual({ ok: true, value: 42 });
+  });
+});
+
+/**
+ * Card app-home-page, test 12. The state folder holds the files of every session that ever ran here, so the file limit skips old ones all day. Only a file
+ * younger than 24 hours can belong to a session that still waits for an answer: only its loss makes the read partial.
+ *
+ * It runs the real reader on a folder in the temp folder, because the rule stands in two files (state-files.ts counts, reader-sources.ts says the words).
+ * The time of the read goes to both as their last argument, like readListedIds(nowMs): the contract does not name the place where it enters.
+ */
+test.describe('a skipped state file makes a partial read only when it is young (card app-home-page)', () => {
+  const HOUR = 60 * MIN;
+  const READ_AT = Date.parse('2026-12-24T07:30:00.000Z');
+  const FILE_LIMIT = 200;
+  const keptDir = process.env.AGENTIC_OS_STATE_DIR;
+  let dir = '';
+
+  test.beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'agentic-os-state-'));
+    process.env.AGENTIC_OS_STATE_DIR = dir;
+  });
+  test.afterEach(() => {
+    if (keptDir === undefined) delete process.env.AGENTIC_OS_STATE_DIR; else process.env.AGENTIC_OS_STATE_DIR = keptDir;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** state-files.ts imports `server-only`, which only a Next server build has. Here it is an empty module. */
+  async function loadReader() {
+    register(`data:text/javascript,${encodeURIComponent("export const resolve = (name, context, next) => (name === 'server-only' ? { url: 'data:text/javascript,', shortCircuit: true } : next(name, context));")}`);
+    const { readStateFiles } = await import('../src/server/sources/state-files');
+    return readStateFiles as (nowMs: number) => ReturnType<typeof readStateFiles>;
+  }
+  const partialAt = stateFilesPartial as (stats: Parameters<typeof stateFilesPartial>[0], nowMs: number) => string | null;
+
+  function writeAged(name: string, hours: number, text?: string): void {
+    const at = READ_AT - hours * HOUR;
+    writeFileSync(join(dir, name), text ?? JSON.stringify({ sessionId: name, at }));
+    utimesSync(join(dir, name), at / 1000, at / 1000);
+  }
+
+  test('R12 a file of 30 hours over the file limit is no partial read, and one of 3 hours is', async () => {
+    // Breaks when every skipped file counts (Home then says "not all was read" on every day), or when none does.
+    const read = await loadReader();
+    const partialWith = async (extra: () => void): Promise<string | null> => {
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir, { recursive: true });
+      for (let i = 0; i < FILE_LIMIT; i += 1) writeAged(`made-up-${i}.json`, 1);
+      extra();
+      const { snapshots, stats } = await read(READ_AT);
+      expect([snapshots.length, stats.filesSeen], 'control: one file was skipped').toEqual([FILE_LIMIT, FILE_LIMIT + 1]);
+      return partialAt(stats, READ_AT);
+    };
+    expect(await partialWith(() => writeAged('old.json', 30)), '30 hours').toBeNull();
+    expect(await partialWith(() => writeAged('young.json', 3)), '3 hours').toMatch(/over the file limit/);
   });
 });
 
