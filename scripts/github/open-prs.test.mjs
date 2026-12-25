@@ -827,7 +827,7 @@ test('17 contract: the real review-status (--fixture, no network) with one faile
   writeFileSync(file, JSON.stringify(fixture));
   const real = spawnSync(process.execPath, [REVIEW_STATUS, '--fixture', file, '--json'], { encoding: 'utf8', windowsHide: true, timeout: 60_000 });
   assert.equal(real.status, 1, real.stdout + real.stderr);
-  const r = await run({ prs: [item(111, { head: { ref: 'feat/p111', sha: head } })], status: { 111: { status: real.status, stdout: real.stdout, stderr: real.stderr } } });
+  const r = await run({ prs: [item(111, { head: { ref: 'feat/p111', sha: head, repo: { full_name: 'Rev4nchist/Continuous-Claude-v3' } } })], status: { 111: { status: real.status, stdout: real.stdout, stderr: real.stderr } } });
   assert.equal(r.code, 0);
   const row = rowOf(r, 111);
   assert.equal(row.status, 'ok');
