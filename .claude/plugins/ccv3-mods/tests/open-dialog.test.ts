@@ -11,7 +11,9 @@ import type { Engine } from 'claude-code/testing'
 // OD5  another tool writes the file at its start: one file write per tool call
 // OD6  the question text or an option reaches the file
 // OD7  a run with no person and no brief, a subagent's dialog or the kill switch leaves a file
-// OD8  a file write that fails stops the dialog
+// OD8  a file write that fails, or one that never ends, stops the dialog
+// OD9  (tests/ctx-cycle.test.ts DT13) a dialog of a mod drops out of the file when another turn ends
+// OD10 a write that read the state before the dialog closed (or opened) lands after the newer one: the file says the old thing
 
 const FILE = 'C:/home/.claude/state/agentic-os/test-session.json'
 const APP_FRESH_MS = 10 * 60_000
@@ -19,9 +21,26 @@ const NOW = 1_800_000_000_000
 
 type Snap = { at: number; chip: string; step: { tool: string; questions?: number; label: string } | null }
 
-const world = (on: On, o: { env?: Record<string, string>; writeFails?: boolean; dismiss?: boolean } = {}) => {
+type Opts = {
+  env?: Record<string, string>
+  writeFails?: boolean
+  /** The next write of the state file waits for this. */
+  holdWrite?: Promise<void> | null
+  dismiss?: boolean
+  /** The next read of the cache atom (writeSnapshot reads it after the steps) waits for this. */
+  holdRead?: Promise<void> | null
+}
+
+const world = (on: On, o: Opts = {}) => {
   const clock = mock.clock(on, { now: NOW })
-  mock.env(on, { USERPROFILE: 'C:/home', ...o.env })
+  const env: Record<string, string> = { USERPROFILE: 'C:/home', ...o.env }
+  on('env.get', (_$, e) => ({ value: env[e.name] }))
+  on('state.get', { plugin: 'ccv3-mods', key: 'cache' } as never, (async (_$: unknown, e: unknown, next: (e: unknown) => unknown) => {
+    const hold = o.holdRead
+    o.holdRead = null
+    if (hold !== undefined && hold !== null) await hold
+    return next(e)
+  }) as never)
   const writes: string[] = []
   const host = { answer: () => undefined as void, opened: 0 }
   on('ui.render', ($, e) => h($.ui.resolve(e).Box, {}) as RenderElement)
@@ -32,9 +51,12 @@ const world = (on: On, o: { env?: Record<string, string>; writeFails?: boolean; 
   on('fs.read', () => {
     throw new Error('ENOENT')
   })
-  on('fs.write', (_$, e) => {
+  on('fs.write', async (_$, e) => {
     if (e.path.replace(/\\/g, '/') !== FILE) return { value: undefined }
     if (o.writeFails === true) throw new Error('disk full')
+    const hold = o.holdWrite
+    o.holdWrite = null
+    if (hold !== undefined && hold !== null) await hold
     writes.push(e.text)
     return { value: undefined }
   })
@@ -50,7 +72,7 @@ const world = (on: On, o: { env?: Record<string, string>; writeFails?: boolean; 
   }) as never)
   on('tool.call', { tool: 'Bash' } as never, (async () => ({ result: { stdout: '' } })) as never)
   const last = (): Snap | null => (writes.length === 0 ? null : (JSON.parse(writes.at(-1) as string) as Snap))
-  return { clock, writes, host, last }
+  return { clock, writes, host, last, env }
 }
 
 const start = ($: Engine, isInteractive = true) => $.session.start({ cwd: 'C:/r', surface: isInteractive ? 'terminal' : null, isInteractive } as never)
@@ -91,20 +113,20 @@ describe('an open question is in the state file', () => {
     })
   }
 
-  test('OD3 OD4 a dialog open for 46 minutes: the file is never older than the limit of the app, with few writes, and none after the close', async ($, on) => {
+  test('OD3 OD4 a dialog open for 13 minutes: the file is never older than the limit of the app, with few writes, and none after the close', async ($, on) => {
     const w = world(on)
     await start($)
     const { pending } = await open($, w)
-    for (let minute = 1; minute <= 46; minute++) {
+    for (let minute = 1; minute <= 13; minute++) {
       await w.clock.advance(60_000)
       const age = NOW + minute * 60_000 - (w.last()?.at ?? 0)
       expect({ minute, isFresh: age < APP_FRESH_MS, tool: w.last()?.step?.tool }).toEqual({ minute, isFresh: true, tool: 'AskUserQuestion' })
     }
-    expect(w.writes.length).toBeLessThanOrEqual(16)
+    expect(w.writes.length).toBeLessThanOrEqual(5)
     w.host.answer()
     await pending
     const closed = w.writes.length
-    await w.clock.advance(20 * 60_000)
+    await w.clock.advance(6 * 60_000)
     expect(w.writes.length).toBe(closed)
   })
 
@@ -142,6 +164,62 @@ describe('an open question is in the state file', () => {
     w.host.answer()
     await pending
     expect(w.writes).toEqual([])
+  })
+
+  test('OD7 the kill switch turned on while the dialog is open: no further write', async ($, on) => {
+    const w = world(on)
+    await start($)
+    const { pending } = await open($, w)
+    const before = w.writes.length
+    w.env.CCV3_MODS_OFF = '1'
+    await w.clock.advance(5 * 60_000)
+    w.host.answer()
+    await pending
+    expect(w.writes.length).toBe(before)
+  })
+
+  test('OD6 a call that carries a description beside its questions: the label stays empty', async ($, on) => {
+    const w = world(on)
+    await start($)
+    const { pending } = await open($, w, { description: 'my secret words' })
+    expect(w.last()?.step).toMatchObject({ tool: 'AskUserQuestion', label: '' })
+    w.host.answer()
+    await pending
+  })
+
+  test('OD8 a file write that takes long: the dialog opens all the same', async ($, on) => {
+    const o: Opts = {}
+    const w = world(on, o)
+    await start($)
+    await $.turn.start({ turnId: 't1' } as never)
+    let release = () => {}
+    o.holdWrite = new Promise<void>(resolve => { release = resolve })
+    const pending = $.tool.call({ tool: 'AskUserQuestion', questions: [QUESTION] } as never)
+    await w.clock.settle()
+    const opened = w.host.opened
+    release()
+    await w.clock.settle()
+    w.host.answer()
+    await pending
+    expect(opened).toBe(1)
+  })
+
+  test('OD10 a write that read an open dialog does not land after the write of its close', async ($, on) => {
+    const o: Opts = {}
+    const w = world(on, o)
+    await start($)
+    const { pending } = await open($, w)
+    let release = () => {}
+    o.holdRead = new Promise<void>(resolve => { release = resolve })
+    // The pulse writes the file after 4 minutes and now waits between its read of the steps and its write.
+    await w.clock.advance(4 * 60_000 + 5_000)
+    expect(o.holdRead).toBeNull()
+    w.host.answer()
+    await pending
+    expect(w.last()?.step).toBeNull()
+    release()
+    await w.clock.settle()
+    expect(w.last()?.step).toBeNull()
   })
 
   test('OD8 a file write that fails: the dialog still opens once and its answer comes back', async ($, on) => {

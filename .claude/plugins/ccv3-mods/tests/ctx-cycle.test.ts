@@ -2096,6 +2096,8 @@ describe('ctx-cycle asks again after a compact (engine)', () => {
 // DT9  a prompt writes the record when nothing is unanswered, or with the kill switch on
 // DT10 a write at the same moment loses Dave's prompt
 // DT11 a fault in this mod stops Dave's prompt
+// DT12 a question that Dave dismissed, or that could not be drawn, mutes the level for good: typing does not bring it back
+// DT13 the open question drops out of the state file of the app when a turn that a timer started ends (this dialog holds no turn), and the file gets old
 describe('ctx-cycle one question for each level (engine)', () => {
   const TEN = 10 * 60_000 + 1000
   const KEY = `ctx-cycle:${SID}`
@@ -2260,6 +2262,38 @@ describe('ctx-cycle one question for each level (engine)', () => {
     await type($)
     expect(o.raceOnce).toBe(false)
     expect(await asksAt($, w, o, 451_000)).toBe(2)
+  })
+
+  test('DT12 a question that was dismissed: silence on a timer turn, a question after Dave types', async ($, on) => {
+    const o: Opts = { tokens: 620_000, answer: 'dismiss' }
+    const w = world(on, o)
+    await start($)
+    expect(await asksAt($, w, o, 620_000)).toBe(1)
+    expect(levelOf(w)).toBe(60)
+    await type($, 'scheduled-trigger', 'Seat tick.')
+    expect(await asksAt($, w, o, 621_000)).toBe(1)
+    await type($)
+    expect(await asksAt($, w, o, 622_000)).toBe(2)
+  })
+
+  test('DT13 an open question, then a timer turn: the state file still names the dialog and stays fresh, and drops it at the answer', async ($, on) => {
+    const o: Opts = { tokens: 450_000, answer: 'late', lateAnswer: 'Not now' }
+    const w = world(on, o)
+    const file = () => JSON.parse(w.seen.writes.filter(x => x.path.replace(/\\/g, '/').endsWith(`state/agentic-os/${SID}.json`)).at(-1)?.data ?? '{}') as { at?: number; chip?: string; step?: { tool: string } | null }
+    await start($)
+    expect(await asksAt($, w, o, 450_000)).toBe(1)
+    expect(file().step?.tool).toBe('AskUserQuestion')
+    await startTurn($, 't9', 'Seat tick.')
+    await turn($, { turnId: 't9' })
+    expect(file().step?.tool).toBe('AskUserQuestion')
+    expect(file().chip).toBe('waiting-on-dave')
+    const at = file().at ?? 0
+    await w.clock.advance(4 * 60_000 + 5_000)
+    expect(file().at ?? 0).toBeGreaterThan(at)
+    expect(file().step?.tool).toBe('AskUserQuestion')
+    w.host.answer?.()
+    await settle(w)
+    expect(file().step).toBeNull()
   })
 
   test('DT11 a record that cannot be read when Dave types: his prompt goes on, once', async ($, on) => {
