@@ -1,9 +1,10 @@
 import { cleanText } from '../server/queries/lane-coord';
 import { stripControl } from '../server/sources/safe-message';
 
+import { answersAtHead, FEED_RUN_MS, isAnswered, isMerge, valueOf } from './home-answers';
 import { homeProblems, homeSections, isoOf, SOURCE_NAMES, type SourceKey } from './home-sections';
 import { homeSentence } from './home-sentence';
-import { HOME_GROUPS, type HomeAsk, type HomeGroup, type HomeGroupKey, type HomeItem, type HomeLaneAsk, type HomePull, type HomeRead, type HomeSectionKey, type HomeSources, type HomeStall, type HomeTyped, type HomeView, type TapAnswer } from './home-types';
+import { HOME_GROUPS, type HomeAsk, type HomeGroup, type HomeGroupKey, type HomeItem, type HomeLaneAsk, type HomePull, type HomeRead, type HomeSectionKey, type HomeSources, type HomeStall, type HomeTyped, type HomeView } from './home-types';
 import { cutOutsideNumber } from './reader-sources';
 import { textHash } from './waiting-list';
 
@@ -31,8 +32,6 @@ const FEED_BOARDS: Record<string, string> = { 'rev4nchist/continuous-claude-v3':
 type Mask = (text: string) => string;
 type Row = HomeItem & { sinceMs: number | null };
 type Fields = { id: string; kind: HomeGroupKey; section: HomeSectionKey; source: SourceKey; text: string } & Partial<Omit<Row, 'source' | 'sentence' | 'detail' | 'opens'>> & { ref?: string | null; notes?: string[]; hidden?: boolean };
-
-const valueOf = <T>(read: HomeRead<T[]>): T[] => (read.ok ? read.value : []);
 
 /** The first 160 characters at most, cut after a whole word. */
 function cutWords(text: string): string {
@@ -122,38 +121,6 @@ const markRow = (mark: HomeLaneAsk, old: boolean, make: Maker): Row => make.row(
 });
 
 // ---------------------------------------------------------------- pull requests and the list of the seat
-
-/** The only two typed ids that an answer of Dave can close. The word is the step of the answer. */
-const TAP_ID = /^(land|review):([1-9]\d{0,6})$/;
-/** The store of the answers forgets an open offer after 7 days, so an older answer could hide a question that was asked again. */
-const ANSWER_MAX_MS = 7 * DAY_MS;
-/** The export of the feed reads its list first, and writes its time at the end of a run of 7 minutes at most (scripts/github/open-prs.mjs). */
-const FEED_RUN_MS = 7 * 60_000;
-
-function answersOf({ taps, feedRepo }: HomeSources, step: string, pr: number): TapAnswer[] {
-  return valueOf(taps).filter((tap) => tap.step === step && tap.pr === pr && tap.repo.toLowerCase() === feedRepo.toLowerCase());
-}
-
-/** The answers to an open pull request at its present head. With no head in the feed there is none. */
-const answersAtHead = (sources: HomeSources, step: string, { pr, head }: HomePull): TapAnswer[] =>
-  answersOf(sources, step, pr).filter((tap) => tap.head === head && sources.nowMs - tap.atMs <= ANSWER_MAX_MS);
-
-/**
- * Has Dave answered this typed row? At the present head of the pull request, or, when a whole feed does not hold it any more, at any head: else the row
- * would come back after the land. There only an answer from before the feed counts: a pull request that was opened after the export is not in it yet.
- * Every label is an answer. Without the feed or the log nobody knows, and the row stays.
- */
-function isAnswered(row: HomeTyped, sources: HomeSources): boolean {
-  const key = TAP_ID.exec(row.id);
-  if (key === null || !sources.taps.ok || !sources.pulls.ok) return false;
-  const { value: pulls, atMs: feedMs, partial } = sources.pulls;
-  const pull = pulls.find(({ pr }) => pr === Number(key[2]));
-  if (pull) return answersAtHead(sources, key[1], pull).length > 0;
-  return !partial && answersOf(sources, key[1], Number(key[2])).some(({ atMs }) => atMs < feedMs - FEED_RUN_MS);
-}
-
-/** A ready pull request that waits for his Land answer at this head. */
-const isMerge = (pull: HomePull, sources: HomeSources): boolean => pull.ready === true && !pull.draft && answersAtHead(sources, 'land', pull).length === 0;
 
 /** The pull requests that he can merge, and the typed rows. A typed row about the merge of such a pull request goes into its item. */
 function pullAndTypedRows(sources: HomeSources, make: Maker): Row[] {
