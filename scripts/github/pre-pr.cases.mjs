@@ -1744,7 +1744,9 @@ test('X1: bad usage exits 2 and an internal error exits 3', () => {
 const HOOK = path.join(REPO_ROOT, '.claude', 'hooks', 'dist', 'pre-pr-gate.mjs');
 // The hook denies a body that is not a file, so the default command names a file that holds the body prePr() hashed.
 const STAMPED_BODY = 'Proof type: docs\n';
-function hookVerdict(repoDir, command) {
+// The hook also has a limit for its whole run (guard-deadline.ts), with no switch. Its late answer is asked again; every other answer counts.
+const LATE_ANSWER = /did not finish inside its time limit of/;
+function hookVerdict(repoDir, command, hook = HOOK, tries = 1) {
   if (command === undefined) {
     const bodyFile = path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-hookbody-')), 'body.md');
     writeFileSync(bodyFile, STAMPED_BODY);
@@ -1757,10 +1759,15 @@ function hookVerdict(repoDir, command) {
   // A busy machine (the full suite runs files in parallel) can pass the hook's 2 s git limit; a git timeout on a PR
   // create then denies, which is right in use but would make this check depend on load.
   const env = { ...process.env, CCV3_GUARD_DECISIONS_LOG: log, SKIP_PRE_PR_GATE: '', PRE_PR_GATE_GIT_TIMEOUT_MS: '10000' };
-  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: repoDir, session_id: 't' }), encoding: 'utf8', windowsHide: true, env });
+  const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: repoDir, session_id: 't' }), encoding: 'utf8', windowsHide: true, env });
   assert.equal(r.status, 0, r.stderr);
   if (r.stdout.trim() === '{}') return { allow: true };
   const reason = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason;
+  if (LATE_ANSWER.test(reason)) {
+    assert.ok(tries < 3, `the hook answered late 3 times: ${reason}`);
+    console.error(`pre-pr cases: a late answer of the hook, try ${tries} of 3`);
+    return hookVerdict(repoDir, command, hook, tries + 1);
+  }
   // Breaks when: the guard refuses the form itself. A check that expects a deny would then pass without testing its stamp rule.
   assert.doesNotMatch(reason, /is not accepted here/);
   return { allow: false, reason };
