@@ -1,0 +1,91 @@
+import { countedAsks } from '../server/queries/fleet-card-fields';
+import { endedByFile } from '../server/queries/fleet-join';
+import { foldQuota } from '../server/queries/spend-fold';
+import type { StateFiles, StateFileStats, StateSnapshot } from '../server/sources/state-files';
+
+import type { HomeAsk, HomeDialog, HomeFacts } from './home-types';
+import { OPEN_QUESTION_FRESH_MS } from './open-question';
+import { stateFilesPartial } from './reader-sources';
+
+/**
+ * What Home takes from the session files (card app-home-page): the open asks, the dialog flags and the week of the spend line. PURE: no file, no clock.
+ *
+ * A thing that waits may not vanish, so doubt always keeps it. A session leaves only when it has ENDED: by its database row, or by the last word of its own
+ * file. A session with no row, or one that nobody could look up, still asks. The present page has other rules (open-question.ts, fleet-sessions.ts): it
+ * shows live work, and there a flag ends after 10 minutes.
+ */
+
+/** What the database says about a session that was looked up. `row: false`: it has no row there. A session that was not looked up has no fact. */
+export type SessionFact = { row: boolean; ended: boolean; projectKey: string | null; lastSignMs: number | null };
+export type SessionFacts = ReadonlyMap<string, SessionFact>;
+
+/** One session that waits, with its full id: server side only. */
+export type WaitingSession = {
+  sessionId: string;
+  projectKey: string | null;
+  asks: { text: string; recommend: string | null }[];
+  /** The last change of the brief: the file has no time for a single ask. */
+  askedMs: number | null;
+  /** The newest sign of life: the database, the state file or the brief. */
+  lastSignMs: number;
+  flag: { certainty: 'sure' | 'guessed'; sinceMs: number } | null;
+};
+
+/**
+ * The flag of an open dialog. The file says that it opened and nothing says that it is still open, because an open dialog writes nothing: so it is sure only
+ * while the file is young. The chip alone comes from an open dialog or from an open ask, so with an ask in the file it says nothing new.
+ */
+function flagOf({ step, chip, at }: StateSnapshot, hasAsk: boolean, nowMs: number): WaitingSession['flag'] {
+  if (step?.tool === 'AskUserQuestion') return { certainty: nowMs - at < OPEN_QUESTION_FRESH_MS ? 'sure' : 'guessed', sinceMs: step.startedAt };
+  return chip === 'waiting-on-dave' && !hasAsk ? { certainty: 'guessed', sinceMs: at } : null;
+}
+
+function waitOf(snapshot: StateSnapshot, fact: SessionFact | undefined, nowMs: number): WaitingSession {
+  const { sessionId, brief, chip, at } = snapshot;
+  const endedFile = endedByFile(snapshot);
+  const ended = fact?.row ? fact.ended : endedFile;
+  const asks = ended ? [] : countedAsks(brief?.ask ?? [], chip, Math.max(0, Math.round((nowMs - at) / 1000)));
+  return {
+    sessionId, projectKey: fact?.projectKey ?? null, asks: asks.map(({ text, recommend }) => ({ text, recommend })), askedMs: brief?.updatedAt ?? null,
+    lastSignMs: Math.max(at, brief?.updatedAt ?? 0, fact?.lastSignMs ?? 0), flag: ended || endedFile ? null : flagOf(snapshot, asks.length > 0, nowMs),
+  };
+}
+
+/**
+ * The sessions that wait for Dave, or null when the files prove nothing: a folder that cannot be read, is not there or holds no file. `partial`: a young
+ * file was skipped, or a session was not looked up, so it can have ended.
+ */
+export function sessionWaits({ snapshots, stats }: StateFiles, facts: SessionFacts, nowMs: number): { sessions: WaitingSession[]; partial: boolean } | null {
+  if (stats.dirUnreadable || stats.filesSeen === 0) return null;
+  const sessions = snapshots.map((snapshot) => waitOf(snapshot, facts.get(snapshot.sessionId), nowMs)).filter(({ asks, flag }) => asks.length > 0 || flag !== null);
+  const unknown = snapshots.some((snapshot) => !facts.has(snapshot.sessionId) && !endedByFile(snapshot));
+  return { sessions, partial: unknown || stateFilesPartial(stats) !== null };
+}
+
+type Names = ReadonlyMap<string, string>;
+const sid8Of = (sessionId: string): string => sessionId.slice(0, 8);
+const labelOf = (sessionId: string, names: Names): string => `${names.get(sessionId) ?? 'session'} #${sid8Of(sessionId)}`;
+
+export const toAsks = (sessions: readonly WaitingSession[], names: Names): HomeAsk[] => sessions.flatMap(({ sessionId, projectKey, asks, askedMs, lastSignMs }) =>
+  asks.map(({ text, recommend }) => ({ sid8: sid8Of(sessionId), session: labelOf(sessionId, names), project: projectKey, text, recommend, sinceMs: askedMs, lastSignMs })));
+
+export const toDialogs = (sessions: readonly WaitingSession[], names: Names): HomeDialog[] => sessions.flatMap(({ sessionId, projectKey, flag }) =>
+  (flag === null ? [] : [{ sid8: sid8Of(sessionId), session: labelOf(sessionId, names), project: projectKey, ...flag }]));
+
+/** The files over the limit are the oldest ones, so they make no read partial. But what waits in them shows nowhere, and Home says how many there are. */
+export const olderFiles = ({ tooMany }: Pick<StateFileStats, 'tooMany'>): string[] => (tooMany > 0 ? [`${tooMany} older session file${tooMany === 1 ? '' : 's'}`] : []);
+
+type Week = Extract<HomeFacts['spend'], { ok: true }>['value'];
+
+/**
+ * The week of the live session that was used last, the reading of the Spend tile. A reading from before the last reset is the number of last week: then
+ * `value` is null, and `atMs` says when it was made. A reading with no reset time cannot tell its week. Null: no reading at all.
+ */
+export function weekOf(snapshots: readonly StateSnapshot[], liveIds: ReadonlySet<string>, nowMs: number): { value: Week | null; atMs: number | null } | null {
+  const live = snapshots.filter(({ sessionId }) => liveIds.has(sessionId));
+  const { sevenDayPct: weekPct, asOfMs: atMs } = foldQuota(live);
+  if (weekPct === null) return null;
+  const limits = live.filter(({ cache }) => (cache?.lastUsedAt ?? null) === atMs).flatMap(({ hud }) => hud?.limits ?? []);
+  const resetsAtMs = limits.find(({ kind, percentUsed }) => kind === 'seven_day' && percentUsed === weekPct)?.resetsAtMs ?? null;
+  return { value: resetsAtMs !== null && resetsAtMs > nowMs ? { weekPct, resetsAtMs } : null, atMs };
+}
