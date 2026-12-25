@@ -251,7 +251,8 @@ import { decisionKey, decisionRead, decisionRows, decisionUse, decisionsPath } f
 import { HELD_LANES_TIMEOUT_MS, ownCardBranch, readHeldLanes } from './shared/held-lanes.js';
 import { countIdsIn, loadHoldoutIds } from './shared/holdout-ids.js';
 import { CALL_START, GLOBAL_OPT, PATH_PREFIX, VAL, gitCallRe, isGitToken, isSafeToken, safeCallRe } from './shared/git-call.js';
-import { boundedForMask, logGuardDecision, logGuardError, maskSecrets } from './shared/guard-log.js';
+import { boundedForMask, guardLogPath, logGuardDecision, logGuardError, maskSecrets } from './shared/guard-log.js';
+import { reservePath } from './shared/cli-skip-reserve.js';
 import { blankInertQuotes, docAppendReadable, isDocAppend, isTextOnlyCommand } from './shared/inert-quotes.js';
 import { maskQuoted, quotedSpans } from './shared/mask-quotes.js';
 import { routerFlag } from './shared/router-config.js';
@@ -265,7 +266,7 @@ import {
   coverageOf, ghKey, ghRemote, keyRepo, needsGithubField, oneLine, openPrKey, pushDefaults, pushKey, readRegistry, underLiveRoot, type GitRun, type Registry,
 } from './shared/tap-scope.js';
 import { bodyDiffers, draftCreateOf, hasGoRow, readGoRows, stampProves, type GoRowFile } from './shared/standing-open.js';
-import { createRefusal, namesOtherCall, onePrCreate, readCreates, type ReadCreate } from './shared/create-reader.js';
+import { createRefusal, namesOtherCall, oneCommand, onePrCreate, readCreates, type ReadCreate } from './shared/create-reader.js';
 // @ts-ignore TS7016: repo-identity.mjs has no declaration file (tap-scope.ts imports it the same way; esbuild bundles it).
 import { stripCredentials } from '../../../scripts/github/lib/repo-identity.mjs';
 
@@ -391,7 +392,7 @@ const PUSH_REFSPEC_WHY = 'a refspec that names a ref outside refs/heads and refs
 const PUSH_REPO_OPT_WHY = 'a --repo option names the push target, so the remote this gate reads is not where the push goes. Name the fork remote and push from the repo.';
 const PUSH_ORIGIN_WHY = 'a push to origin is never allowed: origin is upstream (parcadei), not the fork. Push to the fork remote.';
 const pushUnresolvedWhy = (what: string): string => `${what}, so its ship decision cannot be found. Name the remote and branch (git push fork <branch>) and run it from the repo.`;
-const STORE_WHY = 'only decision-ledger writes the decision store, from Dave\'s tap in AskUserQuestion. Do not write it by hand. To record a decision, ask the question with AskUserQuestion. The same lock holds the seat GO store (.claude/state/seat-facts) and the pre-pr stamp (.claude/cache/pre-pr/stamp.json): the seat-facts.mjs verbs and pre-pr write them, and a read stays allowed. The lock stops tool writes and plain shell text. It does not stop code that builds the path (a node -e that imports writeRow, a changed CLAUDE_CODE_SESSION_ID, a link to the folder); that is a limit, not a permission.';
+const STORE_WHY = 'only decision-ledger writes the decision store, from Dave\'s tap in AskUserQuestion. Do not write it by hand. To record a decision, ask the question with AskUserQuestion. The same lock holds the seat GO store (.claude/state/seat-facts) and the pre-pr stamp (.claude/cache/pre-pr/stamp.json): the seat-facts.mjs verbs and pre-pr write them, and a read stays allowed. It also holds the tap reservation file (ccv3-mods/cli-skip-reservations.json) and the guard log (.claude/logs/guard-decisions.jsonl): a plain shell command reads the log when it writes nothing, or only clearly other files, and the Read and Grep tools always pass. The lock stops tool writes and plain shell text. It does not stop code that builds the path (a node -e that imports writeRow, a changed CLAUDE_CODE_SESSION_ID, a link to the folder); that is a limit, not a permission.';
 // Paid-run guard (PR 655), tripwire only: raw text that holds BOTH words. One word alone is no hit: 30+ tracked files, search commands and commit
 // messages name the flag. It closes no route (a script the model writes can build the string); the control is postPaid in cr-paid.mjs.
 const PAID_MENTION_RE = /@coderabbitai/i;
@@ -636,6 +637,12 @@ const STAMP_TEXT_RE = /\.claude\/+cache\/+pre-pr\/+stamp\.json(?![\w-])/;
 // A name that goes on (decisions.jsonx, decisions.json-old) is another file. A dot is not a word char here: decisions.json.lock is the lock.
 const STORE_TEXT_RE = /ccv3-mods\/+decisions\.json(?![\w-])/;
 
+// The tap reservations (with their notes) and the guard log, whose deny rows void a reservation: a tool write to either could make one tap serve twice.
+const RESERVE_PATH_RE = /ccv3-mods\/cli-skip-reservations\.json(?:\.|$)/;
+const RESERVE_TEXT_RE = /ccv3-mods\/+cli-skip-reservations\.json(?![\w-])/;
+const GUARD_LOG_PATH_RE = /\.claude\/logs\/guard-decisions\.jsonl(?:\.|$)/;
+const GUARD_LOG_TEXT_RE = /\.claude\/+logs\/+guard-decisions\.jsonl(?![\w-])/;
+
 /** A Windows path spelling that reaches the same file: drop a ::$DATA or :stream suffix, then trailing dots and spaces (not a lone . or ..). */
 function dropAliasSuffix(p: string): string {
   const cut = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')) + 1;
@@ -650,7 +657,10 @@ function dropAliasSuffix(p: string): string {
 function isStorePath(p: string, deps: Deps, cwd: string): boolean {
   const full = norm(resolve(cwd, dropAliasSuffix(p))); // always resolve: it collapses a .. in an absolute path too
   const store = norm(decisionsPath(deps.env));
-  return STORE_PATH_RE.test(full) || GO_STORE_PATH_RE.test(full) || STAMP_PATH_RE.test(full) || full === store || full.startsWith(`${store}.`);
+  // CCV3_DECISIONS_FILE and CCV3_GUARD_DECISIONS_LOG move the reservation file and the guard log: the moved paths are protected too.
+  const moved = [reservePath(deps.env), guardLogPath(deps.env)].map((m) => norm(resolve(m)));
+  return STORE_PATH_RE.test(full) || GO_STORE_PATH_RE.test(full) || STAMP_PATH_RE.test(full) || RESERVE_PATH_RE.test(full) || GUARD_LOG_PATH_RE.test(full)
+    || moved.some((m) => full === m || full.startsWith(`${m}.`)) || full === store || full.startsWith(`${store}.`);
 }
 
 // Only flags that take no value may sit before the store: -Destination, -t and --target-directory name the store as the DESTINATION, so they never match.
@@ -700,14 +710,20 @@ function plainTargetElsewhere(target: string): boolean {
   if (target === '' || /[$`%*?[\]{}"']|\.\./.test(target)) return false;
   if (!/^(?:\/|~\/|[A-Za-z]:\/)/.test(target)) return false;
   const t = norm(target);
-  return !(GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t) || STORE_TEXT_RE.test(t));
+  return !(GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t) || STORE_TEXT_RE.test(t) || RESERVE_TEXT_RE.test(t) || GUARD_LOG_TEXT_RE.test(t));
 }
 
-/** True when shell text that names the GO store or the stamp also writes one of them, or writes in a way the gate cannot place. */
-function storeFactWrite(flat: string, raw: string): boolean {
+/** True when shell text that names the GO store, the stamp or a reservation file also writes, or writes in a way the gate cannot place. The guard log has its own rule (guardLogWrite). */
+function storeFactWrite(flat: string, raw: string, logWritten: boolean): boolean {
   const scan = maskCommitMessages(flat);
   const lower = norm(scan);
-  if (![lower, squashQuotes(lower)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t))) return false;
+  const names = (res: RegExp[]): boolean => [lower, squashQuotes(lower)].some((t) => res.some((re) => re.test(t)));
+  if (!names([GO_STORE_TEXT_RE, STAMP_TEXT_RE, RESERVE_TEXT_RE])) return names([GUARD_LOG_TEXT_RE]) && logWritten;
+  return writeSeen(scan, raw);
+}
+
+/** A write verb anywhere, or a redirect whose target is not one plain absolute path elsewhere. */
+function writeSeen(scan: string, raw: string): boolean {
   if (WRITE_VERB_RE.test(scan)) return true;
   // CLI run 2: a backslash before a space (an escaped space) is one target word for the shell, but the flat text has turned the backslash into / and cut the target at the space.
   // The raw text decides: any escaped space beside a redirect and a store path is a target the gate cannot place, so it is denied.
@@ -718,11 +734,134 @@ function storeFactWrite(flat: string, raw: string): boolean {
   return false;
 }
 
+// The guard log is read often: under the rule of the stores, 25 of 72 real commands that only read it were denied. A plain Bash or PowerShell
+// command that names it is judged by its write targets: it passes when it writes nothing, or only files that are clearly others.
+// A shape that can hide a target keeps the rule of the stores: inline code, a nested shell, a nested substitution, an escaped quote or space, a quote in a comment.
+const INTERPRETER = String.raw`(?<![\w.-])(?:bash|sh|zsh|dash|ksh|ash|fish|csh|tcsh|su|pwsh|powershell|cmd|python[0-9.]*|py|perl|ruby|node|bun|deno|tsx|ts-node)(?:\.exe)?(?![\w.-])`;
+const HIDDEN_TARGET_RE = new RegExp([
+  String.raw`${INTERPRETER}[^|;&\n]*?\s["']?(?:-[a-z]*c|-e|-p|--eval|--print|-command|-encodedcommand|-enc|\/c|-)(?=\s|["'<]|$)`,
+  // code that reaches a shell by a pipe, a heredoc or a here-string
+  String.raw`\|[^|;&\n]*?${INTERPRETER}`,
+  String.raw`\|[ \t]*&?[ \t]*\$`,
+  String.raw`${INTERPRETER}[^|;&\n]*<<`,
+  String.raw`(?<![\w.-])(?:eval|xargs|source|trap|watch|iex|Invoke-Expression|Invoke-Command|Start-Process|awk|gawk)(?![\w.-])`,
+  String.raw`\/dev\/stdin|::Create\(|\[(?:System\.)?IO\.|<\(|>\(|(?:^|\s)#[^\n]*["']`,
+].join('|'), 'im');
+// A substitution runs its body: the body is judged as a command of its own, and an unknown word ($SUB) stands in its place.
+const SUBSTITUTION_RE = /\$\(([^()]*)\)/g;
+// A write verb as its own word: MM-dd and Get-Content hold none.
+const WRITE_VERBS = 'Set-Content|Add-Content|Out-File|Tee-Object|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|mv|cp|rm|del|truncate|dd|ln|rename';
+const LOG_VERB_RE = new RegExp(String.raw`(?<![\w.-])(?:${WRITE_VERBS})(?:\.exe)?(?![\w.-])`, 'i');
+// The same verb as a whole word once its quotes are gone: nice "cp", ( 'cp' ...), env "rm".
+const VERB_WORD_RE = new RegExp(String.raw`^[({!&]*(?:[^\s"']*[\\/])?(?:${WRITE_VERBS})(?:\.exe)?[)}]*$`, 'i');
+// These take their source from the pipe: after a | the gate cannot tell which file they change.
+const PIPED_SOURCE_RE = /(?<![\w.-])(?:Move-Item|Copy-Item|Rename-Item|Remove-Item|mv|cp|rm|del)(?:\.exe)?(?![\w.-])/i;
+// A folder above the log: a copy or move of a folder into it can replace the log.
+const COPY_VERB_RE = /(?<![\w.-])(?:Move-Item|Copy-Item|Rename-Item|mv|cp)(?:\.exe)?(?![\w.-])/i;
+const LOG_ANCESTOR_RE = /(?:\.claude|(?:^|[\s"'])(?:~|(?:[A-Za-z]:|\/[a-z])?\/Users\/[^/\s"']+|\/home\/[^/\s"']+))\/*["']?(?=\s|$)/i;
+// perl and ruby change files in place with -i.
+const IN_PLACE_RE = /(?<![\w.-])(?:perl|ruby)(?:\.exe)?(?![\w.-])[^|;&\n]*?\s-[A-Za-z0-9]*i/;
+// One shell word, quoted and bare parts together (c''p is one word).
+const SHELL_WORD_RE = /(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s"'])+/g;
+const SED_WORD_RE = /^[({!&]*(?:[^\s"']*[\\/])?g?sed(?:\.exe)?$/i;
+const SED_READ_FLAG_RE = /^(?:-[nErsuz]+|--(?:quiet|silent|posix|regexp-extended|separate|unbuffered|null-data))$/;
+const SED_ADDRESS = String.raw`(?:\d+|\$|\/(?:\\[\s\S]|[^/\\\n])*\/I?)`;
+// A sed script that only prints, deletes, quits or substitutes: no w, W or e as a command or as a flag of s. A script of any other form counts as a write.
+// Spaces belong to the address part or to the separator, never to both: two owners would backtrack without end on a long script.
+const SED_READ_SCRIPT_RE = new RegExp(String.raw`^[ \t;\n]*(?:(?:${SED_ADDRESS}(?:,(?:${SED_ADDRESS}|[+~]\d+))?[ \t]*)?(?:![ \t]*)?(?:[pPdDqQnNlhHgGx=]|s([^\\\sA-Za-z0-9])(?:\\[\s\S]|(?!\1)[^\\\n])*\1(?:\\[\s\S]|(?!\1)[^\\\n])*\1[gpiIM0-9]*)(?:[ \t]*$|[ \t]*[;\n][ \t;\n]*))+$`);
+// A variable, a glob, a short name, or a path that ends in .. (a folder): the gate cannot tell which file it is.
+const UNCLEAR_TARGET_RE = /[$`*?[\]{}]|%[A-Za-z_]\w*%|~\d|(?:^|[\s/'"])\.\.\/*["']?(?=\s|$)/;
+const LOG_OR_FOLDER_RE = /guard-decisions|\.claude\/+logs\/*(?=\s|$)/i;
+const REDIRECT_AT_RE = />>?\|?(?!&[0-9-])&?[ \t]*/g;
+// One shell word: quoted and bare parts with no space between them ("gu"ard is one name).
+const TARGET_WORD_RE = /^(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s;&|<>()"'])*/;
+const NO_FILE_RE = /^["']?(?:\/dev\/null|\$null|nul)["']?$/i;
+const DROPPED_STREAM_RE = /\d?>>?[ \t]*(?:\/dev\/null|\$null|nul)(?![\w.])/gi;
+
+/** A command segment or a redirect target that is written out in full and names neither the guard log nor its folder. */
+const clearlyOther = (text: string): boolean => [text.replace(/\\/g, '/'), text.replace(/\\/g, '')].every((t) => {
+  const s = squashQuotes(t);
+  return !UNCLEAR_TARGET_RE.test(s) && !LOG_OR_FOLDER_RE.test(s);
+});
+
+/** A sed on a line that names the guard log: each script only prints or substitutes, and with -i the files are clearly other ones. */
+function sedMayWrite(seg: string, masked: string): boolean {
+  const redirect = masked.search(/\d?>/);
+  const words = (redirect < 0 ? seg : seg.slice(0, redirect)).match(SHELL_WORD_RE) ?? [];
+  const at = words.findIndex((w) => SED_WORD_RE.test(squashQuotes(w)));
+  if (at < 0) return false;
+  const scripts: string[] = [];
+  const files: string[] = [];
+  let inPlace = false;
+  for (let i = at + 1; i < words.length; i++) {
+    const word = squashQuotes(words[i]);
+    if (/^(?:-[nErsuz]*e|--expression)$/.test(word)) scripts.push(squashQuotes(words[++i] ?? ''));
+    else if (word.startsWith('--expression=')) scripts.push(word.slice('--expression='.length));
+    else if (/^(?:-[nErsuz]*i|--in-place)/.test(word)) inPlace = true;
+    else if (SED_READ_FLAG_RE.test(word)) continue;
+    else if (word.startsWith('-') && word !== '-') return true; // -f and any flag the gate does not know
+    else files.push(words[i]);
+  }
+  if (scripts.length === 0) scripts.push(squashQuotes(files.shift() ?? ''));
+  if (!scripts.every((s) => SED_READ_SCRIPT_RE.test(s))) return true;
+  return inPlace && (files.length === 0 || !files.every(clearlyOther));
+}
+
+/** True when one command of a plain line changes files and is not clearly about other files. */
+function segmentMayWriteLog(seg: string, masked: string, piped: boolean): boolean {
+  const words = seg.match(SHELL_WORD_RE) ?? [];
+  // The command word may be quoted ("cp", c''p, nice "cp"): a whole word that is a verb without its quotes counts.
+  const verbWords = words.map(squashQuotes).filter((w) => VERB_WORD_RE.test(w));
+  if (!LOG_VERB_RE.test(masked) && verbWords.length === 0) return IN_PLACE_RE.test(seg) ? !clearlyOther(seg) : sedMayWrite(seg, masked);
+  if (piped && (PIPED_SOURCE_RE.test(masked) || verbWords.some((w) => PIPED_SOURCE_RE.test(w)))) return true;
+  // A verb with no operand of its own takes its target from somewhere the gate cannot see.
+  if (words.slice(words.findIndex((w) => LOG_VERB_RE.test(squashQuotes(w))) + 1).every((w) => w.startsWith('-'))) return true;
+  if (COPY_VERB_RE.test(squashQuotes(seg)) && LOG_ANCESTOR_RE.test(seg.replace(/\\/g, '/'))) return true;
+  return !clearlyOther(seg.replace(DROPPED_STREAM_RE, ' '));
+}
+
+/** The redirects and the commands of one plain line: true when one of them may write the guard log. */
+function lineMayWriteLog(line: string, tool: 'Bash' | 'PowerShell'): boolean {
+  const masked = maskQuoted(line, tool);
+  for (const m of masked.matchAll(REDIRECT_AT_RE)) {
+    const target = TARGET_WORD_RE.exec(line.slice(m.index! + m[0].length))?.[0] ?? '';
+    if (!NO_FILE_RE.test(target) && (target === '' || !clearlyOther(target))) return true;
+  }
+  let start = 0;
+  let piped = false;
+  for (const sep of [...masked.matchAll(/\|\||&&|[;&|\n]/g), null]) {
+    const end = sep ? sep.index! : masked.length;
+    if (segmentMayWriteLog(line.slice(start, end), masked.slice(start, end), piped)) return true;
+    start = end + (sep ? sep[0].length : 0);
+    piped = sep?.[0] === '|';
+  }
+  return false;
+}
+
+// A cat heredoc with a quoted delimiter that goes into a .md or .txt file is a note: its words run nothing. The opener line stays, so its redirect is judged.
+const CAT_HEREDOC_RE = /^([ \t]*cat(?![\w.-])(?=[^\n]*>[ \t]*["']?[^\s"'<>|;&]+\.(?:md|txt)\b)[^|;&\n]*<<-?[ \t]*'(\w+)'[^|;&\n]*\n)[\s\S]*?^(\t*\2\r?)$/gm;
+
+/** True when a command that names the guard log may write it. */
+function guardLogWrite(text: string, tool: string | undefined): boolean {
+  const data = blankBodies(text, tool);
+  const raw = maskCommitMessages(tool === 'Bash' ? data.replace(CAT_HEREDOC_RE, '$1$3') : data);
+  const strict = (): boolean => writeSeen(raw.replace(/\\/g, '/'), raw);
+  // A backslash escapes a quote or a space in bash only; a backtick escapes a quote in PowerShell.
+  const plainBash = tool === 'Bash' && !raw.includes('`') && !/\\[ \t"']/.test(raw);
+  const plain = plainBash || (tool === 'PowerShell' && !/`["']/.test(raw));
+  if (!plain || HIDDEN_TARGET_RE.test(raw) || HIDDEN_TARGET_RE.test(squashQuotes(raw))) return strict() || IN_PLACE_RE.test(raw);
+  const bodies = [...raw.matchAll(SUBSTITUTION_RE)].map((m) => m[1]);
+  const outer = raw.replace(SUBSTITUTION_RE, () => '$SUB');
+  const quoteTool = tool === 'PowerShell' ? 'PowerShell' : 'Bash';
+  if (outer.includes('$(') || bodies.some((b) => quoteLeft(b, quoteTool))) return strict();
+  return [outer, ...bodies].some((line) => lineMayWriteLog(line, quoteTool));
+}
+
 // Card decision-gate-store-cwd-path: the rules above read the path TEXT. After a cd, Set-Location or pushd, or from a payload cwd that is a store folder, a write to a relative name
 // (stamp.json, rows/a.json, pre-pr/stamp.json) names no store path in the text. The target is resolved from every folder the cd chain can leave the shell in (the same chain the push rule reads).
 const STORE_DIR_RES = [/\.claude\/cache\/pre-pr(?:\/|$)/, /\.claude\/state\/seat-facts(?:\/|$)/];
 // A cd the gate cannot read (a variable, a subshell value, popd, a bare cd) cannot be resolved: it is a deny only when the text also names a store file or folder.
-const STORE_NAME_RE = /stamp\.json|decisions\.json|seat-facts|\bpre-pr\//i;
+const STORE_NAME_RE = /stamp\.json|decisions\.json|seat-facts|\bpre-pr\/|cli-skip-reservations|guard-decisions/i;
 
 /** True when the folder is a store folder: the stamp folder, the GO folder (and any folder under them), or the folder of the decision store file. */
 function inStoreDir(dir: string, deps: Deps): boolean {
@@ -736,7 +875,7 @@ function inStoreDir(dir: string, deps: Deps): boolean {
  * the shell is inside a store folder or a relative word of the text resolves to a store path. Fail closed: a cd chain that cannot be read, with a store name in the text, is a deny.
  * A read, a write to another folder, and a cd the gate cannot read with no store named stay allowed.
  */
-function cwdStoreWrite(text: string, deps: Deps, cwd: string): boolean {
+function cwdStoreWrite(text: string, deps: Deps, cwd: string, logWritten: boolean): boolean {
   const scan = maskCommitMessages(text.replace(/\\/g, '/'));
   const writes = WRITE_VERB_RE.test(scan) || [...scan.matchAll(STORE_REDIRECT_RE)].some((m) => !plainTargetElsewhere(m[1] ?? ''));
   if (!writes) return false;
@@ -749,10 +888,12 @@ function cwdStoreWrite(text: string, deps: Deps, cwd: string): boolean {
       if (isUnexpanded(d)) lost = true; else dirs.add(d);
     }
   }
-  if (lost && STORE_NAME_RE.test(scan)) return true;
+  if (lost && STORE_NAME_RE.test(logWritten ? scan : scan.replace(/guard-decisions/gi, ''))) return true;
   // A copy whose first source is the decision store only reads it (the same cut as writesStoreText): its mention is not a word of the write.
   const words = scan.replace(readCopyRe(deps), ' ').split(/[\s;&|()<>]+/).map(squashQuotes).filter((w) => w !== '' && !w.startsWith('-'));
-  return [...dirs].some((d) => inStoreDir(d, deps) || words.some((w) => isStorePath(w, deps, d)));
+  // A word that resolves to the guard log counts only when the rule of the log sees a write (guardLogWrite).
+  const isTarget = (w: string, d: string): boolean => isStorePath(w, deps, d) && (logWritten || !GUARD_LOG_PATH_RE.test(norm(resolve(d, dropAliasSuffix(w)))));
+  return [...dirs].some((d) => inStoreDir(d, deps) || words.some((w) => isTarget(w, d)));
 }
 
 // Code (node -e) that names the store is a write unless it only reads: it calls a read API and holds nothing that can write, copy, open, run a program or load code.
@@ -776,15 +917,23 @@ const LOOP_RE = /\b(?:for|foreach|while|until|xargs|seq)\b|ForEach-Object|\d+\.\
  * Shell text that writes the store, runs its code, uses a tap up or loops pr-checkpoint. A read (cat, Get-Content, rg) of the path passes.
  * Best effort, like the whole gate: text built from variables or run through another script is not seen.
  */
-function writesStoreText(text: string, deps: Deps, cwd: string): boolean {
+function writesStoreText(text: string, deps: Deps, cwd: string, tool: string | undefined): boolean {
   if (USE_TAP_RE.test(text) || (CHECKPOINT_RUN_RE.test(text) && LOOP_RE.test(text))) return true;
   const flat = text.replace(/\\/g, '/');
   const go = norm(flat);
-  if (storeFactWrite(flat, text) || cwdStoreWrite(text, deps, cwd)) return true;
+  // Only a command that names the log is judged by the rule of the log. A throw counts as a write, so it can never pass a store write.
+  let logWritten = false;
+  if (/guard-decisions/i.test(squashQuotes(text.replace(/[\\`]/g, '')))) {
+    try { logWritten = guardLogWrite(text, tool); } catch { logWritten = true; }
+  }
+  if (storeFactWrite(flat, text, logWritten) || cwdStoreWrite(text, deps, cwd, logWritten)) return true;
   // A copy whose first source is the store only reads it. The mention is cut out; a later mention (the destination, a second command) still counts.
   const lower = norm(flat.replace(readCopyRe(deps), ' '));
   const names = [lower, squashQuotes(lower)].some((t) => STORE_TEXT_RE.test(t)) || lower.includes(norm(decisionsPath(deps.env)));
   const code = CODE_SIGNAL_RE.test(text);
+  // Inline code that names a reservation file or the guard log is judged as for the decision store: only a plain read passes.
+  const guarded = [lower, squashQuotes(lower)].some((t) => RESERVE_TEXT_RE.test(t) || GUARD_LOG_TEXT_RE.test(t));
+  if (guarded && code && !(READ_ONLY_CODE_RE.test(text) && !CODE_CAN_WRITE_RE.test(text))) return true;
   if (names || STORE_CODE_RE.test(text)) {
     if (WRITE_SIGNAL_RE.test(flat)) return true;
     if (!code) return false;
@@ -2314,7 +2463,9 @@ function ghFlagFirstDenies(raw: string, tool: string | undefined, deps: Deps, cw
  * app text (homeFlags), a CCv3 folder or a folder git cannot place the plain text, an uncovered folder nothing (as for every create and merge).
  */
 const GRAPHQL_FILE_WHY = 'a gh api graphql call reads its query from a file, from stdin or from a request body (--input), so this gate cannot read what it sends: a mutation there could mark a PR ready or change a PR with no tap. Put the query inline in the command: gh api graphql -f query=\'...\'. Prose that only names this form (a commit message, a note) should say "a file-fed query".';
-function createShapeDenies(raw: string, tool: string | undefined, deps: Deps, cwd: string, shell: 'bash' | 'pwsh'): Deny[] {
+const APP_UNREAD_WHY = 'this gate cannot read this create, so no tap of Dave can be tied to it. Run one create alone, as one plain command with the repo path written out.';
+/** `judged`: the old parser saw a create in this command. In a covered app folder it judges one plain create, with the app's own bases and heads. */
+function createShapeDenies(raw: string, tool: string | undefined, deps: Deps, cwd: string, shell: 'bash' | 'pwsh', judged: boolean): Deny[] {
   // Card stamp-check-in-decision-gate (counsel T2 to T4): the old parser does not see every create, so the one broad trigger is asked here too.
   const name = tool ?? 'Bash';
   const reads = readCreates(name.startsWith('mcp__plugin_desktop-commander') ? raw : blankInertQuotes(raw, name), name);
@@ -2324,8 +2475,11 @@ function createShapeDenies(raw: string, tool: string | undefined, deps: Deps, cw
   const lost = rawDirList(raw, tool, cwd, shell).some((d) => isUnexpanded(d) && knownDirs([d], deps.home).length === 0);
   // Only a repo flag or an api path names the target; the repo's name inside a title or a body does not.
   const named = new RegExp(`(?:-R|--repo)[= ]+['"]?(?:https://github\\.com/)?${CCV3_REPO}|repos/${CCV3_REPO}/pulls`, 'i').test(raw);
-  if (!named && !lost && !dirs.some((d) => ccv3OrUnplaced(deps, d))) return [];
-  return [deny('create-unread', createRefusal(refused) ?? '')];
+  if (named || lost || dirs.some((d) => ccv3OrUnplaced(deps, d))) return [deny('create-unread', createRefusal(refused) ?? '')];
+  // A covered app folder: anything else the reader refuses is denied, as in a CCv3 folder. A chain or a path the old parser does not see opens no PR without a tap.
+  const app = firstCovered(deps, dirs);
+  if (app === null || (judged && oneCommand(raw, name))) return [];
+  return [{ ...deny('create-unread', `${APP_UNREAD_WHY}${inAppFolder(app)}`), homeFlags: true }];
 }
 function graphqlFileDenies(raw: string, tool: string | undefined, deps: Deps, cwd: string, shell: 'bash' | 'pwsh'): Deny[] {
   if (!fileFedGraphql(raw)) return [];
@@ -2522,6 +2676,8 @@ function homeFlag(deps: Deps, key: string): unknown {
 function enforcingScope(scope: Scope, deps: Deps, cwd: string, homeOnly = false): boolean {
   if (scope === 'app-push') return homeFlag(deps, 'enforceAppPush') !== false;
   if (homeOnly && scope === 'other') return homeFlag(deps, 'enforce') === true;
+  // CCv3's own setting (the home copy) is a floor: the folder a command starts in can make a rule stricter, never weaker.
+  if (homeFlag(deps, scope === 'push' ? 'enforcePush' : 'enforce') === true) return true;
   return scope === 'push' ? enforcingPush(deps, cwd) : enforcing(deps, cwd);
 }
 const FLAG_OF: Record<Scope, string> = { push: 'decisions.enforcePush', other: 'decisions.enforce', 'app-push': 'decisions.enforceAppPush' };
@@ -3455,8 +3611,12 @@ function judgeLand(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, landText
   const key = decisionKey({ ...target, pr: shape.pr });
   // The land row that a review pick writes (card high-pick-land-when-ready) licenses land-pr.ps1 only. A raw merge has no READY check, no CI wait and no seat go,
   // so it needs a Land-screen tap. Keep this label equal to LAND_PICK_LABEL in scripts/github/lib/decisions.mjs.
-  const ok = decisionRows(deps.env).some((r) => r.step === 'land' && r.key === key && isLandLabel(r.label) && !(shape.kind === 'merge' && r.label === LAND_PICK_LABEL) && (!sha || r.head.toLowerCase() === sha));
-  return ok ? ALLOW : deny('land', landWhy(shape.pr, 'repo' in target ? target.repo : undefined));
+  const allowing = decisionRows(deps.env).filter((r) => r.step === 'land' && r.key === key && isLandLabel(r.label) && !(shape.kind === 'merge' && r.label === LAND_PICK_LABEL) && (!sha || r.head.toLowerCase() === sha));
+  // A land row whose tree is `card:<hash>` is a card tap. It licenses the land script only, because only that script compares the card.
+  if (shape.kind === 'merge' && allowing.some((r) => r.tree?.startsWith('card:'))) {
+    return deny('land', `PR #${shape.pr}: a card tap licenses the land script only, because only that script compares the card. Run land-pr.ps1 -Pr ${shape.pr}.`);
+  }
+  return allowing.length > 0 ? ALLOW : deny('land', landWhy(shape.pr, 'repo' in target ? target.repo : undefined));
 }
 
 /** Create in a folder outside CCv3: when covered, "Open draft PR" for (key repo, branch, head). Unlike CCv3, a create from main needs a tap too. */
@@ -4385,7 +4545,7 @@ function judgeCommand(input: HookInput, deps: Deps, notes: Set<string>, denies: 
   for (const d of hiddenGhDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   for (const d of ghFlagFirstDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   for (const d of graphqlFileDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
-  for (const d of createShapeDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
+  for (const d of createShapeDenies(cmd.text, cmd.tool, deps, cwd, shell, shapes.some((s) => s.kind === 'create'))) add(d);
   return denies;
 }
 /**
@@ -4459,7 +4619,7 @@ function capOverrideDeny(input: HookInput, deps: Deps): boolean {
 function storeWriteCall(input: HookInput, deps: Deps): boolean {
   try {
     const cmd = readShellCommand(input);
-    return cmd.kind === 'command' && cmd.text !== '' && writesStoreText(cmd.text, deps, input.cwd || process.cwd());
+    return cmd.kind === 'command' && cmd.text !== '' && writesStoreText(cmd.text, deps, input.cwd || process.cwd(), cmd.tool);
   } catch {
     return false;
   }

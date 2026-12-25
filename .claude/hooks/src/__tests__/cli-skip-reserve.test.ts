@@ -119,4 +119,38 @@ describe('R: the reservation file', () => {
     expect(decisionSettle({ toolUseId: 'a', outcome: 'spend' })).toEqual({ ok: true });
     expect(decisionRead(tap)).toBeNull();
   });
+
+  const held = (file: string): string => { const lock = `${file}.lock`; writeFileSync(lock, `${process.pid} held-by-the-test`); return lock; };
+
+  it('R11: a held reservation lock and a busy store: the spend stays owed, so the tap pays for no second create', { timeout: 30_000 }, () => {
+    // Breaks when: the lock-timeout path only calls decisionUse and keeps no debt, so the row just expires.
+    decisionReserve({ ...tap, toolUseId: 'a', now: T0, env });
+    const locks = [held(reservePath(env)), held(env.CCV3_DECISIONS_FILE!)];
+    expect(decisionSettle({ toolUseId: 'a', outcome: 'spend' }).ok).toBe(false);
+    for (const lock of locks) rmSync(lock);
+    expect(decisionReserve({ ...tap, toolUseId: 'b', now: T0 + RESERVE_TTL_MS + 1, env })).toEqual({ ok: false, reason: 'no-decision' });
+    expect(decisionRead(tap)).toBeNull();
+  });
+
+  it('R12: a held reservation lock does not keep a failed create reserved: the next create can reserve the tap', { timeout: 30_000 }, () => {
+    // Breaks when: release gives up on the lock and leaves the row, so the next create is denied for ten minutes.
+    decisionReserve({ ...tap, toolUseId: 'a', now: T0, env });
+    const lock = held(reservePath(env));
+    decisionSettle({ toolUseId: 'a', outcome: 'release' });
+    rmSync(lock);
+    expect(decisionRead(tap)).not.toBeNull();
+    expect(decisionReserve({ ...tap, toolUseId: 'b', now: T0 + 1000, env })).toEqual({ ok: true });
+  });
+
+  it('R13: a spend made while the reservation lock was held leaves no row that blocks a new tap for the same head', { timeout: 30_000 }, () => {
+    // Breaks when: the lock-timeout spend keeps the row, so Dave's next tap answers "reserved" for ten minutes.
+    decisionReserve({ ...tap, toolUseId: 'a', now: T0, env });
+    const lock = held(reservePath(env));
+    expect(decisionSettle({ toolUseId: 'a', outcome: 'spend' })).toEqual({ ok: true });
+    rmSync(lock);
+    const spec = { header: 'CLI run', question: 'Skip?', options: [{ label: LABEL }, { label: 'Keep the CLI review' }] };
+    expect(offerWrite({ step: tap.step, key: tap.key, head: tap.head, spec }).ok).toBe(true);
+    expect(decisionRecord({ ...tap, entry: 'test' }).ok).toBe(true);
+    expect(decisionReserve({ ...tap, toolUseId: 'b', now: T0 + 1000, env })).toEqual({ ok: true });
+  });
 });

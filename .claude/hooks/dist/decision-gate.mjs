@@ -519,7 +519,7 @@ init_trace_boot();
 import { spawnSync as spawnSync2 } from "child_process";
 import { existsSync as existsSync5, readFileSync as readFileSync8 } from "fs";
 import { homedir as homedir6 } from "os";
-import { isAbsolute as isAbsolute2, join as join8, posix as posix2, resolve as resolve3 } from "path";
+import { isAbsolute as isAbsolute2, join as join9, posix as posix2, resolve as resolve3 } from "path";
 
 // src/pr-opened-review-loop.ts
 init_trace_boot();
@@ -1445,6 +1445,12 @@ var isSafeToken = (raw, wrappers = "git-safe") => new RegExp(`(?:${wrappers})\\.
 
 // src/decision-gate.ts
 init_guard_log();
+
+// src/shared/cli-skip-reserve.ts
+init_trace_boot();
+import { basename as basename2, dirname as dirname3, join as join6 } from "path";
+var RESERVE_TTL_MS = 10 * 6e4;
+var reservePath = (env = process.env) => join6(dirname3(decisionsPath2(env)), "cli-skip-reservations.json");
 
 // src/shared/inert-quotes.ts
 init_trace_boot();
@@ -2676,12 +2682,12 @@ var needsGithubField2 = needsGithubField;
 init_trace_boot();
 import { createHash } from "node:crypto";
 import { existsSync as existsSync4, readFileSync as readFileSync7, readdirSync as readdirSync2 } from "node:fs";
-import { join as join7 } from "node:path";
+import { join as join8 } from "node:path";
 function readGoRows(home, head) {
-  const dir = join7(home, ".claude", "state", "seat-facts", "rows");
+  const dir = join8(home, ".claude", "state", "seat-facts", "rows");
   if (!existsSync4(dir)) return [];
   const names = readdirSync2(dir).filter((n) => n.endsWith(".json"));
-  const read = (name) => ({ name, text: readFileSync7(join7(dir, name), "utf8") });
+  const read = (name) => ({ name, text: readFileSync7(join8(dir, name), "utf8") });
   if (!head) return names.map(read);
   const mark = `-${head.slice(0, 8)}-`;
   const own = names.filter((n) => n.includes(mark)).map(read);
@@ -3388,9 +3394,13 @@ function accept(command, shell) {
   return { verdict: "read", head: headName2, owner, repo: d.repo || urlRepo, base: d.base, draft: d.draft, bodyPath, bodySource: "file", shell };
 }
 function onePrCreate(command, tool) {
+  return /^gh(?:\.exe)?[ \t]+pr[ \t]+(?:create|new)(?!\S)/.test(soleSegment(command, tool) ?? "");
+}
+var oneCommand = (command, tool) => soleSegment(command, tool) !== null;
+function soleSegment(command, tool) {
   const text = String(command ?? "").replace(/\\\r?\n/g, " ").trim().replace(OVERRIDE, "").replace(CD, "");
   const segs = splitSegments(text, shellOf(tool));
-  return segs.length === 1 && !segs[0].sub && !segs[0].lone && /^gh(?:\.exe)?[ \t]+pr[ \t]+(?:create|new)(?!\S)/.test(segs[0].text.trim());
+  return segs.length === 1 && !segs[0].sub && !segs[0].lone ? segs[0].text.trim() : null;
 }
 function readCreates(command, tool) {
   if (!mayOpenPr(command)) return [];
@@ -3425,7 +3435,7 @@ var PUSH_REFSPEC_WHY = "a refspec that names a ref outside refs/heads and refs/t
 var PUSH_REPO_OPT_WHY = "a --repo option names the push target, so the remote this gate reads is not where the push goes. Name the fork remote and push from the repo.";
 var PUSH_ORIGIN_WHY = "a push to origin is never allowed: origin is upstream (parcadei), not the fork. Push to the fork remote.";
 var pushUnresolvedWhy = (what) => `${what}, so its ship decision cannot be found. Name the remote and branch (git push fork <branch>) and run it from the repo.`;
-var STORE_WHY = "only decision-ledger writes the decision store, from Dave's tap in AskUserQuestion. Do not write it by hand. To record a decision, ask the question with AskUserQuestion. The same lock holds the seat GO store (.claude/state/seat-facts) and the pre-pr stamp (.claude/cache/pre-pr/stamp.json): the seat-facts.mjs verbs and pre-pr write them, and a read stays allowed. The lock stops tool writes and plain shell text. It does not stop code that builds the path (a node -e that imports writeRow, a changed CLAUDE_CODE_SESSION_ID, a link to the folder); that is a limit, not a permission.";
+var STORE_WHY = "only decision-ledger writes the decision store, from Dave's tap in AskUserQuestion. Do not write it by hand. To record a decision, ask the question with AskUserQuestion. The same lock holds the seat GO store (.claude/state/seat-facts) and the pre-pr stamp (.claude/cache/pre-pr/stamp.json): the seat-facts.mjs verbs and pre-pr write them, and a read stays allowed. It also holds the tap reservation file (ccv3-mods/cli-skip-reservations.json) and the guard log (.claude/logs/guard-decisions.jsonl): a plain shell command reads the log when it writes nothing, or only clearly other files, and the Read and Grep tools always pass. The lock stops tool writes and plain shell text. It does not stop code that builds the path (a node -e that imports writeRow, a changed CLAUDE_CODE_SESSION_ID, a link to the folder); that is a limit, not a permission.";
 var PAID_MENTION_RE = /@coderabbitai/i;
 var PAID_FLAG_RE = /use[-_\s]*credits/i;
 var PAID_WHY = "a paid CodeRabbit request runs only through node scripts/github/cr-paid.mjs post --pr N, which reads Dave's priced yes.";
@@ -3556,6 +3566,10 @@ var GO_STORE_TEXT_RE = /\.claude\/+state\/+seat-facts(?![\w.-])/;
 var STAMP_PATH_RE = /\.claude\/cache\/pre-pr\/stamp\.json(?:\.|$)/;
 var STAMP_TEXT_RE = /\.claude\/+cache\/+pre-pr\/+stamp\.json(?![\w-])/;
 var STORE_TEXT_RE = /ccv3-mods\/+decisions\.json(?![\w-])/;
+var RESERVE_PATH_RE = /ccv3-mods\/cli-skip-reservations\.json(?:\.|$)/;
+var RESERVE_TEXT_RE = /ccv3-mods\/+cli-skip-reservations\.json(?![\w-])/;
+var GUARD_LOG_PATH_RE = /\.claude\/logs\/guard-decisions\.jsonl(?:\.|$)/;
+var GUARD_LOG_TEXT_RE = /\.claude\/+logs\/+guard-decisions\.jsonl(?![\w-])/;
 function dropAliasSuffix(p) {
   const cut = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")) + 1;
   const leaf = p.slice(cut).replace(/:.*$/s, "").replace(/([^. ])[. ]+$/, "$1");
@@ -3564,7 +3578,8 @@ function dropAliasSuffix(p) {
 function isStorePath(p, deps, cwd) {
   const full = norm(resolve3(cwd, dropAliasSuffix(p)));
   const store = norm(decisionsPath2(deps.env));
-  return STORE_PATH_RE.test(full) || GO_STORE_PATH_RE.test(full) || STAMP_PATH_RE.test(full) || full === store || full.startsWith(`${store}.`);
+  const moved = [reservePath(deps.env), guardLogPath(deps.env)].map((m) => norm(resolve3(m)));
+  return STORE_PATH_RE.test(full) || GO_STORE_PATH_RE.test(full) || STAMP_PATH_RE.test(full) || RESERVE_PATH_RE.test(full) || GUARD_LOG_PATH_RE.test(full) || moved.some((m) => full === m || full.startsWith(`${m}.`)) || full === store || full.startsWith(`${store}.`);
 }
 var escRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function readCopyRe(deps) {
@@ -3589,12 +3604,16 @@ function plainTargetElsewhere(target) {
   if (target === "" || /[$`%*?[\]{}"']|\.\./.test(target)) return false;
   if (!/^(?:\/|~\/|[A-Za-z]:\/)/.test(target)) return false;
   const t = norm(target);
-  return !(GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t) || STORE_TEXT_RE.test(t));
+  return !(GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t) || STORE_TEXT_RE.test(t) || RESERVE_TEXT_RE.test(t) || GUARD_LOG_TEXT_RE.test(t));
 }
-function storeFactWrite(flat, raw) {
+function storeFactWrite(flat, raw, logWritten) {
   const scan = maskCommitMessages(flat);
   const lower = norm(scan);
-  if (![lower, squashQuotes(lower)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t))) return false;
+  const names = (res) => [lower, squashQuotes(lower)].some((t) => res.some((re) => re.test(t)));
+  if (!names([GO_STORE_TEXT_RE, STAMP_TEXT_RE, RESERVE_TEXT_RE])) return names([GUARD_LOG_TEXT_RE]) && logWritten;
+  return writeSeen(scan, raw);
+}
+function writeSeen(scan, raw) {
   if (WRITE_VERB_RE.test(scan)) return true;
   const escapedSpace = /\\[ \t]/.test(maskCommitMessages(raw));
   for (const m of scan.matchAll(STORE_REDIRECT_RE)) {
@@ -3602,14 +3621,107 @@ function storeFactWrite(flat, raw) {
   }
   return false;
 }
+var INTERPRETER = String.raw`(?<![\w.-])(?:bash|sh|zsh|dash|ksh|ash|fish|csh|tcsh|su|pwsh|powershell|cmd|python[0-9.]*|py|perl|ruby|node|bun|deno|tsx|ts-node)(?:\.exe)?(?![\w.-])`;
+var HIDDEN_TARGET_RE = new RegExp([
+  String.raw`${INTERPRETER}[^|;&\n]*?\s["']?(?:-[a-z]*c|-e|-p|--eval|--print|-command|-encodedcommand|-enc|\/c|-)(?=\s|["'<]|$)`,
+  // code that reaches a shell by a pipe, a heredoc or a here-string
+  String.raw`\|[^|;&\n]*?${INTERPRETER}`,
+  String.raw`\|[ \t]*&?[ \t]*\$`,
+  String.raw`${INTERPRETER}[^|;&\n]*<<`,
+  String.raw`(?<![\w.-])(?:eval|xargs|source|trap|watch|iex|Invoke-Expression|Invoke-Command|Start-Process|awk|gawk)(?![\w.-])`,
+  String.raw`\/dev\/stdin|::Create\(|\[(?:System\.)?IO\.|<\(|>\(|(?:^|\s)#[^\n]*["']`
+].join("|"), "im");
+var SUBSTITUTION_RE = /\$\(([^()]*)\)/g;
+var WRITE_VERBS = "Set-Content|Add-Content|Out-File|Tee-Object|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|mv|cp|rm|del|truncate|dd|ln|rename";
+var LOG_VERB_RE = new RegExp(String.raw`(?<![\w.-])(?:${WRITE_VERBS})(?:\.exe)?(?![\w.-])`, "i");
+var VERB_WORD_RE = new RegExp(String.raw`^[({!&]*(?:[^\s"']*[\\/])?(?:${WRITE_VERBS})(?:\.exe)?[)}]*$`, "i");
+var PIPED_SOURCE_RE = /(?<![\w.-])(?:Move-Item|Copy-Item|Rename-Item|Remove-Item|mv|cp|rm|del)(?:\.exe)?(?![\w.-])/i;
+var COPY_VERB_RE = /(?<![\w.-])(?:Move-Item|Copy-Item|Rename-Item|mv|cp)(?:\.exe)?(?![\w.-])/i;
+var LOG_ANCESTOR_RE = /(?:\.claude|(?:^|[\s"'])(?:~|(?:[A-Za-z]:|\/[a-z])?\/Users\/[^/\s"']+|\/home\/[^/\s"']+))\/*["']?(?=\s|$)/i;
+var IN_PLACE_RE = /(?<![\w.-])(?:perl|ruby)(?:\.exe)?(?![\w.-])[^|;&\n]*?\s-[A-Za-z0-9]*i/;
+var SHELL_WORD_RE = /(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s"'])+/g;
+var SED_WORD_RE = /^[({!&]*(?:[^\s"']*[\\/])?g?sed(?:\.exe)?$/i;
+var SED_READ_FLAG_RE = /^(?:-[nErsuz]+|--(?:quiet|silent|posix|regexp-extended|separate|unbuffered|null-data))$/;
+var SED_ADDRESS = String.raw`(?:\d+|\$|\/(?:\\[\s\S]|[^/\\\n])*\/I?)`;
+var SED_READ_SCRIPT_RE = new RegExp(String.raw`^[ \t;\n]*(?:(?:${SED_ADDRESS}(?:,(?:${SED_ADDRESS}|[+~]\d+))?[ \t]*)?(?:![ \t]*)?(?:[pPdDqQnNlhHgGx=]|s([^\\\sA-Za-z0-9])(?:\\[\s\S]|(?!\1)[^\\\n])*\1(?:\\[\s\S]|(?!\1)[^\\\n])*\1[gpiIM0-9]*)(?:[ \t]*$|[ \t]*[;\n][ \t;\n]*))+$`);
+var UNCLEAR_TARGET_RE = /[$`*?[\]{}]|%[A-Za-z_]\w*%|~\d|(?:^|[\s/'"])\.\.\/*["']?(?=\s|$)/;
+var LOG_OR_FOLDER_RE = /guard-decisions|\.claude\/+logs\/*(?=\s|$)/i;
+var REDIRECT_AT_RE = />>?\|?(?!&[0-9-])&?[ \t]*/g;
+var TARGET_WORD_RE = /^(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s;&|<>()"'])*/;
+var NO_FILE_RE = /^["']?(?:\/dev\/null|\$null|nul)["']?$/i;
+var DROPPED_STREAM_RE = /\d?>>?[ \t]*(?:\/dev\/null|\$null|nul)(?![\w.])/gi;
+var clearlyOther = (text) => [text.replace(/\\/g, "/"), text.replace(/\\/g, "")].every((t) => {
+  const s = squashQuotes(t);
+  return !UNCLEAR_TARGET_RE.test(s) && !LOG_OR_FOLDER_RE.test(s);
+});
+function sedMayWrite(seg, masked) {
+  const redirect = masked.search(/\d?>/);
+  const words = (redirect < 0 ? seg : seg.slice(0, redirect)).match(SHELL_WORD_RE) ?? [];
+  const at2 = words.findIndex((w) => SED_WORD_RE.test(squashQuotes(w)));
+  if (at2 < 0) return false;
+  const scripts = [];
+  const files = [];
+  let inPlace = false;
+  for (let i = at2 + 1; i < words.length; i++) {
+    const word = squashQuotes(words[i]);
+    if (/^(?:-[nErsuz]*e|--expression)$/.test(word)) scripts.push(squashQuotes(words[++i] ?? ""));
+    else if (word.startsWith("--expression=")) scripts.push(word.slice("--expression=".length));
+    else if (/^(?:-[nErsuz]*i|--in-place)/.test(word)) inPlace = true;
+    else if (SED_READ_FLAG_RE.test(word)) continue;
+    else if (word.startsWith("-") && word !== "-") return true;
+    else files.push(words[i]);
+  }
+  if (scripts.length === 0) scripts.push(squashQuotes(files.shift() ?? ""));
+  if (!scripts.every((s) => SED_READ_SCRIPT_RE.test(s))) return true;
+  return inPlace && (files.length === 0 || !files.every(clearlyOther));
+}
+function segmentMayWriteLog(seg, masked, piped) {
+  const words = seg.match(SHELL_WORD_RE) ?? [];
+  const verbWords = words.map(squashQuotes).filter((w) => VERB_WORD_RE.test(w));
+  if (!LOG_VERB_RE.test(masked) && verbWords.length === 0) return IN_PLACE_RE.test(seg) ? !clearlyOther(seg) : sedMayWrite(seg, masked);
+  if (piped && (PIPED_SOURCE_RE.test(masked) || verbWords.some((w) => PIPED_SOURCE_RE.test(w)))) return true;
+  if (words.slice(words.findIndex((w) => LOG_VERB_RE.test(squashQuotes(w))) + 1).every((w) => w.startsWith("-"))) return true;
+  if (COPY_VERB_RE.test(squashQuotes(seg)) && LOG_ANCESTOR_RE.test(seg.replace(/\\/g, "/"))) return true;
+  return !clearlyOther(seg.replace(DROPPED_STREAM_RE, " "));
+}
+function lineMayWriteLog(line, tool) {
+  const masked = maskQuoted(line, tool);
+  for (const m of masked.matchAll(REDIRECT_AT_RE)) {
+    const target = TARGET_WORD_RE.exec(line.slice(m.index + m[0].length))?.[0] ?? "";
+    if (!NO_FILE_RE.test(target) && (target === "" || !clearlyOther(target))) return true;
+  }
+  let start = 0;
+  let piped = false;
+  for (const sep2 of [...masked.matchAll(/\|\||&&|[;&|\n]/g), null]) {
+    const end = sep2 ? sep2.index : masked.length;
+    if (segmentMayWriteLog(line.slice(start, end), masked.slice(start, end), piped)) return true;
+    start = end + (sep2 ? sep2[0].length : 0);
+    piped = sep2?.[0] === "|";
+  }
+  return false;
+}
+var CAT_HEREDOC_RE = /^([ \t]*cat(?![\w.-])(?=[^\n]*>[ \t]*["']?[^\s"'<>|;&]+\.(?:md|txt)\b)[^|;&\n]*<<-?[ \t]*'(\w+)'[^|;&\n]*\n)[\s\S]*?^(\t*\2\r?)$/gm;
+function guardLogWrite(text, tool) {
+  const data = blankBodies(text, tool);
+  const raw = maskCommitMessages(tool === "Bash" ? data.replace(CAT_HEREDOC_RE, "$1$3") : data);
+  const strict = () => writeSeen(raw.replace(/\\/g, "/"), raw);
+  const plainBash = tool === "Bash" && !raw.includes("`") && !/\\[ \t"']/.test(raw);
+  const plain = plainBash || tool === "PowerShell" && !/`["']/.test(raw);
+  if (!plain || HIDDEN_TARGET_RE.test(raw) || HIDDEN_TARGET_RE.test(squashQuotes(raw))) return strict() || IN_PLACE_RE.test(raw);
+  const bodies = [...raw.matchAll(SUBSTITUTION_RE)].map((m) => m[1]);
+  const outer = raw.replace(SUBSTITUTION_RE, () => "$SUB");
+  const quoteTool = tool === "PowerShell" ? "PowerShell" : "Bash";
+  if (outer.includes("$(") || bodies.some((b) => quoteLeft(b, quoteTool))) return strict();
+  return [outer, ...bodies].some((line) => lineMayWriteLog(line, quoteTool));
+}
 var STORE_DIR_RES = [/\.claude\/cache\/pre-pr(?:\/|$)/, /\.claude\/state\/seat-facts(?:\/|$)/];
-var STORE_NAME_RE = /stamp\.json|decisions\.json|seat-facts|\bpre-pr\//i;
+var STORE_NAME_RE = /stamp\.json|decisions\.json|seat-facts|\bpre-pr\/|cli-skip-reservations|guard-decisions/i;
 function inStoreDir(dir, deps) {
   const full = norm(resolve3(dir));
   const store = norm(decisionsPath2(deps.env));
   return STORE_DIR_RES.some((re) => re.test(full)) || full === store.slice(0, store.lastIndexOf("/"));
 }
-function cwdStoreWrite(text, deps, cwd) {
+function cwdStoreWrite(text, deps, cwd, logWritten) {
   const scan = maskCommitMessages(text.replace(/\\/g, "/"));
   const writes2 = WRITE_VERB_RE.test(scan) || [...scan.matchAll(STORE_REDIRECT_RE)].some((m) => !plainTargetElsewhere(m[1] ?? ""));
   if (!writes2) return false;
@@ -3623,9 +3735,10 @@ function cwdStoreWrite(text, deps, cwd) {
       else dirs.add(d);
     }
   }
-  if (lost && STORE_NAME_RE.test(scan)) return true;
+  if (lost && STORE_NAME_RE.test(logWritten ? scan : scan.replace(/guard-decisions/gi, ""))) return true;
   const words = scan.replace(readCopyRe(deps), " ").split(/[\s;&|()<>]+/).map(squashQuotes).filter((w) => w !== "" && !w.startsWith("-"));
-  return [...dirs].some((d) => inStoreDir(d, deps) || words.some((w) => isStorePath(w, deps, d)));
+  const isTarget = (w, d) => isStorePath(w, deps, d) && (logWritten || !GUARD_LOG_PATH_RE.test(norm(resolve3(d, dropAliasSuffix(w)))));
+  return [...dirs].some((d) => inStoreDir(d, deps) || words.some((w) => isTarget(w, d)));
 }
 var READ_ONLY_CODE_RE = /\b(?:readFileSync|readFile)\s*\(|\brequire\s*\(\s*["'][^"']*decisions\.json["']\s*\)/;
 var CODE_CAN_WRITE_RE = new RegExp([
@@ -3637,14 +3750,24 @@ var CODE_CAN_WRITE_RE = new RegExp([
 var USE_TAP_RE = /land-decision\.mjs["']?\s+["']?use\b/i;
 var CHECKPOINT_RUN_RE = /pr-checkpoint\.mjs\b(?=[^\n]*--json)(?=[^\n]*--pr\b)/i;
 var LOOP_RE = /\b(?:for|foreach|while|until|xargs|seq)\b|ForEach-Object|\d+\.\.\d+|%\s*\{/i;
-function writesStoreText(text, deps, cwd) {
+function writesStoreText(text, deps, cwd, tool) {
   if (USE_TAP_RE.test(text) || CHECKPOINT_RUN_RE.test(text) && LOOP_RE.test(text)) return true;
   const flat = text.replace(/\\/g, "/");
   const go = norm(flat);
-  if (storeFactWrite(flat, text) || cwdStoreWrite(text, deps, cwd)) return true;
+  let logWritten = false;
+  if (/guard-decisions/i.test(squashQuotes(text.replace(/[\\`]/g, "")))) {
+    try {
+      logWritten = guardLogWrite(text, tool);
+    } catch {
+      logWritten = true;
+    }
+  }
+  if (storeFactWrite(flat, text, logWritten) || cwdStoreWrite(text, deps, cwd, logWritten)) return true;
   const lower = norm(flat.replace(readCopyRe(deps), " "));
   const names = [lower, squashQuotes(lower)].some((t) => STORE_TEXT_RE.test(t)) || lower.includes(norm(decisionsPath2(deps.env)));
   const code = CODE_SIGNAL_RE.test(text);
+  const guarded = [lower, squashQuotes(lower)].some((t) => RESERVE_TEXT_RE.test(t) || GUARD_LOG_TEXT_RE.test(t));
+  if (guarded && code && !(READ_ONLY_CODE_RE.test(text) && !CODE_CAN_WRITE_RE.test(text))) return true;
   if (names || STORE_CODE_RE.test(text)) {
     if (WRITE_SIGNAL_RE.test(flat)) return true;
     if (!code) return false;
@@ -4686,7 +4809,7 @@ function knownDirs(dirs, home) {
     const lead = HOME_LEAD.exec(raw);
     const rest = lead === null ? "" : raw.slice(lead[0].length);
     if (lead === null || hasUnexpandedPart(rest.replace(/^[\\/]+/, ""))) return [];
-    return [home.startsWith("/") ? posix2.join(home, rest) : join8(home, rest)];
+    return [home.startsWith("/") ? posix2.join(home, rest) : join9(home, rest)];
   });
 }
 var firstCovered = (deps, dirs) => dirs.find((d) => coveredAmong(deps, [d]) !== null) ?? null;
@@ -4762,7 +4885,8 @@ function ghFlagFirstDenies(raw, tool, deps, cwd, shell) {
   return [];
 }
 var GRAPHQL_FILE_WHY = `a gh api graphql call reads its query from a file, from stdin or from a request body (--input), so this gate cannot read what it sends: a mutation there could mark a PR ready or change a PR with no tap. Put the query inline in the command: gh api graphql -f query='...'. Prose that only names this form (a commit message, a note) should say "a file-fed query".`;
-function createShapeDenies(raw, tool, deps, cwd, shell) {
+var APP_UNREAD_WHY = "this gate cannot read this create, so no tap of Dave can be tied to it. Run one create alone, as one plain command with the repo path written out.";
+function createShapeDenies(raw, tool, deps, cwd, shell, judged) {
   const name = tool ?? "Bash";
   const reads = readCreates(name.startsWith("mcp__plugin_desktop-commander") ? raw : blankInertQuotes(raw, name), name);
   const refused = reads.filter((r) => r.verdict === "unread" && r.field !== "body");
@@ -4770,8 +4894,10 @@ function createShapeDenies(raw, tool, deps, cwd, shell) {
   const dirs = rawDirs(raw, tool, cwd, shell, deps.home).filter((d) => !isUnexpanded(d));
   const lost = rawDirList(raw, tool, cwd, shell).some((d) => isUnexpanded(d) && knownDirs([d], deps.home).length === 0);
   const named = new RegExp(`(?:-R|--repo)[= ]+['"]?(?:https://github\\.com/)?${CCV3_REPO}|repos/${CCV3_REPO}/pulls`, "i").test(raw);
-  if (!named && !lost && !dirs.some((d) => ccv3OrUnplaced(deps, d))) return [];
-  return [deny("create-unread", createRefusal(refused) ?? "")];
+  if (named || lost || dirs.some((d) => ccv3OrUnplaced(deps, d))) return [deny("create-unread", createRefusal(refused) ?? "")];
+  const app = firstCovered(deps, dirs);
+  if (app === null || judged && oneCommand(raw, name)) return [];
+  return [{ ...deny("create-unread", `${APP_UNREAD_WHY}${inAppFolder(app)}`), homeFlags: true }];
 }
 function graphqlFileDenies(raw, tool, deps, cwd, shell) {
   if (!fileFedGraphql(raw)) return [];
@@ -4908,7 +5034,7 @@ var enforcing = (deps, cwd) => routerFlag(cwd, deps.readFile, deps.home, "decisi
 var enforcingPush = (deps, cwd) => routerFlag(cwd, deps.readFile, deps.home, "decisions", "enforcePush");
 function homeFlag(deps, key) {
   try {
-    const cfg = JSON.parse(deps.readFile(join8(deps.home, "continuous-claude", "review-router.config.json")) ?? "null");
+    const cfg = JSON.parse(deps.readFile(join9(deps.home, "continuous-claude", "review-router.config.json")) ?? "null");
     return cfg?.decisions?.[key];
   } catch {
     return null;
@@ -4917,6 +5043,7 @@ function homeFlag(deps, key) {
 function enforcingScope(scope, deps, cwd, homeOnly = false) {
   if (scope === "app-push") return homeFlag(deps, "enforceAppPush") !== false;
   if (homeOnly && scope === "other") return homeFlag(deps, "enforce") === true;
+  if (homeFlag(deps, scope === "push" ? "enforcePush" : "enforce") === true) return true;
   return scope === "push" ? enforcingPush(deps, cwd) : enforcing(deps, cwd);
 }
 var FLAG_OF = { push: "decisions.enforcePush", other: "decisions.enforce", "app-push": "decisions.enforceAppPush" };
@@ -5467,7 +5594,7 @@ function standingYes(input, deps, dir, branch, head) {
     if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === "") return check;
     check = "body file";
     const body = deps.readFile(resolve3(dir, pwsh ? create.bodyPath : gitBashPath(create.bodyPath)));
-    const stampFile = join8(top.stdout.trim(), ".claude", "cache", "pre-pr", "stamp.json");
+    const stampFile = join9(top.stdout.trim(), ".claude", "cache", "pre-pr", "stamp.json");
     if (body === null) return check;
     check = "pre-pr stamp";
     const stamp = deps.readFile(stampFile);
@@ -5550,8 +5677,11 @@ function judgeLand(shape, deps, dir, cmd, landText = "") {
   const target = shape.kind === "land" ? landRepoOf(landText, deps, dir) : {};
   if ("action" in target) return target;
   const key = decisionKey2({ ...target, pr: shape.pr });
-  const ok = decisionRows(deps.env).some((r) => r.step === "land" && r.key === key && isLandLabel(r.label) && !(shape.kind === "merge" && r.label === LAND_PICK_LABEL2) && (!sha || r.head.toLowerCase() === sha));
-  return ok ? ALLOW : deny("land", landWhy(shape.pr, "repo" in target ? target.repo : void 0));
+  const allowing = decisionRows(deps.env).filter((r) => r.step === "land" && r.key === key && isLandLabel(r.label) && !(shape.kind === "merge" && r.label === LAND_PICK_LABEL2) && (!sha || r.head.toLowerCase() === sha));
+  if (shape.kind === "merge" && allowing.some((r) => r.tree?.startsWith("card:"))) {
+    return deny("land", `PR #${shape.pr}: a card tap licenses the land script only, because only that script compares the card. Run land-pr.ps1 -Pr ${shape.pr}.`);
+  }
+  return allowing.length > 0 ? ALLOW : deny("land", landWhy(shape.pr, "repo" in target ? target.repo : void 0));
 }
 function judgeAppCreate(text, pwsh, deps, dir, cmd, read) {
   return homeRead(inApp(deps, () => appCreate(text, pwsh, deps, dir, cmd, read)));
@@ -6166,7 +6296,7 @@ function judgeCommand(input, deps, notes, denies = []) {
   for (const d of hiddenGhDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   for (const d of ghFlagFirstDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   for (const d of graphqlFileDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
-  for (const d of createShapeDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
+  for (const d of createShapeDenies(cmd.text, cmd.tool, deps, cwd, shell, shapes.some((s) => s.kind === "create"))) add(d);
   return denies;
 }
 function subagentDeny(shapes, deps, cwd, shell) {
@@ -6218,7 +6348,7 @@ function capOverrideDeny(input, deps) {
 function storeWriteCall(input, deps) {
   try {
     const cmd = readShellCommand(input);
-    return cmd.kind === "command" && cmd.text !== "" && writesStoreText(cmd.text, deps, input.cwd || process.cwd());
+    return cmd.kind === "command" && cmd.text !== "" && writesStoreText(cmd.text, deps, input.cwd || process.cwd(), cmd.tool);
   } catch {
     return false;
   }
