@@ -36,10 +36,11 @@ const USAGE = 'usage: wait-ci.mjs <pr> [--timeout N] [--repo owner/name] (N is a
 /** A check that ended in one of these states is a failure. A check that is queued or in progress is not. */
 const FAILED_CHECK = /^check "(.+)" is completed\/(failure|cancelled|timed_out|action_required|startup_failure|stale)$/;
 
-/** The starts of the review-status reasons that say CI is not green yet: a check or status, a missing or skipped required job, no CI at all. */
+/** The starts of the review-status reasons (evaluate() in review-status.mjs) that say CI is not green yet: a check or status, a missing or
+ *  skipped required job, no CI at all. A new CI reason there needs its start here. */
 const CI_OPEN = /^(check "|status "|required checks |base branch |no app contract |CodeRabbit status ")/;
 
-const testEnvOn =(env) => env.WAIT_CI_ALLOW_ENV === '1';
+const testEnvOn = (env) => env.WAIT_CI_ALLOW_ENV === '1';
 
 /** The poll step in ms: 60 s, or WAIT_CI_POLL_MS (a whole number) when WAIT_CI_ALLOW_ENV is exactly "1". */
 export function stepMs(env = process.env) {

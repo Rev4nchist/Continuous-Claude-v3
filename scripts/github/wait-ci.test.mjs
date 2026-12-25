@@ -2,7 +2,8 @@
  * wait-ci.test.mjs -- card coord-ci-green-wake.
  *
  * `node scripts/github/wait-ci.mjs <pr> [--timeout N] [--repo owner/name]` polls `review-status.mjs <pr> --json` and ends when the PR is
- * READY (exit 0), a check failed (exit 1, named), the time limit passed (exit 75), or the read broke 3 times in a row (exit 2).
+ * READY (exit 0), a check failed (exit 1, named), the time limit passed (exit 75), the read broke 3 times in a row (exit 2), or the PR is a
+ * draft whose checks passed (exit 3, rows C13 and C14).
  * It never defines READY itself: review-status does, the same reader land-pr.ps1 trusts.
  *
  * Rows run the real wait-ci.mjs as a child process. A fake review-status script (a node file in a temp folder) answers from a sequence file,
@@ -218,6 +219,14 @@ describe('wait-ci: a green draft', () => {
     assert.equal(r.out.trim(), 'wait-ci: PR 9 DRAFT with green checks at d1a2b3c (a draft is never READY)');
   });
 
+  it('C13b: a draft with an open check keeps polling, then ends with exit 3 once the check passed', async () => {
+    const draft = (reasons) => `1\t${JSON.stringify({ headShort: 'd1a2b3c', ready: false, isDraft: true, reasons })}`;
+    const dir = newCase([draft(['check "ci" is in_progress/null']), draft(['PR is a draft (no bot review on drafts)'])]);
+    const r = await run(dir, ['9', '--timeout', '5']);
+    assert.equal(r.code, 3, r.err);
+    assert.equal(callsOf(dir).length, 2);
+  });
+
   it('C14: a draft ends only when no check is missing, open or skipped (the reasons come from the real review-status)', async () => {
     const { classify } = await import(pathToFileURL(WAIT_CI).href);
     const { evaluate, REQUIRED_CHECK_RUNS } = await import(pathToFileURL(path.join(HERE, 'review-status.mjs')).href);
@@ -242,7 +251,7 @@ describe('wait-ci: a green draft', () => {
 });
 
 describe('wait-ci: the pure core', () => {
-  it('C10: classify maps one child answer to ready, failed, wait or error', async () => {
+  it('C10: classify maps one child answer to ready, failed, wait or error (draft: C14)', async () => {
     const { classify } = await import(pathToFileURL(WAIT_CI).href);
     assert.deepEqual(classify({ code: 0, json: { ready: true, headShort: 'h1' } }), { kind: 'ready', head: 'h1' });
     assert.deepEqual(classify({ code: 1, json: { ready: false, headShort: 'h2', reasons: ['check "a" is completed/failure'] } }), { kind: 'failed', head: 'h2', check: 'a' });
