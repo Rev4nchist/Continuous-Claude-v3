@@ -57,7 +57,7 @@ const FACTS: HomeFacts = {
 const REPO = 'made-up/repo';
 /** Every source read whole, with nothing in it. A test gives only the field that it is about. */
 const sources = (patch: Partial<HomeSources> = {}): HomeSources => ({
-  nowMs: NOW, feedRepo: REPO, asks: read([]), dialogs: read([]), laneAsks: read([]), typed: read([]), finish: read([]), pulls: read([]), taps: read([]), reminders: read([]),
+  nowMs: NOW, feedRepo: REPO, asks: read([]), dialogs: read([]), laneAsks: read([]), typed: read([]), olderTyped: null, finish: read([]), pulls: read([]), taps: read([]), reminders: read([]),
   stalls: read([]), facts: FACTS, silent: [], ...patch,
 });
 const mask = (text: string): string => maskString(text, IDS_WITH_WORD).text;
@@ -73,7 +73,7 @@ const OTHER_HEAD = '9f8e7d6c'.repeat(5);
 const ask = (patch: Partial<HomeAsk> = {}): HomeAsk =>
   ({ sid8: SID, session: 'Chart builder', project: 'made-up-app', text: 'Which color for the chart?', recommend: 'Blue', sinceMs: NOW - HOUR, lastSignMs: NOW - HOUR, ...patch });
 const dialog = (patch: Partial<HomeDialog> = {}): HomeDialog =>
-  ({ sid8: SID, session: 'Chart builder', project: 'made-up-app', certainty: 'sure', sinceMs: NOW - HOUR, ...patch });
+  ({ sid8: SID, session: 'Chart builder', project: 'made-up-app', certainty: 'sure', sinceMs: NOW - HOUR, questions: null, ...patch });
 const laneAsk = (patch: Partial<HomeLaneAsk> = {}): HomeLaneAsk =>
   ({ board: 'made-up-board', lane: 'chart-colors', title: 'Chart colors', ask: 'Dave picks the color', sinceMs: NOW - DAY, atLeast: false, holderSid8: null, ...patch });
 const typed = (patch: Partial<HomeTyped> = {}): HomeTyped =>

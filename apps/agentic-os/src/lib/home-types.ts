@@ -98,8 +98,8 @@ export type HomeAsk = {
   lastSignMs: number;
 };
 
-/** The flag "a dialog is open", which holds no text. */
-export type HomeDialog = { sid8: string; session: string | null; project: string | null; certainty: 'sure' | 'guessed'; sinceMs: number | null };
+/** The flag "a dialog is open", which holds no text. `questions`: how many questions the dialog holds, 1 to 4. Null: not known. */
+export type HomeDialog = { sid8: string; session: string | null; project: string | null; certainty: 'sure' | 'guessed'; sinceMs: number | null; questions: number | null };
 
 /** A lane in the column Waiting on Dave, on any board. */
 export type HomeLaneAsk = {
@@ -171,6 +171,8 @@ export type HomeSources = {
   dialogs: HomeRead<HomeDialog[]>;
   laneAsks: HomeRead<HomeLaneAsk[]>;
   typed: HomeRead<HomeTyped[]>;
+  /** The rows of the seat from an earlier day ("2026-12-24"), when there are none of today. `typed` is a failed read then, and these rows are old marks. */
+  olderTyped: { day: string; rows: HomeTyped[] } | null;
   finish: HomeRead<HomeFinish[]>;
   pulls: HomeRead<HomePull[]>;
   taps: HomeRead<TapAnswer[]>;

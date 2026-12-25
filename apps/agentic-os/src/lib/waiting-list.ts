@@ -31,7 +31,14 @@ export type WaitingItem = {
 
 export type WaitingGroupId = 'lane-asks' | 'open-taps' | 'finish-decisions';
 
-export type WaitingGroup = { id: WaitingGroupId; title: string; checked: boolean; items: WaitingItem[] };
+export type WaitingGroup = {
+  id: WaitingGroupId; title: string; checked: boolean; items: WaitingItem[];
+  /**
+   * Only on `open-taps`: the rows of notes from an earlier day than the facts, with that day ("2026-12-24"). They are no rows of today: `checked` stays
+   * false, and nothing counts them. Home shows them as old marks (card app-home-page).
+   */
+  older?: { day: string; items: WaitingItem[] } | null;
+};
 
 export type WaitingList = { groups: WaitingGroup[]; total: number };
 
@@ -144,11 +151,13 @@ function tapFields(raw: Record<string, unknown>): Partial<WaitingItem> {
   };
 }
 
-/** The id of a row never comes from its place: the typed one, else a hash of the text. Two rows with one id both stay: the page needs two keys. */
-function openTaps(notes: unknown): WaitingGroup {
-  const group: WaitingGroup = { id: 'open-taps', title: 'Open taps the seat typed', checked: false, items: [] };
-  if (!isRecord(notes) || !Array.isArray(notes.open_taps)) return group;
-  group.checked = true;
+/**
+ * The rows that the seat typed, or null when the notes hold no list. The id of a row never comes from its place: the typed one, else a hash of the text. Two
+ * rows with one id both stay: the page needs two keys.
+ */
+function tapRows(notes: unknown): WaitingItem[] | null {
+  if (!isRecord(notes) || !Array.isArray(notes.open_taps)) return null;
+  const items: WaitingItem[] = [];
   const taken = new Set<string>();
   for (const raw of notes.open_taps) {
     const row: Record<string, unknown> = isRecord(raw) ? raw : { text: raw };
@@ -158,9 +167,21 @@ function openTaps(notes: unknown): WaitingGroup {
     let id = base;
     for (let n = 2; taken.has(id); n += 1) id = `${base}:${n}`;
     taken.add(id);
-    group.items.push({ id, ...titled(t), band: null, ageDays: null, ...tapFields(row) });
+    items.push({ id, ...titled(t), band: null, ageDays: null, ...tapFields(row) });
   }
-  return group;
+  return items;
+}
+
+/** The rows of notes from an earlier day than the facts. Notes of a later day or with no day are not read, and without the day of the facts nobody knows. */
+function olderTaps({ facts, notes }: WaitingInputs): WaitingGroup['older'] {
+  if (!isRecord(facts) || !isRecord(notes)) return null;
+  const items = tapRows(notes);
+  return items !== null && typeof notes.day === 'string' && (daysSinceNotes(facts, notes) ?? 0) > 0 ? { day: notes.day, items } : null;
+}
+
+function openTaps(notes: unknown, older: WaitingGroup['older']): WaitingGroup {
+  const items = tapRows(notes);
+  return { id: 'open-taps', title: 'Open taps the seat typed', checked: items !== null, items: items ?? [], older };
 }
 
 function finishDecisions(decisions: unknown): WaitingGroup {
@@ -194,6 +215,6 @@ function notesOfFactsDay(facts: unknown, notes: unknown): unknown {
 export function buildWaitingList(input: WaitingInputs): WaitingList {
   const notes = notesOfFactsDay(input.facts, input.notes);
   // The marks have their own rule (answeredAsks), so they read the notes as typed, not only the notes of the facts day.
-  const groups = [laneAsks(input.facts, recommendations(notes), answeredAsks(input.facts, input.notes)), openTaps(notes), finishDecisions(input.decisions)];
+  const groups = [laneAsks(input.facts, recommendations(notes), answeredAsks(input.facts, input.notes)), openTaps(notes, olderTaps(input)), finishDecisions(input.decisions)];
   return { groups, total: groups.reduce((n, g) => (g.checked ? n + g.items.length : n), 0) };
 }

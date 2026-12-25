@@ -1,6 +1,7 @@
 import { MissionControl } from '@/components/fleet/MissionControl';
 import { getMissionControlSnapshot, parseProjectKey, parseViewName } from '@/server/queries/mission-control';
 import { parseSessionId } from '@/server/queries/session-detail';
+import { fullSessionId } from '@/server/sources/state-files';
 
 /**
  * Mission Control — the fleet is home (ADR-0004).
@@ -17,7 +18,7 @@ import { parseSessionId } from '@/server/queries/session-detail';
  *
  * `?view=sessions&session=<id>` selects the view and the session (`overview`, `board`, `sessions`, `flow`, `spend`). `searchParams` is a
  * Promise in Next 16. A `view` that is not a known value and a `session` of the wrong
- * format are ignored. `?project=<key>` picks the Board's lane board; a malformed key shows the default board
+ * format are ignored. A `session` of 8 hex characters, as Home gives it, opens the one session that starts with them. `?project=<key>` picks the Board's lane board; a malformed key shows the default board
  * (the API answers 400 for it, the page never errors).
  */
 export const dynamic = 'force-dynamic';
@@ -28,7 +29,7 @@ export default async function MissionControlPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  const initialSession = parseSessionId(params.session);
+  const initialSession = await fullSessionId(parseSessionId(params.session));
   const initialView = parseViewName(params.view) ?? 'overview';
   const parsed = parseProjectKey(params.project);
   const initialProject = parsed.ok ? parsed.key : null;

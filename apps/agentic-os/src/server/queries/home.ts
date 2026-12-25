@@ -5,12 +5,13 @@ import { join } from 'node:path';
 import { buildHome } from '@/lib/home-items';
 import { createReadMemory } from '@/lib/home-reads';
 import { olderFiles, sessionWaits, toAsks, toDialogs, weekOf } from '@/lib/home-sessions';
+import { createHomeStore, type HomeStore } from '@/lib/home-store';
 import type { HomeFacts, HomeSources, HomeStall, HomeTyped, HomeView } from '@/lib/home-types';
 import { maskStringWith, prepareMask, type ListedIds } from '@/lib/listed-id-mask';
 import { buildProgressView } from '@/lib/progress-view';
 import { prFeedFresh, prFeedPartial } from '@/lib/reader-sources';
 import { ListedIdsUnavailable, maskSnapshot } from '@/lib/snapshot-mask';
-import type { WaitingGroupId, WaitingItem } from '@/lib/waiting-list';
+import type { WaitingGroup, WaitingGroupId, WaitingItem } from '@/lib/waiting-list';
 import { readSessionNames } from '@/server/sources/identity-names';
 import { laneDashDir } from '@/server/sources/lane-dash';
 import { readListedIds } from '@/server/sources/listed-ids';
@@ -139,14 +140,14 @@ function pullReads(read: Settled<Awaited<ReturnType<typeof readHomePulls>>>, now
 const toTyped = ({ id, title, full, recommended, kind, when, condition, until }: WaitingItem): HomeTyped =>
   ({ id, text: full ?? title, recommend: recommended ?? null, kind: kind ?? null, when: when ?? null, condition: condition ?? null, untilMs: until ?? null });
 
-function listReads(lists: Settled<HomeLists>, nowMs: number): Pick<HomeSources, 'typed' | 'finish'> {
-  const rows = (id: WaitingGroupId): WaitingItem[] | null => {
-    const group = lists.ok ? lists.value.waiting.groups.find((one) => one.id === id) : undefined;
-    return group?.checked ? group.items : null;
-  };
-  const [typed, finish] = [rows('open-taps'), rows('finish-decisions')];
+function listReads(lists: Settled<HomeLists>, nowMs: number): Pick<HomeSources, 'typed' | 'olderTyped' | 'finish'> {
+  const groupOf = (id: WaitingGroupId): WaitingGroup | undefined => (lists.ok ? lists.value.waiting.groups.find((one) => one.id === id) : undefined);
+  const rows = (group: WaitingGroup | undefined): WaitingItem[] | null => (group?.checked ? group.items : null);
+  const [typed, finish] = [rows(groupOf('open-taps')), rows(groupOf('finish-decisions'))];
+  const older = groupOf('open-taps')?.older ?? null;
   return {
     typed: readOf('typed', nowMs, typed && { value: typed.map(toTyped) }),
+    olderTyped: older && { day: older.day, rows: older.items.map(toTyped) },
     finish: readOf('finish', nowMs, finish && { value: finish.map(({ id, title, full, recommended }) => ({ id, question: full ?? title, recommend: recommended ?? null })) }),
   };
 }
@@ -222,4 +223,13 @@ export async function getHomeView(nowMs: number = Date.now(), list: ListedIds = 
   const view = buildHome(await readHomeSources(nowMs), maskOf(list.ids));
   // The one boundary of every page: whatever a later field brings, each string of the answer passes here.
   return maskSnapshot(view, list).value;
+}
+
+/** One store for the process, on globalThis: Next can evaluate this module more than once, as src/db/index.ts says. */
+const holder = globalThis as typeof globalThis & { __agenticOsHomeStore?: HomeStore };
+
+/** The answer of Home for the route and for the page, 3 seconds old at most (home-store.ts). It throws as getHomeView does. */
+export function readHome(): Promise<HomeView> {
+  holder.__agenticOsHomeStore ??= createHomeStore();
+  return holder.__agenticOsHomeStore(readListedIds(), (list) => getHomeView(Date.now(), list));
 }

@@ -35,11 +35,16 @@ export function askSince(ask: string, notes: readonly NoteEvent[], askOf: (note:
 // ---------------------------------------------------------------- the notes of the waiting lanes
 
 type LaneKey = { board: string; lane: string };
-type LaneNow = { project_key: string; id: string; title: string | null; note: string | null; remind_state: string | null; owner_session_id: string | null };
+type LaneNow = {
+  project_key: string; id: string; title: string | null; note: string | null; remind_state: string | null; owner_session_id: string | null;
+  /** When its reminder is due. Null: it has none. */
+  due_ms: string | number | null;
+};
+type MarkTime = { sinceMs: number | null; atLeast: boolean };
 type NoteRow = { project_key: string; lane_id: string; kind: string; body: string | null; state: string | null; reason: string | null; parked: boolean; at_ms: string | number };
 
 const KEYS_SQL = 'unnest($1::text[], $2::text[]) AS w(board, lane)';
-const LANES_SQL = `SELECT l.project_key, l.id, l.title, l.note, l.remind_state, l.owner_session_id
+const LANES_SQL = `SELECT l.project_key, l.id, l.title, l.note, l.remind_state, l.owner_session_id, extract(epoch FROM l.due_at) * 1000 AS due_ms
   FROM ${KEYS_SQL} JOIN agentic_os.lane l ON l.id = w.lane AND l.project_key = w.board`;
 
 /**
@@ -71,12 +76,25 @@ export function noteOf(event: Pick<NoteRow, 'kind' | 'body' | 'state' | 'reason'
 
 const keyOf = (board: string, lane: string): string => `${board}/${lane}`;
 
+/**
+ * Since when a lane asks what it asks now, with its reminder. A reminder asks from its due time on. The notes only say if the lane asked something else after
+ * that: a note from before it is no start, or a new question would be an old mark after 7 days.
+ */
+function markTime(lane: LaneNow, notes: NoteEvent[], whole: boolean, askOf: BoardModules['columns']['askOf']): MarkTime {
+  const { remind_state, due_ms } = lane;
+  const ask = askOf({ note: lane.note, remind_state });
+  if (ask === null) return { sinceMs: null, atLeast: false };
+  const mark = askSince(ask, notes, (note) => askOf({ note, remind_state }), whole);
+  if (due_ms === null || askOf({ note: lane.note }) !== null) return mark;
+  const dueMs = Number(due_ms);
+  return mark.sinceMs !== null && mark.sinceMs > dueMs ? mark : { sinceMs: dueMs, atLeast: false };
+}
+
 /** The time of each mark, by board and lane. The compare runs on the raw notes: two listed numbers have the same masked text. */
-async function readMarks(ctx: BoardContext, keys: LaneKey[]): Promise<Map<string, { lane: LaneNow; sinceMs: number | null; atLeast: boolean }>> {
+async function readMarks(ctx: BoardContext, keys: LaneKey[]): Promise<Map<string, { lane: LaneNow } & MarkTime>> {
   const params = [keys.map(({ board }) => board), keys.map(({ lane }) => lane)];
   const lanes = (await fromDatabase(() => ctx.db.query(LANES_SQL, params))).rows as LaneNow[];
   const events = (await fromDatabase(() => ctx.db.query(NOTES_SQL, params))).rows as NoteRow[];
-  const askOf = (note: string): string | null => ctx.modules.columns.askOf({ note });
   return new Map(lanes.map((lane) => {
     const mine = events.filter((row) => row.lane_id === lane.id && row.project_key === lane.project_key);
     const parkedNow = lane.note?.startsWith('PARKED until ') ?? false;
@@ -84,8 +102,7 @@ async function readMarks(ctx: BoardContext, keys: LaneKey[]): Promise<Map<string
       const note = noteOf(row, lane.id, parkedNow);
       return note === null ? [] : [{ atMs: Number(row.at_ms), note }];
     });
-    const ask = askOf(lane.note ?? '');
-    return [keyOf(lane.project_key, lane.id), { lane, ...(ask === null ? { sinceMs: null, atLeast: false } : askSince(ask, notes, askOf, mine.length <= NOTES_MAX)) }];
+    return [keyOf(lane.project_key, lane.id), { lane, ...markTime(lane, notes, mine.length <= NOTES_MAX, ctx.modules.columns.askOf) }];
   }));
 }
 

@@ -53,7 +53,7 @@ const FACTS: HomeFacts = {
   seat: ok({ live: true, unread: 0, compactsIn24h: 1 }), projects: ok({ total: 12, open: 2, done: 5, noEnd: 1 }), spend: ok({ weekPct: 79.9, resetsAtMs: NOW + DAY }), clock: ok([]),
 };
 const sources = (patch: Partial<HomeSources> = {}, facts: Partial<HomeFacts> = {}): HomeSources => ({
-  nowMs: NOW, feedRepo: 'rev4nchist/continuous-claude-v3', asks: ok([]), dialogs: ok([]), laneAsks: ok([]), typed: ok([]), finish: ok([]), pulls: ok([]), taps: ok([]), reminders: ok([]), stalls: ok([]),
+  nowMs: NOW, feedRepo: 'rev4nchist/continuous-claude-v3', asks: ok([]), dialogs: ok([]), laneAsks: ok([]), typed: ok([]), olderTyped: null, finish: ok([]), pulls: ok([]), taps: ok([]), reminders: ok([]), stalls: ok([]),
   silent: [], facts: { ...FACTS, ...facts }, ...patch,
 });
 const lines = (facts: Partial<HomeFacts>) => Object.fromEntries(buildHome(sources({}, facts), plain).sections.map(({ key, line, state }) => [key, `${state}: ${line}`]));
@@ -223,7 +223,7 @@ test('11 a dialog flag stands until its session has ended, and is only sure whil
 
 test('12 a dialog flag of more than 24 hours is an old mark', () => {
   // Breaks when the flag falls away with its age, or when the group "old" does not say that its flags were not read.
-  const flag = (sid8: string, hours: number) => ({ sid8, session: 's', project: null, certainty: 'guessed' as const, sinceMs: NOW - hours * HOUR });
+  const flag = (sid8: string, hours: number) => ({ sid8, session: 's', project: null, certainty: 'guessed' as const, sinceMs: NOW - hours * HOUR, questions: null });
   const view = buildHome(sources({ dialogs: ok([flag('aaaa1111', 24), flag('bbbb2222', 25)]) }), plain);
   expect([placeOf(view, 'dialog:aaaa1111'), placeOf(view, 'dialog:bbbb2222')]).toEqual(['question', 'old']);
   expect(buildHome(sources({ dialogs: { ok: false, lastOkMs: null } }), plain).groups.map(({ key, state }) => [key, state]).filter(([, state]) => state !== 'ok')).toEqual([['question', 'part'], ['old', 'part']]);

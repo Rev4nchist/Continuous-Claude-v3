@@ -28,7 +28,7 @@ export type WaitingSession = {
   askedMs: number | null;
   /** The newest sign of life: the database, the state file or the brief. */
   lastSignMs: number;
-  flag: { certainty: 'sure' | 'guessed'; sinceMs: number } | null;
+  flag: { certainty: 'sure' | 'guessed'; sinceMs: number; questions: number | null } | null;
 };
 
 /**
@@ -36,8 +36,8 @@ export type WaitingSession = {
  * while the file is young. The chip alone comes from an open dialog or from an open ask, so with an ask in the file it says nothing new.
  */
 function flagOf({ step, chip, at }: StateSnapshot, hasAsk: boolean, nowMs: number): WaitingSession['flag'] {
-  if (step?.tool === 'AskUserQuestion') return { certainty: nowMs - at < OPEN_QUESTION_FRESH_MS ? 'sure' : 'guessed', sinceMs: step.startedAt };
-  return chip === 'waiting-on-dave' && !hasAsk ? { certainty: 'guessed', sinceMs: at } : null;
+  if (step?.tool === 'AskUserQuestion') return { certainty: nowMs - at < OPEN_QUESTION_FRESH_MS ? 'sure' : 'guessed', sinceMs: step.startedAt, questions: step.questions ?? null };
+  return chip === 'waiting-on-dave' && !hasAsk ? { certainty: 'guessed', sinceMs: at, questions: null } : null;
 }
 
 function waitOf(snapshot: StateSnapshot, fact: SessionFact | undefined, nowMs: number): WaitingSession {

@@ -5,6 +5,7 @@ import { BOARD_COLUMN_KEYS } from '@/lib/board-types';
 import type {
   BoardActivity, BoardCard, BoardColumnKey, BoardEvent, BoardLane, BoardProblem, BoardReadyPrs, BoardSeat, BoardTotals, BoardView,
 } from '@/lib/board-types';
+import { keeper, type Keep } from '@/lib/keeper';
 import type { ListedIds } from '@/lib/listed-id-mask';
 import { BoardUnavailable, databaseCode, loadBoardModules, type BoardModules } from '@/server/sources/board-shared';
 import { stripControl } from '@/server/sources/safe-message';
@@ -335,20 +336,6 @@ export async function readActivityView(ctx: BoardContext, project: string, after
 }
 
 // ---------------------------------------------------------------- the store
-
-type Keep<T> = (read: () => Promise<T>) => Promise<T>;
-
-/** One kept value. Calls at the same time share one read. A good value stays for `keepMs` after it came, a failed read is not kept. */
-function keeper<T>(now: () => number, keepMs: number): Keep<T> {
-  let entry: { value: Promise<T>; until: number } | null = null;
-  return (read) => {
-    if (entry !== null && now() < entry.until) return entry.value;
-    const mine = { value: read(), until: Infinity };
-    entry = mine;
-    mine.value.then(() => { mine.until = now() + keepMs; }, () => { if (entry === mine) entry = null; });
-    return mine.value;
-  };
-}
 
 /** One board has lanes, or it does not exist. An index scan on project_key (lane_project_track_priority_idx) that stops at the first row. */
 const ONE_BOARD_SQL = 'SELECT 1 AS found FROM agentic_os.lane l WHERE l.project_key = $1::text LIMIT 1';
