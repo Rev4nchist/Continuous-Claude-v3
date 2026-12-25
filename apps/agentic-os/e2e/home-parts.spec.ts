@@ -53,7 +53,7 @@ const FACTS: HomeFacts = {
   seat: ok({ live: true, unread: 0, compactsIn24h: 1 }), projects: ok({ total: 12, open: 2, done: 5, noEnd: 1 }), spend: ok({ weekPct: 79.9, resetsAtMs: NOW + DAY }), clock: ok([]),
 };
 const sources = (patch: Partial<HomeSources> = {}, facts: Partial<HomeFacts> = {}): HomeSources => ({
-  nowMs: NOW, feedRepo: 'rev4nchist/continuous-claude-v3', asks: ok([]), dialogs: ok([]), laneAsks: ok([]), typed: ok([]), finish: ok([]), pulls: ok([]), taps: ok([]), reminders: ok([]), stalls: ok([]),
+  nowMs: NOW, feedRepo: 'rev4nchist/continuous-claude-v3', asks: ok([]), dialogs: ok([]), laneAsks: ok([]), typed: ok([]), olderTyped: null, finish: ok([]), pulls: ok([]), taps: ok([]), reminders: ok([]), stalls: ok([]),
   silent: [], facts: { ...FACTS, ...facts }, ...patch,
 });
 const lines = (facts: Partial<HomeFacts>) => Object.fromEntries(buildHome(sources({}, facts), plain).sections.map(({ key, line, state }) => [key, `${state}: ${line}`]));

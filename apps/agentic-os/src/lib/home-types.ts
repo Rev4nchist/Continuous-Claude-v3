@@ -171,6 +171,8 @@ export type HomeSources = {
   dialogs: HomeRead<HomeDialog[]>;
   laneAsks: HomeRead<HomeLaneAsk[]>;
   typed: HomeRead<HomeTyped[]>;
+  /** The rows of the seat from an earlier day ("2026-12-24"), when there are none of today. `typed` is a failed read then, and these rows are old marks. */
+  olderTyped: { day: string; rows: HomeTyped[] } | null;
   finish: HomeRead<HomeFinish[]>;
   pulls: HomeRead<HomePull[]>;
   taps: HomeRead<TapAnswer[]>;

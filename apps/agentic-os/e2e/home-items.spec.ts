@@ -57,7 +57,7 @@ const FACTS: HomeFacts = {
 const REPO = 'made-up/repo';
 /** Every source read whole, with nothing in it. A test gives only the field that it is about. */
 const sources = (patch: Partial<HomeSources> = {}): HomeSources => ({
-  nowMs: NOW, feedRepo: REPO, asks: read([]), dialogs: read([]), laneAsks: read([]), typed: read([]), finish: read([]), pulls: read([]), taps: read([]), reminders: read([]),
+  nowMs: NOW, feedRepo: REPO, asks: read([]), dialogs: read([]), laneAsks: read([]), typed: read([]), olderTyped: null, finish: read([]), pulls: read([]), taps: read([]), reminders: read([]),
   stalls: read([]), facts: FACTS, silent: [], ...patch,
 });
 const mask = (text: string): string => maskString(text, IDS_WITH_WORD).text;

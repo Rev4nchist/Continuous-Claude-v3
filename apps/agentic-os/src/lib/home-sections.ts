@@ -26,6 +26,9 @@ export type SourceKey = keyof typeof SOURCE_NAMES;
 const SPEND_WARN_PCT = 80;
 
 export const isoOf = (ms: number | null): string | null => (ms !== null && Number.isFinite(ms) && Math.abs(ms) <= 8.64e15 ? new Date(ms).toISOString() : null);
+const DAY_WORDS = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long' });
+/** "24 December" for the day "2026-12-24". */
+export const dayWords = (day: string): string => (Number.isNaN(Date.parse(day)) ? 'an earlier day' : DAY_WORDS.format(Date.parse(day)));
 const counted = (n: number, one: string, more = `${one}s`): string => `${n} ${n === 1 ? one : more}`;
 const notSince = (lastOkMs: number | null, nowMs: number): string => (lastOkMs === null ? 'yet' : `since ${centralTime(lastOkMs, nowMs)}`);
 
@@ -125,7 +128,7 @@ export function homeSections(sources: HomeSources, groups: readonly HomeGroup[])
   });
 }
 
-/** One row for each source and each fact that was not read whole, in a fixed order. Fixed words only. */
+/** One row for each source and each fact that was not read whole, in a fixed order. Fixed words only. A list of the seat from an earlier day names its day. */
 export function homeProblems(sources: HomeSources): Pick<HomeView, 'sources' | 'problems'> {
   const reads: [string, HomeRead<unknown>][] = [
     ...(Object.keys(SOURCE_NAMES) as SourceKey[]).map((key): [string, HomeRead<unknown>] => [SOURCE_NAMES[key], sources[key]]),
@@ -133,7 +136,8 @@ export function homeProblems(sources: HomeSources): Pick<HomeView, 'sources' | '
   ];
   const problems = reads.flatMap(([name, read]) => {
     if (read.ok) return read.partial ? [{ name, text: 'read in part' }] : [];
-    return [{ name, text: `not read ${notSince(read.lastOkMs, sources.nowMs)}` }];
+    const older = name === SOURCE_NAMES.typed ? sources.olderTyped : null;
+    return [{ name, text: older ? `of ${dayWords(older.day)}` : `not read ${notSince(read.lastOkMs, sources.nowMs)}` }];
   });
   return { sources: { total: reads.length, ok: reads.length - problems.length }, problems };
 }

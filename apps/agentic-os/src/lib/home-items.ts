@@ -2,7 +2,7 @@ import { cleanText } from '../server/queries/lane-coord';
 import { stripControl } from '../server/sources/safe-message';
 
 import { answersAtHead, FEED_RUN_MS, isAnswered, isMerge, valueOf } from './home-answers';
-import { homeProblems, homeSections, isoOf, SOURCE_NAMES, type SourceKey } from './home-sections';
+import { dayWords, homeProblems, homeSections, isoOf, SOURCE_NAMES, type SourceKey } from './home-sections';
 import { homeSentence } from './home-sentence';
 import { HOME_GROUPS, type HomeAsk, type HomeGroup, type HomeGroupKey, type HomeItem, type HomeLaneAsk, type HomePull, type HomeRead, type HomeSectionKey, type HomeSources, type HomeStall, type HomeTyped, type HomeView } from './home-types';
 import { cutOutsideNumber } from './reader-sources';
@@ -122,22 +122,31 @@ const markRow = (mark: HomeLaneAsk, old: boolean, make: Maker): Row => make.row(
 
 // ---------------------------------------------------------------- pull requests and the list of the seat
 
-/** The pull requests that he can merge, and the typed rows. A typed row about the merge of such a pull request goes into its item. */
+/**
+ * The pull requests that he can merge, and the typed rows. A typed row about the merge of such a pull request goes into its item. The rows of an earlier day
+ * are old marks, and in the item of a merge their words stand with their day: they are no recommendation for today.
+ */
 function pullAndTypedRows(sources: HomeSources, make: Maker): Row[] {
-  const open = valueOf(sources.typed).filter((row) => !isAnswered(row, sources));
+  const { nowMs, olderTyped } = sources;
+  const waits = (rows: HomeTyped[]): HomeTyped[] => rows.filter((row) => !isAnswered(row, sources));
+  const [open, older] = [waits(valueOf(sources.typed)), waits(olderTyped?.rows ?? [])];
   const merges = valueOf(sources.pulls).filter((pull) => isMerge(pull, sources));
   const mergeIds = new Set(merges.map(({ pr }) => `land:${pr}`));
+  const about = (rows: HomeTyped[], { pr }: HomePull): HomeTyped[] => rows.filter(({ id }) => id === `land:${pr}`);
+  const oldNote = ({ text, recommend }: HomeTyped): string =>
+    `The list of ${dayWords(olderTyped?.day ?? '')}: ${make.write(text)}${recommend === null ? '' : ` (recommended: ${make.write(recommend)})`}`;
   return [
-    ...merges.map((pull) => mergeRow(pull, open.filter(({ id }) => id === `land:${pull.pr}`), sources, make)),
-    ...open.filter(({ id }) => !mergeIds.has(id)).map((row) => typedRow(row, sources.nowMs, make)),
+    ...merges.map((pull) => mergeRow(pull, about(open, pull), about(older, pull).map(oldNote), sources, make)),
+    ...open.filter(({ id }) => !mergeIds.has(id)).map((row) => typedRow(row, nowMs, make)),
+    ...older.filter(({ id }) => !mergeIds.has(id)).map((row): Row => ({ ...typedRow(row, nowMs, make), kind: 'old' })),
   ];
 }
 
-function mergeRow(pull: HomePull, typed: HomeTyped[], { feedRepo }: HomeSources, make: Maker): Row {
+function mergeRow(pull: HomePull, typed: HomeTyped[], oldNotes: string[], { feedRepo }: HomeSources, make: Maker): Row {
   const number = make.numberOf(pull.pr);
   const name = make.orNull(pull.lane?.title ?? null) ?? make.orNull(pull.branch) ?? `Pull request ${number}`;
   return make.row({
-    id: `land:${number}`, kind: 'merge', section: 'pulls', source: 'pulls', text: `${name}: ready to merge`, notes: typed.map(({ text }) => make.write(text)),
+    id: `land:${number}`, kind: 'merge', section: 'pulls', source: 'pulls', text: `${name}: ready to merge`, notes: [...typed.map(({ text }) => make.write(text)), ...oldNotes],
     ref: number, hidden: number !== String(pull.pr), project: FEED_BOARDS[feedRepo.toLowerCase()] ?? null,
     recommend: make.orNull(typed.find(({ recommend }) => recommend !== null)?.recommend ?? null), condition: make.orNull(typed.find(({ condition }) => condition !== null)?.condition ?? null),
   });
@@ -241,12 +250,12 @@ const FEEDS: Record<HomeGroupKey, { gives: SourceKey[]; closes: SourceKey[] }> =
   old: { gives: ['asks', 'dialogs', 'laneAsks', 'typed', 'finish'], closes: [] },
 };
 
-/** The state of a group says what an empty list means: only `ok` means that nothing is there. */
+/** The state of a group says what an empty list means: only `ok` means that nothing is there. A group with a row (of an earlier day) is not failed. */
 function groupOf(key: HomeGroupKey, items: HomeItem[], sources: HomeSources): HomeGroup {
   const { gives, closes } = FEEDS[key];
   const failed = gives.map((name): HomeRead<unknown> => sources[name]).flatMap((read) => (read.ok ? [] : [read.lastOkMs]));
   const whole = [...gives, ...closes].every((name) => { const read: HomeRead<unknown> = sources[name]; return read.ok && !read.partial; });
-  const state = failed.length === gives.length ? 'failed' : whole ? 'ok' : 'part';
+  const state = failed.length === gives.length && items.length === 0 ? 'failed' : whole ? 'ok' : 'part';
   const lastOkMs = failed.length === 0 ? sources.nowMs : failed.includes(null) ? null : Math.min(...failed.map(Number));
   return { key, state, last_ok: isoOf(lastOkMs), count: state === 'failed' ? null : items.length, items };
 }
