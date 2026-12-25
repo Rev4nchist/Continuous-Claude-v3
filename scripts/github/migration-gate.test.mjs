@@ -243,10 +243,11 @@ describe('the script against a git repo and a scratch database', () => {
     assert.match(r.out, /journal/);
   });
 
-  it('a migration that git reports as a rename still counts as added (an unreachable database refuses it)', () => {
+  it('a migration that git reports as a rename counts as added, and the delete of the old file is refused', () => {
+    assert.deepEqual(MG.readPrFacts({ head: heads.rename, repoPath: st.repo }).newMigrations, ['0004_per_project_lanes']);
     const r = gate(heads.rename, { CONTINUOUS_CLAUDE_DB_URL: unreachable, DATABASE_URL: unreachable, OPC_POSTGRES_URL: unreachable });
     assert.equal(r.code, 1, r.all);
-    assert.match(r.out, /cannot verify migrations; refusing/);
+    assert.match(r.out, /changes or deletes a migration/);
   });
 
   it('refuses a head that is not in the repo', () => {

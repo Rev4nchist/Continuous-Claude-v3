@@ -58,6 +58,14 @@ export function gateRefusal(text) {
   return bad ? `refusing --gate "${s}": the shell character '${bad}' is not allowed (no shell runs a gate, so put arguments in plain words)` : null;
 }
 
+/** Why a gate of a config that stays is refused, or null. Its id, command and arguments go into the CI file like a --gate text. */
+function keptGateRefusal(gate) {
+  const args = gate.args ?? [];
+  if (!Array.isArray(args) || args.some((a) => typeof a !== 'string')) return 'refusing the existing review-router.config.json: the args of a gate are not a list of texts. Nothing was written.';
+  const bad = [gate.id, gate.cmd, ...args].map(gateRefusal).find((r) => r !== null);
+  return bad ? `${bad.replace('refusing --gate', 'refusing a gate of the existing review-router.config.json')}. Nothing was written.` : null;
+}
+
 /** "node --test" -> { id, cmd, args }. The command is one program, as pre-pr app mode wants (no shell runs it). */
 function gateFromText(text, i) {
   const [cmd, ...args] = String(text).trim().split(/\s+/);
@@ -324,6 +332,8 @@ export function planInit({ root, name, gates: given = [], git = realGit, force =
       out.refusal = 'the existing review-router.config.json has no usable pre_pr.app_gates, so the CI file cannot match it. Fix the file or pass --force to replace it. Nothing was written.';
       return out;
     }
+    out.refusal = kept.map(keptGateRefusal).find((r) => r !== null) ?? null;
+    if (out.refusal) return out;
     ciGates = kept.map((g) => ({ id: g.id, cmd: g.cmd, args: g.args ?? [], timeoutMs: g.timeoutMs }));
     out.gates = ciGates;
     out.notes.push('the existing review-router.config.json stays (no --force): CI follows its pre_pr.app_gates');

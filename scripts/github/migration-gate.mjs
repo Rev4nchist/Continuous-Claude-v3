@@ -15,7 +15,9 @@
  * the CCv3 rule. Any other repo takes the app rule. No readable url in another clone is refused.
  *
  * CCv3 rule: the .sql files the PR adds in apps/agentic-os/drizzle. Database: CONTINUOUS_CLAUDE_DB_URL, then DATABASE_URL, then
- * OPC_POSTGRES_URL, then the live default (same chain as lane.mjs). It reads agentic_os.__migrations (the drizzle table).
+ * OPC_POSTGRES_URL, then the live default (same chain as lane.mjs). It reads agentic_os.__migrations (the drizzle table): each
+ * new migration needs the row drizzle writes for it (the sha256 of the file text and the journal `when`). A migration that the
+ * journal of the merge base lists may not be changed or deleted.
  *
  * App rule: every .sql file the PR adds, changes or deletes, anywhere. The repo's contract (appRepos on CCv3 main) says where migrations live.
  * A delete outside the folder (or under "none") passes. Refused: no contract; SQL under "none"; SQL outside the folder; a changed or deleted migration; the variable named by db_url_env not set;
@@ -25,6 +27,7 @@
  * Exit: 0 = no migration to check, or the database has them all. 1 = refused. A PR with no new SQL never needs a database.
  */
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -39,8 +42,9 @@ const JOURNAL_REL = `${DRIZZLE_REL}/meta/_journal.json`;
 const CCV3_TABLE = 'agentic_os.__migrations';
 const TABLE_NAME = /^[a-z_]\w*(\.[a-z_]\w*)?$/;
 
-/** The decision of the CCv3 rule, without any I/O. `newMigrations` are the tags the PR adds. */
-export function decide({ newMigrations, journalCount, dbCount, dbError }) {
+/** The decision of the CCv3 rule, without any I/O. `newMigrations` are the tags the PR adds, `unapplied` those with no row of their own. */
+export function decide({ newMigrations, journalCount, dbCount, dbError, changedOld = [], unapplied = [] }) {
+  if (changedOld.length) return { ok: false, message: `migration gate: refusing. The PR changes or deletes a migration that exists (${changedOld.join(', ')}): add a new file instead.` };
   if (!newMigrations.length) return { ok: true, message: 'migration gate: the PR adds no migration; nothing to check' };
   const tags = newMigrations.join(', ');
   if (dbError) return { ok: false, message: `migration gate: cannot verify migrations; refusing. The PR adds ${tags} and the database could not be read (${dbError}).` };
@@ -51,11 +55,18 @@ export function decide({ newMigrations, journalCount, dbCount, dbError }) {
         'Apply the migration first (drizzle-kit migrate, after reading the SQL), then land the PR.',
     };
   }
+  if (unapplied.length) {
+    return {
+      ok: false,
+      message: `migration gate: not applied: ${unapplied.join(', ')}. The database has no row with the text and the journal time of this file. ` +
+        'Apply the migration first (drizzle-kit migrate, after reading the SQL), then land the PR.',
+    };
+  }
   return { ok: true, message: `migration gate: the database has ${dbCount} migration(s), the PR head's journal lists ${journalCount}; ${tags} is applied` };
 }
 
-/** The row count of a migrations table. Throws a short message when it cannot be read (a missing pg is the one ENV: message). */
-export async function countAppliedMigrations(url, table = CCV3_TABLE) {
+/** One read of a migrations table in a READ ONLY transaction. Throws a short message when it cannot be read (a missing pg is the one ENV: message). */
+async function readTable(url, table, columns) {
   // The name goes into the SQL as an identifier, so only a plain schema.table passes.
   if (!TABLE_NAME.test(table)) throw new Error(`'${table}' is not a table name`);
   // Loaded here, not at the top: a PR with no migration never needs pg or the database. The resolver finds pg in this
@@ -66,11 +77,14 @@ export async function countAppliedMigrations(url, table = CCV3_TABLE) {
     await c.connect();
     await c.query('BEGIN READ ONLY');
     if (!(await c.query('SELECT to_regclass($1) AS t', [table])).rows[0].t) throw new Error(`${table} does not exist`);
-    const n = Number((await c.query(`SELECT count(*) AS n FROM ${table}`)).rows[0].n);
+    const { rows } = await c.query(`SELECT ${columns} FROM ${table}`);
     await c.query('ROLLBACK');
-    return n;
+    return rows;
   } finally { await c.end().catch(() => {}); }
 }
+
+/** The row count of a migrations table. */
+export const countAppliedMigrations = async (url, table = CCV3_TABLE) => Number((await readTable(url, table, 'count(*) AS n'))[0].n);
 
 /**
  * The numbered .sql files among `names` (repo paths): case-blind, like the Windows checkout (aegis F3 on PR 673: `apps/agentic-os/DRIZZLE/0009_x.SQL` is a migration too).
@@ -89,24 +103,55 @@ function ensureHead({ head, repoPath, remote }) {
   if (!has()) throw new Error(`head ${head} is not in ${repoPath}${remote ? ` and could not be fetched from ${remote}` : ''}; fetch it and run again`);
 }
 
-/** { newMigrations, journalCount } for the PR head, from git only. Throws a short message when the head is unknown. */
+/**
+ * The hashes drizzle can have stored for a file text. It hashes the file as it is on disk, and a Windows checkout may hold
+ * CRLF where git holds LF, so both forms count.
+ */
+function hashesOf(text) {
+  const lf = text.replace(/\r\n/g, '\n');
+  return [lf, lf.replace(/\n/g, '\r\n')].map((t) => createHash('sha256').update(t).digest('hex'));
+}
+
+const journalAt = (repoPath, ref) => JSON.parse(git(repoPath, ['show', `${ref}:${JOURNAL_REL}`])).entries;
+
+/** The migration files that exist at the merge base and that the PR changes or deletes. A base with no readable journal judges every numbered file. */
+function changedOldMigrations({ head, repoPath, mergeBase }) {
+  const parts = git(repoPath, ['diff', '--no-renames', '--name-status', '-z', mergeBase, head, '--', `:(icase)${DRIZZLE_REL}`]).split('\0');
+  const touched = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) if (parts[i] !== 'A') touched.push(parts[i + 1]);
+  const files = addedMigrationFiles(touched);
+  if (!files.length) return [];
+  let listed = null;
+  try { listed = new Set(journalAt(repoPath, mergeBase).map((e) => e.tag.toLowerCase())); } catch { /* judged below */ }
+  return files.map((f) => f.slice(DRIZZLE_REL.length + 1)).filter((name) => listed === null || listed.has(name.slice(0, -4).toLowerCase()));
+}
+
+/** { newMigrations, journalCount, changedOld, files } for the PR head, from git only. Throws a short message when the head is unknown. */
 export function readPrFacts({ head, repoPath, base = 'main', remote }) {
   ensureHead({ head, repoPath, remote });
   const mergeBase = git(repoPath, ['merge-base', base, head]).trim();
   // --no-renames: a deleted migration plus a similar new one is a rename to git, and --diff-filter=A would drop the new file.
   // :(icase): git matches the folder case-blind too, so an upper-case folder name is read
   const added = addedMigrationFiles(git(repoPath, ['diff', '--no-renames', '--name-only', '--diff-filter=A', mergeBase, head, '--', `:(icase)${DRIZZLE_REL}`]).split(/\r?\n/));
+  const changedOld = changedOldMigrations({ head, repoPath, mergeBase });
+  let entries = [];
   let tags = [];
   try {
-    tags = JSON.parse(git(repoPath, ['show', `${head}:${JOURNAL_REL}`])).entries.map((e) => e.tag);
+    entries = journalAt(repoPath, head);
+    tags = entries.map((e) => e.tag);
   } catch {
     // Fail closed: a PR that adds a numbered .sql file and has no readable journal cannot be told from a migration.
     if (added.length) throw new Error(`the PR adds ${added.map((f) => f.split('/').pop()).join(', ')} but the journal at the head (${JOURNAL_REL}) cannot be read`);
   }
   // Only files the journal lists are migrations: 0004_down.sql is documentation.
   // The tag in the journal is the name; the file name may differ in case.
-  const newMigrations = added.map((f) => f.slice(DRIZZLE_REL.length + 1, -4)).map((name) => tags.find((tag) => tag.toLowerCase() === name.toLowerCase())).filter(Boolean);
-  return { newMigrations, journalCount: tags.length };
+  const files = [];
+  for (const file of added) {
+    const name = file.slice(DRIZZLE_REL.length + 1, -4).toLowerCase();
+    const entry = entries.find((e) => e.tag.toLowerCase() === name);
+    if (entry) files.push({ tag: entry.tag, when: entry.when, hashes: hashesOf(git(repoPath, ['show', `${head}:${file}`])) });
+  }
+  return { newMigrations: files.map((f) => f.tag), journalCount: tags.length, changedOld, files };
 }
 
 const commonDir = (dir) => {
@@ -184,10 +229,15 @@ const dbUrl = () => process.env.CONTINUOUS_CLAUDE_DB_URL || process.env.DATABASE
 async function checkHead({ head, repoPath, base, remote }) {
   const { app } = repoRuleOf(repoPath, remote);
   if (app) return checkAppMigrations({ head, repoPath, base, remote, repo: app });
-  const facts = readPrFacts({ head, repoPath, base, remote });
+  const { files, ...facts } = readPrFacts({ head, repoPath, base, remote });
   // The database is read only when the PR adds a migration: a docs PR must not depend on it being up.
-  if (facts.newMigrations.length) {
-    try { facts.dbCount = await countAppliedMigrations(dbUrl()); } catch (e) { facts.dbError = String(e.message).split('\n')[0]; }
+  if (facts.newMigrations.length && !facts.changedOld.length) {
+    try {
+      const rows = await readTable(dbUrl(), CCV3_TABLE, 'hash, created_at');
+      facts.dbCount = rows.length;
+      // A journal entry with no `when` matches no row, so it is refused.
+      facts.unapplied = files.filter((f) => !rows.some((r) => f.hashes.includes(r.hash) && Number(r.created_at) === f.when)).map((f) => f.tag);
+    } catch (e) { facts.dbError = String(e.message).split('\n')[0]; }
   }
   return decide({ dbCount: 0, ...facts });
 }
