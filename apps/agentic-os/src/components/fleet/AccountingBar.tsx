@@ -1,8 +1,9 @@
+import type { CoreReads } from '@/server/queries/mission-control';
 import type { FleetOverview } from '@/server/queries/projects';
 
 import { cn } from '@/lib/utils';
 
-import { formatCount } from './format';
+import { ALL_READ, formatCount } from './format';
 
 /**
  * THE ARITHMETIC, SHOWN.
@@ -28,7 +29,18 @@ import { formatCount } from './format';
  */
 type Chip = { label: string; value: number; hint: string; tone?: string };
 
-export function AccountingBar({ fleet }: { fleet: FleetOverview }) {
+export function AccountingBar({ fleet, reads = ALL_READ }: { fleet: FleetOverview; reads?: CoreReads }) {
+  // A failed overview read arrives as zeros that do not reconcile. That is no partition fault: say what happened.
+  if (!reads.fleetOverview) {
+    return (
+      <section data-testid="accounting-bar" className="space-y-2">
+        <p className="rounded-lg border bg-card px-3 py-1.5 text-xs leading-5 text-muted-foreground">
+          Project overview not checked: the read failed.
+        </p>
+      </section>
+    );
+  }
+
   const mapped = fleet.projects.reduce((sum, p) => sum + p.sessionCount, 0);
 
   const buckets = [

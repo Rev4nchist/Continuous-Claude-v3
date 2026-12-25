@@ -14,7 +14,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 5,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/holdout-scan.mjs"
             ]
@@ -61,7 +61,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 5,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/explore-to-scout.mjs"
             ]
@@ -69,7 +69,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 5,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/no-haiku-enforcer.mjs"
             ]
@@ -140,7 +140,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 15,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/pre-pr-gate.mjs"
             ]
@@ -156,7 +156,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 5,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/scan-scope-guard.mjs"
             ]
@@ -167,7 +167,7 @@
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/commit-preflight.mjs"
             ],
-            "timeout": 5
+            "timeout": 60
           }
         ]
       },
@@ -185,7 +185,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 15,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/pre-pr-gate.mjs"
             ]
@@ -209,7 +209,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 5,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/scan-scope-guard.mjs"
             ]
@@ -220,7 +220,7 @@
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/commit-preflight.mjs"
             ],
-            "timeout": 5
+            "timeout": 60
           }
         ]
       },
@@ -246,7 +246,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 15,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/pre-pr-gate.mjs"
             ]
@@ -267,7 +267,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 5,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/dc-config-guard.mjs"
             ]
@@ -293,7 +293,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 10,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/file-claims.mjs"
             ]
@@ -332,7 +332,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 5,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/plan-mode-approval-gate.mjs"
             ]
@@ -345,7 +345,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 5,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/rule-router.mjs"
             ]

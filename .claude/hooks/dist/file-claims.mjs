@@ -484,7 +484,7 @@ var init_trace_boot = __esm({
       "smarter-everyday",
       "test-run-tracker"
     ];
-    DAY_CAP_BYTES = 32 * 1024 * 1024;
+    DAY_CAP_BYTES = 128 * 1024 * 1024;
     PRUNE_DAYS = 10;
     STDIN_KEEP = 64 * 1024;
     STDOUT_KEEP = 8 * 1024;
@@ -6094,10 +6094,13 @@ var Result = import_lib.default.Result;
 var TypeOverrides = import_lib.default.TypeOverrides;
 var defaults = import_lib.default.defaults;
 
+// src/shared/db-url-vars.ts
+init_trace_boot();
+var DB_URL_VARS = ["CONTINUOUS_CLAUDE_DB_URL", "DATABASE_URL", "OPC_POSTGRES_URL"];
+
 // src/shared/pg-client.ts
 var CONNECT_TIMEOUT_MS = 2e3;
 var QUERY_TIMEOUT_MS = 3e3;
-var DB_URL_VARS = ["CONTINUOUS_CLAUDE_DB_URL", "DATABASE_URL", "OPC_POSTGRES_URL"];
 var warnedMissingDbUrl = false;
 var MissingDbUrlError = class extends Error {
   constructor() {

@@ -397,7 +397,7 @@ var init_trace_boot = __esm({
       "smarter-everyday",
       "test-run-tracker"
     ];
-    DAY_CAP_BYTES = 32 * 1024 * 1024;
+    DAY_CAP_BYTES = 128 * 1024 * 1024;
     PRUNE_DAYS = 10;
     STDIN_KEEP = 64 * 1024;
     STDOUT_KEEP = 8 * 1024;
@@ -5818,6 +5818,16 @@ var init_esm = __esm({
   }
 });
 
+// src/shared/db-url-vars.ts
+var DB_URL_VARS;
+var init_db_url_vars = __esm({
+  "src/shared/db-url-vars.ts"() {
+    "use strict";
+    init_trace_boot();
+    DB_URL_VARS = ["CONTINUOUS_CLAUDE_DB_URL", "DATABASE_URL", "OPC_POSTGRES_URL"];
+  }
+});
+
 // src/shared/pg-client.ts
 function resolveDbUrl(options = {}) {
   for (const name of DB_URL_VARS) {
@@ -5905,15 +5915,15 @@ async function withPgClientOrFallback(fn, fallback, context, options = {}) {
     return { value: fallback, degraded: true, error: message };
   }
 }
-var CONNECT_TIMEOUT_MS, QUERY_TIMEOUT_MS, DB_URL_VARS, warnedMissingDbUrl, MissingDbUrlError;
+var CONNECT_TIMEOUT_MS, QUERY_TIMEOUT_MS, warnedMissingDbUrl, MissingDbUrlError;
 var init_pg_client = __esm({
   "src/shared/pg-client.ts"() {
     "use strict";
     init_trace_boot();
     init_esm();
+    init_db_url_vars();
     CONNECT_TIMEOUT_MS = 2e3;
     QUERY_TIMEOUT_MS = 3e3;
-    DB_URL_VARS = ["CONTINUOUS_CLAUDE_DB_URL", "DATABASE_URL", "OPC_POSTGRES_URL"];
     warnedMissingDbUrl = false;
     MissingDbUrlError = class extends Error {
       constructor() {

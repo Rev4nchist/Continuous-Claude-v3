@@ -33,18 +33,12 @@
  */
 
 import { Client } from 'pg';
+import { DB_URL_VARS } from './db-url-vars.js';
 
 /** Enough for a healthy local container; short enough not to stall an Edit. */
 const CONNECT_TIMEOUT_MS = 2000;
 /** Coordination queries are single-row primary-key lookups; 3s is generous. */
 const QUERY_TIMEOUT_MS = 3000;
-
-/**
- * Database URL variables, first match wins.
- * There is no baked-in default: a credential in source is a leak, and a
- * silent fallback hides an install that never exported the variable.
- */
-const DB_URL_VARS = ['CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'OPC_POSTGRES_URL'] as const;
 
 let warnedMissingDbUrl = false;
 

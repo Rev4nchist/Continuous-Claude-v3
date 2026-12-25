@@ -14,7 +14,7 @@
  * The spawn tests (trace-boot-spawn.test.ts) cover the injected behaviour.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync, truncateSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -245,6 +245,14 @@ describe('day files', () => {
     expect(JSON.parse(dropped[0]).dropped).toBe(6 - written);
     const size = readFileSync(join(dir, 'hook-trace-2026-11-09.jsonl')).length;
     expect(size).toBeLessThan(400 + 400); // never more than one row past the cap
+  });
+  it('still writes to a day file of 40 MB and drops at 128 MB', () => {
+    const file = join(dir, 'hook-trace-2026-11-09.jsonl');
+    writeFileSync(file, '');
+    truncateSync(file, 40 * 1024 * 1024);
+    expect(appendTraceRow(row('2026-11-09T10:00:00Z'), { dir })).toBe('written');
+    truncateSync(file, 128 * 1024 * 1024);
+    expect(appendTraceRow(row('2026-11-09T10:00:01Z'), { dir })).toBe('dropped');
   });
   it('prunes day files and .dropped files older than 10 days on the first write of a new day, and nothing else', () => {
     for (const d of ['2026-10-29', '2026-10-30', '2026-10-31']) writeFileSync(join(dir, `hook-trace-${d}.jsonl`), '{}\n');

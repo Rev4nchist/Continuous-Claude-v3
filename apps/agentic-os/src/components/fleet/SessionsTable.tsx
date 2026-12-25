@@ -62,7 +62,7 @@ export function SessionsTable({
           </thead>
           <tbody>
             {cards.map((card) => (
-              <Row key={card.id} card={card} selected={card.id === selectedId} onSelect={onSelect} />
+              <Row key={card.id} card={card} selected={card.id === selectedId} onSelect={onSelect} reads={reads} />
             ))}
           </tbody>
         </table>
@@ -80,10 +80,12 @@ function Row({
   card,
   selected,
   onSelect,
+  reads,
 }: {
   card: SessionCard;
   selected: boolean;
   onSelect: (id: string) => void;
+  reads: CoreReads;
 }) {
   return (
     <tr
@@ -124,7 +126,7 @@ function Row({
         {card.title ?? '-'}
       </td>
       <td data-testid="session-row-lane" className="px-3 py-2 align-top font-mono [overflow-wrap:anywhere]">
-        {card.laneId ?? '-'}
+        {card.laneId ?? (reads.heldLanes ? '-' : NOT_CHECKED)}
       </td>
       <td data-testid="session-row-plan" className="px-3 py-2 align-top tabular-nums">
         {card.planTotal > 0 ? `${card.planDone}/${card.planTotal}` : '-'}
@@ -133,7 +135,7 @@ function Row({
         data-testid="session-row-ask"
         className={cn('px-3 py-2 align-top tabular-nums', card.askOpen > 0 && 'text-warn')}
       >
-        {card.askOpen}
+        {reads.stateFiles ? card.askOpen : '-'}
       </td>
       <td data-testid="session-row-ctx" className="px-3 py-2 align-top tabular-nums">
         {card.ctxPct === null ? '-' : `${card.ctxPct}%`}

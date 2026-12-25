@@ -11,7 +11,6 @@
     "session-end-extract",
     "session-register",
     "session-start-context-loaders",
-    "session-start-docker",
     "session-start-memory-loaders",
     "smarter-everyday",
     "tree-invalidate"

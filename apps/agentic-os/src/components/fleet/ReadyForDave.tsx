@@ -1,6 +1,6 @@
 import type { CoreReads, ReadyCoord as ReadyCoordData, ReadyItem } from '@/server/queries/mission-control';
 
-import { ALL_READ, formatAge, NOT_CHECKED, plural } from './format';
+import { ALL_READ, asksRead, formatAge, NOT_CHECKED, plural } from './format';
 import { SessionLabel } from './SessionLabel';
 
 /**
@@ -28,6 +28,9 @@ export function ReadyForDave({
   reads?: CoreReads;
 }) {
   const quiet = items.filter((item) => !item.live).length;
+  const allAsks = asksRead(reads);
+  // With rows on screen and a read missing, the number is a part: say so.
+  const count = allAsks ? `${items.length} waiting` : items.length > 0 ? `${items.length} waiting, others ${NOT_CHECKED}` : NOT_CHECKED;
 
   return (
     <section data-testid="ready-for-dave" className={embedded ? 'min-w-0' : 'rounded-md border bg-card'}>
@@ -37,7 +40,7 @@ export function ReadyForDave({
           <span className="ml-2 font-normal text-muted-foreground">· every item waiting on you</span>
         </h2>
         <span className="shrink-0 tabular-nums text-warn">
-          {reads.sessions ? `${items.length} waiting` : NOT_CHECKED}
+          {count}
           {quiet > 0 && ` · ${quiet} from quiet sessions`}
         </span>
       </header>
@@ -45,7 +48,7 @@ export function ReadyForDave({
       <div className="p-3">
         {items.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            {reads.sessions ? 'Nothing waiting on Dave.' : 'Asks not checked: the sessions were not read.'}
+            {allAsks ? 'Nothing waiting on Dave.' : 'Asks not checked: a read failed.'}
           </p>
         ) : (
           <ul className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))]">

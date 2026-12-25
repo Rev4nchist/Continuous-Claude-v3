@@ -131,6 +131,8 @@ export type FleetSessions = {
   join: JoinStats;
   /** PR rows of live sessions, sorted and capped. `tiles.openPrs` is their number. */
   prs: PrRow[];
+  /** False when the quiet-session lookup failed: `ready` then lacks the asks of quiet sessions. */
+  quietAsksRead: boolean;
 };
 
 const MAX_PR_ROWS = 20;
@@ -358,7 +360,7 @@ export async function getFleetSessions(
   const bySession = new Map(files.snapshots.map((s) => [s.sessionId, s]));
   const liveIds = new Set(active.sessions.map((s) => s.id));
   const endedIds = new Set(active.recentlyEnded.map((s) => s.id));
-  const { join, quietRows } = await joinSnapshots(bySession, liveIds, endedIds, lookupRows);
+  const { join, quietRows, lookupOk } = await joinSnapshots(bySession, liveIds, endedIds, lookupRows);
   // One read for the live sessions and the quiet rows, by id (never a folder listing).
   const names = await readSessionNames([...liveIds, ...quietRows.keys()]);
 
@@ -384,7 +386,7 @@ export async function getFleetSessions(
   }
   ready.sort((a, b) => b.ageSeconds - a.ageSeconds || a.sessionId.localeCompare(b.sessionId));
 
-  return { cards, ready, join, prs: buildPrRows(watching) };
+  return { cards, ready, join, prs: buildPrRows(watching), quietAsksRead: lookupOk };
 }
 
 /** `SELECT count(*) FROM agentic_os.lane WHERE state = 'active'`. Throws when the query fails. */

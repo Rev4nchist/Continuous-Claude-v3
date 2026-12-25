@@ -53,7 +53,7 @@ export const HOT_PROGRAMS: readonly string[] = [
   'session-start-intel-prune', 'session-start-memory-loaders', 'smarter-everyday', 'test-run-tracker',
 ];
 
-export const DAY_CAP_BYTES = 32 * 1024 * 1024;
+export const DAY_CAP_BYTES = 128 * 1024 * 1024;
 export const PRUNE_DAYS = 10;
 const STDIN_KEEP = 64 * 1024;
 const STDOUT_KEEP = 8 * 1024;

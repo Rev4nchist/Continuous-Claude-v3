@@ -86,7 +86,7 @@ var HOT_PROGRAMS = [
   "smarter-everyday",
   "test-run-tracker"
 ];
-var DAY_CAP_BYTES = 32 * 1024 * 1024;
+var DAY_CAP_BYTES = 128 * 1024 * 1024;
 var PRUNE_DAYS = 10;
 var STDIN_KEEP = 64 * 1024;
 var STDOUT_KEEP = 8 * 1024;
@@ -374,6 +374,7 @@ import { execSync } from "child_process";
 import { readFileSync } from "fs";
 import { homedir as homedir2 } from "os";
 import { join as join2 } from "path";
+import { connect } from "net";
 
 // src/shared/session-source.ts
 var COMPACT_SOURCE = "compact";
@@ -392,6 +393,9 @@ function isEngineHost(input) {
     return false;
   }
 }
+
+// src/shared/db-url-vars.ts
+var DB_URL_VARS = ["CONTINUOUS_CLAUDE_DB_URL", "DATABASE_URL", "OPC_POSTGRES_URL"];
 
 // src/session-start-docker.ts
 function sleep(ms) {
@@ -497,6 +501,42 @@ async function startContainerWithRetry() {
   }
   return { success: false, message: `Failed after ${MAX_RETRIES} attempts` };
 }
+var PORT_LIMIT_MS = 500;
+var LOCAL_HOSTS = ["localhost", "127.0.0.1", "::1"];
+var ASKED_URL_VARS = [...DB_URL_VARS, "AGENTICA_POSTGRES_URL"];
+function localTarget(value) {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    if (!LOCAL_HOSTS.includes(host) || url.searchParams.has("host") || url.searchParams.has("port")) return null;
+    return { host, port: Number(url.port || 5432) };
+  } catch {
+    return null;
+  }
+}
+function localDatabase() {
+  const values = ASKED_URL_VARS.map((name) => process.env[name]?.trim()).filter((v) => Boolean(v));
+  const targets = values.map(localTarget);
+  const [first] = targets;
+  if (!first) return null;
+  return targets.every((t) => t?.host === first.host && t.port === first.port) ? first : null;
+}
+function databaseAnswers() {
+  const target = localDatabase();
+  if (!target) return Promise.resolve(false);
+  return new Promise((resolve2) => {
+    const socket = connect(target, () => socket.write(Buffer.from([0, 0, 0, 8, 4, 210, 22, 47])));
+    const done = (answer) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve2(answer);
+    };
+    const timer = setTimeout(() => done(false), PORT_LIMIT_MS);
+    socket.once("data", (data) => done(data.length === 1 && (data[0] === 83 || data[0] === 78)));
+    socket.once("error", () => done(false));
+    socket.once("close", () => done(false));
+  });
+}
 function printContext(input, output) {
   console.log(JSON.stringify(isEngineHost(input) ? { result: "continue" } : output));
 }
@@ -522,6 +562,10 @@ async function main() {
       console.log(JSON.stringify({ result: "continue" }));
       return;
     }
+  }
+  if (await databaseAnswers()) {
+    console.log(JSON.stringify({ result: "continue" }));
+    return;
   }
   if (!isDockerAvailable()) {
     const output2 = {
