@@ -142,7 +142,7 @@ test('7 what was not read never reads as "none" or as a number, and the page say
     const box = page.getByTestId('home-blind');
     await expect(box).toContainText('A question may be waiting in a session.');
     const line = box.getByTestId('home-problems');
-    await expect(line).toContainText('Not read: Open questions, Sessions (not read since 16:31), Spend (not read since 15:10)');
+    await expect(line).toContainText('Not fully read: Open questions, Sessions (not read since 16:31), Spend (not read since 15:10)');
     await expect(line, 'on the first screen').toBeInViewport({ ratio: 1 });
     await expect(page.getByTestId('home-question')).toHaveCount(0);
   }
@@ -156,7 +156,7 @@ test('7 what was not read never reads as "none" or as a number, and the page say
 
   // One question was found, so no box: the line stands between the sentence and the question.
   await openHome(page, PART_WITH_ONE);
-  await expect(page.getByTestId('home-problems')).toContainText('Not read: Lane marks (read in part)');
+  await expect(page.getByTestId('home-problems')).toContainText('Not fully read: Lane marks (read in part)');
   await expect(page.getByTestId('home-problems'), 'on the first screen').toBeInViewport({ ratio: 1 });
   await expect(page.getByTestId('home-blind')).toHaveCount(0);
   const tops = await Promise.all(['home-say', 'home-problems', 'home-question'].map(async (id) => (await page.getByTestId(id).boundingBox())?.y ?? -1));
