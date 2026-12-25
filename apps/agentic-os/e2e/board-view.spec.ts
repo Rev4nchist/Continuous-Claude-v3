@@ -385,6 +385,33 @@ test('17 a key that is no board gives an empty board and does not grow the store
   expect(store.size()).toBe(1);
 });
 
+/**
+ * The board list ends at 50 (CAPS.boards of board-read.mjs), so it cannot say that a board does not exist (review of pull request 1199). The real
+ * readBoards runs here on a made-up database with 51 boards, which answers the list with its LIMIT, and any other statement with the board it asks for.
+ */
+async function manyBoards(count: number) {
+  const { context } = await fakeContext({ board: rawBoard([]) });
+  const { read } = await createBoardLoader(REAL)();
+  const keys = Array.from({ length: count }, (_, i) => `made-up-${String(i + 1).padStart(3, '0')}`);
+  const asked: string[] = [];
+  context.modules.read.readBoards = read.readBoards;
+  context.db = { query: async (sql, params = []) => {
+    if (sql.includes('to_regclass')) return { rows: [{ now: TIME, has_dep: true, has_0007: false }] };
+    asked.push(sql);
+    const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? Infinity);
+    return { rows: keys.filter((key) => params.length === 0 || params.includes(key)).slice(0, limit).map((project) => ({ project, open: 1 })) };
+  } };
+  return { store: createBoardStore(async () => context), asked };
+}
+
+test('31 board 51 is a board, and a key that is none stays unknown', async () => {
+  // Breaks when "is there such a board" is answered from the list, which stops at 50.
+  const { store } = await manyBoards(51);
+  expect([await store.knows('made-up-050'), await store.knows('made-up-051'), await store.knows('made-up-052')]).toEqual([true, true, false]);
+  const whole = await manyBoards(3);
+  expect([await whole.store.knows('made-up-004'), whole.asked.length], 'a list that is not full holds every board: one read is enough').toEqual([false, 1]);
+});
+
 // ---------------------------------------------------------------- the answers of the route
 
 /** Reads that note what they were asked for. There is no card. */
