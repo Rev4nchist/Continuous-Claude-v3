@@ -73,6 +73,10 @@ const shellWordRefusal = (cmd) => (PROGRAM.test(cmd) && !SHELL_WORDS.has(cmd) ? 
 /** A word that the shell, YAML and pre-pr (no shell) all read the same way. */
 const PLAIN_WORD = /^[A-Za-z0-9_@%+,./:=-]+$/;
 
+/** Why the words of a --gate text are refused, or null: the config written from them must pass keptGateRefusal on the next run. */
+const plainRefusal = (text) => (String(text).trim().split(/\s+/).every((w) => PLAIN_WORD.test(w)) ? null
+  : `refusing --gate "${text}": CI would not read it as pre-pr does. Use plain words`);
+
 /** Why a gate of a config that stays is refused, or null. Its id, command and arguments go into the CI file as written. */
 function keptGateRefusal(gate) {
   const args = gate.args ?? [];
@@ -99,7 +103,8 @@ export function detectGates(root, given = []) {
   try { pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')); } catch { /* no package.json */ }
   const test = pkg?.scripts?.test;
   if (typeof test !== 'string' || !test.trim()) return [];
-  if (/^node\s/.test(test) && !/[&|;<>$`"']/.test(test)) return [gateFromText(test, 0)];
+  // A script with other than plain words (a quote, a glob) goes through npm, which reads it the same way everywhere.
+  if (/^node\s/.test(test) && test.trim().split(/\s+/).every((w) => PLAIN_WORD.test(w))) return [gateFromText(test, 0)];
   return [{ id: 'tests', cmd: 'npm', args: ['test'], timeoutMs: 600000 }];
 }
 
@@ -332,7 +337,8 @@ export function planInit({ root, name, gates: given = [], git = realGit, force =
   const base = path.resolve(root);
   const pnpm = pnpmOf(base);
   const refusal = refusalFor(base, git) ?? given.map(gateRefusal).find((r) => r !== null)
-    ?? given.map((text) => shellWordRefusal(gateFromText(text, 0).cmd)).find((r) => r !== null) ?? null;
+    ?? given.map((text) => shellWordRefusal(gateFromText(text, 0).cmd)).find((r) => r !== null)
+    ?? given.map(plainRefusal).find((r) => r !== null) ?? null;
   const out = { root: base, name: name ?? 'OWNER/NAME', key: '', gates: [], notes: [], refusal, writes: [], gitConfig: [], printOnly: [] };
   if (refusal) return out;
   const slug = (out.name.split('/').pop() || path.basename(base)).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');

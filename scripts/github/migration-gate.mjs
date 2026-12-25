@@ -110,7 +110,8 @@ function ensureHead({ head, repoPath, remote }) {
  */
 function hashesOf(text) {
   const lf = text.replace(/\r\n/g, '\n');
-  return [lf, lf.replace(/\n/g, '\r\n')].map((t) => createHash('sha256').update(t).digest('hex'));
+  // The text as git holds it counts too: a file with both line endings is checked out unchanged.
+  return [...new Set([text, lf, lf.replace(/\n/g, '\r\n')])].map((t) => createHash('sha256').update(t).digest('hex'));
 }
 
 const journalAt = (repoPath, ref) => {
@@ -135,7 +136,8 @@ function changedOldMigrations({ head, repoPath, mergeBase, before, after }) {
   const listed = new Set(before.map((e) => e.tag.toLowerCase()));
   const parts = git(repoPath, ['diff', '--no-renames', '--name-status', '-z', mergeBase, head, '--', `:(icase)${DRIZZLE_REL}`]).split('\0');
   const touched = [];
-  for (let i = 0; i + 1 < parts.length; i += 2) if (parts[i] !== 'A') touched.push(parts[i + 1]);
+  // An added file counts too: beside a listed one it differs only in case, and a Windows checkout takes either text.
+  for (let i = 0; i + 1 < parts.length; i += 2) touched.push(parts[i + 1]);
   const files = addedMigrationFiles(touched).map((f) => f.slice(DRIZZLE_REL.length + 1)).filter((name) => listed.has(name.slice(0, -4).toLowerCase()));
   const same = (a, b) => a.tag === b.tag && a.when === b.when && a.idx === b.idx && a.breakpoints === b.breakpoints;
   const entries = before.filter((e) => !after.some((n) => same(e, n))).map((e) => `journal entry ${e.tag}`);
