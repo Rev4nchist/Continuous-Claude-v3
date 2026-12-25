@@ -271,7 +271,8 @@ test('14 an answer closes nothing when the question was asked again after it', a
 test('15 an answer that is newer than the feed closes no row of a pull request that the feed does not hold', () => {
   // Breaks when "gone from the feed" does not look at the time of the feed: a pull request that was opened after the export is not in it yet.
   const place = (atMs: number) => placeOf(buildHome(sources({ typed: ok([typedRow({ id: 'review:17', kind: 'question' })]), pulls: ok([], { atMs: NOW - 10 * MIN }), taps: ok([tap({ step: 'review', atMs })]) }), plain), 'review:17');
-  expect([place(NOW - 11 * MIN), place(NOW - 10 * MIN), place(NOW - 5 * MIN)]).toEqual(['gone', 'question', 'question']);
+  // The export reads its list first and writes its time at the end, up to 7 minutes later.
+  expect([18, 16, 11, 5].map((minutes) => place(NOW - minutes * MIN))).toEqual(['gone', 'question', 'question', 'question']);
 });
 
 test('16 a green pull request that he has answered and that still stands open is a stall', () => {
@@ -282,8 +283,17 @@ test('16 a green pull request that he has answered and that still stands open is
   expect(view.sections.find(({ key }) => key === 'pulls')?.line).toBe('1 ready to merge, 1 stuck');
   expect(itemsOf(buildHome(sources({ pulls: { ok: false, lastOkMs: null }, taps: ok([tap()]), stalls: ok([green(17)]) }), plain)), 'an unread feed holds nothing').toEqual([]);
   // The feed is up to 15 minutes old: a land that worked after its last read still stands open in it.
-  const landing = buildHome(sources({ pulls: ok([pull(17)], { atMs: NOW - 10 * MIN }), taps: ok([tap({ atMs: NOW - 5 * MIN })]), stalls: ok([green(17)]) }), plain);
-  expect(itemsOf(landing), 'an answer that is newer than the feed proves no stuck land').toEqual([]);
+  const landing = (minutes: number) => itemsOf(buildHome(sources({ pulls: ok([pull(17)], { atMs: NOW - 10 * MIN }), taps: ok([tap({ atMs: NOW - minutes * MIN })]), stalls: ok([green(17)]) }), plain)).length;
+  expect([landing(5), landing(16), landing(18)], 'an answer that is newer than the list of the feed proves no stuck land').toEqual([0, 0, 1]);
+});
+
+test('21 an answer of more than 7 days ago closes nothing while the pull request stands open at that head', () => {
+  // Breaks when an old answer counts for ever: the store forgets an open offer after 7 days, so nothing says any more that the question was asked again.
+  const at = (days: number) => itemsOf(buildHome(sources({
+    pulls: ok([pull(17), pull(18)]), typed: ok([typedRow({ id: 'review:18', kind: 'question' })]), taps: ok([tap({ atMs: NOW - days * DAY }), tap({ step: 'review', pr: 18, atMs: NOW - days * DAY })]),
+    stalls: ok([{ kind: 'pr-green', subject: 'PR 17', sentence: 'Ready and not landed.', certainty: 'guessed', sinceMs: NOW - HOUR }]),
+  }), plain)).map(({ id }) => id).sort();
+  expect([at(6), at(8)]).toEqual([['land:18', 'stall:pr-green:PR 17'], ['land:17', 'land:18', 'review:18']]);
 });
 
 test('17 a time more than 6 days away has its date', () => {
