@@ -397,6 +397,16 @@ test('CM4: a row that fails only after an earlier row of its shard is REAL: the 
   assert.match(result.detail, /^REAL scripts\/skills\/x\.cases\.mjs/);
 });
 
+// One whole shard of pre-pr.cases.mjs took 331 s alone under load, past the cap of one test file.
+test('CM5: the alone run of a cases file may use the whole time of the alone runs, not the cap of one file', async () => {
+  const gate = { ...gateFor(...SHARDS), timeoutMs: 120_000 };
+  const dir = casesRepo('');
+  const first = { status: 'FAIL', detail: 'exit 1: x', notes: [], output: failTap(dir, ['scripts/skills/x.cases.mjs']).stdout };
+  const calls = [];
+  await rerunAlone({ gate, first, root: dir, exec: (spec) => { calls.push(spec); return PASS_TAP; }, limits: { fileMs: 1_000, totalMs: 60_000 } });
+  assert.ok(calls[0].timeoutMs > 1_000, `${calls[0].timeoutMs} ms`);
+});
+
 test('CM2: a row of a cases file that fails alone too stays REAL', async () => {
   const { result } = await direct(casesRepo("throw new Error('always');"), SHARDS);
   assert.equal(result.status, 'FAIL');
