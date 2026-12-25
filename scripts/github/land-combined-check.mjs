@@ -151,6 +151,22 @@ export function tokenize(line) {
   return out;
 }
 
+const SCRATCH_DB_IMPORT = /(?:from|import)\s*\(?\s*['"][^'"\n]*scratch-db\.mjs['"]/;
+const NO_DATABASE = /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|password authentication failed/;
+
+/** The verdict of a node --test check: a failure names the test files, because the counters alone ("fail 0, cancelled 36") name none. */
+function nodeTestJudge(files, needsDb) {
+  return (res) => {
+    if (res.status === 0) return { ok: true, tail: '' };
+    const out = `${res.stdout ?? ''}${res.stderr ?? ''}`;
+    const marked = out.split('\n').filter((l) => /location:|^\s*not ok /.test(l)).join('\n');
+    const named = files.filter((f) => marked.includes(f.split('/').pop()));
+    const what = needsDb && NO_DATABASE.test(out) ? 'needs a database (the database of this machine did not answer)' : 'failed or cancelled tests in';
+    const counts = out.trim().split('\n').filter((l) => /^# (pass|fail|cancelled) /.test(l.trim())).join(' | ');
+    return { ok: false, tail: `${what}: ${(named.length ? named : files).join(', ')}${counts ? ` | ${counts}` : ''}`.slice(0, 600) };
+  };
+}
+
 /** The retry count and the test time limit of pre-pr.mjs and ccv3-checks.yml (C76). The verbose reporter is the one that names a retried test. */
 const HOOKS_VITEST_OPTIONS = ['--retry=2', '--testTimeout=30000', '--reporter=verbose'];
 
@@ -193,7 +209,15 @@ export function planChecks(changed, tree, deps = {}) {
   }
   const nodeTests = changed.filter((f) => /\.test\.mjs$/i.test(f) && present(f));
   // The changed tests run with CI's dead database urls (a test must not reach a live database). The empty HOME is carried: a test that reads ~/.claude would fail for the wrong reason.
-  if (nodeTests.length) { checks.push({ name: 'node --test on changed tests', argv: [process.execPath, '--test', ...nodeTests], cwd: tree, env: { ...OPC_ENV } }); nodeTests.forEach((f) => covered.add(f)); }
+  // A test that imports scratch-db.mjs makes its own database and dies on the dead address. It runs apart, with the address of this machine:
+  // assertScratchUrl keeps its writes off the live database.
+  const withDb = nodeTests.filter((f) => SCRATCH_DB_IMPORT.test(readFileSync(join(tree, f), 'utf8')));
+  for (const [name, files, env] of [
+    ['node --test on changed tests', nodeTests.filter((f) => !withDb.includes(f)), { ...OPC_ENV }],
+    ['node --test on changed tests with a database', withDb, {}],
+  ]) {
+    if (files.length) { checks.push({ name, argv: [process.execPath, '--test', ...files], cwd: tree, env, judge: nodeTestJudge(files, files === withDb) }); files.forEach((f) => covered.add(f)); }
+  }
   const opc = opcChecks(changed, tree, deps);
   checks.push(...opc.checks); opc.covered.forEach((f) => covered.add(f));
   const aos = agenticOsChecks(changed, tree, deps);
