@@ -951,3 +951,27 @@ test('C73: a hook .json gets a JSON parse beside the hooks build, and a broken o
   assert.ok(plan.checks.some((c) => c.name === 'hooks build'));
   assert.deepEqual(plan.unchecked, []);
 });
+// Card faster-test-runs: the merge check ran vitest with its 5 s default and no retry, so a loaded machine refused a good PR (PR 1204).
+const vitestCheck = () => defaultChecks(['.claude/hooks/src/__tests__/a.test.ts'], hookTree(true).tree, { which: STUB_WHICH }).find((c) => /vitest/.test(c.name));
+
+test('C74: the vitest check of the merge check gives a test 30 s and two retries (breaks if it runs with the 5 s default of vitest)', () => {
+  const run = vitestCheck();
+  assert.ok(run.argv.includes('--testTimeout=30000') && run.argv.includes('--retry=2'), run.argv.join(' '));
+});
+
+test('C75: a test that passed only on a retry is named in the PASS message (breaks if a flaky pass is silent)', () => {
+  const stdout = ' ✓ src/__tests__/a.test.ts > flaky one 6ms (retry x1)\n ✓ src/__tests__/a.test.ts > steady one 1ms\n';
+  const out = runCombinedCheck(opts(renameCase(), { checks: [{ ...vitestCheck(), cwd: tmpdir() }] }), { spawn: () => ({ status: 0, stdout, stderr: '' }) });
+  assert.equal(out.ok, true, out.message);
+  assert.match(out.message, /passed only on a retry: .*flaky one/);
+  assert.doesNotMatch(out.message, /steady one/);
+});
+
+test('C76: the merge check, pre-pr and CI give the hook tests the same retry count and test time limit (breaks if one of the three changes alone)', () => {
+  const read = (file, mark) => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8').split('\n').find((l) => l.includes(mark)) ?? '';
+  const pick = (text) => [/--retry=(\d+)/.exec(text)?.[1], /--testTimeout=(\d+)/.exec(text)?.[1]];
+  const want = pick(vitestCheck().argv.join(' '));
+  assert.ok(want[0] && want[1], 'the merge check names both');
+  assert.deepEqual(pick(read('scripts/github/pre-pr.mjs', 'const HOOKS_VITEST_ARGS')), want, 'pre-pr.mjs');
+  assert.deepEqual(pick(read('.github/workflows/ccv3-checks.yml', 'npx --no-install vitest run')), want, 'ccv3-checks.yml');
+});
