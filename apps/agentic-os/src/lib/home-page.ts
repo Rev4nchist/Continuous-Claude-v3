@@ -223,8 +223,8 @@ export const rowNote = (item: HomeItem, readAt: string): string | null =>
   item.when === 'later' && item.condition !== null ? item.condition : ageText(item.since, item.since_at_least, readAt);
 
 function placeText({ id, kind, section, answer_in }: HomeItem): string | null {
-  // The list does not say who holds the lane, so the text names both places.
-  if (id.startsWith('lane:')) return 'In the session that holds this lane. When none holds it: in the session of the seat. This page only reads.';
+  // The list does not say who holds the lane, so the text names both places. The seat can type an id with "lane:" too, so the section counts.
+  if (section === 'lanes' && id.startsWith('lane:')) return 'In the session that holds this lane. When none holds it: in the session of the seat. This page only reads.';
   if (answer_in !== null) return `In the session ${answer_in.name ?? `${answer_in.handle}, which has no name`}. This page only reads.`;
   if (kind !== 'question') return null;
   return `${section === 'seat' ? 'In the session of the seat' : 'In the session that asks'}. This page only reads.`;

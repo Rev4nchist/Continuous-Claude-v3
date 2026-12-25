@@ -100,22 +100,21 @@ function plainOf(key: HomeSectionKey, facts: HomeFacts, feedRepo: string, nowMs:
 type ItemLine = Pick<HomeSection, 'line' | 'state'>;
 /** The sources of the questions of a section. A merge comes from the pull requests, a stall from the stalls. */
 const QUESTIONS_FROM: Partial<Record<HomeSectionKey, SourceKey[]>> = { lanes: ['laneAsks'], sessions: ['asks', 'dialogs'], seat: ['typed'] };
-/** Was a source of the counted items not read, or read in part? Then the number of the line is a lower limit. */
-function isLowerLimit(key: HomeSectionKey, state: ItemLine['state'], sources: HomeSources): boolean {
-  const from: SourceKey[] = state === 'question' ? (QUESTIONS_FROM[key] ?? []) : state === 'merge' ? ['pulls'] : ['stalls'];
-  return from.some((name) => { const read: HomeRead<unknown> = sources[name]; return !read.ok || read.partial; });
-}
+/** The words before a number that was counted from these sources: "at least " when one of them, or the fact of the section, was not read whole. */
+type Limit = (from: SourceKey[]) => 'at least ' | '';
+const limitOf = (partial: boolean, sources: HomeSources): Limit => (from) =>
+  (partial || from.some((name) => { const read: HomeRead<unknown> = sources[name]; return !read.ok || read.partial; }) ? 'at least ' : '');
 
 /** The fact that an item gives to its section, or null when no item in it needs Dave or stands still. */
-function itemLine(key: HomeSectionKey, items: readonly HomeItem[]): ItemLine | null {
+function itemLine(key: HomeSectionKey, items: readonly HomeItem[], limit: Limit): ItemLine | null {
   const n = (kind: HomeItem['kind']): number => items.filter((item) => item.kind === kind).length;
   const [questions, merges, stalls] = [n('question'), n('merge'), n('stall')];
   const failed = items.filter(({ id }) => id.startsWith('stall:ci-failed:')).length;
-  const stuck = key === 'seat'
+  const stuck = limit(['stalls']) + (key === 'seat'
     ? `${stalls === 1 ? '1 lane waits' : `${stalls} lanes wait`} on it`
-    : [...(failed > 0 ? [`${failed} failed`] : []), ...(stalls > failed ? [`${stalls - failed} stuck`] : [])].join(', ');
-  if (questions > 0) return { state: 'question', line: `${questions} ${questions === 1 ? 'waits' : 'wait'} for you` };
-  if (merges > 0) return { state: 'merge', line: `${merges} ready to merge${stalls > 0 ? `, ${stuck}` : ''}` };
+    : [...(failed > 0 ? [`${failed} failed`] : []), ...(stalls > failed ? [`${stalls - failed} stuck`] : [])].join(', '));
+  if (questions > 0) return { state: 'question', line: `${limit(QUESTIONS_FROM[key] ?? [])}${questions} ${questions === 1 ? 'waits' : 'wait'} for you` };
+  if (merges > 0) return { state: 'merge', line: `${limit(['pulls'])}${merges} ready to merge${stalls > 0 ? `, ${stuck}` : ''}` };
   return stalls > 0 ? { state: 'stall', line: stuck } : null;
 }
 
@@ -130,12 +129,10 @@ export function homeSections(sources: HomeSources, groups: readonly HomeGroup[])
       const lastOkMs = fact.ok ? null : fact.lastOkMs;
       return { key, line: `not checked ${notSince(lastOkMs, nowMs)}`, state: 'not_checked', scope: null, at: isoOf(lastOkMs), more: [], items };
     }
-    const found = itemLine(key, mine);
+    const found = itemLine(key, mine, limitOf(fact.partial, sources));
     const { line, scope, more, warn } = plain;
     const base = { key, scope, at: isoOf(fact.atMs), items };
-    if (!found) return { ...base, line, state: warn ? 'stall' : 'plain', more };
-    const atLeast = fact.partial || isLowerLimit(key, found.state, sources) ? 'at least ' : '';
-    return { ...base, state: found.state, line: `${atLeast}${found.line}`, more: [line, ...more] };
+    return found ? { ...base, ...found, more: [line, ...more] } : { ...base, line, state: warn ? 'stall' : 'plain', more };
   });
 }
 

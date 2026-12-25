@@ -47,7 +47,9 @@ function useShownItem(view: HomeView, id: string | null): { item: Item | undefin
  * that the page made it. Without the mark (the address was opened as it is) there is no step of ours to go back to.
  */
 function goTo(id: string, isOpen: boolean): void {
-  if (isOpen) return window.history.replaceState({ homeItem: window.history.state?.homeItem === true }, '', openItemAddress(id));
+  const ours = window.history.state?.homeItem === true;
+  // Also a step of ours whose item is gone: the new item takes its place, or one Back would do nothing.
+  if (isOpen || ours) return window.history.replaceState({ homeItem: ours }, '', openItemAddress(id));
   // An address with an item that is gone must not stay behind this step: the item can come back, and then Back and Close would open it.
   if (window.location.search) window.history.replaceState(null, '', window.location.pathname);
   window.history.pushState({ homeItem: true }, '', openItemAddress(id));
