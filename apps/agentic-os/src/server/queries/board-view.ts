@@ -74,11 +74,14 @@ export function listedOrStop(list: ListedIds): string[] {
   return list.ids;
 }
 
-/** The name of a session for its label. The mask comes first: `clean` cuts at 16 characters, and a cut leaves the first digits of a listed id. */
+/**
+ * The name of a session for its label. The mask comes before the cut: `clean` cuts at 16 characters, and a cut leaves the first digits of a listed id. The
+ * invisible characters go out before the mask, or `clean` would join the digits of a number that the mask did not see.
+ */
 export function nameLookup(readName: (sessionId: string) => unknown, mask: (text: string) => string, clean: (value: unknown) => string | null) {
   return (sessionId: string): string | null => {
     const name = readName(sessionId);
-    return typeof name === 'string' ? clean(mask(name)) : null;
+    return typeof name === 'string' ? clean(mask(stripControl(name))) : null;
   };
 }
 
@@ -112,14 +115,17 @@ export async function fromDatabase<T>(read: () => Promise<T>): Promise<T> {
 /** What the log may say of a fault in steps 2 to 5: the code of board-mask.mjs, else the class of the error. Never its message. */
 const faultOf = (error: unknown): string | null => databaseCode(error) ?? (error instanceof Error ? error.constructor.name : null);
 
-/** More than any note or scope: the cut of cleanText in step 1 must not be the one that matters. */
+/** cleanText takes at most this much of a text, before it redacts. So a longer text ends here after a whole word: half a token has no pattern. */
 const READ_MAX = 20_000;
+const wholeWords = (text: string): string => (text.length <= READ_MAX ? text : text.slice(0, Math.max(0, text.lastIndexOf(' ', READ_MAX))));
 
 /** Every text without its invisible characters. They go out before the first mask: taken out later, they would join the digits of a listed number. */
 function plainDeep<T>(value: T): T {
   if (typeof value === 'string') return stripControl(value) as T;
   if (Array.isArray(value)) return value.map(plainDeep) as T;
   if (value === null || typeof value !== 'object') return value;
+  // A Date or a Map stays what it is: maskDeep refuses it, and {} would hide it.
+  if (![Object.prototype, null].includes(Object.getPrototypeOf(value))) return value;
   return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, plainDeep(one)])) as T;
 }
 
@@ -131,7 +137,7 @@ export function boardGuard({ modules: { mask }, ids, nameOf }: BoardContext) {
      * Step 1: what every read of the board module gets. The module cuts a reason and a name with it, and half a token or half a session id has no pattern
      * any more. So the app's redaction runs here too, between two masks: the first needs the whole text, the second sees what the redaction joined.
      */
-    readOptions: { nameOf, mask: (text: string): string => masked(cleanText(masked(text), READ_MAX) ?? '') },
+    readOptions: { nameOf, mask: (text: string): string => masked(cleanText(wholeWords(masked(text)), READ_MAX) ?? '') },
     /**
      * The ids that the page can open: the mask does not change them, and the token does not stand in them already. All of them go through the matcher
      * in one call, because one call for each id costs as much as the whole answer.
@@ -139,7 +145,7 @@ export function boardGuard({ modules: { mask }, ids, nameOf }: BoardContext) {
     clearIds(all: (string | null)[]): Set<string | null> {
       let shown: (string | null)[];
       try {
-        shown = mask.maskDeep(all, ids).value as (string | null)[];
+        shown = mask.maskDeep(plainDeep(all), ids).value as (string | null)[];
       } catch (error) {
         throw new BoardUnavailable('mask', faultOf(error));
       }

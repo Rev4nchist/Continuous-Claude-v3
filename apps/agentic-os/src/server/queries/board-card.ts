@@ -23,14 +23,14 @@ function toCardLane(lane: RawCard['lane']): BoardCard['lane'] {
 }
 
 /**
- * null when this board has no such card. A card whose id the mask changes is no card either, and it is not looked up: the answer must be the same as for
- * a card that does not exist. A dependency opens only when this board has that lane.
+ * null when this board has no such card. A card whose id the mask changes is no card either. It is read like any other card and dropped after that: an
+ * answer with no read is faster, and it is a 404 while the database is away, so it would name a listed id. A dependency opens only when this board has
+ * that lane.
  */
 export async function readCardView(ctx: BoardContext, project: string, laneId: string): Promise<BoardCard | null> {
   const guard = boardGuard(ctx);
-  if (!guard.clearIds([laneId]).has(laneId)) return null;
   const raw = await fromDatabase(() => ctx.modules.read.readCard(ctx.db, { project, laneId, ...guard.readOptions }));
-  if (raw === null) return null;
+  if (!guard.clearIds([laneId]).has(laneId) || raw === null) return null;
   const { schema, as_of, seat, lane, deps, events, more, notes_total } = raw;
   const clear = guard.clearIds([...(deps ?? []).map((dep) => dep.id), ...events.map((event) => event.lane_id)]);
   const marked = {
