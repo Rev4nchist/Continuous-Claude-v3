@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { DECISIONS_MAX_BYTES, decisionsOpenCount, parseDecisionsStore } from '../src/lib/decisions-parse';
+import * as readerSources from '../src/lib/reader-sources';
 import { buildReaderSources, bytesRead, READER_IDS, readerSource, settleReader, stateFilesPartial, type ReaderOutcome } from '../src/lib/reader-sources';
 
 /**
@@ -86,6 +87,25 @@ test.describe('rows that must not say ok when they are not (CodeRabbit CLI run 1
     expect(row.status).toBe('degraded');
     expect(row.detail).toContain('2 unreadable');
     expect(row.detail).not.toContain('someone');
+  });
+
+  test('R11 a skipped file makes a read partial only when it is younger than 24 hours', () => {
+    // Breaks when the old files over the limit of 200 count: on 24 December 266 of 466 files were older than 6 days, every file of the last day was
+    // read, and the page still said "Open questions read in part".
+    const old = { unreadable: 1, oversize: 1, tooMany: 266, dirUnreadable: false };
+    const none = { unreadable: 0, oversize: 0, tooMany: 0 };
+    expect(stateFilesPartial({ ...old, recent: none })).toBeNull();
+    expect(stateFilesPartial({ ...old, recent: { ...none, tooMany: 3 } })).toBe('3 over the file limit');
+    expect(stateFilesPartial({ ...old, recent: { unreadable: 1, oversize: 1, tooMany: 0 } })).toBe('1 unreadable, 1 oversize');
+    expect(stateFilesPartial({ ...old, dirUnreadable: true, recent: none })).toBe('directory unreadable');
+  });
+
+  test('R12 the age of a skipped file is the time of its last write, and a file of just 24 hours is old', () => {
+    // Breaks when the limit is off by one, when a time in the future reads as old, or when two reasons are mixed up.
+    const HOUR = 60 * MIN;
+    const { recentSkips } = readerSources as { recentSkips?: (skipped: { why: string; mtimeMs: number }[], nowMs: number) => unknown };
+    const skipped = [['tooMany', 30], ['tooMany', 3], ['oversize', 24], ['unreadable', 23.99], ['oversize', -1]].map(([why, hours]) => ({ why: String(why), mtimeMs: NOW - Number(hours) * HOUR }));
+    expect(recentSkips?.(skipped, NOW)).toEqual({ unreadable: 1, oversize: 1, tooMany: 1 });
   });
 
   test('R10 the size of a read is the bigger of the disk size and the bytes read, so a file that grew after lstat is too large', () => {
