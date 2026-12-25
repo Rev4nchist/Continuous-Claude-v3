@@ -35,7 +35,7 @@ const PRE_REDACT_CAP = 512;
 /** Code points. The same rule as clipName() in .claude/hooks/src/shared/session-identity.ts: no ellipsis. */
 const NAME_CLIP = 16;
 
-function identityDir(): string {
+export function identityDir(): string {
   const fromEnv = process.env.AGENTIC_OS_IDENTITY_DIR;
   if (fromEnv) return fromEnv;
   const home = process.env.USERPROFILE || process.env.HOME || '';

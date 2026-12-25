@@ -4,6 +4,7 @@ import type {
 } from '@/lib/board-types';
 import type { ListedIds } from '@/lib/listed-id-mask';
 import { BoardUnavailable, databaseCode, loadBoardModules, type BoardModules } from '@/server/sources/board-shared';
+import { stripControl } from '@/server/sources/safe-message';
 
 import { bandOf, cleanText } from './lane-coord';
 import type { PrFeedView } from './pr-feed-parse';
@@ -14,8 +15,8 @@ import type { PrFeedView } from './pr-feed-parse';
  * They run on the app's one pool (db.$client), never on a second one. The SQL and the column rule stand in scripts/coordination/board-read.mjs.
  *
  * THE ORDER OF THE MASK (boardGuard). No raw id leaves the server, also not in an error or a log line.
- *   1. The read gets `mask`, because it cuts reasons and names itself.
- *   2. maskDeep on the raw answer. The rows are put into their lists BEFORE this step: after it two ids can be the same text.
+ *   1. The read gets `mask`, because it cuts reasons and names itself. Secrets, paths and session ids go out in this step too, before that cut.
+ *   2. The invisible characters go out, then maskDeep on the raw answer. The rows are put into their lists BEFORE this step: after it two ids can be the same text.
  *   3. The view: redaction, path scrub and cuts (cleanText).
  *   4. maskDeep on the view: a cut can make a listed id that the whole text did not hold.
  *   5. countDeep of the view must be 0, or nothing goes out (code `mask`).
@@ -43,6 +44,7 @@ export type BoardContext = {
 };
 
 export type BoardReads = {
+  knows: (project: string) => Promise<boolean>;
   board: (project: string) => Promise<BoardView>;
   activity: (project: string, after?: string) => Promise<BoardActivity>;
   card: (project: string, laneId: string) => Promise<BoardCard | null>;
@@ -60,6 +62,7 @@ const WAITS_SHOWN = 10;
 
 /** The board of the open pull request list (the feed holds that one repo). */
 const PR_BOARD = 'continuous-claude';
+const DEFAULT_BOARD = 'continuous-claude';
 const KEEP_MS = 3000;
 const LOG_AGAIN_MS = 60_000;
 
@@ -83,9 +86,9 @@ export function nameLookup(readName: (sessionId: string) => unknown, mask: (text
 export async function appBoardContext(): Promise<BoardContext> {
   const modules = await loadBoardModules();
   const ids = listedOrStop((await import('@/server/sources/listed-ids')).readListedIds());
-  const { cleanName } = await import('@/server/sources/identity-names');
+  const { cleanName, identityDir } = await import('@/server/sources/identity-names');
   const { db } = await fromDatabase(() => import('@/db'));
-  const dir = process.env.AGENTIC_OS_IDENTITY_DIR || undefined;
+  const dir = identityDir(); // the folder of the app: readIdentity alone would follow a variable of the hook tests
   return {
     modules,
     ids,
@@ -109,23 +112,43 @@ export async function fromDatabase<T>(read: () => Promise<T>): Promise<T> {
 /** What the log may say of a fault in steps 2 to 5: the code of board-mask.mjs, else the class of the error. Never its message. */
 const faultOf = (error: unknown): string | null => databaseCode(error) ?? (error instanceof Error ? error.constructor.name : null);
 
+/** More than any note or scope: the cut of cleanText in step 1 must not be the one that matters. */
+const READ_MAX = 20_000;
+
+/** Every text without its invisible characters. They go out before the first mask: taken out later, they would join the digits of a listed number. */
+function plainDeep<T>(value: T): T {
+  if (typeof value === 'string') return stripControl(value) as T;
+  if (Array.isArray(value)) return value.map(plainDeep) as T;
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, plainDeep(one)])) as T;
+}
+
 /** The mask steps of the file header for one context. */
 export function boardGuard({ modules: { mask }, ids, nameOf }: BoardContext) {
+  const masked = (text: string): string => mask.maskText(text, ids).text;
   return {
-    /** Step 1: what every read of the board module gets. */
-    readOptions: { nameOf, mask: (text: string): string => mask.maskText(text, ids).text },
+    /**
+     * Step 1: what every read of the board module gets. The module cuts a reason and a name with it, and half a token or half a session id has no pattern
+     * any more. So the app's redaction runs here too, between two masks: the first needs the whole text, the second sees what the redaction joined.
+     */
+    readOptions: { nameOf, mask: (text: string): string => masked(cleanText(masked(text), READ_MAX) ?? '') },
     /**
      * The ids that the page can open: the mask does not change them, and the token does not stand in them already. All of them go through the matcher
      * in one call, because one call for each id costs as much as the whole answer.
      */
     clearIds(all: (string | null)[]): Set<string | null> {
-      const shown = mask.maskDeep(all, ids).value as (string | null)[];
+      let shown: (string | null)[];
+      try {
+        shown = mask.maskDeep(all, ids).value as (string | null)[];
+      } catch (error) {
+        throw new BoardUnavailable('mask', faultOf(error));
+      }
       return new Set(all.filter((id, i) => id !== null && shown[i] === id && !id.includes(mask.TOKEN)));
     },
     /** Steps 2 to 5. */
     send<Raw, View>(raw: Raw, toView: (masked: Raw) => View): View {
       try {
-        const view = toView(mask.maskDeep(raw, ids).value as Raw);
+        const view = toView(mask.maskDeep(plainDeep(raw), ids).value as Raw);
         const sent = mask.maskDeep(view, ids).value as View;
         if (mask.countDeep(sent, ids) === 0) return sent;
       } catch (error) {
@@ -184,16 +207,17 @@ export function toEvent(event: Marked<RawEvent>): BoardEvent {
 }
 
 /**
- * The pull requests that wait for Dave: ready to merge (the word READY of review-status.mjs), and no land tap of him at the present head. The feed names a
+ * The pull requests that wait for Dave: ready to merge (the word READY of review-status.mjs), no draft, and no land tap of him at the present head. The feed names a
  * tap by its step, and `land` is the one step of a merge. The tap in the feed is an answer that he gave and that nothing has used yet, so it takes the
  * row away, also when the answer was "Keep open". A tap for an older head does not count. The number is text, so that the mask can see it.
+ * Known limit: the feed holds only the newest tap of a pull request, so a later tap of another step at the same head brings the row back.
  */
 export function readyPrsOf(feed: PrFeedView): BoardReadyPrs | null {
   if (feed.status !== 'ok') return null;
-  const waiting = feed.rows.filter(({ ready, tap }) => ready === true && !(tap?.step === 'land' && tap.headMatches));
+  const waiting = feed.rows.filter(({ draft, ready, tap }) => ready === true && !draft && !(tap?.step === 'land' && tap.headMatches));
   return {
     as_of: feed.exportedAt === null ? null : new Date(feed.exportedAt).toISOString(), stale: feed.stale,
-    complete: !feed.capped && feed.skipped === 0 && feed.rows.every(({ ready }) => ready !== null),
+    complete: !feed.capped && feed.skipped === 0 && feed.rows.every(({ draft, ready }) => draft || ready !== null),
     rows: waiting.map(({ pr, lane }) => ({ pr: `#${pr}`, lane_id: lane.kind === 'one' ? lane.id : null, openable: lane.kind === 'one' })),
   };
 }
@@ -256,14 +280,18 @@ async function readBoardView(ctx: BoardContext, project: string, known: RawBoard
   return guard.send(joinBoard(raw, project, known, ready, guard), toBoardView);
 }
 
-/** The broadcasts of one board, ascending. An event id that the mask changed cannot come back as a cursor, so the answer stops. */
+/**
+ * The broadcasts of one board, ascending. An event id that the mask changed cannot come back as a cursor, so the answer stops. With nothing newer there is
+ * no cursor: the `after` of the request does not come back, because its masked form would tell if that number is listed.
+ */
 export async function readActivityView(ctx: BoardContext, project: string, after?: string): Promise<BoardActivity> {
   const guard = boardGuard(ctx);
   const raw = await fromDatabase(() => ctx.modules.read.readActivity(ctx.db, { project, after, ...guard.readOptions }));
   const events = raw.events.map(markEvent(guard.clearIds(raw.events.map((event) => event.lane_id))));
-  const view = guard.send({ ...raw, events }, (masked): BoardActivity => (
+  const next_after = raw.events.length === 0 ? null : raw.next_after;
+  const view = guard.send({ ...raw, next_after, events }, (masked): BoardActivity => (
     { as_of: masked.as_of, project: masked.project, events: masked.events.map(toEvent), next_after: masked.next_after, more: masked.more }));
-  if (view.next_after !== raw.next_after || view.events.some((event, i) => event.id !== raw.events[i]?.id)) throw new BoardUnavailable('mask');
+  if (view.next_after !== next_after || view.events.some((event, i) => event.id !== raw.events[i]?.id)) throw new BoardUnavailable('mask');
   return view;
 }
 
@@ -291,11 +319,16 @@ export function createBoardStore(context: () => Promise<BoardContext>, { now = D
   const views = new Map<string, Keep<BoardView>>();
   const boards = keeper<RawBoards>(now, keepMs);
   let maskedWith: string[] | null = null;
+  const boardsOf = (ctx: BoardContext) => boards(() => fromDatabase(() => ctx.modules.read.readBoards(ctx.db)));
   return {
     size: (): number => views.size,
+    /** Is there a board with this key? The default board always counts: a new database has no lane yet. readBoards gives the first 50 boards. */
+    async knows(project: string): Promise<boolean> {
+      return project === DEFAULT_BOARD || (await boardsOf(await context())).boards.some((board) => board.project === project);
+    },
     async board(project: string): Promise<BoardView> {
       const ctx = await context();
-      const known = await boards(() => fromDatabase(() => ctx.modules.read.readBoards(ctx.db)));
+      const known = await boardsOf(ctx);
       const read = () => readBoardView(ctx, project, known);
       if (!known.boards.some((board) => board.project === project)) return read();
       if (ctx.ids !== maskedWith) views.clear();
@@ -327,7 +360,6 @@ const logFailure = createFailureLog();
 type Answer = { status: number; body: BoardView | BoardActivity | BoardCard | BoardProblem };
 
 const problem = (status: number, code: string, error: string): Answer => ({ status, body: { error, code } });
-const DEFAULT_BOARD = 'continuous-claude';
 const PARTS = ['board', 'card', 'activity'];
 /** The patterns of board-read.mjs (KEY_RE, LANE_RE, ID_RE), which checks its input again. */
 const PROJECT = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -345,7 +377,8 @@ function badInput(params: URLSearchParams): Answer | null {
 }
 
 /**
- * The answer of GET /api/board for one query. Each text of a problem is fixed: it repeats no input, no path and no message of the database. A failed read
+ * The answer of GET /api/board for one query. Each text of a problem is fixed: it repeats no input, no path and no message of the database. A key that is no
+ * board gets the same 404 for each part, and no read runs: an empty board under that key would show if a number in the key is listed. A failed read
  * also goes to the server log (createFailureLog), with the code, and with the SQLSTATE or the Node error code when there is one. Without it a missing
  * read right looks the same as a database that is away.
  */
@@ -355,6 +388,7 @@ export async function answerBoard(params: URLSearchParams, reads: BoardReads, lo
   const part = params.get('part') ?? 'board';
   const project = params.get('project') ?? DEFAULT_BOARD;
   try {
+    if (!(await reads.knows(project))) return problem(404, 'no_board', 'there is no such board');
     if (part === 'activity') return { status: 200, body: await reads.activity(project, params.get('after') ?? undefined) };
     if (part === 'board') return { status: 200, body: await reads.board(project) };
     const card = await reads.card(project, params.get('card') ?? '');

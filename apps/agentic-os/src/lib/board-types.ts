@@ -67,10 +67,10 @@ export type BoardTotals = {
   needs_dave_proposals: number | null;
 };
 
-/** One entry of the board switcher. */
+/** One entry of the board switcher. The read gives the first 50 boards by key. */
 export type BoardKey = { project: string; openable: boolean; open: number | null };
 
-/** A pull request that is ready to merge and has no answer of Dave yet at its present head. `pr` is "#N". `lane_id` null: no card, or more than one. */
+/** A pull request that is ready to merge and has no answer of Dave yet at its present head. `pr` is "#N". `lane_id` null: no card, more than one, or not known. */
 export type BoardReadyPr = { pr: string; lane_id: string | null; openable: boolean };
 
 /** `as_of` is the time of the feed, which is written every 15 minutes. `complete` false: for some open pull request it is not known if it waits. */
@@ -104,7 +104,7 @@ export type BoardEvent = {
   body: string | null;
 };
 
-/** part=activity. Ascending by id: the page turns the events round. Send `next_after` back as `after`. */
+/** part=activity. Ascending by id: the page turns the events round. Send `next_after` back as `after`. null: nothing is newer, so keep the cursor that you have. */
 export type BoardActivity = { as_of: string; project: string; events: BoardEvent[]; next_after: string | null; more: boolean };
 
 export type BoardDep = { id: string; openable: boolean; met: boolean; sha8: string | null; state: string | null };
