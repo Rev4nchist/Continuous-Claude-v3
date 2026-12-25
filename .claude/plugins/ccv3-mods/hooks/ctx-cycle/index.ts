@@ -5,6 +5,7 @@
 // Kill switches: CCV3_MODS_OFF=1 turns every mod off, CCV3_MOD_CTX_CYCLE_OFF=1 this one.
 import type { EngineInterface, On } from 'claude-code'
 
+import { answersAsks, isModSubmission } from '../agentic-os/brief'
 import { summaryWithin } from './summary'
 import {
   DEADLINE_MS,
@@ -13,6 +14,7 @@ import {
   RESUME_MARK,
   STALE_MS,
   afterCompact,
+  afterDaveTyped,
   afterDone,
   afterFailed,
   afterNoAnswer,
@@ -267,7 +269,7 @@ const onDeadlineFire = async ($: EngineInterface, sessionId: string, loadToken: 
   if (phase === 'resuming' && rec.resumeTurnId !== undefined) return
   const now = await $.clock.now()
   if (onDeadline(phase) === 'idle') {
-    // An unanswered question gives its level back, so the question comes again at the next answer turn (card ctx-cycle-failed-unmute).
+    // An unanswered question keeps its level: it comes again only after Dave types here, or at the next line (card team-duty-states).
     if ((await save($, afterNoAnswer(rec, now), at.version)) !== null) await logOutcome($, sessionId, 'no-answer', rec.level, null, now)
   } else {
     const reason = phase === 'handoff' && rec.handoffTurnId === undefined ? NOT_STARTED_REASON : phase === 'ready' && rec.guardHold !== undefined ? `the guard held the compact for 10 minutes (${rec.guardHold}); nothing was compacted, run /compact yourself when ready` : DEADLINE_REASON[phase]
@@ -553,6 +555,16 @@ const sendResume = async ($: EngineInterface, after: Loaded, cur: CycleRecord, l
   await save($, { ...again.rec, resumeSentAt: await $.clock.now() }, again.version)
 }
 
+/**
+ * A tap on a question that ran out of time. Dave is here again: a Yes starts nothing (the percent is old), but it ends the silence, so the question comes at
+ * the end of the next answer turn. Not now is his answer to that level: the silence stays, also when he types.
+ */
+const onLateAnswer = async ($: EngineInterface, at: Loaded, answer: unknown): Promise<void> => {
+  if (at.rec === null || at.rec.phase !== 'idle' || at.rec.unanswered === undefined) return
+  if (answer === YES) await save($, { ...at.rec, ...afterDaveTyped(at.rec) }, at.version)
+  else if (answer === NOT_NOW) await save($, { ...at.rec, unanswered: undefined }, at.version)
+}
+
 /** A Yes on a question that is no longer open: Dave tapped, so he hears why nothing starts. */
 const QUESTION_CLOSED = 'Ctx cycle not started: that question was already closed (no answer in 10 minutes, a compact or a reload). It comes again when it is due.'
 
@@ -580,11 +592,12 @@ const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, 
   const at = await load($, sessionId)
   // A late answer to a question that timed out must not move the record of a newer one: askedAt names this question.
   if (at.rec === null || at.rec.phase !== 'asking' || at.rec.loadToken !== loadToken || at.rec.askedAt !== askedAt) {
+    if (at.rec?.loadToken === loadToken && at.rec.askedAt === askedAt) await onLateAnswer($, at, answer)
     if (answer === YES && (at.rec?.askedAt !== askedAt || at.rec.phase === 'idle')) await tellDave($, QUESTION_CLOSED)
     return
   }
   if (answer !== YES) {
-    // Not now, a dismissal or a failed question keep the level raised: only a question that nobody answers gives it back (the deadline).
+    // Not now, a dismissal or a failed question keep the level raised and leave no `unanswered`: typing does not bring them back (the deadline does set it).
     if ((await save($, { ...at.rec, phase: 'idle', phaseAt: now, prevLevel: undefined }, at.version)) !== null) {
       await logOutcome($, sessionId, threw ? 'throw' : answer === NOT_NOW ? 'not-now' : 'no-answer', level, pct, now)
     }
@@ -651,7 +664,7 @@ const onAnswerTurn = async ($: EngineInterface, loadToken: string, failedBefore:
     return
   }
   if (d.action === 'rearm') {
-    if (canRearm({ tokens, window, readAt: now, compactAt: cur.compactAt })) await save($, { ...clearDefer(cur), level: 0, phaseAt: now, loadToken }, at.version)
+    if (canRearm({ tokens, window, readAt: now, compactAt: cur.compactAt })) await save($, { ...clearDefer(cur), level: 0, unanswered: undefined, phaseAt: now, loadToken }, at.version)
     return
   }
   const held = await runGuard($, sessionId)
@@ -659,7 +672,7 @@ const onAnswerTurn = async ($: EngineInterface, loadToken: string, failedBefore:
     await onDeferred($, at, cur, held, d, now)
     return
   }
-  const moved = await save($, { ...clearDefer(cur), phase: 'asking', level: d.level as AskLevel, prevLevel: cur.level, askedAt: now, phaseAt: now, loadToken }, at.version)
+  const moved = await save($, { ...clearDefer(cur), phase: 'asking', level: d.level as AskLevel, prevLevel: cur.level, unanswered: undefined, askedAt: now, phaseAt: now, loadToken }, at.version)
   if (moved === null) return
   armDeadline($, sessionId, loadToken, 'asking', now, now)
   $.clock.after(1, () => {
@@ -682,6 +695,16 @@ const onCompacted = async ($: EngineInterface, loadToken: string): Promise<void>
   }
 }
 
+/** Dave typed in this session: a question that nobody answered may come again. It writes only then. Another write at the same moment: it reads and tries again. */
+const onDavePrompt = async ($: EngineInterface): Promise<void> => {
+  const sessionId = await $.session.id()
+  for (let tries = 0; tries < 3; tries++) {
+    const at = await load($, sessionId)
+    const next = at.rec === null ? null : afterDaveTyped(at.rec)
+    if (next === null || (await save($, next, at.version)) !== null) return
+  }
+}
+
 /** The per-copy flags. `booted` makes the recovery run once per start, so an attach (or a reconnect) does not recover again; `interactive` lets the turn hooks work. */
 type CopyState = { interactive: boolean; booted: boolean }
 
@@ -699,7 +722,7 @@ const boot = async ($: EngineInterface, loadToken: string, copy: CopyState): Pro
   if (at.rec !== null) {
     const recovered = recover(at.rec, now)
     // A failed cycle of an earlier run ends here: idle again with the level reset, so the mod asks again.
-    const out = recovered.phase === 'failed' && at.rec.phase === 'failed' ? { ...recovered, phase: 'idle' as const, level: 0 as const, failReason: undefined } : recovered
+    const out = recovered.phase === 'failed' && at.rec.phase === 'failed' ? { ...recovered, phase: 'idle' as const, level: 0 as const, unanswered: undefined, failReason: undefined } : recovered
     // A deferral streak of the last run is over: the new run counts from none, so a stale count never gives an instant notice or hides a fresh one.
     const next2 = { ...clearDefer(out), loadToken }
     const saved = await save($, next2, at.version)
@@ -766,6 +789,19 @@ export const ctxCycle = (on: On) => {
       // The level is not reset; the compaction stands.
     }
     return out
+  }).catch(($, e, next) => next(e))
+
+  // Only Dave's own prompt counts: the same two tests that let a prompt answer an open ask (hooks/agentic-os/brief.ts), so a timer, a peer, a background task and
+  // the texts of the mods do not. The matcher takes every text: it is there because hooks/agentic-os holds the one unmatched prompt.submit hook of the plugin,
+  // and a second unmatched one fails the whole load (README).
+  on('prompt.submit', { text: /^/ }, async ($, e, next) => {
+    try {
+      const isDave = answersAsks((e as { origin?: { kind?: unknown } }).origin) && !isModSubmission(String(e.text ?? ''))
+      if (isDave && copy.interactive && !(await isOff($))) await onDavePrompt($)
+    } catch {
+      // The silence stays until his next prompt; this one goes on.
+    }
+    return next(e)
   }).catch(($, e, next) => next(e))
 
   // The matcher narrows to the two prompts of this mod (another mod of this plugin holds the unmatched turn.start).
