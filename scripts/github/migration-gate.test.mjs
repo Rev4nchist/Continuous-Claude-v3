@@ -166,7 +166,12 @@ describe('the script against a git repo and a scratch database', () => {
     heads.movedWhen = oneChange('pr-moved-when', journalOf((e) => { e[1].when = 900; }));
     heads.droppedEntry = oneChange('pr-dropped-entry', journalOf((e) => e.splice(1, 1)));
     heads.badTag = oneChange('pr-bad-tag', journalOf((e) => e.push({ idx: 4, tag: '../x', when: 104 })));
-    heads.editedDown = oneChange('pr-edit-down', () => put('apps/agentic-os/drizzle/0001_down.sql', '-- undo 1, again\n'));
+    heads.listedTwice = oneChange('pr-listed-twice', journalOf((e) => e.push({ idx: 4, tag: '0001_m', when: 900 })));
+    heads.hyphen = oneChange('pr-hyphen', () => {
+      put('apps/agentic-os/drizzle/0004_add-col.sql', '-- 0004\n');
+      journalOf((e) => e.push({ idx: 4, tag: '0004_add-col', when: 104 }))();
+    });
+    heads.editedDown = oneChange('pr-edit-down',() => put('apps/agentic-os/drizzle/0001_down.sql', '-- undo 1, again\n'));
     heads.two = oneChange('pr-two', () => {
       put('apps/agentic-os/drizzle/0004_per_project_lanes.sql', '-- 0004\n');
       put('apps/agentic-os/drizzle/0005_m.sql', '-- 0005\n');
@@ -247,6 +252,18 @@ describe('the script against a git repo and a scratch database', () => {
     const r = gate(heads.badTag, down());
     assert.equal(r.code, 1, r.all);
     assert.match(r.out, /refusing/);
+  });
+
+  it('refuses a journal that lists an old migration a second time, because drizzle would run it again', () => {
+    const r = gate(heads.listedTwice, down());
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /0001_m twice/);
+  });
+
+  it('takes a migration name with a hyphen, as drizzle-kit writes it', () => {
+    const r = gate(heads.hyphen, down());
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /cannot verify migrations; refusing\. The PR adds 0004_add-col/);
   });
 
   it('a changed down file that no journal lists passes with no database', () => {

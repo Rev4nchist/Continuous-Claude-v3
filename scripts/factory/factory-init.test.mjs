@@ -340,6 +340,17 @@ test('FI26: a kept gate that CI would read as other words than pre-pr is refused
   assert.equal(plain.refusal, null);
 });
 
+test('FI27: a gate whose command only a shell has is refused: CI would pass it and pre-pr cannot start it', () => {
+  for (const bad of ['exit 0', '. ./check.sh', 'source check.sh', 'cd app', 'eval true', ': ok']) {
+    const plan = planInit({ root: scratchRepo(), gates: ['node --test', bad] });
+    assert.match(plan.refusal ?? '', /shell/, bad);
+    assert.deepEqual(plan.writes, []);
+    const [cmd, ...args] = bad.split(' ');
+    assert.match(planInit({ root: keptGate({ cmd, args }), name: 'rev4nchist/x' }).refusal ?? '', /shell/, `kept: ${bad}`);
+  }
+  assert.equal(planInit({ root: scratchRepo(), gates: ['node --test source .'] }).refusal, null, 'the same words as arguments pass');
+});
+
 // ---- Card factory-init-pnpm ----
 // Ways it can fail: a pnpm app gets the npm install; the runner has no pnpm; the version floats; a version text reaches the `run:` line unchecked;
 // an npm app with a stray pnpm lockfile changes; a damaged field gives npm in silence; a pnpm gate gets a runner with no pnpm.
