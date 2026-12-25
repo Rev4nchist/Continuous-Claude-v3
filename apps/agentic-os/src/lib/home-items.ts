@@ -192,12 +192,13 @@ const pullNumber = (stall: HomeStall): string | null => /(\d+)$/.exec(stall.subj
 
 /**
  * A green pull request is a merge item already, so it is no stall too. One case is left: the feed holds it and it is no merge item, because Dave has
- * answered. It still stands open, so his land can be stuck.
+ * answered. It still stands open in a feed that is newer than his answer, so his land can be stuck.
  */
 function isStall(stall: HomeStall, sources: HomeSources): boolean {
   if (stall.kind !== 'pr-green') return true;
-  const pull = valueOf(sources.pulls).find(({ pr }) => String(pr) === pullNumber(stall));
-  return pull !== undefined && !isMerge(pull, sources);
+  const { pulls } = sources;
+  const pull = valueOf(pulls).find(({ pr }) => String(pr) === pullNumber(stall));
+  return pulls.ok && pull !== undefined && answersOf(sources, 'land', pull.pr).some(({ head, atMs }) => head === pull.head && atMs < pulls.atMs);
 }
 
 function stallRow(stall: HomeStall, feedRepo: string, make: Maker): Row {
