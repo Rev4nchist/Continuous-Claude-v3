@@ -175,6 +175,15 @@ export function MissionControl({
         <div className="mx-auto flex w-full max-w-[1360px] flex-wrap items-center gap-x-1.5 gap-y-1 px-4">
           <h1 className="sr-only">Agentic OS</h1>
           <NavTabs view={view} onSelect={changeView} />
+          {/* Card app-home-page: no prefetch, because the server reads every source of Home for it. */}
+          <Link
+            href="/home"
+            prefetch={false}
+            data-testid="home-link"
+            className="whitespace-nowrap border-b-2 border-transparent px-2.5 py-2.5 text-xs text-muted-foreground hover:text-foreground"
+          >
+            Home
+          </Link>
           <Link
             href="/progress"
             data-testid="progress-link"
