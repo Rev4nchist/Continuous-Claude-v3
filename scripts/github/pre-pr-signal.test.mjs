@@ -16,7 +16,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { defaultCrRunner, killActiveCr } from './pre-pr.mjs';
+import { defaultCrRunner, handleRunSignal, killActiveCr } from './pre-pr.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PRE_PR_URL = pathToFileURL(resolve(HERE, 'pre-pr.mjs')).href;
@@ -114,13 +114,18 @@ test('the registry holds the child while it runs: killActiveCr stops that child 
   const pidFile = join(dir, 'cr.pid');
   const sleeper = join(dir, 'fake-cr.mjs');
   writeFileSync(sleeper, SLEEPER(pidFile));
+  const before = Date.now();
   const run = defaultCrRunner({ cwd: dir, args: REVIEW, timeoutMs: 60_000 }, { command: process.execPath, prefixArgs: [sleeper], tickMs: 1000 });
+  const after = Date.now();
+  let born;
   const pidNow = () => (existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) || 0 : 0); // an empty file reads as 0
   for (let i = 0; i < 100 && pidNow() <= 0; i += 1) await nap(50);
   const crPid = pidNow();
   assert.ok(crPid > 0, 'the fake cr started'); // pid 0 would name our own process group: never signal it
   try {
-    assert.equal(killActiveCr((child) => process.kill(child.pid, 'SIGKILL')), true, 'a live child was registered');
+    assert.equal(killActiveCr((child) => { born = child.born; process.kill(child.pid, 'SIGKILL'); }), true, 'a live child was registered');
+    // Breaks if the spawn site stops recording the born window: killTree then cannot reach a grandchild of a stopped child.
+    assert.ok(Array.isArray(born) && born[0] >= before && born[1] <= after, `born ${JSON.stringify(born)}`);
     assert.equal(killActiveCr(() => { throw new Error('a second kill must not run'); }), false, 'forgotten after the kill');
     assert.equal(await waitDead(crPid), true);
     await run;
@@ -142,4 +147,25 @@ test('the registry forgets the child when the run settles by timeout, even if th
   let killed = 0;
   assert.equal(killActiveCr(() => { killed += 1; }), false, 'a settled run leaves no child in the registry');
   assert.equal(killed, 0);
+});
+
+// Breaks if the default stop of the signal handler goes by number again: the number of an ended child can belong to a stranger.
+test('a handled signal stops a live child on Windows by its handle', { skip: process.platform !== 'win32' }, async () => {
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const calls = [];
+  const child = Object.assign(new EventEmitter(), { pid: 2 ** 30, stdout: new PassThrough(), stderr: new PassThrough(), kill: (signal) => calls.push(signal) });
+  const run = defaultCrRunner({ cwd: mk('prepr-signal-'), args: REVIEW, timeoutMs: 60_000 }, { spawnFn: () => child, tickMs: 60_000 });
+  const realKill = process.kill;
+  const byNumber = [];
+  try {
+    const none = () => {};
+    process.kill = (pid) => { byNumber.push(pid); return true; };
+    handleRunSignal(130, { endRow: none, release: none, keepTemp: none, killTrees: none, exit: none, root: null, headNow: () => null });
+    assert.deepEqual([calls, byNumber], [['SIGKILL'], []]);
+  } finally {
+    process.kill = realKill;
+    child.emit('close', 0);
+    await run;
+  }
 });
