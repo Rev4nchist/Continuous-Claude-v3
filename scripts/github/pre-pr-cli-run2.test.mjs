@@ -33,7 +33,7 @@
 //   nobody can see later which paid run had no tap                                                 -> RN18, RN27
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -41,7 +41,7 @@ import { fileURLToPath } from 'node:url';
 import { DECISIONS_ENV, decisionKey, decisionRead, decisionRecord, offerWrite } from './lib/decisions.mjs';
 import { CAP_LIFT_LABEL, capOverrideKey } from './lib/cap-override.mjs';
 import { run2Needed } from './lib/cli-run2.mjs';
-import { ANSWER_KEY_GLOBS, countedRuns, crPaths, peekCliRun2, run2BeforeLock, runCodeRabbit, runPreflight } from './pre-pr.mjs';
+import { ANSWER_KEY_GLOBS, countedRuns, crPaths, peekCliRun2, run2BeforeLock, runCodeRabbit, runPreflight, standingFor } from './pre-pr.mjs';
 import { CLI_RUN2_LABEL, capOverrideSpec, gatherCliRun2, planOf } from './ship-ask.mjs';
 import { WORD_ONLY } from '../coordination/tap-table.mjs';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
@@ -516,54 +516,50 @@ function agree(got, tap, name) {
   if (tap) for (const text of [got.peek.reason, got.detail]) assert.match(text, USED, `${name}: the reason is named`);
 }
 
-test('RN26: run 2 starts with no question one time for each branch: after such a run died, failed a test gate, reviewed nothing or was reused, the next one needs the tap in the peek, the run and ship-ask', async () => {
+test('RN26: run 2 starts with no question one time for each branch: after such a run died, the next one needs the tap in the peek, the run and ship-ask; a failed gate, a run that reviewed nothing and a reused result do not give the start back', async () => {
   freshStore();
-  const died = { killed: { outcome: 'started' }, 'a test gate failed': { outcome: 'failed', complete: false, gateFailed: true }, 'nothing reviewed': { outcome: 'failed', complete: false, reviewedNothing: true }, reused: { outcome: 'reused', complete: false, reused: true } };
-  for (const [name, row] of Object.entries(died)) {
-    for (const standing of [true, false]) {
-      const f = fixture({ runs: 1 });
-      mainSays(f.root, ON);
-      const rows = [...counterRows(f), { head: OTHER, at: '2026-11-22T12:00:00.000Z', newCode: true, ...row, ...(standing ? { standing } : {}) }];
-      writeFileSync(f.counter, JSON.stringify({ branch: BRANCH, runs: rows }));
-      const which = `${name}, ${standing ? 'started with no question' : 'control: started with a tap'}`;
-      assert.equal(countedRuns(rows), 1, `${which}: the row uses no slot`);
-      if (standing || name === 'killed') agree(await readersOf(f), standing, which);
-      if (!standing) continue;
-      assert.deepEqual([f.calls.length, counterRows(f)], [0, rows], `${which}: no CLI call, no new row`);
-      if (name !== 'killed') continue; // each case costs many git calls, and the rest is the same for all
-      const says = (await runPreflight({ root: f.root, git: gitIn(f.root), config: {}, bodyText: '', fetch: () => ({ state: 'ok' }), summaryCheck: () => ({ result: { step: 'summary', status: 'PASS', detail: '', notes: [] } }), envCheck: () => ({ gates: [], blocked: new Set() }) })).results.find((x) => x.step === 'coderabbit:run2');
-      assert.match(says.detail, /will need Dave's tap/, which);
-      assert.match(says.detail, USED, which);
-      assert.equal((await runCodeRabbit(opts(f, { claimRun2: () => ({ ok: true, tapAt: 'x' }) }))).status, 'PASS', `${which}: the tap opens it`);
-      assert.equal(counterRows(f).at(-1).standing, undefined, 'a run with a tap has no mark');
-    }
-  }
   const f = fixture({ runs: 1 });
-  mainSays(f.root, ON);
+  const { git } = mainSays(f.root, ON);
+  const standing = () => standingFor({ root: f.root, branch: BRANCH, git });
+  assert.equal(standing(), true, 'the start is there');
   const dies = (o) => { if (o.args[0] === 'usage') return f.runner(o); throw new Error('the CLI died'); };
   await assert.rejects(runCodeRabbit(opts(f, { runner: dies })), /the CLI died/);
-  agree(await readersOf(f), true, 'a run that really died');
+  const rows = counterRows(f);
+  assert.deepEqual([rows.length, countedRuns(rows)], [2, 1], 'the run that died uses no slot');
+  agree(await readersOf(f), true, 'after a run that died');
+  assert.deepEqual([f.calls.length, counterRows(f)], [0, rows], 'no CLI call, no new row');
+  const says = (await runPreflight({ root: f.root, git, config: {}, bodyText: '', fetch: () => ({ state: 'ok' }), summaryCheck: () => ({ result: { step: 'summary', status: 'PASS', detail: '', notes: [] } }), envCheck: () => ({ gates: [], blocked: new Set() }) })).results.find((x) => x.step === 'coderabbit:run2');
+  assert.match(says.detail, /will need Dave's tap/);
+  assert.match(says.detail, USED);
+  assert.equal((await runCodeRabbit(opts(f, { claimRun2: () => ({ ok: true, tapAt: 'x' }) }))).status, 'PASS', 'the tap opens it');
+  assert.equal(counterRows(f).at(-1).standing, undefined, 'a run with a tap has no mark');
+  const ends = { killed: { outcome: 'started' }, 'a test gate failed': { outcome: 'failed', complete: false, gateFailed: true }, 'nothing reviewed': { outcome: 'failed', complete: false, reviewedNothing: true }, reused: { outcome: 'reused', complete: false, reused: true } };
+  for (const [name, end] of Object.entries(ends)) {
+    const row = { head: OTHER, at: '2026-11-22T12:00:00.000Z', newCode: true, ...end };
+    const put = (last) => writeFileSync(f.counter, JSON.stringify({ branch: BRANCH, runs: [rows[0], last] }));
+    assert.equal(countedRuns([rows[0], row]), 1, `${name}: the row uses no slot`);
+    put({ ...row, standing: true });
+    assert.equal(standing(), 'used', name);
+    put(row);
+    assert.equal(standing(), true, `${name}, control: that run had a tap`);
+  }
 });
 
-test('RN28: the start with no question counts for the branch name, not for one counter file: a rebase or a local main that moves does not bring it back', async () => {
-  freshStore();
-  const marked = [{ head: OTHER, at: '2026-11-22T12:00:00.000Z', outcome: 'started', newCode: true, standing: true }];
-  const beside = (f, branch, text) => {
-    const { counter } = crPaths(f.root, branch, 'refs/remotes/fork/main'); // another base gives another first commit, as a rebase does
-    assert.notEqual(counter, f.counter);
-    mkdirSync(path.dirname(counter), { recursive: true });
-    writeFileSync(counter, text);
-  };
-  for (const [name, branch, text, tap] of [
-    ['the older file of this branch', BRANCH, JSON.stringify({ branch: BRANCH, runs: marked }), true],
-    ['an older file that cannot be read', BRANCH, 'not json', true],
-    ['an older file with no such run', BRANCH, JSON.stringify({ branch: BRANCH, runs: [{ ...marked[0], standing: undefined }] }), false],
-    ['another branch with a longer name', `${BRANCH}2`, JSON.stringify({ branch: `${BRANCH}2`, runs: marked }), false],
+test('RN28: the start with no question counts for the branch name, not for one counter file: a rebase or a local main that moves does not bring it back', () => {
+  const f = fixture({ runs: 1 });
+  const { git } = mainSays(f.root, ON);
+  const marked = { head: OTHER, at: '2026-11-22T12:00:00.000Z', outcome: 'started', newCode: true, standing: true };
+  for (const [name, branch, text, want] of [
+    ['the older file of this branch', BRANCH, JSON.stringify({ branch: BRANCH, runs: [marked] }), 'used'],
+    ['an older file that cannot be read', BRANCH, 'not json', 'used'],
+    ['an older file with no such run', BRANCH, JSON.stringify({ branch: BRANCH, runs: [{ ...marked, standing: undefined }] }), true],
+    ['another branch with a longer name', `${BRANCH}2`, JSON.stringify({ branch: `${BRANCH}2`, runs: [marked] }), true],
   ]) {
-    const f = fixture({ runs: 1 });
-    mainSays(f.root, ON);
-    beside(f, branch, text);
-    agree(await readersOf(f), tap, name);
+    const { counter } = crPaths(f.root, branch, FORK_MAIN); // another base gives another first commit, and so another file, as a rebase does
+    assert.notEqual(counter, f.counter);
+    writeFileSync(counter, text);
+    assert.equal(standingFor({ root: f.root, branch: BRANCH, git }), want, name);
+    rmSync(counter);
   }
 });
 
@@ -577,7 +573,9 @@ test('RN29: a review that CodeRabbit skipped gives the start with no question ba
     const r = await runCodeRabbit(opts(f, { runner, claimRun2: () => ({ ok: true, tapAt: 'x' }) }));
     assert.equal(r.skipReason, 'no-changes', JSON.stringify(r));
     assert.equal(counterRows(f).length, rows, `${main}, ${usageCost ? 'billed' : 'not billed'}`);
-    if (main === ON) agree(await readersOf(f), rows === 2, usageCost ? 'billed' : 'not billed');
+    if (main !== ON) continue;
+    if (!usageCost) agree(await readersOf(f), false, 'not billed');
+    else assert.deepEqual([counterRows(f).at(-1).standing, countedRuns(counterRows(f))], [true, 2], 'billed: the mark stays, and the last counted run is used');
   }
 });
 
