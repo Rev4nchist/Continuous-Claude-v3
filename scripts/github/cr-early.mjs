@@ -17,7 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnDetachedHidden } from '../lib/spawn-hidden.mjs';
 import { bothSidePaths, changedFiles, countedRuns, crPaths, defaultCrRunner, fetchBase, guardBaseOf, isDocsOnly, killActiveCr, makeGit, resolveBaseCommit, resolveConfig, runCodeRabbit } from './pre-pr.mjs';
-import { killChild } from './lib/proc.mjs';
+import { killChild, stopByHandle } from './lib/proc.mjs';
 import { cliCapOf } from './cr-paid.mjs';
 import { liveRecordsRoot } from '../eval/review-eval/band-state.mjs';
 import { realSamples } from '../coordination/run-lock.mjs';
@@ -70,9 +70,9 @@ function refusal({ treeClean, goHead, head, v710Exit, rows }) {
 
 const readPasses = (r) => r.freeGB >= MIN_FREE_GB && r.loadPct < MAX_LOAD;
 
-/** Stop the live review child. By pid first: a closed terminal gives node about 5 s, and each table read of the tree walk can take that long. */
+/** Stop the live review child. The child itself first: a closed terminal gives node about 5 s, and each table read of the tree walk can take that long. */
 const stopReviewChild = () => killActiveCr((c) => {
-  try { process.kill(c.pid, 'SIGKILL'); } catch { /* gone already */ }
+  stopByHandle(c);
   killChild(c);
 });
 

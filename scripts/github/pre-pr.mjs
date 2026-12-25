@@ -128,7 +128,7 @@ import { netCheck } from './lib/net-check.mjs';
 import { findOsv as defaultFindOsv, osvAdvisory } from './lib/osv-advisory.mjs';
 import { findPssa as defaultFindPssa, pssaAdvisory } from './lib/pssa-advisory.mjs';
 import { findZizmor as defaultFindZizmor, zizmorAdvisory } from './lib/zizmor-advisory.mjs';
-import { killChild, killTree, recordBorn } from './lib/proc.mjs';
+import { killChild, killTree, recordBorn, stopByHandle } from './lib/proc.mjs';
 import { withLock } from './lib/file-lock.mjs';
 import { childEnv, envPrefix, envStep } from './lib/env-step.mjs';
 import { primaryRoot, primaryRootStrict } from '../lib/resolve-deps.mjs';
@@ -3256,11 +3256,11 @@ export function installRunLockHandlers({ handle = handleRunSignal } = {}) {
   return () => { for (const [event, listener] of installed) process.off(event, listener); };
 }
 
-/** Stop the live CodeRabbit child and the live gate children by their own pid at once: a POSIX child leads a process group, so its group goes with it. Never throws. */
+/** Stop the live CodeRabbit child and the live gate children at once: a POSIX child leads a process group, so its group goes with it. Never throws. */
 function stopLiveChildren() {
   for (const child of [activeCr, ...activeGates]) {
     if (!child?.pid) continue;
-    try { process.kill(process.platform === 'win32' ? child.pid : -child.pid, 'SIGKILL'); } catch { try { process.kill(child.pid, 'SIGKILL'); } catch { /* gone */ } }
+    stopByHandle(child);
   }
 }
 

@@ -88,6 +88,18 @@ export function killTree(pid, { born = null, platform = process.platform, table 
 }
 
 /**
+ * Stops one child. On Windows by its handle: after the child ended its number can belong to a stranger, and the handle call
+ * then does nothing. On POSIX the process group, or the single pid when there is no group.
+ */
+export function stopByHandle(child, { platform = process.platform, kill = (p) => process.kill(p, 'SIGKILL') } = {}) {
+  if (platform === 'win32') {
+    try { child.kill('SIGKILL'); } catch { /* already gone */ }
+    return;
+  }
+  try { kill(-child.pid); } catch { try { kill(child.pid); } catch { /* already gone */ } }
+}
+
+/**
  * Records on a child handle when it was spawned (`from` is Date.now() before the spawn) and, later, when its exit was seen.
  * Call it right after the spawn. Returns the array, which the exit adds to.
  */
