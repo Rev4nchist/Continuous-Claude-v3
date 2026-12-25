@@ -153,8 +153,9 @@
   .index { margin-top: 2px; }
   .has:first-child .label { padding-top: var(--sp-2); }
   .foot { margin-top: 44px; }
-  .item { background: none; border-radius: 0; position: static; margin: 32px 0 0; max-width: none; max-height: none; overflow: visible; }
-  .in { padding: 0; }
-  .item h2 { margin-top: -7px; }
+  /* not a sheet: when the screen gets wide, an open item stays a sheet until the next draw */
+  .item:not(:modal) { background: none; border-radius: 0; position: static; margin: 32px 0 0; max-width: none; max-height: none; overflow: visible; }
+  .item:not(:modal) .in { padding: 0; }
+  .item:not(:modal) h2 { margin-top: -7px; }
   .reading .slot { display: none; }
 }

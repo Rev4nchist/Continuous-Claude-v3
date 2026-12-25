@@ -46,6 +46,13 @@ function useShownItem(view: HomeView, id: string | null): { item: Item | undefin
  * Opening adds ONE step to the history: a second item takes the place of the first one, so one Back always closes. The mark `homeItem` in the step says
  * that the page made it. Without the mark (the address was opened as it is) there is no step of ours to go back to.
  */
+function goTo(id: string, isOpen: boolean): void {
+  if (isOpen) return window.history.replaceState({ homeItem: window.history.state?.homeItem === true }, '', openItemAddress(id));
+  // An address with an item that is gone must not stay behind this step: the item can come back, and then Back and Close would open it.
+  if (window.location.search) window.history.replaceState(null, '', window.location.pathname);
+  window.history.pushState({ homeItem: true }, '', openItemAddress(id));
+}
+
 function useOpenItem(view: HomeView) {
   const openId = useSearchParams().get('item') || null;
   const { item, gone } = useShownItem(view, openId);
@@ -58,8 +65,7 @@ function useOpenItem(view: HomeView) {
 
   const open = useCallback<OpenItem>((id, from) => {
     opener.current = from;
-    if (isOpen) window.history.replaceState({ homeItem: window.history.state?.homeItem === true }, '', openItemAddress(id));
-    else window.history.pushState({ homeItem: true }, '', openItemAddress(id));
+    goTo(id, isOpen);
   }, [isOpen]);
 
   const close = useCallback(() => {
@@ -70,8 +76,14 @@ function useOpenItem(view: HomeView) {
     window.history.back();
   }, []);
 
+  // The step back is done when the browser says so. The id is no sign of it: the step before can name the same item.
   useEffect(() => {
-    leaving.current = false;
+    const landed = () => { leaving.current = false; };
+    window.addEventListener('popstate', landed);
+    return () => window.removeEventListener('popstate', landed);
+  }, []);
+
+  useEffect(() => {
     if (shownId === null && before.current !== null) {
       focusBack(opener.current, before.current);
       opener.current = null;

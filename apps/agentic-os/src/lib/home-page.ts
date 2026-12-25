@@ -116,12 +116,17 @@ export function indexLines(groups: readonly HomeGroup[]): IndexLine[] {
 
 // ---------------------------------------------------------------- what was not read
 
+/** The weaker of the two reasons of a problem (home-sections.ts). */
+const READ_IN_PART = 'read in part';
+
 /** "Not fully read: Lane marks, Reminders (not read since 16:31), The list of the seat (of 24 December)". Null: everything was read. */
 export function problemsText(problems: HomeView['problems']): string | null {
-  // A set of names: "Pull requests" is the name of a source of items and of a section.
-  const byText = new Map<string, Set<string>>();
-  for (const { name, text } of problems) byText.set(text, (byText.get(text) ?? new Set<string>()).add(name));
-  return byText.size === 0 ? null : `Not fully read: ${[...byText].map(([text, names]) => `${[...names].join(', ')} (${text})`).join(', ')}`;
+  // "Pull requests" is the name of a source of items and of a section. It shows once, with the reason that says more.
+  const reasons = new Map<string, string>();
+  for (const { name, text } of problems) if ((reasons.get(name) ?? READ_IN_PART) === READ_IN_PART) reasons.set(name, text);
+  const byText = new Map<string, string[]>();
+  for (const [name, text] of reasons) byText.set(text, [...(byText.get(text) ?? []), name]);
+  return byText.size === 0 ? null : `Not fully read: ${[...byText].map(([text, names]) => `${names.join(', ')} (${text})`).join(', ')}`;
 }
 
 /** True when a question can wait that the page does not show: nobody read the questions, or a part of them was read and it held none. */
@@ -131,9 +136,13 @@ export function questionHidden(groups: readonly HomeGroup[]): boolean {
 }
 
 /**
- * The line for an item that the list does not hold. `source`: the one of the open item. Null: no list of this visit held the id, so its source is not known.
+ * The line for an item that the list does not hold. "Gone" is a claim, and only a whole read of its source gives it: else a question that still waits looks
+ * settled. `source`: the one of the open item. Null: no list of this visit held the id, so nobody knows its source, and then everything must be read.
  */
-export const goneText = (_problems: HomeView['problems'], _source: string | null): string => 'This is gone. It was answered or it moved.';
+export function goneText(problems: HomeView['problems'], source: string | null): string {
+  const unread = source === null ? problems.length > 0 : problems.some(({ name }) => name === source);
+  return unread ? 'Not in the list now, and not everything was read. It can still wait.' : 'This is gone. It was answered or it moved.';
+}
 
 export const readTime = (readAt: string): string => timeOf(readAt, readAt) ?? 'an unknown time';
 export const footText = ({ read_at, silent }: Pick<HomeView, 'read_at' | 'silent'>): string =>
@@ -205,14 +214,17 @@ export function asker({ answer_in, section }: Pick<HomeItem, 'answer_in' | 'sect
   return section === 'seat' ? 'The seat asks' : section === 'lanes' ? 'A lane asks' : 'A session asks';
 }
 
-/** True when the server cut the sentence and the whole text stands in `detail`: then two rows of the title are enough. */
-export const isCut = ({ sentence, detail }: Pick<HomeItem, 'sentence' | 'detail'>): boolean => sentence.endsWith('\u2026') && detail !== null;
+/** True when the server cut the sentence and `detail` starts with the whole text: then two rows of the title are enough. Somebody can also type the dots. */
+export const isCut = ({ sentence, detail }: Pick<HomeItem, 'sentence' | 'detail'>): boolean =>
+  sentence.endsWith('\u2026') && detail !== null && detail.startsWith(sentence.slice(0, -1));
 
 /** The small words at the right of a row: the condition of a later to do, else the age. */
 export const rowNote = (item: HomeItem, readAt: string): string | null =>
   item.when === 'later' && item.condition !== null ? item.condition : ageText(item.since, item.since_at_least, readAt);
 
-function placeText({ kind, section, answer_in }: HomeItem): string | null {
+function placeText({ id, kind, section, answer_in }: HomeItem): string | null {
+  // The list does not say who holds the lane, so the text names both places.
+  if (id.startsWith('lane:')) return 'In the session that holds this lane. When none holds it: in the session of the seat. This page only reads.';
   if (answer_in !== null) return `In the session ${answer_in.name ?? `${answer_in.handle}, which has no name`}. This page only reads.`;
   if (kind !== 'question') return null;
   return `${section === 'seat' ? 'In the session of the seat' : 'In the session that asks'}. This page only reads.`;
