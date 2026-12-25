@@ -29,6 +29,9 @@ const LANES = [
   ['home-reminder', BOARD, 'active', [[9 * DAY, nothing]], 2 * HOUR],
 ];
 
+/** The done lanes that this seed puts on the main board: run-scratch.mjs adds them to the number that the Work page must show. */
+export const HOME_DONE = LANES.filter(([, board, state]) => board === BOARD && state === 'done').length;
+
 async function insertEvent(client, { lane, board, sid, to = null, body, atMs }) {
   await client.query(
     `INSERT INTO agentic_os.lane_event (lane_id, kind, session_id, to_session_id, body, detail, project_key, occurred_at)
