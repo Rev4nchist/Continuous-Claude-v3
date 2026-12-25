@@ -56,7 +56,8 @@ function fakeRoot(dir, commentId) {
   mkdirSync(join(dir, dirname(DATASET_REL)), { recursive: true });
   mkdirSync(join(dir, dirname(EVAL_CONFIG_REL)), { recursive: true });
   const finding = { pr: 4242, round: 'abc1234def', ...(commentId ? { comment_id: commentId } : {}) };
-  writeFileSync(join(dir, DATASET_REL), JSON.stringify({ prs: [{ pr: 4242 }], findings: [finding] }));
+  // A list with no digit comment id is refused as a wrong shape, so one made-up finding always carries one.
+  writeFileSync(join(dir, DATASET_REL), JSON.stringify({ prs: [{ pr: 4242 }], findings: [finding, { pr: 4242, comment_id: 1234567890 }] }));
   writeFileSync(join(dir, EVAL_CONFIG_REL), JSON.stringify({}));
   return dir;
 }
