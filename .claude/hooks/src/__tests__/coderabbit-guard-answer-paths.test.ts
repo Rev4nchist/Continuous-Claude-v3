@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { spawnSync } from 'child_process';
-import { appendFileSync, cpSync, mkdirSync,mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 
@@ -123,7 +123,7 @@ function buildRepo(opts: RepoOpts): { root: string; base: string } {
 
 /** A repo with main and refs/remotes/fork/main at one base commit (REVIEW.md with `globs`, one seed file), then branch `feature`. */
 function makeRepo(opts: RepoOpts = {}): Fixture {
-  // null and undefined stay apart: JSON.stringify drops an undefined key and keeps a null one.
+  // In an array JSON.stringify writes undefined as null, so the suffix keeps an explicit null apart from a missing option.
   const key = JSON.stringify([opts.globs, opts.baseFiles, opts.remote]) + `|${opts.globs === null}|${opts.remote === null}`;
   let built = builtRepos.get(key);
   if (!built) {
