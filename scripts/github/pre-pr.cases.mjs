@@ -6500,3 +6500,26 @@ process.stdout.write(JSON.stringify(out));
   assert.equal(fxReal(done.cwd), fxReal(c.primary));
   assert.deepEqual(done.argv.slice(0, 4), ['--range', `${FX_SHADOW.baseCommit}..${FX_SHADOW.head}`, '--live-range', '--branch']);
 });
+
+// Card faster-test-runs: the hook answers a PR create late when its whole run passes 12 s (guard-deadline.ts, no switch). Under load that
+// late deny failed row B1k. The helper starts the hook again for that answer only.
+const LATE_TEXT = 'BLOCKED (pre-pr-gate): the check did not finish inside its time limit of 12 s, so this call is not cleared. A busy machine can cause it. Run it again.';
+/** A stand-in hook that gives the late answer `late` times and then allows. */
+function lateHook(late) {
+  const file = path.join(makeTempDir('prepr-latehook-'), 'hook.cjs');
+  const deny = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: LATE_TEXT } });
+  writeFileSync(file, `const fs = require('node:fs'); const log = __filename + '.runs';\nfs.appendFileSync(log, 'x');\nprocess.stdout.write(fs.readFileSync(log, 'utf8').length > ${late} ? '{}' : ${JSON.stringify(deny)});\n`);
+  return file;
+}
+
+test('HV1: a late answer of the hook is asked again, and the next answer counts', () => {
+  const hook = lateHook(1);
+  assert.deepEqual(hookVerdict(makeRepo().dir, undefined, hook), { allow: true });
+  assert.equal(readFileSync(`${hook}.runs`, 'utf8'), 'xx');
+});
+
+test('HV2: a hook that is late 3 times fails the check with the late text', () => {
+  const hook = lateHook(9);
+  assert.throws(() => hookVerdict(makeRepo().dir, undefined, hook), /late 3 times.*did not finish inside its time limit/);
+  assert.equal(readFileSync(`${hook}.runs`, 'utf8'), 'xxx');
+});
