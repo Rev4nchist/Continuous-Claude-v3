@@ -93,6 +93,8 @@ export default defineConfig({
     // card app-home-page: the item list of Home, and its sentence (the DB twin home-lane-asks-db runs in the main config)
     'home-items.spec.ts',
     'home-sentence.spec.ts',
+    // card app-home-page, step 3: small tests of the page rules (the shared line, the fold of a section, the facts of an item)
+    'home-page-parts.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,
