@@ -24,8 +24,8 @@ export function outsideLaneNotes(answer: string): string {
  */
 export function withoutHolder(html: string, sessionId: string, allowed: number): string {
   let left = allowed;
-  const holder = new RegExp(`\\\\?"holder\\\\?":\\\\?"${sessionId}\\\\?"`, 'g');
-  return html.replace(holder, (found) => (left-- > 0 ? '' : found));
+  const forms = [`"holder":"${sessionId}"`, `\\"holder\\":\\"${sessionId}\\"`];
+  return forms.reduce((text, field) => text.replaceAll(field, (found) => (left-- > 0 ? '' : found)), html);
 }
 
 /** How many lane views of the answer this session holds. */
