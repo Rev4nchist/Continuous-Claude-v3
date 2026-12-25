@@ -19,6 +19,8 @@ export default defineConfig({
     'card-step-ask.spec.ts',
     // card app-home-page, step 2: small tests of the builder (the lines, the tap log, the notes of a lane, the masked ids)
     'home-parts.spec.ts',
+    // card app-home-page, step 3: the corrections of the list behind the page
+    'home-fixes.spec.ts',
     'keel-model.spec.ts',
     'keel-history.spec.ts',
     'pr-feed-parse.spec.ts',
