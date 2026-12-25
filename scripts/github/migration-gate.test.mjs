@@ -167,6 +167,17 @@ describe('the script against a git repo and a scratch database', () => {
     heads.droppedEntry = oneChange('pr-dropped-entry', journalOf((e) => e.splice(1, 1)));
     heads.badTag = oneChange('pr-bad-tag', journalOf((e) => e.push({ idx: 4, tag: '../x', when: 104 })));
     heads.listedTwice = oneChange('pr-listed-twice', journalOf((e) => e.push({ idx: 4, tag: '0001_m', when: 900 })));
+    heads.mixed = oneChange('pr-mixed-endings', () => {
+      put('.gitattributes', '*.sql -text\n');
+      put('apps/agentic-os/drizzle/0004_per_project_lanes.sql', '-- 0004\r\n-- more\n');
+      put('apps/agentic-os/drizzle/meta/_journal.json', journal(5));
+    });
+    // Built with no checkout: a Windows folder cannot hold 0001_m.sql and 0001_M.sql at once.
+    git('switch', '-q', 'main');
+    const blob = git('rev-parse', 'main:apps/agentic-os/drizzle/0002_m.sql');
+    git('update-index', '--add', '--cacheinfo', `100644,${blob},apps/agentic-os/drizzle/0001_M.sql`);
+    heads.otherCase = git('commit-tree', git('write-tree'), '-p', 'main', '-m', 'the same name in another case');
+    git('reset', '-q');
     heads.hyphen = oneChange('pr-hyphen', () => {
       put('apps/agentic-os/drizzle/0004_add-col.sql', '-- 0004\n');
       journalOf((e) => e.push({ idx: 4, tag: '0004_add-col', when: 104 }))();
@@ -264,6 +275,20 @@ describe('the script against a git repo and a scratch database', () => {
     const r = gate(heads.hyphen, down());
     assert.equal(r.code, 1, r.all);
     assert.match(r.out, /cannot verify migrations; refusing\. The PR adds 0004_add-col/);
+  });
+
+  it('passes an applied migration whose file holds both kinds of line ending', async () => {
+    await rows(4);
+    await st.db.query('INSERT INTO agentic_os.__migrations (hash, created_at) VALUES ($1,$2)', [sha('-- 0004\r\n-- more\n'), 104]);
+    const r = gate(heads.mixed);
+    assert.equal(r.code, 0, r.all);
+  });
+
+  it('refuses a new file that differs from a listed migration only in the case of its name', () => {
+    const r = gate(heads.otherCase, down());
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /changes or deletes a migration/);
+    assert.match(r.out, /0001_M\.sql/);
   });
 
   it('a changed down file that no journal lists passes with no database', () => {

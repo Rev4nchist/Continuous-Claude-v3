@@ -351,6 +351,17 @@ test('FI27: a gate whose command only a shell has is refused: CI would pass it a
   assert.equal(planInit({ root: scratchRepo(), gates: ['node --test source .'] }).refusal, null, 'the same words as arguments pass');
 });
 
+test('FI28: a --gate text or test script that CI reads as other words than pre-pr does not reach the CI file as written', () => {
+  for (const bad of ['node -e "process.exit(1)"', 'node --test test/*.test.mjs', 'node x.js # note']) {
+    const plan = planInit({ root: scratchRepo(), gates: [bad] });
+    assert.match(plan.refusal ?? '', /plain words/, bad);
+    assert.deepEqual(plan.writes, []);
+    const fromScript = planInit({ root: scratchRepo({ scripts: { test: bad } }), name: 'rev4nchist/x' });
+    assert.equal(fromScript.refusal, null, bad);
+    assert.deepEqual(fromScript.gates.map((g) => [g.cmd, ...g.args]), [['npm', 'test']], bad);
+  }
+});
+
 // ---- Card factory-init-pnpm ----
 // Ways it can fail: a pnpm app gets the npm install; the runner has no pnpm; the version floats; a version text reaches the `run:` line unchecked;
 // an npm app with a stray pnpm lockfile changes; a damaged field gives npm in silence; a pnpm gate gets a runner with no pnpm.
