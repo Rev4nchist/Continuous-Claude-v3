@@ -74,6 +74,18 @@ test('with the root gone and its exit seen, a child born after the exit survives
   assert.deepEqual(run(10, rows, { born: [...BORN, T + 1000] }), [11]);
 });
 
+// Breaks if the exit bound gets slack again: a real child cannot start after its parent ended, so every ms there is stranger time.
+test('with the root gone, a child born a few ms after the exit was seen survives', () => {
+  const rows = [[11, 10, T + 30], [70, 10, T + 1050]];
+  assert.deepEqual(run(10, rows, { born: [...BORN, T + 1000] }), [11]);
+});
+
+// Breaks if the root check ignores the exit time: a short child can leave its number to a stranger inside the spawn slack.
+test('a root number taken again right after the exit is not ours, though it is inside the spawn window', () => {
+  const rows = [[10, 1, T + 60], [11, 10, T + 70]];
+  assert.deepEqual(run(10, rows, { born: [...BORN, T + 40] }), []);
+});
+
 // Breaks if recordBorn stops noting when the exit of the child was seen.
 test('recordBorn keeps the spawn window and adds the time of the exit', () => {
   const child = new EventEmitter();
