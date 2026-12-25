@@ -86,6 +86,27 @@ test('a root number taken again right after the exit is not ours, though it is i
   assert.deepEqual(run(10, rows, { born: [...BORN, T + 40] }), []);
 });
 
+// Breaks if the walk of a gone root reaches far back again: the child of an older owner of the number would be stopped.
+test('with the root gone, a child born 60 ms before the spawn survives', () => {
+  assert.deepEqual(run(10, [[11, 10, T + 30], [50, 10, T - 60]], { born: BORN }), [11]);
+});
+
+// Breaks if the root check takes a start at the very ms of the exit: the walk below already leaves that ms out.
+test('a root number taken in the same ms as the exit is not ours', () => {
+  assert.deepEqual(run(10, [[10, 1, T + 40], [11, 10, T + 50]], { born: [...BORN, T + 40] }), []);
+});
+
+// Breaks if the single-pid fallback runs for a child that already ended: after the group is empty its number can be a stranger.
+test('on POSIX an exited child gets the group kill only, never its bare number', () => {
+  const calls = [];
+  const kill = (p) => { calls.push(p); throw new Error('no such group'); };
+  const child = { pid: 10, exitCode: 0, signalCode: null, kill: () => {} };
+  proc.stopByHandle(child, { platform: 'linux', kill });
+  proc.killChild(child, { platform: 'linux', kill });
+  proc.killChild({ ...child, exitCode: null, signalCode: 'SIGKILL' }, { platform: 'linux', kill });
+  assert.deepEqual(calls, [-10, -10, -10]);
+});
+
 // Breaks if recordBorn stops noting when the exit of the child was seen.
 test('recordBorn keeps the spawn window and adds the time of the exit', () => {
   const child = new EventEmitter();
@@ -158,11 +179,15 @@ test('killTree on POSIX kills the group, and falls back to the single pid', () =
   assert.deepEqual(seen, [-10, 10]);
 });
 
-// Breaks if a bad pid reaches the process table (a CIM call of about 5 s) or a stop.
+// Breaks if a bad pid reaches the process table (a CIM call of about 5 s) or a stop: on POSIX, -0 is the group of this process.
 test('killTree answers an invalid pid with no stop and no table read', () => {
-  for (const bad of [undefined, null, 0, -4, 1.5, '12']) {
-    killTree(bad, { platform: 'win32', table: () => assert.fail('table read'), kill: () => assert.fail('a stop') });
+  const stops = [];
+  for (const platform of ['win32', 'linux']) {
+    for (const bad of [undefined, null, 0, -4, 1.5, '12']) {
+      killTree(bad, { platform, table: () => assert.fail('table read'), kill: (p) => stops.push(p) });
+    }
   }
+  assert.deepEqual(stops, []);
 });
 
 // Breaks if pre-pr.mjs gets its own copy of killTree again (two copies would drift), or stops re-exporting it for old importers.
