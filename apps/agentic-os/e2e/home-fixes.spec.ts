@@ -28,6 +28,7 @@ import { IDS, PR, SHA } from './listed-id-fixtures';
  *   4 the rows of the seat vanish at the start of a new day; or they come back as rows of today, stand twice, or stay after their answer
  *   5 a handle that looks like a listed number by chance takes a part of the name of its session away
  *   6 the line Sessions says "quiet", with no word of when or of how that differs from "live"
+ *   8 a feed of 13 minutes ago reads as now: "none open" while a pull request was opened since then
  *   9 an id that the seat typed is replaced by a hash; or a lane that waits because of its reminder has no start time, or one from before the reminder was due
  */
 
@@ -226,6 +227,21 @@ test('5 a handle that looks like a listed number leaves the name of the session 
   const byId = Object.fromEntries(view.groups[0].items.map((item) => [item.id.slice(0, 6), item]));
   expect(byId.dialog).toMatchObject({ id: 'dialog:masked-id', sentence: 'A dialog is open in Chart 17 builder', answer_in: { name: 'Chart 17 builder', handle: 'masked-id' }, opens: null });
   expect(byId['ask:aa'].answer_in, 'control: another handle stays').toEqual({ name: 'Chart 17 builder', handle: 'aaaa1111' });
+});
+
+test('8 a line about pull requests says of what time the feed is when it is older than 5 minutes', () => {
+  // Breaks when the time of the feed does not reach the line, or the group behind "Ready to merge": Dave reads "none open" as now.
+  const read = (atMs: number, pulls = [pull(17)], patch = {}) => home({ pulls: ok(pulls, { atMs, ...patch }) }, { pulls: ok({ open: pulls.length, landedToday: 0 }, { atMs, ...patch }) });
+  const lineAt = (atMs: number, ...more: [ReturnType<typeof pull>[]?, object?]) => sectionsOf(read(atMs, ...more)).pulls.line;
+  expect(lineAt(NOW - 13 * MIN, [])).toBe('none open at 16:41');
+  expect(lineAt(NOW - 13 * MIN)).toBe('1 ready to merge at 16:41');
+  expect(lineAt(NOW - 13 * MIN, [pull(17, false)])).toBe('1 open at 16:41');
+  expect([lineAt(NOW - 5 * MIN, []), lineAt(NOW - 5 * MIN - 1, [])], 'the border').toEqual(['none open', 'none open at 16:48']);
+  expect(lineAt(NOW - 13 * MIN, [], { partial: true }), 'nothing is known, so no time').toBe(NOT_WHOLE);
+  const merge = (view: HomeView) => view.groups.find(({ key }) => key === 'merge')?.last_ok;
+  expect([merge(read(NOW - 13 * MIN, [])), merge(read(NOW))]).toEqual([new Date(NOW - 13 * MIN).toISOString(), new Date(NOW).toISOString()]);
+  // Control: another section keeps its words, also when its data is a day old.
+  expect(sectionsOf(home({}, { projects: ok({ total: 12, open: 2, done: 5, noEnd: 1 }, { atMs: NOW - DAY }) })).projects.line).toBe('1 has no end set');
 });
 
 test('9a only an automatic id is made again from the cleaned text', () => {

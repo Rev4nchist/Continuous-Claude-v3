@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { asker, dataAge, footText, goneText, indexLines, isCut, itemFacts, itemLinkText, lineParts, problemsText, questionHidden, rowNote, sectionRows } from '../src/lib/home-page';
+import { asker, dataAge, footText, goneText, groupWord, indexLines, isCut, itemFacts, itemLinkText, lineParts, problemsText, questionHidden, rowNote, sectionRows } from '../src/lib/home-page';
 import type { HomeGroup, HomeGroupKey, HomeItem } from '../src/lib/home-types';
 
 /**
@@ -19,6 +19,7 @@ import type { HomeGroup, HomeGroupKey, HomeItem } from '../src/lib/home-types';
  *  10 the page says "It was answered" about an item whose source nobody could read, so a question that waits looks settled
  *  11 a title that somebody typed with "..." at its end loses its words, although no other place on the page holds them
  *  12 one name stands in the line two times, with two reasons
+ *  14 "Ready to merge: none" comes from a feed of 13 minutes ago, and Dave reads it as now
  *  13 a lane mark sends Dave to "the session that asks", and no session asked
  */
 
@@ -30,7 +31,7 @@ const item = (id: string, kind: HomeGroupKey, more: Partial<HomeItem> = {}): Hom
 });
 const group = (key: HomeGroupKey, items: HomeItem[] = [], state: HomeGroup['state'] = 'ok'): HomeGroup =>
   ({ key, state, last_ok: READ, count: state === 'failed' ? null : items.length, items });
-const lines = (...groups: HomeGroup[]) => indexLines(groups).map(({ groups: run, title }) => [run.map(({ key }) => key).join(' '), title]);
+const lines = (...groups: HomeGroup[]) => indexLines(groups, READ).map(({ groups: run, title }) => [run.map(({ key }) => key).join(' '), title]);
 
 test('1 only empty groups that were read whole share a line, and only side by side', () => {
   expect(lines(group('question'), group('merge'), group('todo', [], 'part'), group('stall'), group('old'))).toEqual([
@@ -42,6 +43,17 @@ test('1 only empty groups that were read whole share a line, and only side by si
 test('2 the old marks have a name without a comma in a shared line, and their own title alone', () => {
   expect(lines(group('merge'), group('todo'), group('stall'), group('old'))).toEqual([['merge todo stall old', 'Ready to merge, to do for you, stalls, old marks']]);
   expect(lines(group('old'))).toEqual([['old', 'Old, please check']]);
+});
+
+test('14 the group "Ready to merge" says of what time its feed is when it is older than 5 minutes', () => {
+  const at = (minutes: number, items: HomeItem[] = []): HomeGroup => ({ ...group('merge', items), last_ok: new Date(Date.parse(READ) - minutes * 60_000).toISOString() });
+  expect([groupWord(at(13), READ)?.text, groupWord(at(5), READ)?.text]).toEqual(['none at 09:36', 'none']);
+  // With an old feed it is no "none" of now, so it does not stand in one line with groups that were read now.
+  expect(lines(at(13), group('todo'), group('stall'))).toEqual([['merge', 'Ready to merge'], ['todo stall', 'To do for you, stalls']]);
+  expect(lines(at(13, [item('land:1', 'merge')]), group('todo')), 'with rows the time stands behind the name').toEqual([['merge', 'Ready to merge at 09:36'], ['todo', 'To do for you']]);
+  expect(lines(at(5, [item('land:1', 'merge')]))).toEqual([['merge', 'Ready to merge']]);
+  // Control: the other groups come from reads of now. Their last_ok says something else when a source failed.
+  expect(groupWord({ ...at(13), key: 'stall' }, READ)?.text).toBe('none');
 });
 
 test('3 a question can be hidden when the questions were not read, or in part with none found', () => {

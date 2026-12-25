@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 import { ageText, groupRows, groupWord, itemAddress, openItemAddress, sectionAddress } from '../src/lib/home-page';
 import type { HomeGroup, HomeGroupKey, HomeItem, HomeSectionKey } from '../src/lib/home-types';
-import { ago, AT_1631, group, item, SAMPLES, SHOWN, type SampleName, unread } from './harness/home-samples';
+import { ago, AT_1631, group as sampleGroup, item, SAMPLES, SHOWN, type SampleName, unread } from './harness/home-samples';
 
 /**
  * Card app-home-page, step 3: what the Home page shows, from the answer of GET /api/home. PURE: no server, no database, no clock.
@@ -19,6 +19,9 @@ import { ago, AT_1631, group, item, SAMPLES, SHOWN, type SampleName, unread } fr
 
 /** 20:00 in Central time on Thursday 24 December. In UTC it is Friday already, so AT_1631 is the same day in Central time and another one in UTC. */
 const READ_AT = '2026-12-25T02:00:00.000Z';
+
+/** A group whose data is of the read itself. An older feed has its own test (home-page-parts.spec.ts, 14). */
+const group: typeof sampleGroup = (key, items, patch) => sampleGroup(key, items, { last_ok: READ_AT, ...patch });
 
 const KEYS: HomeGroupKey[] = ['question', 'merge', 'todo', 'stall', 'old'];
 const rowOf = (kind: HomeGroupKey, n: number, patch: Partial<HomeItem> = {}): HomeItem => item(kind, 'lanes', `${kind}-${n}`, `Row ${n}`, patch);
