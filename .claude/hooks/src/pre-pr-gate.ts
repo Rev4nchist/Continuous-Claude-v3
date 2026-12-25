@@ -67,7 +67,8 @@
  * predates the file) the checkpoint rules enforce if ANY of these holds: the command text holds a CCv3 signal (namedRepo: -R / --repo / GH_REPO,
  * a repos/<o>/<r>/ endpoint, a PR URL); the command is a self-confirm (repo-free; pr-checkpoint is CCv3-only); or the command runs in a CCv3
  * checkout (the cwd, or a cd target in the text: the same test the ready, label and non-draft rules use).
- * A readable config keeps its own value (false = warn). Any other command is unchanged.
+ * The config of a CCv3 checkout that the command starts in keeps its own value (false = warn). From any other folder, a command that holds one of
+ * those three signals enforces unless that folder is stricter anyway: it cannot turn the rule to warn mode. Any other command is unchanged.
  * An internal error while judging any gated shape denies in both modes (verify-error). A git that cannot be found denies with its own
  * message (git-not-found: names the cause and the fix). A leading override logs `override`, not `warn`.
  * Accepted residual risks: GraphQL with the query text in a file (-F query=@file) shows no label or ready text;
@@ -171,8 +172,6 @@ const commandOf = (input: HookInput): string => {
 const isDesktopCommander = (input: HookInput): boolean => (input.tool_name || input.tool || '').startsWith(DC);
 
 // ---------- raw-text readers (narrow on purpose) ----------
-
-const SEP = '\u0000';
 
 /** The head branch a PR-create command names (`--head`, `-H`, `-f head=`), without an `owner:` prefix. */
 export function headBranchOf(command: string): string | null {
@@ -676,9 +675,15 @@ function makeCtx(input: HookInput, command: string, deps: Deps, shapes: Shapes, 
   return {
     dirs, final, cwd, states: plan.states, unknown: plan.unknown, shell, bodyView, named, top, isCcv3At,
     ccv3: inCcv3,
-    // No usable config in the cwd checkout: fail closed for a command that names CCv3, a self-confirm (repo-free, pr-checkpoint is CCv3-only)
-    // and a command that runs in a CCv3 checkout. Any other command is warn mode. A readable config keeps its own value.
-    enforcing: once(() => enforceIn(deps, top(cwd)) ?? (named === CCV3_REPO || shapes.self || inCcv3())),
+    // A command about CCv3 (it names CCv3, is a self-confirm, or runs in a CCv3 checkout) takes a weaker value only from the config of a CCv3
+    // checkout it starts in: another folder can make the rule stricter, never weaker. No usable config fails closed for such a command.
+    // Any other command keeps the value of its own folder, and is warn mode with none.
+    enforcing: once(() => {
+      const own = enforceIn(deps, top(cwd));
+      if (own === true) return true;
+      const aboutCcv3 = named === CCV3_REPO || shapes.self || inCcv3();
+      return aboutCcv3 && (own === null || !isCcv3At(cwd));
+    }),
   };
 }
 
@@ -842,18 +847,24 @@ function openPrDecided(deps: Deps, key: string, head: string): boolean {
 /** decisions.spendAfterCreate: the cli-skip tap is reserved at the allow and spent at PostToolUse. Only a literal true turns it on; Dave sets it with the PostToolUse registration.
  *  Read from the home copy only, as decision-gate reads a flag that relaxes a rule: a branch cannot turn it on for itself with no registration. */
 function spendAfterCreate(deps: Deps): boolean {
+  return homeDecision(deps, 'spendAfterCreate') === true;
+}
+
+/** decisions.<key> in the home copy of the config, CCv3's own setting. No file, bad JSON or a read error is null. */
+function homeDecision(deps: Deps, key: string): unknown {
   try {
     const home = deps.env.USERPROFILE || deps.env.HOME || homedir();
-    const cfg = JSON.parse(deps.readFile(join(home, 'continuous-claude', 'review-router.config.json')) ?? 'null') as { decisions?: { spendAfterCreate?: unknown } } | null;
-    return cfg?.decisions?.spendAfterCreate === true;
-  } catch { return false; }
+    const cfg = JSON.parse(deps.readFile(join(home, 'continuous-claude', 'review-router.config.json')) ?? 'null') as { decisions?: Record<string, unknown> } | null;
+    return cfg?.decisions?.[key];
+  } catch { return null; }
 }
 
 /** decisions.enforce, read with routerFlag (shared/router-config.ts), the reader decision-gate uses. Only a literal true enforces. A missing or bad config is false, as in decision-gate; only a throw counts as true (the safe side: the open-pr tap is then demanded). */
 function decisionsEnforced(deps: Deps, dir: string): boolean {
   try {
     const home = deps.env.USERPROFILE || deps.env.HOME || homedir();
-    return routerFlag(dir, deps.readFile, home, 'decisions', 'enforce');
+    // The home copy is a floor, as in decision-gate's enforcingScope: both hooks must answer alike.
+    return homeDecision(deps, 'enforce') === true || routerFlag(dir, deps.readFile, home, 'decisions', 'enforce');
   } catch { return true; }
 }
 
@@ -1237,10 +1248,11 @@ export function isPostEvent(raw: string): boolean {
 const PR_URL = /https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+/;
 
 /** The text a shell tool response holds: a string, or the string fields of an object. */
-function responseText(response: unknown): string {
+function responseText(response: unknown, depth = 0): string {
   if (typeof response === 'string') return response;
-  if (typeof response !== 'object' || response === null) return '';
-  return Object.values(response as Record<string, unknown>).filter((v): v is string => typeof v === 'string').join('\n');
+  // An MCP answer is a list of parts, or an object that holds one: the text is one or two levels down.
+  if (typeof response !== 'object' || response === null || depth > 3) return '';
+  return Object.values(response as Record<string, unknown>).map((v) => responseText(v, depth + 1)).filter(Boolean).join('\n');
 }
 
 /** A non-zero exit code in the response, when it carries one under a known name. */
@@ -1268,7 +1280,10 @@ export function handlePost(raw: string, deps: Deps): string {
     const text = `${responseText(input.tool_response)}\n${typeof input.error === 'string' ? input.error : ''}`;
     // A refused duplicate prints the URL of the PR that exists: that create opened nothing (critic M2).
     const made = PR_URL.test(text) && !/already exists/i.test(text);
-    const settled = deps.decisionSettle({ toolUseId: id, outcome: made || !failed ? 'spend' : 'release' }) as { ok: boolean; reason?: string } | undefined;
+    // Desktop Commander gives no exit code, so GitHub's refusal of a second pull request is the sign that nothing opened.
+    // A made PR answers with its html_url, and its body may hold the same words.
+    const refused = isDesktopCommander(input) && /pull request[^\n]{0,200}already exists/i.test(text) && !text.includes('"html_url"');
+    const settled = deps.decisionSettle({ toolUseId: id, outcome: made || !(failed || refused) ? 'spend' : 'release' }) as { ok: boolean; reason?: string } | undefined;
     // A lost spend leaves the reservation to expire, so say so (critic M3). A Post for a call that holds no reservation is normal.
     if (settled && settled.ok !== true && settled.reason !== 'no-reservation') deps.logError?.(`cli-skip settle failed: ${settled.reason ?? 'unknown'}`, errorContext(null, input));
   } catch (err) {

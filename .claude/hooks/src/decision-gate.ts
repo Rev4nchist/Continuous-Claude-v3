@@ -265,7 +265,7 @@ import {
   coverageOf, ghKey, ghRemote, keyRepo, needsGithubField, oneLine, openPrKey, pushDefaults, pushKey, readRegistry, underLiveRoot, type GitRun, type Registry,
 } from './shared/tap-scope.js';
 import { bodyDiffers, draftCreateOf, hasGoRow, readGoRows, stampProves, type GoRowFile } from './shared/standing-open.js';
-import { createRefusal, namesOtherCall, onePrCreate, readCreates, type ReadCreate } from './shared/create-reader.js';
+import { createRefusal, namesOtherCall, oneCommand, onePrCreate, readCreates, type ReadCreate } from './shared/create-reader.js';
 // @ts-ignore TS7016: repo-identity.mjs has no declaration file (tap-scope.ts imports it the same way; esbuild bundles it).
 import { stripCredentials } from '../../../scripts/github/lib/repo-identity.mjs';
 
@@ -636,6 +636,10 @@ const STAMP_TEXT_RE = /\.claude\/+cache\/+pre-pr\/+stamp\.json(?![\w-])/;
 // A name that goes on (decisions.jsonx, decisions.json-old) is another file. A dot is not a word char here: decisions.json.lock is the lock.
 const STORE_TEXT_RE = /ccv3-mods\/+decisions\.json(?![\w-])/;
 
+// The tap reservations (with their notes) and the guard log, whose deny rows void a reservation: a tool write to either could make one tap serve twice.
+const RESERVE_PATH_RE = /(?:ccv3-mods\/cli-skip-reservations\.json|\.claude\/logs\/guard-decisions\.jsonl)(?:\.|$)/;
+const RESERVE_TEXT_RE = /(?:ccv3-mods\/+cli-skip-reservations\.json|\.claude\/+logs\/+guard-decisions\.jsonl)(?![\w-])/;
+
 /** A Windows path spelling that reaches the same file: drop a ::$DATA or :stream suffix, then trailing dots and spaces (not a lone . or ..). */
 function dropAliasSuffix(p: string): string {
   const cut = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')) + 1;
@@ -650,7 +654,7 @@ function dropAliasSuffix(p: string): string {
 function isStorePath(p: string, deps: Deps, cwd: string): boolean {
   const full = norm(resolve(cwd, dropAliasSuffix(p))); // always resolve: it collapses a .. in an absolute path too
   const store = norm(decisionsPath(deps.env));
-  return STORE_PATH_RE.test(full) || GO_STORE_PATH_RE.test(full) || STAMP_PATH_RE.test(full) || full === store || full.startsWith(`${store}.`);
+  return STORE_PATH_RE.test(full) || GO_STORE_PATH_RE.test(full) || STAMP_PATH_RE.test(full) || RESERVE_PATH_RE.test(full) || full === store || full.startsWith(`${store}.`);
 }
 
 // Only flags that take no value may sit before the store: -Destination, -t and --target-directory name the store as the DESTINATION, so they never match.
@@ -700,14 +704,14 @@ function plainTargetElsewhere(target: string): boolean {
   if (target === '' || /[$`%*?[\]{}"']|\.\./.test(target)) return false;
   if (!/^(?:\/|~\/|[A-Za-z]:\/)/.test(target)) return false;
   const t = norm(target);
-  return !(GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t) || STORE_TEXT_RE.test(t));
+  return !(GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t) || STORE_TEXT_RE.test(t) || RESERVE_TEXT_RE.test(t));
 }
 
 /** True when shell text that names the GO store or the stamp also writes one of them, or writes in a way the gate cannot place. */
 function storeFactWrite(flat: string, raw: string): boolean {
   const scan = maskCommitMessages(flat);
   const lower = norm(scan);
-  if (![lower, squashQuotes(lower)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t))) return false;
+  if (![lower, squashQuotes(lower)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t) || RESERVE_TEXT_RE.test(t))) return false;
   if (WRITE_VERB_RE.test(scan)) return true;
   // CLI run 2: a backslash before a space (an escaped space) is one target word for the shell, but the flat text has turned the backslash into / and cut the target at the space.
   // The raw text decides: any escaped space beside a redirect and a store path is a target the gate cannot place, so it is denied.
@@ -722,7 +726,7 @@ function storeFactWrite(flat: string, raw: string): boolean {
 // (stamp.json, rows/a.json, pre-pr/stamp.json) names no store path in the text. The target is resolved from every folder the cd chain can leave the shell in (the same chain the push rule reads).
 const STORE_DIR_RES = [/\.claude\/cache\/pre-pr(?:\/|$)/, /\.claude\/state\/seat-facts(?:\/|$)/];
 // A cd the gate cannot read (a variable, a subshell value, popd, a bare cd) cannot be resolved: it is a deny only when the text also names a store file or folder.
-const STORE_NAME_RE = /stamp\.json|decisions\.json|seat-facts|\bpre-pr\//i;
+const STORE_NAME_RE = /stamp\.json|decisions\.json|seat-facts|\bpre-pr\/|cli-skip-reservations|guard-decisions/i;
 
 /** True when the folder is a store folder: the stamp folder, the GO folder (and any folder under them), or the folder of the decision store file. */
 function inStoreDir(dir: string, deps: Deps): boolean {
@@ -785,6 +789,9 @@ function writesStoreText(text: string, deps: Deps, cwd: string): boolean {
   const lower = norm(flat.replace(readCopyRe(deps), ' '));
   const names = [lower, squashQuotes(lower)].some((t) => STORE_TEXT_RE.test(t)) || lower.includes(norm(decisionsPath(deps.env)));
   const code = CODE_SIGNAL_RE.test(text);
+  // Inline code that names a reservation file or the guard log is judged as for the decision store: only a plain read passes.
+  const guarded = [lower, squashQuotes(lower)].some((t) => RESERVE_TEXT_RE.test(t));
+  if (guarded && code && !(READ_ONLY_CODE_RE.test(text) && !CODE_CAN_WRITE_RE.test(text))) return true;
   if (names || STORE_CODE_RE.test(text)) {
     if (WRITE_SIGNAL_RE.test(flat)) return true;
     if (!code) return false;
@@ -2314,7 +2321,9 @@ function ghFlagFirstDenies(raw: string, tool: string | undefined, deps: Deps, cw
  * app text (homeFlags), a CCv3 folder or a folder git cannot place the plain text, an uncovered folder nothing (as for every create and merge).
  */
 const GRAPHQL_FILE_WHY = 'a gh api graphql call reads its query from a file, from stdin or from a request body (--input), so this gate cannot read what it sends: a mutation there could mark a PR ready or change a PR with no tap. Put the query inline in the command: gh api graphql -f query=\'...\'. Prose that only names this form (a commit message, a note) should say "a file-fed query".';
-function createShapeDenies(raw: string, tool: string | undefined, deps: Deps, cwd: string, shell: 'bash' | 'pwsh'): Deny[] {
+const APP_UNREAD_WHY = 'this gate cannot read this create, so no tap of Dave can be tied to it. Run one create alone, as one plain command with the repo path written out.';
+/** `judged`: the old parser saw a create in this command. In a covered app folder it judges one plain create, with the app's own bases and heads. */
+function createShapeDenies(raw: string, tool: string | undefined, deps: Deps, cwd: string, shell: 'bash' | 'pwsh', judged: boolean): Deny[] {
   // Card stamp-check-in-decision-gate (counsel T2 to T4): the old parser does not see every create, so the one broad trigger is asked here too.
   const name = tool ?? 'Bash';
   const reads = readCreates(name.startsWith('mcp__plugin_desktop-commander') ? raw : blankInertQuotes(raw, name), name);
@@ -2324,8 +2333,11 @@ function createShapeDenies(raw: string, tool: string | undefined, deps: Deps, cw
   const lost = rawDirList(raw, tool, cwd, shell).some((d) => isUnexpanded(d) && knownDirs([d], deps.home).length === 0);
   // Only a repo flag or an api path names the target; the repo's name inside a title or a body does not.
   const named = new RegExp(`(?:-R|--repo)[= ]+['"]?(?:https://github\\.com/)?${CCV3_REPO}|repos/${CCV3_REPO}/pulls`, 'i').test(raw);
-  if (!named && !lost && !dirs.some((d) => ccv3OrUnplaced(deps, d))) return [];
-  return [deny('create-unread', createRefusal(refused) ?? '')];
+  if (named || lost || dirs.some((d) => ccv3OrUnplaced(deps, d))) return [deny('create-unread', createRefusal(refused) ?? '')];
+  // A covered app folder: anything else the reader refuses is denied, as in a CCv3 folder. A chain or a path the old parser does not see opens no PR without a tap.
+  const app = firstCovered(deps, dirs);
+  if (app === null || (judged && oneCommand(raw, name))) return [];
+  return [{ ...deny('create-unread', `${APP_UNREAD_WHY}${inAppFolder(app)}`), homeFlags: true }];
 }
 function graphqlFileDenies(raw: string, tool: string | undefined, deps: Deps, cwd: string, shell: 'bash' | 'pwsh'): Deny[] {
   if (!fileFedGraphql(raw)) return [];
@@ -2522,6 +2534,8 @@ function homeFlag(deps: Deps, key: string): unknown {
 function enforcingScope(scope: Scope, deps: Deps, cwd: string, homeOnly = false): boolean {
   if (scope === 'app-push') return homeFlag(deps, 'enforceAppPush') !== false;
   if (homeOnly && scope === 'other') return homeFlag(deps, 'enforce') === true;
+  // CCv3's own setting (the home copy) is a floor: the folder a command starts in can make a rule stricter, never weaker.
+  if (homeFlag(deps, scope === 'push' ? 'enforcePush' : 'enforce') === true) return true;
   return scope === 'push' ? enforcingPush(deps, cwd) : enforcing(deps, cwd);
 }
 const FLAG_OF: Record<Scope, string> = { push: 'decisions.enforcePush', other: 'decisions.enforce', 'app-push': 'decisions.enforceAppPush' };
@@ -3455,8 +3469,12 @@ function judgeLand(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, landText
   const key = decisionKey({ ...target, pr: shape.pr });
   // The land row that a review pick writes (card high-pick-land-when-ready) licenses land-pr.ps1 only. A raw merge has no READY check, no CI wait and no seat go,
   // so it needs a Land-screen tap. Keep this label equal to LAND_PICK_LABEL in scripts/github/lib/decisions.mjs.
-  const ok = decisionRows(deps.env).some((r) => r.step === 'land' && r.key === key && isLandLabel(r.label) && !(shape.kind === 'merge' && r.label === LAND_PICK_LABEL) && (!sha || r.head.toLowerCase() === sha));
-  return ok ? ALLOW : deny('land', landWhy(shape.pr, 'repo' in target ? target.repo : undefined));
+  const allowing = decisionRows(deps.env).filter((r) => r.step === 'land' && r.key === key && isLandLabel(r.label) && !(shape.kind === 'merge' && r.label === LAND_PICK_LABEL) && (!sha || r.head.toLowerCase() === sha));
+  // A land row whose tree is `card:<hash>` is a card tap. It licenses the land script only, because only that script compares the card.
+  if (shape.kind === 'merge' && allowing.some((r) => r.tree?.startsWith('card:'))) {
+    return deny('land', `PR #${shape.pr}: a card tap licenses the land script only, because only that script compares the card. Run land-pr.ps1 -Pr ${shape.pr}.`);
+  }
+  return allowing.length > 0 ? ALLOW : deny('land', landWhy(shape.pr, 'repo' in target ? target.repo : undefined));
 }
 
 /** Create in a folder outside CCv3: when covered, "Open draft PR" for (key repo, branch, head). Unlike CCv3, a create from main needs a tap too. */
@@ -4385,7 +4403,7 @@ function judgeCommand(input: HookInput, deps: Deps, notes: Set<string>, denies: 
   for (const d of hiddenGhDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   for (const d of ghFlagFirstDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   for (const d of graphqlFileDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
-  for (const d of createShapeDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
+  for (const d of createShapeDenies(cmd.text, cmd.tool, deps, cwd, shell, shapes.some((s) => s.kind === 'create'))) add(d);
   return denies;
 }
 /**
