@@ -20,11 +20,17 @@ const ZONE = { timeZone: 'America/Chicago' } as const;
 const CLOCK = new Intl.DateTimeFormat('en-GB', { ...ZONE, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const DAY = new Intl.DateTimeFormat('en-CA', { ...ZONE, year: 'numeric', month: '2-digit', day: '2-digit' });
 const WEEKDAY = new Intl.DateTimeFormat('en-US', { ...ZONE, weekday: 'short' });
+const DATE = new Intl.DateTimeFormat('en-US', { ...ZONE, day: 'numeric', month: 'short' });
+/** Farther away than this, a weekday can name two days. */
+const WEEKDAY_MAX_MS = 6 * 24 * 60 * 60_000;
 
-/** "16:31" in Central time, and "Wed 16:31" on another Central day than now. */
+/** "16:31" in Central time, "Wed 16:31" on another Central day than now, and "3 Dec 16:31" when it is more than 6 days away. */
 export function centralTime(ms: number, nowMs: number): string {
   const at = CLOCK.format(ms);
-  return DAY.format(ms) === DAY.format(nowMs) ? at : `${WEEKDAY.format(ms)} ${at}`;
+  if (DAY.format(ms) === DAY.format(nowMs)) return at;
+  if (Math.abs(ms - nowMs) <= WEEKDAY_MAX_MS) return `${WEEKDAY.format(ms)} ${at}`;
+  const [month, day] = DATE.format(ms).split(' ');
+  return `${day} ${month} ${at}`;
 }
 
 /** Can Dave act on it now? Later to-dos, guessed stalls and old marks are not due. */

@@ -76,7 +76,10 @@ function plainOf(key: HomeSectionKey, facts: HomeFacts, feedRepo: string, nowMs:
 function itemLine(key: HomeSectionKey, items: readonly HomeItem[]): Pick<HomeSection, 'line' | 'state'> | null {
   const n = (kind: HomeItem['kind']): number => items.filter((item) => item.kind === kind).length;
   const [questions, merges, stalls] = [n('question'), n('merge'), n('stall')];
-  const stuck = key === 'seat' ? `${stalls === 1 ? '1 lane waits' : `${stalls} lanes wait`} on it` : `${stalls} ${key === 'pulls' ? 'failed' : 'stuck'}`;
+  const failed = items.filter(({ id }) => id.startsWith('stall:ci-failed:')).length;
+  const stuck = key === 'seat'
+    ? `${stalls === 1 ? '1 lane waits' : `${stalls} lanes wait`} on it`
+    : [...(failed > 0 ? [`${failed} failed`] : []), ...(stalls > failed ? [`${stalls - failed} stuck`] : [])].join(', ');
   if (questions > 0) return { state: 'question', line: `${questions} ${questions === 1 ? 'waits' : 'wait'} for you` };
   if (merges > 0) return { state: 'merge', line: `${merges} ready to merge${stalls > 0 ? `, ${stuck}` : ''}` };
   return stalls > 0 ? { state: 'stall', line: stuck } : null;

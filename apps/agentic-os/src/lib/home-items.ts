@@ -3,7 +3,8 @@ import { stripControl } from '../server/sources/safe-message';
 
 import { homeProblems, homeSections, isoOf, SOURCE_NAMES, type SourceKey } from './home-sections';
 import { homeSentence } from './home-sentence';
-import { HOME_GROUPS, type HomeAsk, type HomeGroup, type HomeGroupKey, type HomeItem, type HomeLaneAsk, type HomePull, type HomeRead, type HomeSectionKey, type HomeSources, type HomeTyped, type HomeView } from './home-types';
+import { HOME_GROUPS, type HomeAsk, type HomeGroup, type HomeGroupKey, type HomeItem, type HomeLaneAsk, type HomePull, type HomeRead, type HomeSectionKey, type HomeSources, type HomeStall, type HomeTyped, type HomeView, type TapAnswer } from './home-types';
+import { cutOutsideNumber } from './reader-sources';
 import { textHash } from './waiting-list';
 
 /**
@@ -11,15 +12,16 @@ import { textHash } from './waiting-list';
  *
  * One thing that waits is one item, and nothing leaves on a guess: when two rows are not surely the same, both stay.
  *
- * THE ORDER OF THE MASK. A text that somebody wrote is masked first, then cleaned of secrets, paths and session ids, then cut. An id made from a text is
- * the hash of the MASKED text, because a hash of the raw one would show that a number in it is listed. The joins run on the raw numbers, in here only. At
- * the end every string passes the mask again, ids too: a cut can make a listed number that the whole text did not hold. An item whose id changes there opens
- * nothing.
+ * THE ORDER OF THE MASK. Each part that somebody wrote is masked and cleaned (secrets, paths, session ids) ALONE, before the code joins it to a sentence or
+ * an id: the matcher does not know a listed word with a colon at its side. An id made from a text is the hash of the CLEANED text, because a hash of the raw
+ * one would show what stood in it. The joins of the rows run on the raw numbers, in here only. At the end every string passes the mask again, ids too: a cut
+ * can make a listed number that the whole text did not hold. An item with a changed id opens nothing.
  */
 
 const DAY_MS = 24 * 60 * 60_000;
-/** A question of a session with no sign of life for this long, and a lane mark of this age, are old marks: Dave or the seat settles them. */
+/** A question of a session with no sign of life for this long, a dialog flag and a lane mark of this age are old marks: Dave or the seat settles them. */
 const ASK_OLD_MS = DAY_MS;
+const FLAG_OLD_MS = DAY_MS;
 const LANE_OLD_MS = 7 * DAY_MS;
 const SENTENCE_MAX = 160;
 const TEXT_MAX = 20_000;
@@ -36,21 +38,29 @@ const valueOf = <T>(read: HomeRead<T[]>): T[] => (read.ok ? read.value : []);
 function cutWords(text: string): string {
   if (text.length <= SENTENCE_MAX) return text;
   const space = text.lastIndexOf(' ', SENTENCE_MAX - 1);
-  const head = text.slice(0, space > 0 ? space : SENTENCE_MAX - 1).replace(/[\uD800-\uDBFF]$/, '');
+  const head = (space > 0 ? text.slice(0, space) : cutOutsideNumber(text, SENTENCE_MAX - 1)).replace(/[\uD800-\uDBFF]$/, '');
   return `${head.trimEnd()}…`;
 }
 
 /** What every row needs: the text rules for one mask, and one way to make an item. */
 function rowMaker(sources: HomeSources, mask: Mask) {
-  const masked = (text: string): string => mask(stripControl(text));
-  const write = (text: string): string => cleanText(masked(text), TEXT_MAX) ?? 'no text';
-  const orNull = (text: string | null): string | null => (text === null ? null : cleanText(masked(text), TEXT_MAX));
+  const orNull = (text: string | null): string | null => {
+    // Masked twice: the redaction can join what stood apart.
+    const clean = text === null ? null : cleanText(mask(stripControl(text)), TEXT_MAX);
+    return clean === null ? null : mask(clean);
+  };
+  const write = (text: string): string => orNull(text) ?? 'no text';
   return {
     write,
     orNull,
-    hashOf: (text: string): string => textHash(masked(text)),
+    hashOf: (text: string): string => textHash(write(text)),
     /** The number of a pull request as text. The mask sees a short number only behind a "#", so it is asked for that form. */
-    numberOf: (pr: number): string => (masked(`#${pr}`) === `#${pr}` ? String(pr) : masked(`#${pr}`).replace(/^#/, '')),
+    numberOf: (pr: number | string): string => mask(`#${pr}`).replace(/^#/, ''),
+    /** An id from its parts, each one masked alone. `hidden`: a part changed. */
+    idOf(kind: string, parts: string[], between = ':'): { id: string; hidden: boolean } {
+      const shown = parts.map(write);
+      return { id: `${kind}:${shown.join(between)}`, hidden: shown.some((part, i) => part !== parts[i]) };
+    },
     /** `hidden`: the mask took a listed number out of the id, so the item opens nothing. */
     row({ id, kind, section, source, text, ref = null, notes = [], hidden = false, ...rest }: Fields): Row {
       const read = sources[source];
@@ -70,7 +80,7 @@ type Maker = ReturnType<typeof rowMaker>;
 
 const older = (a: { sinceMs: number | null }, b: { sinceMs: number | null }): boolean => (a.sinceMs ?? Infinity) < (b.sinceMs ?? Infinity);
 /** "name #1234abcd": the place where Dave answers. */
-const placeOf = ({ session, sid8 }: { session: string; sid8: string }): string => (session.includes(sid8) ? session : `${session} #${sid8}`);
+const placeOf = ({ session, sid8 }: { session: string; sid8: string }, make: Maker): string => (session.includes(sid8) ? make.write(session) : `${make.write(session)} #${sid8}`);
 
 /**
  * The asks of the sessions, their dialog flags and the lane marks. An ask that waits now wins over the flag of its session, and takes the mark of a lane
@@ -86,29 +96,29 @@ function sessionRows({ asks, dialogs, laneAsks, nowMs }: HomeSources, make: Make
   const notes = new Map<HomeAsk, string[]>();
   const marks = valueOf(laneAsks).filter((mark) => {
     const ask = mark.holderSid8 === null || isOldMark(mark, nowMs) ? undefined : first.get(mark.holderSid8);
-    if (ask) notes.set(ask, [...(notes.get(ask) ?? []), make.write(`Lane ${mark.board}/${mark.lane}, ${mark.title}: ${mark.ask}`)]);
+    if (ask) notes.set(ask, [...(notes.get(ask) ?? []), `Lane ${make.write(mark.board)}/${make.write(mark.lane)}, ${make.write(mark.title)}: ${make.write(mark.ask)}`]);
     return ask === undefined;
   });
   return [
     ...valueOf(asks).map((ask) => askRow(ask, isOld(ask), notes.get(ask) ?? [], make)),
     ...valueOf(dialogs).filter(({ sid8 }) => !first.has(sid8)).map((flag) => make.row({
-      id: `dialog:${flag.sid8}`, kind: 'question', section: 'sessions', source: 'dialogs', text: make.write(`A dialog is open in ${flag.session}`), ref: flag.sid8,
-      project: make.orNull(flag.project), sinceMs: flag.sinceMs, certainty: flag.certainty, answer_in: make.write(placeOf(flag)),
+      ...make.idOf('dialog', [flag.sid8]), kind: flag.sinceMs !== null && nowMs - flag.sinceMs > FLAG_OLD_MS ? 'old' : 'question', section: 'sessions', source: 'dialogs', ref: flag.sid8,
+      text: `A dialog is open in ${make.write(flag.session)}`, project: make.orNull(flag.project), sinceMs: flag.sinceMs, certainty: flag.certainty, answer_in: placeOf(flag, make),
     })),
     ...marks.map((mark) => markRow(mark, isOldMark(mark, nowMs), make)),
   ];
 }
 
 const askRow = (ask: HomeAsk, old: boolean, notes: string[], make: Maker): Row => make.row({
-  id: `ask:${ask.sid8}:${make.hashOf(ask.text)}`, kind: old ? 'old' : 'question', section: 'sessions', source: 'asks', text: make.write(ask.text), notes, ref: ask.sid8, typed: true,
-  project: make.orNull(ask.project), sinceMs: ask.sinceMs, recommend: make.orNull(ask.recommend), answer_in: make.write(placeOf(ask)),
+  ...make.idOf('ask', [ask.sid8, make.hashOf(ask.text)]), kind: old ? 'old' : 'question', section: 'sessions', source: 'asks', text: make.write(ask.text), notes, ref: ask.sid8, typed: true,
+  project: make.orNull(ask.project), sinceMs: ask.sinceMs, recommend: make.orNull(ask.recommend), answer_in: placeOf(ask, make),
 });
 
 const isOldMark = (mark: HomeLaneAsk, nowMs: number): boolean => mark.sinceMs !== null && nowMs - mark.sinceMs > LANE_OLD_MS;
 /** Guessed: the rule reads the words of a note. */
 const markRow = (mark: HomeLaneAsk, old: boolean, make: Maker): Row => make.row({
-  id: `lane:${mark.board}/${mark.lane}`, kind: old ? 'old' : 'question', section: 'lanes', source: 'laneAsks', text: make.write(`${mark.title}: ${mark.ask}`),
-  ref: `${mark.board}/${mark.lane}`, typed: true, project: mark.board, sinceMs: mark.sinceMs, since_at_least: mark.atLeast, certainty: 'guessed',
+  ...make.idOf('lane', [mark.board, mark.lane], '/'), kind: old ? 'old' : 'question', section: 'lanes', source: 'laneAsks', text: `${make.write(mark.title)}: ${make.write(mark.ask)}`,
+  ref: `${mark.board}/${mark.lane}`, typed: true, project: make.write(mark.board), sinceMs: mark.sinceMs, since_at_least: mark.atLeast, certainty: 'guessed',
 });
 
 // ---------------------------------------------------------------- pull requests and the list of the seat
@@ -116,21 +126,23 @@ const markRow = (mark: HomeLaneAsk, old: boolean, make: Maker): Row => make.row(
 /** The only two typed ids that an answer of Dave can close. The word is the step of the answer. */
 const TAP_ID = /^(land|review):([1-9]\d{0,6})$/;
 
-function answersOf({ taps, feedRepo }: HomeSources, step: string, pr: number): { head: string }[] {
+function answersOf({ taps, feedRepo }: HomeSources, step: string, pr: number): TapAnswer[] {
   return valueOf(taps).filter((tap) => tap.step === step && tap.pr === pr && tap.repo.toLowerCase() === feedRepo.toLowerCase());
 }
 
 /**
  * Has Dave answered this typed row? At the present head of the pull request, or, when a whole feed does not hold it any more, at any head: else the row
- * would come back after the land. Every label is an answer. Without the feed or the log nobody knows, and the row stays.
+ * would come back after the land. There only an answer from before the feed counts: a pull request that was opened after the export is not in it yet.
+ * Every label is an answer. Without the feed or the log nobody knows, and the row stays.
  */
 function isAnswered(row: HomeTyped, sources: HomeSources): boolean {
   const key = TAP_ID.exec(row.id);
   if (key === null || !sources.taps.ok || !sources.pulls.ok) return false;
   const answers = answersOf(sources, key[1], Number(key[2]));
-  const pull = sources.pulls.value.find(({ pr }) => pr === Number(key[2]));
+  const { value: pulls, atMs: feedMs, partial } = sources.pulls;
+  const pull = pulls.find(({ pr }) => pr === Number(key[2]));
   if (pull) return pull.head !== null && answers.some(({ head }) => head === pull.head);
-  return !sources.pulls.partial && answers.length > 0;
+  return !partial && answers.some(({ atMs }) => atMs < feedMs);
 }
 
 /** A ready pull request that waits for his Land answer at this head. */
@@ -158,11 +170,10 @@ function mergeRow(pull: HomePull, typed: HomeTyped[], { feedRepo }: HomeSources,
   });
 }
 
-/** The id that the seat typed, else the hash of the masked text. A typed number of a pull request is masked as such. */
+/** The id that the seat typed, else the hash of the cleaned text. Every number in a typed id is asked as the number of a pull request. */
 function typedId({ id, text }: HomeTyped, make: Maker): { id: string; hidden: boolean } {
   if (id.startsWith('typed:')) return { id: `typed:${make.hashOf(text)}`, hidden: false };
-  const key = TAP_ID.exec(id);
-  const shown = key ? `${key[1]}:${make.numberOf(Number(key[2]))}` : id;
+  const shown = id.split(':').map((part) => make.write(part).replace(/\d+/g, make.numberOf)).join(':');
   return { id: shown, hidden: shown !== id };
 }
 
@@ -177,22 +188,36 @@ function typedRow(row: HomeTyped, nowMs: number, make: Maker): Row {
 
 // ---------------------------------------------------------------- reminders, stalls, Finish Line
 
-function otherRows({ reminders, stalls, finish, feedRepo }: HomeSources, make: Maker): Row[] {
+const pullNumber = (stall: HomeStall): string | null => /(\d+)$/.exec(stall.subject)?.[1] ?? null;
+
+/**
+ * A green pull request is a merge item already, so it is no stall too. One case is left: the feed holds it and it is no merge item, because Dave has
+ * answered. It still stands open, so his land can be stuck.
+ */
+function isStall(stall: HomeStall, sources: HomeSources): boolean {
+  if (stall.kind !== 'pr-green') return true;
+  const pull = valueOf(sources.pulls).find(({ pr }) => String(pr) === pullNumber(stall));
+  return pull !== undefined && !isMerge(pull, sources);
+}
+
+function stallRow(stall: HomeStall, feedRepo: string, make: Maker): Row {
+  const ofPull = stall.kind === 'ci-failed' || stall.kind === 'pr-green';
+  return make.row({
+    ...make.idOf(`stall:${stall.kind}`, [stall.subject]), kind: 'stall', section: ofPull ? 'pulls' : stall.kind === 'waits-on-seat' ? 'seat' : 'lanes', source: 'stalls',
+    text: `${make.write(stall.subject)}: ${make.write(stall.sentence)}`, ref: ofPull ? pullNumber(stall) : null, sinceMs: stall.sinceMs, certainty: stall.certainty,
+    project: ofPull ? (FEED_BOARDS[feedRepo.toLowerCase()] ?? null) : null,
+  });
+}
+
+function otherRows(sources: HomeSources, make: Maker): Row[] {
   return [
-    ...valueOf(reminders).map(({ board, lane, title, dueMs }) => make.row({
-      id: `remind:${board}/${lane}`, kind: 'todo', section: 'lanes', source: 'reminders', text: make.write(`Reminder: ${title}`), ref: `${board}/${lane}`, project: board, sinceMs: dueMs, when: 'now',
+    ...valueOf(sources.reminders).map(({ board, lane, title, dueMs }) => make.row({
+      ...make.idOf('remind', [board, lane], '/'), kind: 'todo', section: 'lanes', source: 'reminders', text: `Reminder: ${make.write(title)}`, ref: `${board}/${lane}`,
+      project: make.write(board), sinceMs: dueMs, when: 'now',
     })),
-    // A green pull request is a merge item already: it never stands twice.
-    ...valueOf(stalls).filter(({ kind }) => kind !== 'pr-green').map((stall) => {
-      const failed = stall.kind === 'ci-failed';
-      return make.row({
-        id: `stall:${stall.kind}:${stall.subject}`, kind: 'stall', section: failed ? 'pulls' : stall.kind === 'waits-on-seat' ? 'seat' : 'lanes', source: 'stalls',
-        text: make.write(`${stall.subject}: ${stall.sentence}`), ref: failed ? (/(\d+)$/.exec(stall.subject)?.[1] ?? null) : null, sinceMs: stall.sinceMs, certainty: stall.certainty,
-        project: failed ? (FEED_BOARDS[feedRepo.toLowerCase()] ?? null) : null,
-      });
-    }),
-    ...valueOf(finish).map(({ id, question, recommend }) => make.row({
-      id: `finish:${id}`, kind: 'old', section: 'projects', source: 'finish', text: make.write(question), typed: true, recommend: make.orNull(recommend),
+    ...valueOf(sources.stalls).filter((stall) => isStall(stall, sources)).map((stall) => stallRow(stall, sources.feedRepo, make)),
+    ...valueOf(sources.finish).map(({ id, question, recommend }) => make.row({
+      ...make.idOf('finish', [id]), kind: 'old', section: 'projects', source: 'finish', text: make.write(question), typed: true, recommend: make.orNull(recommend),
     })),
   ];
 }
@@ -239,7 +264,7 @@ const FEEDS: Record<HomeGroupKey, { gives: SourceKey[]; closes: SourceKey[] }> =
   merge: { gives: ['pulls'], closes: ['taps'] },
   todo: { gives: ['typed', 'reminders'], closes: ['taps'] },
   stall: { gives: ['stalls'], closes: [] },
-  old: { gives: ['asks', 'laneAsks', 'typed', 'finish'], closes: [] },
+  old: { gives: ['asks', 'dialogs', 'laneAsks', 'typed', 'finish'], closes: [] },
 };
 
 /** The state of a group says what an empty list means: only `ok` means that nothing is there. */

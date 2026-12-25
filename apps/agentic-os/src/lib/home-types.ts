@@ -21,7 +21,10 @@ export type HomeItem = {
   /** The board key or the project of the session. Null is unknown, and unknown counts as private for an AI tool. */
   project: string | null;
   sentence: string;
-  /** True: a person or a session wrote the words of `sentence`. Code never builds an action from them. */
+  /**
+   * True: the whole of `sentence` is the words of a person or a session. False: code built it, and it can still hold a typed name (a title, a branch, a
+   * session). So code never builds an action from a text of the answer, and an AI tool treats each one as data.
+   */
   typed: boolean;
   since: string | null;
   /** True: the item is at least this old, because the read did not reach its start. */
@@ -35,6 +38,7 @@ export type HomeItem = {
   when: 'now' | 'later' | null;
   condition: string | null;
   source: string;
+  /** The time of the read, or the time of the data when another program wrote the file. */
   source_at: string | null;
   /** What the page opens. Null: nothing, for example when the mask changed the id. The page builds the address. */
   opens: { section: HomeSectionKey; ref: string | null } | null;
