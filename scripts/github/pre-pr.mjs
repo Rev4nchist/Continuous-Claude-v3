@@ -1929,18 +1929,22 @@ export function crPaths(root, branch, base = 'main') {
 
 /**
  * May run 2 of this branch start with no tap? The `standing` of run2Needed, one answer for the peek, the claim and ship-ask. false: main does not say "on" (standingRun2).
- * 'used': it does, but a run of this branch started that way before, so the tap is needed. It looks in each counter file of the branch name, because a rebase, an amend or a
- * local main that moves gives the branch another file (crPaths). A file that cannot be read counts as used. A name that is used again for new work needs the tap too.
+ * 'used': it does, but a run of this branch started that way before, so the tap is needed. `counter` is the counter file that the caller read. All files of the branch name
+ * beside it count, because a rebase, an amend or a local main that moves gives the branch another file (crPaths). A file or a folder that cannot be read counts as used.
+ * A name that is used again for new work needs the tap too.
  */
-export function standingFor({ root, branch, git = makeGit(root) }) {
+export function standingFor({ counter, branch, git }) {
   if (!standingRun2({ git })) return false;
-  const usedIn = (file) => {
-    try { const doc = readCounter(file, ''); return doc.branch === branch && standingUsed(doc.runs); } catch { return true; }
-  };
-  const dir = sharedPrDir(root);
-  if (!existsSync(dir)) return true;
-  const mine = readdirSync(dir).filter((n) => n.startsWith(`cr-runs-${safeText(branch)}`) && n.endsWith('.json'));
-  return mine.some((n) => usedIn(path.join(dir, n))) ? 'used' : true;
+  const start = `cr-runs-${safeText(branch)}`;
+  const mine = (name) => name.startsWith(start) && /^(?:_[0-9a-f]{40})?-[0-9a-f]{8}\.json$/.test(name.slice(start.length)); // the two forms of crPaths, and no longer name
+  try {
+    const dir = path.dirname(counter);
+    const used = readdirSync(dir).filter(mine).some((name) => {
+      const doc = readCounter(path.join(dir, name), branch);
+      return (doc.branch ?? branch) === branch && standingUsed(doc.runs);
+    });
+    return used ? 'used' : true;
+  } catch { return 'used'; }
 }
 
 /**
@@ -2127,8 +2131,9 @@ export function peekCliRun2({ root, branch, head, base = 'main', config = null, 
     const noCli = skip
       || Boolean(answerKeyCheck({ root, paths }))
       || demotedDecision({ config, changedPaths: config ? changed() : [], head, branch, root, deps: bandDeps }).skip;
+    const { counter } = crPaths(root, branch, base);
     let runs = null;
-    try { runs = readCounter(crPaths(root, branch, base).counter, branch).runs; } catch { /* unknown */ }
+    try { runs = readCounter(counter, branch).runs; } catch { /* unknown */ }
     const needed = run2Needed({
       skip: noCli,
       savedHead: Boolean(savedReviewFor(path.join(root, '.claude', 'cache', 'e2e'), head.slice(0, 7))),
@@ -2138,7 +2143,7 @@ export function peekCliRun2({ root, branch, head, base = 'main', config = null, 
       limit: CR_RUN_LIMIT,
       extraRun: capOverride?.extraRun === true,
       usageBlocked: cliCapBlock(config ? cliCapOf(config, { override: capOverride?.usd }) : null, now, ledgerPath) !== null,
-      standing: standingFor({ root, branch, git }),
+      standing: standingFor({ counter, branch, git }),
     });
     return { ...needed, tapped: hasRun2Tap({ branch, head }) };
   } catch (err) {
@@ -2481,7 +2486,7 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
   }
   try {
     const storeBefore = snapshotStore(crStore);
-    const run2 = run2Needed({ runs: counter.runs, newCode, counted, limit: CR_RUN_LIMIT, extraRun, standing: standingFor({ root, branch }) });
+    const run2 = run2Needed({ runs: counter.runs, newCode, counted, limit: CR_RUN_LIMIT, extraRun, standing: standingFor({ counter: counterFile, branch, git: makeGit(root) }) });
     const run = { head, at: now.toISOString(), outcome: 'started', newCode, ...(extraRun ? { extraRun: true } : {}), ...(early ? { early: true } : {}), ...(run2.standing ? { standing: true } : {}) };
     // Every write re-reads the counter and changes only this run's row: the copy read at the start of the step is old, and writing it back
     // would erase a gateFailed mark that another run of this branch wrote in the meantime (see markRunGateFailed).

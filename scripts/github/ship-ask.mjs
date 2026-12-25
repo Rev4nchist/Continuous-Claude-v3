@@ -183,7 +183,7 @@ export function cliRun2Spec(d) {
   const lines = [
     `CLI review run 2 of ${CR_RUN_LIMIT} for ${clip(d.branch, 60)} at ${String(d.head).slice(0, 7)}: new code since ${String(d.lastReviewed).slice(0, 7)}, the last reviewed head.`,
     `pre-pr starts a real CLI run and uses the last counted run on this branch. Cost: ${cost}.`,
-    ...(d.standing === 'used' ? ['The plain card is on, but this branch already had its one second review with no question.'] : []),
+    ...(d.standing === 'used' ? ['The plain card is on, but this branch already had its one second review with no question, or its record cannot be read.'] : []),
     'Run the CLI review now?',
   ];
   return { header: 'CLI run 2', question: lines.join('\n'), options: [
@@ -858,10 +858,11 @@ export async function gatherCliSkip({ branch }) {
 export async function gatherCliRun2({ branch }) {
   const t = branchTarget(branch, process.cwd());
   const root = topOf();
+  const { counter } = crPaths(root, t.name);
   let runs = [];
   try {
-    const counter = JSON.parse(readFileSync(crPaths(root, t.name).counter, 'utf8'));
-    runs = Array.isArray(counter?.runs) ? counter.runs : [];
+    const doc = JSON.parse(readFileSync(counter, 'utf8'));
+    runs = Array.isArray(doc?.runs) ? doc.runs : [];
   } catch { /* no counter: no finished run */ }
   const lastReviewed = [...runs].reverse().find((r) => r?.complete === true)?.head ?? null;
   const git = makeGit(root);
@@ -870,7 +871,7 @@ export async function gatherCliRun2({ branch }) {
   const newCode = carriesNewCode(git, 'main', lastReviewed, t.head, config);
   const base = ['refs/remotes/fork/main', 'refs/heads/main'].find((ref) => gitOk(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root));
   const { files } = capFactsOf({ readTotal: () => 0, readNames: () => (base && t.head ? gitText(['diff', '--no-renames', '--name-only', `${base}...${t.head}`], root) : null) });
-  return { branch: t.name, head: t.head, missing: t.missing === true, lastReviewed, counted: countedRuns(runs), newCode, files, standing: standingFor({ root, branch: t.name, git }) };
+  return { branch: t.name, head: t.head, missing: t.missing === true, lastReviewed, counted: countedRuns(runs), newCode, files, standing: standingFor({ counter, branch: t.name, git }) };
 }
 
 /**

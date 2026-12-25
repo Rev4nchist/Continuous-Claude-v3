@@ -43,7 +43,7 @@ export function claimCliRun2({ branch, head }, deps = {}) {
 /** What a run and preflight say when run 2 starts on that value. */
 export const STANDING_TEXT = 'CLI review run 2 starts with no question (oneTap is on)';
 /** Why run 2 needs the tap although the value is "on". */
-export const USED_TEXT = 'oneTap is on, but this branch already had its one run 2 with no question';
+export const USED_TEXT = 'oneTap is on, but this branch already had its one run 2 with no question, or a run counter of it cannot be read';
 
 /**
  * True when the router config committed on refs/remotes/fork/main says oneTap "on". Never the file of a branch: a branch must not free itself from the tap. Never the local
