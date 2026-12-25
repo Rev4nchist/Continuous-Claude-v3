@@ -107,6 +107,13 @@ test('on POSIX an exited child gets the group kill only, never its bare number',
   assert.deepEqual(calls, [-10, -10, -10]);
 });
 
+// Breaks if a caller with a born window but no handle can still stop an ended child by its bare number.
+test('on POSIX a born window with an exit time stops the group only', () => {
+  const calls = [];
+  killTree(10, { platform: 'linux', born: [...BORN, T + 40], kill: (p) => { calls.push(p); throw new Error('no such group'); } });
+  assert.deepEqual(calls, [-10]);
+});
+
 // Breaks if recordBorn stops noting when the exit of the child was seen.
 test('recordBorn keeps the spawn window and adds the time of the exit', () => {
   const child = new EventEmitter();
