@@ -7,7 +7,7 @@ import { ago, AT_1631, group, item, SAMPLES, SHOWN, type SampleName, unread } fr
 /**
  * Card app-home-page, step 3: what the Home page shows, from the answer of GET /api/home. PURE: no server, no database, no clock.
  *
- * Written from sections 4 and 6 of the build contract, before the code. The numbers are the lines of section 6; 5 to 14 stand in home-page-view.spec.ts.
+ * Written from sections 4, 6 and 9 of the build contract, before the code. The numbers are the lines of section 6; 5 to 15 stand in home-page-view.spec.ts.
  * No rule stands in here as code: each table gives rows and the answer, written by hand.
  *
  * Ways the page can be wrong:
@@ -49,10 +49,12 @@ const OPEN_ROWS: [HomeGroupKey, string, number[]][] = [
   ['stall', 'gggggggg', [0, 0, 0, 0, 0, 0, 0, 0, 0]],
   ['old', 'oooooooo', [0, 0, 0, 0, 0, 0, 0, 0, 0]],
 ];
-/** The words of a line whose hidden rows are all of one sort. The contract gives no word for a mix, so only the number of a mix is checked. */
+/** The words of a line (contract section 9, ruling 2). A word such as "later" is right only when all hidden rows are of that sort: a due row behind "3 later" is lost. */
 const LINE_WORDS: [HomeGroupKey, string, string | null][] = [
   ['merge', 'mm', null], ['merge', 'mmm', '1 more'], ['merge', 'mmmmmmmm', '6 more'], ['todo', 'n', null], ['todo', 'l', '1 later'], ['todo', 'nnllllll', '6 later'],
   ['stall', 'ss', null], ['stall', 'gg', '2 guessed'], ['stall', 'sggg', '3 guessed'], ['old', 'o', '1 mark'], ['old', 'oooooo', '6 marks'],
+  // One hidden row is due and two are not. Then: all hidden rows are due.
+  ['todo', 'nnnll', '3 more'], ['stall', 'sssgg', '3 more'], ['todo', 'nnnn', '2 more'], ['stall', 'ssss', '2 more'],
 ];
 
 test('1 the rows in the open and the rows behind the line are all rows of the group, and the number is right', () => {
@@ -86,8 +88,13 @@ test('1 the rows in the open and the rows behind the line are all rows of the gr
 
 // ---------------------------------------------------------------- 2
 
+/** Groups that were read last on Wednesday, in Central time. In the second row both times are 24 December in UTC. The last field is the time of the read. */
+const OTHER_DAY: [string, string, string][] = [
+  ['2026-12-23T22:31:00.000Z', 'not checked since Wed 16:31', READ_AT], ['2026-12-24T05:31:00.000Z', 'not checked since Wed 23:31', '2026-12-24T07:30:00.000Z'],
+];
+
 test('2 "none" stands only on a group that was read whole and is empty', () => {
-  // Breaks when an empty list is enough for "none", when a failed group shows a count, or when its time is the one of UTC.
+  // Breaks when an empty list is enough for "none", when a failed group shows a count, when its time is the one of UTC, or when a time of yesterday reads as one of today.
   const one = { question: 'q', merge: 'm', todo: 'l', stall: 'g', old: 'o' };
   for (const key of KEYS) {
     const word = (of: HomeGroup) => groupWord(of, READ_AT);
@@ -95,6 +102,7 @@ test('2 "none" stands only on a group that was read whole and is empty', () => {
     expect(word(group(key, [], { state: 'part' })), `${key}: read in part and empty`).toEqual({ kind: 'part', text: 'not everything was read' });
     expect(word(unread(key, AT_1631)), `${key}: not read since 16:31`).toEqual({ kind: 'not_checked', text: 'not checked since 16:31' });
     expect(word(unread(key, null)), `${key}: never read`).toEqual({ kind: 'not_checked', text: 'not checked yet' });
+    for (const [lastOk, text, readAt] of OTHER_DAY) expect(groupWord(unread(key, lastOk), readAt), `${key}: read on another day`).toEqual({ kind: 'not_checked', text });
     for (const state of ['ok', 'part'] as const) {
       const full = word(group(key, rows(one[key].repeat(3)), { state }));
       expect(full?.kind, `${key}: three rows, ${state}`).not.toBe('none');

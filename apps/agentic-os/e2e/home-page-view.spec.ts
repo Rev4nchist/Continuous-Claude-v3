@@ -6,7 +6,7 @@ import { AT_1631, group, item, SAMPLES, SHOWN, type Shown, unread, withGroups } 
 /**
  * Card app-home-page, step 3: the Home page in a browser (/home). The numbers are the lines of section 6 of the build contract; 1 to 4 stand in home-page.spec.ts.
  *
- * Written from sections 4 and 6 of the contract, before the page. Runs through the scratch harness:
+ * Written from sections 4, 6 and 9 of the contract, before the page. Runs through the scratch harness:
  *   node e2e/harness/run-scratch.mjs -- e2e/home-page-view.spec.ts
  * The test gives the list: it answers GET /api/home itself, with the made-up lists of harness/home-samples.ts. The first paint still comes from the server, so
  * every test waits until the made-up sentence stands on the page. Only test 14 uses the list of the server.
@@ -16,7 +16,8 @@ import { AT_1631, group, item, SAMPLES, SHOWN, type Shown, unread, withGroups } 
  *   8  an item does not open, Back leaves it open, the focus is lost                        9  a new list closes what Dave reads
  *   10 the app does not answer and the page looks calm                                      11 a text of the list becomes markup, a link or code
  *   12 the page scrolls sideways, a target is too small, the question is under the fold     13 the page writes, or asks another host
- *   14 the server draws another sentence than /api/home gives
+ *   14 the server draws another sentence than /api/home gives                               15 a page of the app is not in the menu
+ * 8b, 9b and 15 come from the rulings in section 9 of the contract.
  */
 
 /** The page must write Central time in every browser, so this one stands far away. `hasTouch`: test 8 taps. */
@@ -93,6 +94,9 @@ async function checkGroup(page: Page, keys: string, want: Shown['groups'][string
   if (want.rest > 0) await expect(rows(await unfold(page, toggle)), `${keys}: ${want.word}`).toHaveCount(want.rest);
 }
 
+/** The sections that have more than two live items in a sample, by the name that Dave reads. */
+const OTHERS_IN: Record<string, string> = { lanes: 'Lanes', sessions: 'Sessions', pulls: 'Pull\\srequests', seat: 'Seat' };
+
 async function checkSection(page: Page, key: string, line: string, want = { open: 0, others: 0, old: 0 }): Promise<void> {
   const part = sectionOf(page, key);
   // A narrow page can break the line at its comma.
@@ -100,14 +104,14 @@ async function checkSection(page: Page, key: string, line: string, want = { open
   const fold = await unfold(page, part.getByTestId('home-toggle').first());
   await expect(rows(fold), `${key}: rows`).toHaveCount(want.open);
   await expect(fold.getByTestId('home-section-link'), `${key}: the link`).toBeVisible();
-  if (want.others > 0) expect(await fold.innerText(), `${key}: the number of the others`).toMatch(alone(want.others));
-  const old = fold.getByTestId('home-toggle').filter({ hasText: 'old, please check' });
+  // The others are plain text, for example "3 more in Lanes". The old marks are the only fold in here.
+  if (want.others === 0) await expect(fold, `${key}: no others`).not.toContainText(/more\sin/);
+  else await expect(fold, `${key}: the others`).toContainText(new RegExp(`(?<!\\d)${want.others}\\smore\\sin\\s${OTHERS_IN[key]}`));
+  const old = fold.getByTestId('home-toggle');
   await expect(old, `${key}: old marks`).toHaveCount(want.old > 0 ? 1 : 0);
-  if (want.old > 0) await expect(old).toHaveText(alone(want.old));
-  for (const toggle of await fold.getByTestId('home-toggle').all()) {
-    const words = await toggle.innerText();
-    await expect(rows(await unfold(page, toggle)), `${key}: ${words}`).toHaveCount(Number(/\d+/.exec(words)?.[0]));
-  }
+  if (want.old === 0) return;
+  await expect(old).toHaveText(new RegExp(`(?<!\\d)${want.old}\\sold,\\splease\\scheck`));
+  await expect(rows(await unfold(page, old)), `${key}: ${want.old} old`).toHaveCount(want.old);
 }
 
 test('6 every number on the page opens exactly that many rows', async ({ page }) => {
@@ -165,7 +169,8 @@ test('7 what was not read never reads as "none" or as a number, and the page say
 
 // ---------------------------------------------------------------- 8
 
-const itemInAddress = (page: Page) => { const { pathname, searchParams } = new URL(page.url()); return [pathname, searchParams.get('item')]; };
+const GONE = 'This is gone. It was answered or it moved.';
+const itemInAddress =(page: Page) => { const { pathname, searchParams } = new URL(page.url()); return [pathname, searchParams.get('item')]; };
 
 async function expectOpen(page: Page, { id, sentence }: { id: string; sentence: string }): Promise<void> {
   await expect(page.getByTestId('home-item-title')).toHaveText(sentence);
@@ -205,11 +210,10 @@ test('8 an item opens by tap, by Enter and by its address, Back closes it, and t
 });
 
 test('8b an item that is gone says so, and the page stays usable', async ({ page }) => {
-  // Breaks when an unknown id shows an empty item or nothing at all, or when it stops the page.
+  // Breaks when an unknown id shows an empty item or nothing at all, or when its text stands in a sheet: then the tap on the row under it does nothing.
   await openHome(page, SAMPLES.now, '/home?item=ask%3A00000000%3Agone');
-  await expect(page.getByTestId('home-item-gone')).toHaveText('This is gone. It was answered or it moved.');
+  await expect(page.getByTestId('home-item-gone')).toHaveText(GONE);
   await expect(page.getByTestId('home-item-title')).toHaveCount(0);
-  await page.keyboard.press('Escape');
   await itemRow(page, LAND.id).tap();
   await expectOpen(page, LAND);
   await expect(page.getByTestId('home-item-gone')).toHaveCount(0);
@@ -246,14 +250,36 @@ test('9 a new list changes the numbers and closes no item and no fold', async ({
   expect(await page.evaluate((el) => el === document.activeElement, focused), 'the focus did not move').toBe(true);
 });
 
+/** Dave answered the question in its session, so the next list has none. */
+const ANSWERED = withGroups(SAMPLES.now, [group('question', [])], { sentence: 'Only one pull request can go in now.' });
+
+test('9b an open item that leaves the list stays open with its text, and says that it is gone', async ({ page }) => {
+  // Breaks when the open item is only looked up in the newest list, when it closes by itself, or when it still looks like a question that waits.
+  const given = await openHome(page, SAMPLES.now);
+  await page.getByTestId('home-question').tap();
+  await expectOpen(page, QUESTION);
+  await expect(page.getByTestId('home-item-gone'), 'the list still holds it').toHaveCount(0);
+  const staysOpen = async (): Promise<void> => {
+    await expectOpen(page, QUESTION);
+    await expect(page.getByTestId('home-item')).toContainText(String(QUESTION.detail));
+    await expect(page.getByTestId('home-item').getByTestId('home-item-gone')).toHaveText(GONE);
+  };
+
+  given.view = ANSWERED;
+  await expect(say(page)).toHaveText(ANSWERED.sentence, { timeout: 15_000 });
+  await staysOpen();
+  const reads = given.reads;
+  await expect.poll(() => given.reads, { message: 'one more read', timeout: 15_000 }).toBeGreaterThan(reads);
+  await staysOpen();
+  await page.getByTestId('home-item-close').tap();
+  await expectClosed(page);
+  await expect(page.getByTestId('home-question'), 'the new list has no question').toHaveCount(0);
+});
+
 // ---------------------------------------------------------------- 10
 
-/** How bright the sentence is: its colour, and the opacity of it and of all that holds it. */
-const inkOf = (page: Page): Promise<string> => say(page).evaluate((el) => {
-  const seen = [getComputedStyle(el).color];
-  for (let at: Element | null = el; at; at = at.parentElement) seen.push(getComputedStyle(at).opacity);
-  return seen.join(' ');
-});
+/** How bright the sentence is: the colour and the opacity of the element itself. Dim on a part around it would take the questions along. */
+const inkOf = (page: Page): Promise<string> => say(page).evaluate((el) => `${getComputedStyle(el).color} ${getComputedStyle(el).opacity}`);
 
 test('10 two failed reads in a row show the box with the time, and one good read takes it away', async ({ page }) => {
   // Breaks when one failed read is enough, when all failed reads are added up, when the time is the one of the browser, or when the data goes away.
@@ -400,4 +426,25 @@ test('14 with no made-up list, the page of the server shows the sentence of /api
   // The list can change between two reads, so the sentence before the page and the one after it are both right.
   expect([before, await sentence()]).toContain(shown);
   expect(shown).toMatch(/\.$/);
+});
+
+// ---------------------------------------------------------------- 15
+
+/** The seven sections with the names and the addresses of the contract, then the two pages that are no section. */
+const MENU: [string, string][] = [
+  ['Lanes', '/?view=board'], ['Sessions', '/?view=sessions'], ['Pull requests', '/?view=overview'], ['Seat', '/?view=seat'], ['Projects', '/progress'], ['Spend', '/?view=spend'],
+  ['Next on the clock', '/?view=board'], ['Overview', '/?view=overview'], ['Progress', '/progress'],
+];
+
+test('15 the menu leads to the seven sections, Overview and Progress', async ({ page }) => {
+  // Breaks when a page of the app falls out of the menu, when two addresses are mixed up, or when the word "Menu" opens nothing.
+  await openHome(page, SAMPLES.now);
+  const links = page.getByTestId('home-menu').locator('a[href]');
+  if (!(await links.first().isVisible())) await page.getByText('Menu', { exact: true }).first().tap();
+  await expect(links).toHaveCount(MENU.length);
+  for (const [name, href] of MENU) {
+    const link = links.filter({ hasText: new RegExp(`^\\s*${name}`) });
+    await expect(link, name).toBeVisible();
+    await expect(link, name).toHaveAttribute('href', href);
+  }
 });
