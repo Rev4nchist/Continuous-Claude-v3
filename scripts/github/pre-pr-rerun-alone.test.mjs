@@ -366,3 +366,33 @@ test('CT6 (E5, PT3): a directory named like a test file and a junction out of th
     assert.match(failedFiles(failTap(dir, [rel]).stdout, dir).reason ?? '', /not a test file of this checkout/, rel);
   }
 });
+
+// Card faster-test-runs: row B1k lives in pre-pr.cases.mjs, which its four shard files import. TAP names the cases file, so the gate had
+// "no rerun alone" and the run was lost; the note also lost the error text of the row.
+const NAME = 'B1k (a+b) # 1: a row of the cases file';
+const casesRepo = (body) => makeRepo({
+  'scripts/skills/x.cases.mjs': `${imports}const nodeTest = test;\nlet n = 0;\nconst row = (...a) => { const mine = n % 2 === globalThis.SHARD; n += 1; if (mine) nodeTest(...a); };\nrow('other row', () => {});\nrow(${JSON.stringify(NAME)}, () => { ${body} });\n`,
+  'scripts/skills/x-shard-1.test.mjs': "globalThis.SHARD = 0;\nawait import('./x.cases.mjs');\n",
+  'scripts/skills/x-shard-2.test.mjs': "globalThis.SHARD = 1;\nawait import('./x.cases.mjs');\n",
+});
+const SHARDS = ['--test', 'scripts/skills/x-shard-1.test.mjs', 'scripts/skills/x-shard-2.test.mjs'];
+
+test('CM1: a failed row of a cases file runs alone through its shard files and is a FLAKE when it passes there', async () => {
+  const marker = JSON.stringify(tmp('prepr-ra-cm1-', 'ran'));
+  const dir = casesRepo(`const again = existsSync(${marker}); writeFileSync(${marker}, 'x'); if (!again) throw new Error('first time only');`);
+  const { result, calls } = await direct(dir, SHARDS);
+  assert.equal(result.status, 'PASS', `${result.detail} ${result.notes.join(' | ')}`);
+  assert.deepEqual(result.flakes, ['scripts/skills/x.cases.mjs']);
+  assert.equal(calls.length, 1);
+});
+
+test('CM2: a row of a cases file that fails alone too stays REAL', async () => {
+  const { result } = await direct(casesRepo("throw new Error('always');"), SHARDS);
+  assert.equal(result.status, 'FAIL');
+  assert.match(result.detail, /^REAL scripts\/skills\/x\.cases\.mjs/);
+});
+
+test('CM3: the note of a failed row holds its error text, also when the output of the gate is long', async () => {
+  const { first } = await direct(casesRepo("throw new Error('the hook denied at its deadline');"), SHARDS);
+  assert.ok(first.notes.some((l) => /error:.*the hook denied at its deadline/.test(l)), first.notes.join('\n'));
+});
