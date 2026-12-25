@@ -405,13 +405,15 @@ test('RN22: with "on" the check before the lock lets run 2 pass, and preflight s
   const lock = ({ root, git }) => run2BeforeLock({ root, git, config: {} });
   assert.equal(lock(on), null);
   assert.equal(lock(shadow)?.status, 'FAIL', 'control: at shadow the same folder is stopped');
-  const noteOf = async ({ root, git }) => (await runPreflight({ root, git, config: {}, bodyText: '', fetch: () => ({ state: 'ok' }), summaryCheck: () => ({ result: { step: 'summary', status: 'PASS', detail: '', notes: [] } }), envCheck: () => ({ gates: [], blocked: new Set() }) })).results.filter((x) => x.step === 'coderabbit:run2');
+  const noteOf = async ({ root, git }, over = {}) => (await runPreflight({ root, git, config: {}, ...over, bodyText: '', fetch: () => ({ state: 'ok' }), summaryCheck: () => ({ result: { step: 'summary', status: 'PASS', detail: '', notes: [] } }), envCheck: () => ({ gates: [], blocked: new Set() }) })).results.filter((x) => x.step === 'coderabbit:run2');
   const [note, ...more] = await noteOf(on);
   assert.deepEqual([note?.status, more], ['NOTE', []]);
   assert.match(note.detail, /CLI review run 2 starts with no question \(oneTap is on\)/);
-  assert.match(note.detail, /3 file\(s\) x \$0\.25 = up to \$0\.75/);
+  assert.match(note.detail, /3 file\(s\) x \$0\.25 = up to \$0\.75; no daily cap is set$/);
   assert.doesNotMatch(note.detail, /tap: ask|ship-ask/);
   assert.match((await noteOf(shadow))[0].detail, /will need Dave's tap/, 'control');
+  const [capped] = await noteOf(on, { config: { coderabbit: { cli_daily_cap_usd: 3 } }, peek: () => ({ needed: false, standing: true, tapped: false }) }); // no read of the real spend ledger
+  assert.match(capped.detail, /; the daily cap is \$3\.00$/);
 });
 
 test('RN23: with "on" ship-ask gives no run 2 question; its three refusals of today come first with their own words; without it the question is the one of RN9', async () => {

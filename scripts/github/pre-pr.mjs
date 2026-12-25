@@ -143,7 +143,7 @@ import { classify, matchGlob } from './review-router.mjs';
 import { appContractFromMain, parseProof, proofProblems } from './review-status.mjs';
 import { cliCapCheck, cliCapLine, cliCapOf, recordCliSpend, releaseCliReservation, reserveCliSpend } from './cr-paid.mjs';
 import { FLAG_USD, capFlagText, claimCapOverride, hasCapOverride, noTapText, takeCapFlags } from './lib/cap-override.mjs';
-import { claimCliRun2, hasRun2Tap, lastReviewedOf, noRun2TapText, run2Needed } from './lib/cli-run2.mjs';
+import { STANDING_TEXT, claimCliRun2, hasRun2Tap, lastReviewedOf, noRun2TapText, run2Needed, standingRun2 } from './lib/cli-run2.mjs';
 import { defaultOpenPr, mergeBase, ownerRepo } from './lib/merge-base.mjs';
 import { loadStricterConfig } from './config-stricter.mjs';
 import { ANSWER_KEY_GLOBS, answerKeyGlobs, answerKeyCheck, slashLower } from './lib/answer-paths.mjs';
@@ -2076,6 +2076,9 @@ export function estimateCliCost(changedPaths) {
 
 const usdOf = (cents) => `$${(cents / 100).toFixed(2)}`;
 
+/** The most that a run can cost, for a line that comes before the usage is read. `cap` is the daily cap in dollars, or null when none is set. */
+const mostCost = ({ files, cents }, cap) => `${files} file(s) x $0.25 = up to ${usdOf(cents)}; ${cap === null ? 'no daily cap is set' : `the daily cap is ${usdOf(Math.round(cap * 100))}`}`;
+
 /** One line for the run: the estimate and the included reviews left ("unknown" when the count could not be read). */
 export function estimateLine(estimate, remaining) {
   const left = remaining === null ? 'included reviews left: unknown' : `included reviews left: ${remaining}`;
@@ -2095,7 +2098,8 @@ const crSkipOf = ({ mode, app, skipCr }) => skipCr || (mode === 'app' && app?.co
 export const netHosts = (run) => ['https://github.com/', 'https://api.github.com/', ...(crSkipOf(run) ? [] : ['https://app.coderabbit.ai/'])];
 
 /**
- * Will this run ask for Dave's run-2 tap (card prepr-run2-peek)? It reads and writes nothing, and it never uses the tap. { needed, reason, tapped }.
+ * Will this run ask for Dave's run-2 tap (card prepr-run2-peek)? It reads and writes nothing, and it never uses the tap. { needed, reason, tapped }, and standing: true
+ * when run 2 starts with no tap because oneTap is on.
  * Needed is true only when every exit before the claim that it can read cheaply is ruled out; a read that throws gives 'unknown', and the claim in
  * reviewUnderLock stays the fail-closed check. Not read here: the usage call (a rate limit, or an estimate over the daily cap).
  */
@@ -2117,6 +2121,7 @@ export function peekCliRun2({ root, branch, head, base = 'main', config = null, 
       limit: CR_RUN_LIMIT,
       extraRun: capOverride?.extraRun === true,
       usageBlocked: cliCapBlock(config ? cliCapOf(config, { override: capOverride?.usd }) : null, now, ledgerPath) !== null,
+      standing: standingRun2({ git }),
     });
     return { ...needed, tapped: hasRun2Tap({ branch, head }) };
   } catch (err) {
@@ -2459,7 +2464,8 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
   }
   try {
     const storeBefore = snapshotStore(crStore);
-    const run = { head, at: now.toISOString(), outcome: 'started', newCode, ...(extraRun ? { extraRun: true } : {}), ...(early ? { early: true } : {}) };
+    const run2 = run2Needed({ runs: counter.runs, newCode, counted, limit: CR_RUN_LIMIT, extraRun, standing: standingRun2({ git: makeGit(root) }) });
+    const run = { head, at: now.toISOString(), outcome: 'started', newCode, ...(extraRun ? { extraRun: true } : {}), ...(early ? { early: true } : {}), ...(run2.standing ? { standing: true } : {}) };
     // Every write re-reads the counter and changes only this run's row: the copy read at the start of the step is old, and writing it back
     // would erase a gateFailed mark that another run of this branch wrote in the meantime (see markRunGateFailed).
     // The first write always appends (a fixed clock gives an older row of the same head the same time); later writes find the LAST row of this head and time.
@@ -2477,8 +2483,10 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     if (moved) { giveBack(); return moved; }
     // Dave's tap for CLI run 2 (card coord-seat-run2-ask): a run after a finished one with new code since, below the run limit, starts only with the tap of this branch
     // and head. Claimed once, here, after the head check and before the cap tap, so a refusal costs no other tap. A counted run that never finished asks nothing (planOf in
-    // ship-ask.mjs asks only after a finished run; the two agree). A refusal gives the slot back and starts no CLI.
-    if (run2Needed({ runs: counter.runs, newCode, counted, limit: CR_RUN_LIMIT, extraRun }).needed === true) {
+    // ship-ask.mjs asks only after a finished run; the two agree). A refusal gives the slot back and starts no CLI. With oneTap "on" on main no tap is read or used:
+    // the row says standing: true, and this line is the record beside the spend ledger.
+    if (run2.standing) log(`pre-pr: ${STANDING_TEXT}`);
+    if (run2.needed === true) {
       const claim = claimRun2({ branch, head });
       if (!claim.ok) {
         giveBack();
@@ -3006,9 +3014,10 @@ export async function runPreflight({ root, appContract = undefined, mode = 'ccv3
       : cause ? result(`gate:${gate.id}`, 'SKIP', `not run: ${cause.step} failed, and a run stops at the first FAIL`)
         : await runGate(withBase(gate, base, baseCommit), { root, exec, git }));
   }
-  // A NOTE, never a FAIL (seat ruling 2026-12-10): preflight runs before the tap is asked.
+  // A NOTE, never a FAIL (seat ruling 2026-12-10): preflight runs before the tap is asked. A run 2 with no question is named too, with the most that it can cost.
   const run2 = head ? peek({ root, branch, head, base, config: cfg, git, skip: crSkipOf({ mode, app, skipCr }), bandDeps: { recordsRoot: liveRecordsRoot() } }) : null;
   if (run2?.needed === true && !run2.tapped) results.push(result('coderabbit:run2', 'NOTE', `CLI review run 2 will need Dave's tap: ask ship-ask cli-run2 before START (node scripts/github/ship-ask.mjs cli-run2 --branch ${branch} --json)`));
+  if (run2?.standing) results.push(result('coderabbit:run2', 'NOTE', `${STANDING_TEXT}: ${mostCost(estimateCliCost(changes.paths), cliCapOf(cfg))}`));
   // A CLI review that still runs on this branch (cr-early.mjs) would fail the run at its CLI step, after the gates spent the slot.
   const busy = branch && !crSkipOf({ mode, app, skipCr }) ? crLockHolder(root, branch, base) : null;
   if (busy) results.push(result('coderabbit', 'FAIL', `a CodeRabbit run is in progress (pid ${busy.pid}) on ${branch}: wait for it, then run pre-pr`));

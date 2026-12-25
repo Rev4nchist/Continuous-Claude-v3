@@ -731,7 +731,7 @@ test('PC39: the caller has no way to add a word or to try in another folder: ano
 test('PC40: a card over 1600 characters is refused, never cut', async () => {
   const long = 'x'.repeat(1700);
   const r = await saveOn({ title: { ...TITLE, title: long }, gh: { pull: { title: long } } });
-  noCard(r, 1, /the limit is 1600: it was not saved and not cut/);
+  noCard(r, 1, /the limit is 1540: it was not saved and not cut/);
   assert.deepEqual(rulesIn(r.dir), ['long']);
 });
 

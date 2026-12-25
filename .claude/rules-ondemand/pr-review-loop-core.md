@@ -24,6 +24,8 @@ Each tap is an AskUserQuestion that a script builds. Pass its JSON word for word
 4. Paid round: `ship-ask.mjs paid-round --pr <N> --json`
 5. Land: `ship-ask.mjs land --pr <N> --json`
 
+When `oneTap` is `on` in the router config on main: make the card of the PR before tap 3 or 5, and CLI review run 2 starts with no question. Read "When oneTap is on" in the full rule. At `shadow` nothing changes.
+
 ## Which section to read
 
 - Before you open a PR: summary file, pre-pr, stamp, the five taps, review budget per class.

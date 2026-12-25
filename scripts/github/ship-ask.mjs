@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url';
 import { loadStricterConfig, readMainConfig, stricterFromRead, viewOf } from './config-stricter.mjs';
 import { cliCapOf } from './cr-paid.mjs';
 import { CAP_KEEP_LABEL, CAP_LIFT_LABEL, CAP_STEP, FLAG_EXTRA, FLAG_USD, capOverrideKey, takeCapFlags } from './lib/cap-override.mjs';
-import { CLI_RUN2_KEEP_LABEL, CLI_RUN2_LABEL, run2Key } from './lib/cli-run2.mjs';
+import { CLI_RUN2_KEEP_LABEL, CLI_RUN2_LABEL, run2Key, standingRun2 } from './lib/cli-run2.mjs';
 import { DECISIONS_ENV, LAND_PICK_LABEL, decisionKey, decisionRowRead, decisionsPath, offerWrite } from './lib/decisions.mjs';
 import { cardForQuestion, cardTapProblem } from './lib/live-card.mjs';
 import { bandOf, makeGh } from './review-router.mjs';
@@ -848,9 +848,10 @@ export async function gatherCliSkip({ branch }) {
 }
 
 /**
- * { branch, head, missing, lastReviewed, counted, newCode, files } for cli-run2, read the way pre-pr.mjs reads them (reviewUnderLock): the run counter of the
+ * { branch, head, missing, lastReviewed, counted, newCode, files, standing } for cli-run2, read the way pre-pr.mjs reads them (reviewUnderLock): the run counter of the
  * branch, the head the CLI last reviewed to the end, and carriesNewCode (the same call) against the config pre-pr uses. A config that cannot be read, or a git
  * failure, gives newCode true: the safe side is to ask. `files` is the changed file count against the base, null when the diff cannot be read.
+ * `standing` is true when oneTap is "on" on main (standingRun2, the rule that pre-pr reads).
  */
 export async function gatherCliRun2({ branch }) {
   const t = branchTarget(branch, process.cwd());
@@ -867,7 +868,7 @@ export async function gatherCliRun2({ branch }) {
   const newCode = carriesNewCode(git, 'main', lastReviewed, t.head, config);
   const base = ['refs/remotes/fork/main', 'refs/heads/main'].find((ref) => gitOk(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root));
   const { files } = capFactsOf({ readTotal: () => 0, readNames: () => (base && t.head ? gitText(['diff', '--no-renames', '--name-only', `${base}...${t.head}`], root) : null) });
-  return { branch: t.name, head: t.head, missing: t.missing === true, lastReviewed, counted: countedRuns(runs), newCode, files };
+  return { branch: t.name, head: t.head, missing: t.missing === true, lastReviewed, counted: countedRuns(runs), newCode, files, standing: standingRun2({ git }) };
 }
 
 /**
@@ -987,6 +988,7 @@ export function planOf(step, data, args) {
     if (!data.lastReviewed) return { refuse: 'No question needed: pre-pr runs CLI run 1 by default, with no question. Ask only before a run 2: a head with new code after a finished CLI run.' };
     if (data.newCode !== true) return { refuse: `No question needed: pre-pr reuses the saved CLI output for ${String(data.lastReviewed).slice(0, 7)} (no new code since), so no run starts and nothing is spent.` };
     if ((Number(data.counted) || 0) >= CR_RUN_LIMIT) return { refuse: `No question: ${CR_RUN_LIMIT} of ${CR_RUN_LIMIT} CLI runs are spent on ${data.branch}. A run 3 needs the cap-override step: ship-ask cap-override --branch ${data.branch}.` };
+    if (data.standing === true) return { refuse: 'No question needed: oneTap is on in the router config on main, so pre-pr starts CLI run 2 with no tap. The run limit stays, and so does a daily cap when one is set. Start pre-pr.' };
     return { spec: cliRun2Spec(data), key: run2Key({ branch: data.branch }), head: data.head, tree: null };
   }
   if (step === 'cap-override') {
