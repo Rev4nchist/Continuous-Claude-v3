@@ -131,7 +131,7 @@ function mainSays(root, text, { mine = text, ref = FORK_MAIN } = {}) {
 }
 /** An empty decision store, so no tap of an earlier row stands in the way. */
 function freshStore() { process.env[DECISIONS_ENV] = path.join(makeTempDir('run2-store-'), 'decisions.json'); }
-const USED = /oneTap is on, but this branch already had its one run 2 with no question/;
+const USED = /oneTap is on, but this branch already had its one run 2 with no question, or a run counter of it cannot be read/;
 /** A claim that no row below may reach. */
 const never = (seen) => () => { seen.claimed = (seen.claimed ?? 0) + 1; return { ok: false, reason: 'must not be called' }; };
 
@@ -442,7 +442,7 @@ test('RN23: with "on" ship-ask gives no run 2 question; its three refusals of to
   }
   assert.deepEqual(plan({ standing: false }), plan({}));
   const [today, again] = [plan({}).spec, plan({ standing: 'used' }).spec];
-  assert.equal(again.question, today.question.replace('\nRun the CLI review now?', '\nThe plain card is on, but this branch already had its one second review with no question.\nRun the CLI review now?'));
+  assert.equal(again.question, today.question.replace('\nRun the CLI review now?', '\nThe plain card is on, but this branch already had its one second review with no question, or its record cannot be read.\nRun the CLI review now?'));
   assert.deepEqual({ ...again, question: '' }, { ...today, question: '' }, 'the same labels, so the same tap');
   const here = process.cwd();
   try {
@@ -520,7 +520,7 @@ test('RN26: run 2 starts with no question one time for each branch: after such a
   freshStore();
   const f = fixture({ runs: 1 });
   const { git } = mainSays(f.root, ON);
-  const standing = () => standingFor({ root: f.root, branch: BRANCH, git });
+  const standing = () => standingFor({ counter: f.counter, branch: BRANCH, git });
   assert.equal(standing(), true, 'the start is there');
   const dies = (o) => { if (o.args[0] === 'usage') return f.runner(o); throw new Error('the CLI died'); };
   await assert.rejects(runCodeRabbit(opts(f, { runner: dies })), /the CLI died/);
@@ -553,14 +553,18 @@ test('RN28: the start with no question counts for the branch name, not for one c
     ['the older file of this branch', BRANCH, JSON.stringify({ branch: BRANCH, runs: [marked] }), 'used'],
     ['an older file that cannot be read', BRANCH, 'not json', 'used'],
     ['an older file with no such run', BRANCH, JSON.stringify({ branch: BRANCH, runs: [{ ...marked, standing: undefined }] }), true],
+    ['an older file that lost its branch name', BRANCH, JSON.stringify({ runs: [marked] }), 'used'],
     ['another branch with a longer name', `${BRANCH}2`, JSON.stringify({ branch: `${BRANCH}2`, runs: [marked] }), true],
+    ['another branch with a longer name, a file that cannot be read', `${BRANCH}2`, 'not json', true],
+    ['another branch that gives the same file name', BRANCH, JSON.stringify({ branch: BRANCH.replace('/', '_'), runs: [marked] }), true],
   ]) {
     const { counter } = crPaths(f.root, branch, FORK_MAIN); // another base gives another first commit, and so another file, as a rebase does
     assert.notEqual(counter, f.counter);
     writeFileSync(counter, text);
-    assert.equal(standingFor({ root: f.root, branch: BRANCH, git }), want, name);
+    assert.equal(standingFor({ counter: f.counter, branch: BRANCH, git }), want, name);
     rmSync(counter);
   }
+  assert.equal(standingFor({ counter: path.join(f.root, 'gone', 'counter.json'), branch: BRANCH, git }), 'used', 'a folder that cannot be listed: a run 2 always has a counter');
 });
 
 test('RN29: a review that CodeRabbit skipped gives the start with no question back only when it was not billed', async () => {
