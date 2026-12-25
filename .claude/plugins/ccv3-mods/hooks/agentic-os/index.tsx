@@ -1090,7 +1090,8 @@ export const agenticOs = (on: On) => {
     const dialog = tool === DIALOG ? { questions: Array.isArray(input.questions) ? Math.min(4, Math.max(1, input.questions.length)) : 1 } : {}
     // A dialog has no label: nothing of its text goes to the file.
     await update($, steps, list => [...list, { id, tool, label: tool === DIALOG ? '' : stepLabel(input), startedAt, ...dialog }])
-    // Not awaited: the dialog must not wait for the disk. A write that is late cannot land after the one at the close (`landed`).
+    // Not awaited: the dialog must not wait for the disk. An older snapshot that comes late is dropped (`landed`). Only a disk write
+    // that is itself slow can end after the one at the close; the next snapshot repairs the file.
     if (tool === DIALOG) void writeDialog($)
     const headBefore = await headOf($, tool, input).catch(() => null)
     let ran: Awaited<ReturnType<typeof next>>
@@ -1098,7 +1099,7 @@ export const agenticOs = (on: On) => {
       ran = await next(e)
     } finally {
       await update($, steps, list => list.filter(one => one.id !== id)).catch(() => undefined)
-      // Every end: a tap, a dismissal and a dialog of a mod (`captureTaps` writes for a tap only).
+      // Every end, a dismissal and an error too (`captureTaps` writes for a tap only).
       if (tool === DIALOG) await writeDialog($)
     }
     await watch($, tool, input, headBefore, ran)
