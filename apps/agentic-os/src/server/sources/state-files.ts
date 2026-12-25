@@ -466,6 +466,22 @@ async function listEntries(dir: string): Promise<Listing> {
   return { entries: entries.filter((entry): entry is Entry => entry !== null), dirUnreadable: false };
 }
 
+/** The first 8 characters of a session id: all that Home gives (card app-home-page). */
+const SHORT_ID = /^[0-9a-f]{8}$/i;
+/** A state file that is named after a session id, in the format of SESSION_ID_FORMAT in queries/session-detail.ts. */
+const SESSION_FILE = /^[0-9a-f-]{8,64}\.json$/i;
+
+/**
+ * The full id for the first 8 characters of a session id, when exactly one state file name starts with them. With none or two, and for any other text, the
+ * text comes back as it is: the page says "not available" then. Only names are read, no file is opened.
+ */
+export async function fullSessionId(id: string | null): Promise<string | null> {
+  if (id === null || !SHORT_ID.test(id)) return id;
+  const names = await readdir(stateDir()).catch((): string[] => []);
+  const found = names.filter((name) => SESSION_FILE.test(name) && name.toLowerCase().startsWith(id.toLowerCase()));
+  return found.length === 1 ? found[0].slice(0, -'.json'.length) : id;
+}
+
 /**
  * Read every state file in the state dir. Never throws: a missing directory is zero files,
  * an unlistable one sets `dirUnreadable`, a broken file or a symbolic link is `unreadable`.
