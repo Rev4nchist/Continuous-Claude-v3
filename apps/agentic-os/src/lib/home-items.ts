@@ -125,10 +125,18 @@ const markRow = (mark: HomeLaneAsk, old: boolean, make: Maker): Row => make.row(
 
 /** The only two typed ids that an answer of Dave can close. The word is the step of the answer. */
 const TAP_ID = /^(land|review):([1-9]\d{0,6})$/;
+/** The store of the answers forgets an open offer after 7 days, so an older answer could hide a question that was asked again. */
+const ANSWER_MAX_MS = 7 * DAY_MS;
+/** The export of the feed reads its list first, and writes its time at the end of a run of 7 minutes at most (scripts/github/open-prs.mjs). */
+const FEED_RUN_MS = 7 * 60_000;
 
 function answersOf({ taps, feedRepo }: HomeSources, step: string, pr: number): TapAnswer[] {
   return valueOf(taps).filter((tap) => tap.step === step && tap.pr === pr && tap.repo.toLowerCase() === feedRepo.toLowerCase());
 }
+
+/** The answers to an open pull request at its present head. With no head in the feed there is none. */
+const answersAtHead = (sources: HomeSources, step: string, { pr, head }: HomePull): TapAnswer[] =>
+  answersOf(sources, step, pr).filter((tap) => tap.head === head && sources.nowMs - tap.atMs <= ANSWER_MAX_MS);
 
 /**
  * Has Dave answered this typed row? At the present head of the pull request, or, when a whole feed does not hold it any more, at any head: else the row
@@ -138,16 +146,14 @@ function answersOf({ taps, feedRepo }: HomeSources, step: string, pr: number): T
 function isAnswered(row: HomeTyped, sources: HomeSources): boolean {
   const key = TAP_ID.exec(row.id);
   if (key === null || !sources.taps.ok || !sources.pulls.ok) return false;
-  const answers = answersOf(sources, key[1], Number(key[2]));
   const { value: pulls, atMs: feedMs, partial } = sources.pulls;
   const pull = pulls.find(({ pr }) => pr === Number(key[2]));
-  if (pull) return pull.head !== null && answers.some(({ head }) => head === pull.head);
-  return !partial && answers.some(({ atMs }) => atMs < feedMs);
+  if (pull) return answersAtHead(sources, key[1], pull).length > 0;
+  return !partial && answersOf(sources, key[1], Number(key[2])).some(({ atMs }) => atMs < feedMs - FEED_RUN_MS);
 }
 
 /** A ready pull request that waits for his Land answer at this head. */
-const isMerge = (pull: HomePull, sources: HomeSources): boolean =>
-  pull.ready === true && !pull.draft && !(pull.head !== null && answersOf(sources, 'land', pull.pr).some(({ head }) => head === pull.head));
+const isMerge = (pull: HomePull, sources: HomeSources): boolean => pull.ready === true && !pull.draft && answersAtHead(sources, 'land', pull).length === 0;
 
 /** The pull requests that he can merge, and the typed rows. A typed row about the merge of such a pull request goes into its item. */
 function pullAndTypedRows(sources: HomeSources, make: Maker): Row[] {
@@ -198,7 +204,7 @@ function isStall(stall: HomeStall, sources: HomeSources): boolean {
   if (stall.kind !== 'pr-green') return true;
   const { pulls } = sources;
   const pull = valueOf(pulls).find(({ pr }) => String(pr) === pullNumber(stall));
-  return pulls.ok && pull !== undefined && answersOf(sources, 'land', pull.pr).some(({ head, atMs }) => head === pull.head && atMs < pulls.atMs);
+  return pulls.ok && pull !== undefined && answersAtHead(sources, 'land', pull).some(({ atMs }) => atMs < pulls.atMs - FEED_RUN_MS);
 }
 
 function stallRow(stall: HomeStall, feedRepo: string, make: Maker): Row {
