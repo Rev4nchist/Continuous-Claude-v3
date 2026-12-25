@@ -9,9 +9,10 @@ import { buildHome } from '../src/lib/home-items';
 import { sessionWaits, toDialogs } from '../src/lib/home-sessions';
 import type { HomeFacts, HomeRead, HomeSources, HomeTyped, HomeView, TapAnswer } from '../src/lib/home-types';
 import { parseStepFields } from '../src/lib/open-question';
+import { maskString } from '../src/lib/listed-id-mask';
 import { buildWaitingList, textHash } from '../src/lib/waiting-list';
 import { readAnswers } from '../src/server/sources/tap-log';
-import { IDS } from './listed-id-fixtures';
+import { IDS, SHA } from './listed-id-fixtures';
 
 /**
  * Card app-home-page, step 3: the corrections of the list behind the Home page (section 3 of the build contract). PURE: no server, no database.
@@ -21,6 +22,7 @@ import { IDS } from './listed-id-fixtures';
  *   2 a dialog with four questions reads as one question, or a value that is no number of questions goes into the sentence
  *   3 a line of a section takes a partial read for a whole one: "none open", "nothing planned", "0 ..." or a number with no "at least"
  *   4 the rows of the seat vanish at the start of a new day; or they come back as rows of today, stand twice, or stay after their answer
+ *   5 a handle that looks like a listed number by chance takes a part of the name of its session away
  *   6 the line Sessions says "quiet", with no word of when or of how that differs from "live"
  */
 
@@ -215,6 +217,17 @@ test('4d the server gives the list of the seat from an earlier day', async () =>
   const view = await serverHome({ 'pages/facts.json': FACTS_DAY, 'pages/today-notes.json': { day: '2026-12-24', open_taps: OLD_TAPS } });
   expect(placeOf(view, 'review:18')).toBe('old');
   expect(view.problems).toContainEqual({ name: 'The list of the seat', text: 'of 24 December' });
+});
+
+test('5 a handle that looks like a listed number leaves the name of the session whole', () => {
+  // Breaks when home-items.ts joins the name and the handle to one text again, before or after the mask.
+  const session = { sid8: SHA.slice(0, 8), session: 'Chart 17 builder', project: null };
+  const view = home({
+    dialogs: ok([{ ...session, certainty: 'sure', sinceMs: NOW, questions: null }]), asks: ok([{ ...session, sid8: 'aaaa1111', text: 'Which color?', recommend: null, sinceMs: NOW, lastSignMs: NOW }]),
+  }, {}, (text) => maskString(text, IDS).text);
+  const byId = Object.fromEntries(view.groups[0].items.map((item) => [item.id.slice(0, 6), item]));
+  expect(byId.dialog).toMatchObject({ id: 'dialog:masked-id', sentence: 'A dialog is open in Chart 17 builder', answer_in: { name: 'Chart 17 builder', handle: 'masked-id' }, opens: null });
+  expect(byId['ask:aa'].answer_in, 'control: another handle stays').toEqual({ name: 'Chart 17 builder', handle: 'aaaa1111' });
 });
 
 test('6 the line Sessions says in plain words which sessions went quiet', () => {
