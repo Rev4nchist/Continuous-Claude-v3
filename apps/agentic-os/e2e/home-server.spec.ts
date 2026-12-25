@@ -101,7 +101,7 @@ test('8 the first 8 characters of a session id open that session, and never one 
     const ids = Object.fromEntries(await Promise.all(asked.map(async (id) => [id, await fullSessionId(id)] as const)));
     const { default: Page } = await import('../src/app/(mission-control)/page');
     const page = await Page({ searchParams: Promise.resolve({ view: 'sessions', session: 'aaaa1111' }) });
-    return { ids, none: await fullSessionId(null), page: page.props as { initialSession: string | null; initialView: string } };
+    return { ids, none: await fullSessionId(null), page: page.props as { initialSession: string | null; initialView: string; initial: { detail: { id: string } | null } } };
   });
   expect(opened.ids).toEqual({
     aaaa1111: one, AAAA1111: one, [one]: one,
@@ -111,5 +111,6 @@ test('8 the first 8 characters of a session id open that session, and never one 
     '../../aa': '../../aa', 'aaaa1111-0000': 'aaaa1111-0000',
   });
   expect(opened.none).toBeNull();
-  expect(opened.page).toMatchObject({ initialSession: one, initialView: 'sessions' });
+  // With no database there is no detail to show: then the page does not learn the full id either (it would stand in the HTML of an ended session).
+  expect(opened.page).toMatchObject({ initialSession: 'aaaa1111', initialView: 'sessions', initial: { detail: null } });
 });
