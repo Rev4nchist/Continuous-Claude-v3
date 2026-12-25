@@ -3,6 +3,7 @@ import 'server-only';
 import { sql } from 'drizzle-orm';
 
 import { db } from '@/db';
+import type { SessionFact, SessionFacts } from '@/lib/home-sessions';
 
 import { readSessionNames } from '@/server/sources/identity-names';
 import type { StateFiles, StateSnapshot } from '@/server/sources/state-files';
@@ -53,6 +54,9 @@ export const GREEN_UNDER_SECONDS = 120;
 export const CHIPS = ['working', 'waiting-on-dave', 'blocked', 'done', 'idle'] as const;
 export type Chip = (typeof CHIPS)[number];
 
+/** One open ask of a session, one line each. The state-file reader already redacted and clipped both texts. */
+export type OpenAsk = { text: string; recommend: string | null };
+
 /** One row per session that waits on Dave: its first open, unanswered, non-stale ask. */
 export type ReadyItem = {
   sessionId: string;
@@ -65,6 +69,8 @@ export type ReadyItem = {
   text: string;
   /** How many asks of this session are open (this row shows the first). */
   openAsks: number;
+  /** All of them, in the order of the brief, each with its recommendation (card app-home-page). Older desktop responses can omit it. */
+  asks?: OpenAsk[];
   /** False for a quiet session (no card, last sign of life over 15 minutes ago). */
   live: boolean;
   /** Seconds since the later of the brief update and the file write. */
@@ -269,6 +275,10 @@ export function askAgeSeconds(updatedAt: number | null, snapshot: StateSnapshot 
   return Math.max(0, Math.round((nowMs - (latest > 0 ? latest : nowMs)) / 1000));
 }
 
+// The state-file reader stripped, redacted and scrubbed the texts; a whitespace replace adds no character.
+const flat = (text: string): string => text.replace(/\s+/g, ' ');
+const toOpenAsk = ({ text, recommend }: { text: string; recommend: string | null }): OpenAsk => ({ text: flat(text), recommend: recommend === null ? null : flat(recommend) });
+
 /** Zero or one row: the first open ask in the order the brief lists them. */
 function buildReady(
   id: string,
@@ -292,9 +302,9 @@ function buildReady(
       name,
       sessionName,
       kind: first.kind,
-      // first.text was stripped, redacted and scrubbed in state-files; a whitespace replace adds no character.
-      text: first.text.replace(/\s+/g, ' '),
+      text: flat(first.text),
       openAsks: open.length,
+      asks: open.map(toOpenAsk),
       live,
       ageSeconds,
     },
@@ -351,16 +361,30 @@ async function lookupRows(ids: string[]): Promise<Map<string, LookupRow> | null>
   }
 }
 
+const factOf = (projectKey: string | null, ended: boolean, quietSeconds: number | null, nowMs: number): SessionFact =>
+  ({ row: true, ended, projectKey, lastSignMs: quietSeconds === null ? null : nowMs - quietSeconds * 1000 });
+/** Looked up, and the database has no such session. */
+const NO_ROW: SessionFact = { row: false, ended: false, projectKey: null, lastSignMs: null };
+
+/** `facts`: what the database says about each session that was looked up, for the item list of Home (home-sessions.ts). It is no field of the snapshot. */
 export async function getFleetSessions(
   active: ActiveSessions,
   files: StateFiles,
   nowMs: number = Date.now(),
   lanes: Map<string, HeldLane[]> = new Map(),
-): Promise<FleetSessions> {
+): Promise<FleetSessions & { facts: SessionFacts }> {
   const bySession = new Map(files.snapshots.map((s) => [s.sessionId, s]));
   const liveIds = new Set(active.sessions.map((s) => s.id));
   const endedIds = new Set(active.recentlyEnded.map((s) => s.id));
-  const { join, quietRows, lookupOk } = await joinSnapshots(bySession, liveIds, endedIds, lookupRows);
+  const facts = new Map([...active.sessions, ...active.recentlyEnded].map((s) => [s.id, factOf(s.projectKey, endedIds.has(s.id), s.liveSecondsAgo, nowMs)]));
+  const { join, quietRows, lookupOk } = await joinSnapshots(bySession, liveIds, endedIds, async (ids) => {
+    const rows = await lookupRows(ids);
+    for (const id of rows === null ? [] : ids) {
+      const row = rows?.get(id);
+      facts.set(id, row ? factOf(row.projectKey, row.hasEnded, row.quietSeconds, nowMs) : NO_ROW);
+    }
+    return rows;
+  });
   // One read for the live sessions and the quiet rows, by id (never a folder listing).
   const names = await readSessionNames([...liveIds, ...quietRows.keys()]);
 
@@ -386,7 +410,7 @@ export async function getFleetSessions(
   }
   ready.sort((a, b) => b.ageSeconds - a.ageSeconds || a.sessionId.localeCompare(b.sessionId));
 
-  return { cards, ready, join, prs: buildPrRows(watching), quietAsksRead: lookupOk };
+  return { cards, ready, facts, join, prs: buildPrRows(watching), quietAsksRead: lookupOk };
 }
 
 /** `SELECT count(*) FROM agentic_os.lane WHERE state = 'active'`. Throws when the query fails. */

@@ -5,7 +5,9 @@
  * AGENTIC_OS_NOTES_FILE, else ~/.claude/state/pages/today-notes.json), so its Open taps group read "not checked". This script copies the notes
  * there after the build passed, and it checks them first with the build's own rules:
  *   - a clock time typed in a field stops the save (typedTimes of build-pages.mjs): every time on a page comes from the facts;
- *   - open_taps is a list of { text, recommendation? } objects, the shape scripts/pages/today-render.mjs:71 reads, and asks is a map;
+ *   - open_taps is a list of { text, recommendation? } objects, the shape scripts/pages/today-render.mjs reads, and asks is a map. A row may also hold
+ *     id, kind, when and condition (openTapsProblem of today-render.mjs), and ends_after_hours, a length. The save turns the length into `until`,
+ *     epoch milliseconds from its own clock: the model types no time, so a typed `until` is refused;
  *   - every string passes the listed-id mask (scrubDeep, readIdList): a listed id never reaches the file;
  *   - the file carries `day`, the day of the facts (facts.day.date). The model cannot set it: a typed day is replaced. The home reads notes
  *     as current only when their day equals the day of the facts it shows, so yesterday's taps never read as today's.
@@ -24,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { readIdList } from '../coordination/board-mask.mjs';
 import { loadLists, scanText } from '../coordination/scan-listed.mjs';
 import { primaryRoot, scrubDeep, typedTimes, loadV1 } from './build-pages.mjs';
-import { headlineProblems } from './today-render.mjs';
+import { headlineProblems, openTapsProblem } from './today-render.mjs';
 import { checkV1Notes, stampV1Notes } from './v1/v1-render.mjs';
 
 const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -58,7 +60,13 @@ function shapeProblem(notes) {
     if (tap.recommendation !== undefined && typeof tap.recommendation !== 'string') return `open_taps[${i}].recommendation must be text`;
   }
   if (notes.asks !== undefined && !isRecord(notes.asks)) return 'asks must be an object of laneId: recommendation';
-  return null;
+  return openTapsProblem(notes.open_taps);
+}
+
+/** An open tap with its typed length turned into the time when the row ends. A row with no length has no end. */
+function withEnd(tap, nowMs) {
+  const { ends_after_hours: hours, ...row } = tap;
+  return hours === undefined ? row : { ...row, until: Math.round(nowMs + hours * 3_600_000) };
 }
 
 /**
@@ -79,10 +87,11 @@ function decisionsProblem(notes, facts) {
 }
 
 /**
- * Check the notes and save them. { notes, facts, out } are file paths; `ids` is the listed-id list (a test passes its own; a run reads it).
+ * Check the notes and save them. { notes, facts, out } are file paths; `ids` is the listed-id list (a test passes its own; a run reads it). `nowMs` is the
+ * clock of the save: the end of a row with a typed length counts from it.
  * Returns { code: 0, out, taps, day, masked } or { code: 1, err }, err one line. Nothing is written on code 1.
  */
-export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, lists, root, env = process.env, v1 = null }) {
+export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, lists, root, env = process.env, v1 = null, nowMs = Date.now() }) {
   let notes; let facts;
   try { notes = readJson(notesFile); } catch { return { code: 1, err: 'save-notes: the notes file is missing or not JSON' }; }
   try { facts = readJson(factsFile); } catch { return { code: 1, err: 'save-notes: the facts file is missing or not JSON' }; }
@@ -109,8 +118,9 @@ export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, lists,
     if (list === undefined) list = readIdList(path.resolve(root || primaryRoot()));
   } catch { return { code: 1, err: 'save-notes: the listed-id list could not be read; nothing saved' }; }
   // The facts clock stamps the notes. A typed as-of is replaced, like a typed day. It is stored as epoch milliseconds, a number with no clock
-  // text, so a saved file that goes back into the build or into save-notes does not trip the typed-time check.
-  const stamped = { ...notes, day };
+  // text, so a saved file that goes back into the build does not trip the typed-time check. A saved file with a row that has an end cannot be
+  // saved again: `until` is refused as typed, and the seat types the length again, because the old length would start a second time.
+  const stamped = { ...notes, open_taps: notes.open_taps.map((tap) => withEnd(tap, nowMs)), day };
   delete stamped.asof;
   const asofMs = isRecord(facts.asof) ? Date.parse(facts.asof.iso) : NaN;
   if (Number.isFinite(asofMs)) stamped.asof = asofMs;

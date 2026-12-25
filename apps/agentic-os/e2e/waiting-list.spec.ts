@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { buildDayReaders } from '../src/lib/day-readers';
-import { buildWaitingList } from '../src/lib/waiting-list';
+import { buildWaitingList, textHash } from '../src/lib/waiting-list';
 
 /**
  * Card agentic-os-shell: the Waiting for you list of the home page. Pure function, no server, no database.
@@ -24,6 +24,11 @@ import { buildWaitingList } from '../src/lib/waiting-list';
  *   9 an unhealthy lane export (rows present, source not ok or missing) reads as "none waiting"
  *   10 an open tap in the real object shape is dropped while the group reads as checked
  *   11 a lane id named like an Object member (constructor, toString, __proto__) gets an inherited value as its recommendation
+ * Card app-home-page, the fields of an open tap:
+ *   T1 the hash of a text changes with its line breaks, or is no 8 hex characters
+ *   T2 a field that the list does not know hides the row, or goes out as if it were known
+ *   T3 two rows with one id become one row on the page (a key that stands twice)
+ *   T4 a text over the title length is lost behind the cut
  */
 
 const ASK = (id: string, age: number, band: string | null = 'P2') => ({ id, title: `Title of ${id}`, band, age_days: age });
@@ -53,6 +58,34 @@ const DECISIONS = [
   { id: 'review-1', area: 'review', q: 'Add READY-from-engine?', r: 'Yes, flip card P2.' },
   { id: 'aos-0', area: 'aos', q: 'Start the cockpit at logon?', r: 'Yes.', decided: false },
 ];
+
+const tapRows = (open_taps: unknown[]) => buildWaitingList({ facts: FACTS_TODAY, notes: { day: TODAY, open_taps }, decisions: null }).groups[1].items;
+
+test('T1 the hash of a text is 8 hex characters, and only its words count', () => {
+  expect(textHash('Start the drive copy')).toMatch(/^[0-9a-f]{8}$/);
+  expect(textHash('  Start the\n drive\tcopy ')).toBe(textHash('Start the drive copy'));
+  expect(new Set(['', 'a', 'b', 'ab', 'ba', 'é', 'Ω', 'Start the drive copy.'].map(textHash)).size).toBe(8);
+});
+
+test('T2 a bad field is left out and its row stays', () => {
+  const [bad, good] = tapRows([
+    { text: 'One', id: 'has a space', kind: 'merge', when: 'soon', condition: 4, until: '2026-12-02T10:00:00Z' },
+    { text: 'Two', id: 'land:1201', kind: 'question', when: 'now', condition: 'on GO', until: 1_796_000_000_000 },
+  ]);
+  expect(bad).toEqual({ id: `typed:${textHash('One')}`, title: 'One', band: null, ageDays: null });
+  expect(good).toMatchObject({ id: 'land:1201', kind: 'question', when: 'now', condition: 'on GO', until: 1_796_000_000_000 });
+});
+
+test('T3 two rows with one id are two rows with two keys', () => {
+  const ids = tapRows([{ text: 'Same' }, { text: 'Same' }, { text: 'A', id: 'todo:x' }, { text: 'B', id: 'todo:x' }]).map((row) => row.id);
+  expect(ids).toEqual([`typed:${textHash('Same')}`, `typed:${textHash('Same')}:2`, 'todo:x', 'todo:x:2']);
+});
+
+test('T4 a cut title has the whole text beside it', () => {
+  const long = 'word '.repeat(60).trim();
+  const [cut, short] = tapRows([{ text: long }, { text: 'Short' }]);
+  expect([cut.title.length, cut.full, short.full]).toEqual([160, long, undefined]);
+});
 
 test('1 lane asks keep their order, age and band', () => {
   const list = buildWaitingList({ facts: FACTS, notes: null, decisions: null });
@@ -288,4 +321,33 @@ test('19 a lane id named like an Object member is hidden only by its own entry',
   expect(laneIds(tapsOf(facts, marks({})))).toEqual(ids);
   const own = JSON.parse(`{"day": "${TODAY}", "decisions": {"constructor": {"action": "none"}, "__proto__": {"action": "none"}}}`);
   expect(laneIds(tapsOf(facts, own))).toEqual(['toString']);
+});
+
+/*
+ * Card app-home-page, test 13: a typed row may carry id, kind, when, condition and until. The Home list needs them; the old form stays good.
+ * Ways it can fail:
+ *   20 a row of the old form (text and recommendation only) is dropped or gets an id from its place; a new field is lost, or a value that the app does not know goes on
+ */
+test('20 a typed row of the old form still shows, and the new fields of a row are kept', () => {
+  // Breaks when the reader asks for the new fields, when it copies only text and recommendation, or when the id is tap-1.
+  const until = Date.parse('2026-12-02T21:30:00.000Z');
+  const rows = buildWaitingList({
+    facts: FACTS_TODAY, decisions: null,
+    notes: { day: TODAY, open_taps: [
+      { text: 'Pick the color of the chart', recommendation: 'Blue' },
+      { text: 'Pick the review of the chart card', recommendation: 'Free review', id: 'review:23', kind: 'question', when: 'now', condition: 'after the tests are green', until },
+      { text: 'Read the plan', kind: 'maybe', when: 'some day' },
+    ] },
+  }).groups.find((g) => g.id === 'open-taps');
+  expect(rows).toMatchObject({ checked: true });
+  const items = rows?.items ?? [];
+  expect(items.map((i) => [i.title, i.recommended])).toEqual([['Pick the color of the chart', 'Blue'], ['Pick the review of the chart card', 'Free review'], ['Read the plan', undefined]]);
+  expect(items[0].id).toMatch(/^typed:[0-9a-f]{8}$/);
+  expect(items[1]).toMatchObject({ id: 'review:23', kind: 'question', when: 'now', condition: 'after the tests are green' });
+  // The contract names the field and not its form: a number of milliseconds or ISO text gives the same time.
+  const saved = (items[1] as { until?: number | string }).until;
+  expect(typeof saved === 'string' ? Date.parse(saved) : saved).toBe(until);
+  // A word that is not on the list of the contract is no kind, and the row stays.
+  const odd = items[2] as { kind?: unknown; when?: unknown };
+  expect([odd.kind ?? null, odd.when ?? null]).toEqual([null, null]);
 });

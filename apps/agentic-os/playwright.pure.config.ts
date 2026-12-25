@@ -17,6 +17,8 @@ export default defineConfig({
     'lane-coord-drift.spec.ts',
     // card fleet-floor-card-step-ask: the step text and the ask text of each card
     'card-step-ask.spec.ts',
+    // card app-home-page, step 2: small tests of the builder (the lines, the tap log, the notes of a lane, the masked ids)
+    'home-parts.spec.ts',
     'keel-model.spec.ts',
     'keel-history.spec.ts',
     'pr-feed-parse.spec.ts',
@@ -88,6 +90,9 @@ export default defineConfig({
     'session-reads.spec.ts',
     // card board-mcp-p2-app-read-only: the /board page loads the board modules at run time
     'board-view.spec.ts',
+    // card app-home-page: the item list of Home, and its sentence (the DB twin home-lane-asks-db runs in the main config)
+    'home-items.spec.ts',
+    'home-sentence.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,

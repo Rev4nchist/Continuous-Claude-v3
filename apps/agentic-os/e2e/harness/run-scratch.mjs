@@ -31,6 +31,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createCancellation } from './cancel.mjs';
+import { seedHomeLanes } from './home-fixture.mjs';
 import { seedKeel } from './keel-fixture.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -84,6 +85,8 @@ function run(command, args, options) {
 // Match explicit spec paths only. Fleet regression runs may opt into the same live roster.
 const keel = process.env.AGENTIC_OS_KEEL_FIXTURE === '1' ||
   passthrough.some(arg => /(?:^|[\\/])keel(?:-recovery)?\.spec\.ts(?::\d+){0,2}$/.test(arg));
+// The lanes of e2e/home-lane-asks-db.spec.ts (card app-home-page) would change the counts of the other specs: seeded only when that spec is named.
+const home = passthrough.some((arg) => /(?:^|[\\/])home-lane-asks-db\.spec\.ts(?::\d+){0,2}$/.test(arg));
 
 // --- the seed of e2e/readers-db.spec.ts: ids are fixed names, so the spec env can name them -------------------------
 const OWNER_SID = randomUUID(); // the full owner id: the spec asserts it never reaches the snapshot
@@ -333,10 +336,12 @@ async function main() {
     if (keel) keelDir = mkdtempSync(join(resolve(tmpdir()), 'agentic-os-keel-'));
     const files = fixtureFiles(nowMs, inbox, keelDir);
     const keelEnv = keel ? await seedKeel(client, scratch.assertScratchUrl(url), OWNER_SID, keelDir, nowMs) : {};
+    const homeEnv = home ? await seedHomeLanes(client, scratch.assertScratchUrl(url), nowMs) : {};
     if (keel) out('KEEL scratch schema checked. Seeded six active builders, Seat, quiet and ended controls.');
     const env = {
       ...process.env,
       ...keelEnv,
+      ...homeEnv,
       AGENTIC_OS_DATABASE_URL: url, AGENTIC_OS_INDEXER_DATABASE_URL: '', NEXT_TELEMETRY_DISABLED: '1',
       AGENTIC_OS_DECISIONS_FILE: files.decisionsFile, E2E_RD_DECISIONS_FILE: files.decisionsFile, AGENTIC_OS_TASKS_FILE: files.tasksFile,
       E2E_RD_OWNER_SID: OWNER_SID, AGENTIC_OS_LISTED_ID_ROOT: files.listRoot,
