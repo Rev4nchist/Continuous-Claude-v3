@@ -13,12 +13,11 @@ import type { OpenItem } from './HomePage';
 /** The voice of the page: the sentence, what was not read, and the questions (card app-home-page, look 4). */
 
 const HIDDEN_QUESTION = 'A question may be waiting in a session.';
-const GONE = 'This is gone. It was answered or it moved.';
 
-/** The line for an item that is in no list any more. */
-export const Gone = () => (
+/** The line for an item that the list does not hold. */
+export const Gone = ({ text }: { text: string }) => (
   <p className={s.gone} data-testid="home-item-gone">
-    {GONE}
+    {text}
   </p>
 );
 
@@ -102,8 +101,8 @@ type VoiceProps = {
   view: HomeView;
   /** The app does not answer, so all of this is the state of the last good read. */
   stopped: boolean;
-  /** The address names an item that no list holds. */
-  gone: boolean;
+  /** The words for an address with an item that no list holds. Null: there is none. */
+  gone: string | null;
   onOpen: OpenItem;
 };
 
@@ -114,7 +113,7 @@ export const HomeVoice = memo(function HomeVoice({ view, stopped, gone, onOpen }
         {view.sentence}
       </h1>
       <NotRead view={view} stopped={stopped} />
-      {gone && <Gone />}
+      {gone !== null && <Gone text={gone} />}
       <Questions view={view} onOpen={onOpen} />
     </>
   );

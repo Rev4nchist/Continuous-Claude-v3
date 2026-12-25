@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 
-import { ageText, groupTitle, itemAddress, itemFacts, itemLinkText } from '@/lib/home-page';
+import { ageText, groupTitle, isCut, itemAddress, itemFacts, itemLinkText } from '@/lib/home-page';
 import type { HomeItem as Item } from '@/lib/home-types';
 import { cn } from '@/lib/utils';
 
@@ -71,8 +71,8 @@ function Head({ item, readAt }: { item: Item; readAt: string }) {
 
 type ItemProps = {
   item: Item;
-  /** The item left the list while it was open. Its last text stays, and one line says so. */
-  gone: boolean;
+  /** The words for an item that left the list while it was open: its last text stays. Null: the list holds it. */
+  gone: string | null;
   readAt: string;
   onClose: () => void;
 };
@@ -93,8 +93,6 @@ function usePane(id: string, sheet: boolean, onClose: () => void) {
 
 function Pane({ item, gone, readAt, sheet, onClose }: ItemProps & { sheet: boolean }) {
   const { pane, title } = usePane(item.id, sheet, onClose);
-  // The server cut the sentence, and the whole text stands right below it: two rows of the title are enough.
-  const cut = item.sentence.endsWith('\u2026') && item.detail !== null;
   return (
     <dialog
       ref={pane}
@@ -110,8 +108,8 @@ function Pane({ item, gone, readAt, sheet, onClose }: ItemProps & { sheet: boole
           <Head item={item} readAt={readAt} />
           <button type="button" className={s.shut} data-testid="home-item-close" onClick={onClose}>Close</button>
         </div>
-        {gone && <Gone />}
-        <h2 ref={title} id="home-item-title" className={cn(cut && s.cut)} tabIndex={-1} data-testid="home-item-title">
+        {gone !== null && <Gone text={gone} />}
+        <h2 ref={title} id="home-item-title" className={cn(isCut(item) && s.cut)} tabIndex={-1} data-testid="home-item-title">
           {item.sentence}
         </h2>
         <Details item={item} readAt={readAt} />

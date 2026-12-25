@@ -5,7 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 
 import { useLiveData } from '@/hooks/useLiveData';
-import { findItem, footText, HOME_MENU, openItemAddress } from '@/lib/home-page';
+import { findItem, footText, goneText, HOME_MENU, openItemAddress } from '@/lib/home-page';
 import type { HomeItem as Item, HomeView } from '@/lib/home-types';
 import { cn } from '@/lib/utils';
 
@@ -103,12 +103,13 @@ const TopLine = memo(function TopLine() {
 
 const Book = memo(function Book({ view, stopped }: { view: HomeView; stopped: boolean }) {
   const { item, gone, open, close } = useOpenItem(view);
+  const line = gone ? goneText(view.problems, item?.source ?? null) : null;
   return (
     <>
       <main className={s.book}>
         <div className={cn(s.voice, item && s.reading)}>
-          <HomeVoice view={view} stopped={stopped} gone={gone && !item} onOpen={open} />
-          {item && <HomeItem item={item} gone={gone} readAt={view.read_at} onClose={close} />}
+          <HomeVoice view={view} stopped={stopped} gone={item ? null : line} onOpen={open} />
+          {item && <HomeItem item={item} gone={line} readAt={view.read_at} onClose={close} />}
         </div>
         <HomeIndex view={view} openId={item?.id ?? null} onOpen={open} />
       </main>

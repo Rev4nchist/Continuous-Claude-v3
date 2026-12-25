@@ -14,10 +14,11 @@ import { AT_1631, group, item, SAMPLES, SHOWN, type Shown, unread, withGroups } 
  * Ways the page can be wrong:
  *   5  it builds a second sentence            6  a number opens another number of rows      7  what was not read reads as "none" or as a number
  *   8  an item does not open, Back leaves it open, the focus is lost                        9  a new list closes what Dave reads
+ *   8c a second item needs two Backs      8d a reload makes Close forget its step      8e Close does nothing, for ever      9c "gone" with no whole read
  *   10 the app does not answer and the page looks calm                                      11 a text of the list becomes markup, a link or code
  *   12 the page scrolls sideways, a target is too small, the question is under the fold     13 the page writes, or asks another host
  *   14 the server draws another sentence than /api/home gives                               15 a page of the app is not in the menu
- * 8b, 9b and 15 come from the rulings in section 9 of the contract.
+ * 8b, 9b and 15 come from the rulings in section 9 of the contract, and 8c, 8d, 8e and 9c from section 10.
  */
 
 /** The page must write Central time in every browser, so this one stands far away. `hasTouch`: test 8 taps. */
@@ -170,7 +171,9 @@ test('7 what was not read never reads as "none" or as a number, and the page say
 // ---------------------------------------------------------------- 8
 
 const GONE = 'This is gone. It was answered or it moved.';
-const itemInAddress =(page: Page) => { const { pathname, searchParams } = new URL(page.url()); return [pathname, searchParams.get('item')]; };
+/** The same place, when a source was not read: nobody knows whether the item still waits. */
+const NOT_SURE = 'Not in the list now, and not everything was read. It can still wait.';
+const itemInAddress = (page: Page) => { const { pathname, searchParams } = new URL(page.url()); return [pathname, searchParams.get('item')]; };
 
 async function expectOpen(page: Page, { id, sentence }: { id: string; sentence: string }): Promise<void> {
   await expect(page.getByTestId('home-item-title')).toHaveText(sentence);
@@ -217,6 +220,61 @@ test('8b an item that is gone says so, and the page stays usable', async ({ page
   await itemRow(page, LAND.id).tap();
   await expectOpen(page, LAND);
   await expect(page.getByTestId('home-item-gone')).toHaveCount(0);
+});
+
+const SHEET = 'on the phone the sheet covers the rows, so no second item can open over the first';
+
+test('8c a second item takes the place of the first one, and one Back closes it', async ({ page }, testInfo) => {
+  // Breaks when each item adds its own step to the history: then Back shows the first item again.
+  test.skip(testInfo.project.name === 'phone', SHEET);
+  await openHome(page, SAMPLES.now);
+  await page.getByTestId('home-question').tap();
+  await expectOpen(page, QUESTION);
+  await itemRow(page, LAND.id).tap();
+  await expectOpen(page, LAND);
+  await page.goBack();
+  await expectClosed(page);
+  await expect(itemRow(page, LAND.id), 'the focus is on the row of the second item').toBeFocused();
+});
+
+/** The place in the history of the tab. Close must go back to the step before the item, not leave a second one with the same page. */
+const stepOf = (page: Page): Promise<number> => page.evaluate(() => (window as unknown as { navigation: { currentEntry: { index: number } } }).navigation.currentEntry.index);
+
+test('8d after a reload, Close still goes back to the step before the item', async ({ page }) => {
+  // Breaks when the page keeps in its own memory that it opened the item: a reload empties that memory, and then Close adds nothing but a copy of the page.
+  await openHome(page, SAMPLES.now);
+  const before = await stepOf(page);
+  await page.getByTestId('home-question').tap();
+  await expectOpen(page, QUESTION);
+  expect(await stepOf(page), 'opening adds one step').toBe(before + 1);
+  await page.reload();
+  await expectOpen(page, QUESTION);
+  await page.getByTestId('home-item-close').tap();
+  await expectClosed(page);
+  expect(await stepOf(page), 'Close takes the step back').toBe(before);
+});
+
+test('8e Close and Escape work when the item of the address comes back while another one is open', async ({ page }, testInfo) => {
+  // Breaks when the page waits for a new id to know that its step back is done: here the step before has the same id, so it waits for ever.
+  test.skip(testInfo.project.name === 'phone', SHEET);
+  const withoutLand = withGroups(SAMPLES.now, [group('merge', [])], { sentence: 'One question waits here, and no more.' });
+  for (const leave of [() => page.getByTestId('home-item-close').tap(), () => page.keyboard.press('Escape')]) {
+    const given = await openHome(page, withoutLand, `/home?item=${encodeURIComponent(LAND.id)}`);
+    await expect(page.getByTestId('home-item-gone')).toHaveText(GONE);
+    await page.getByTestId('home-question').tap();
+    await expectOpen(page, QUESTION);
+    given.view = SAMPLES.now;
+    await expect(say(page)).toHaveText(SAMPLES.now.sentence, { timeout: 15_000 });
+    await itemRow(page, LAND.id).tap();
+    await expectOpen(page, LAND);
+    await leave();
+    await expectClosed(page);
+    // And the next item opens and closes too.
+    await page.getByTestId('home-question').tap();
+    await expectOpen(page, QUESTION);
+    await leave();
+    await expectClosed(page);
+  }
 });
 
 // ---------------------------------------------------------------- 9
@@ -274,6 +332,24 @@ test('9b an open item that leaves the list stays open with its text, and says th
   await page.getByTestId('home-item-close').tap();
   await expectClosed(page);
   await expect(page.getByTestId('home-question'), 'the new list has no question').toHaveCount(0);
+});
+
+test('9c an item that the list does not hold is not called gone while its source was not read', async ({ page }) => {
+  // Breaks when the page takes "not in this list" for "answered": then a question that still waits looks settled.
+  const given = await openHome(page, SAMPLES.now);
+  await page.getByTestId('home-question').tap();
+  await expectOpen(page, QUESTION);
+  const line = page.getByTestId('home-item').getByTestId('home-item-gone');
+  given.view = SAMPLES.broken; // the questions were not read
+  await expect(say(page)).toHaveText(SAMPLES.broken.sentence, { timeout: 15_000 });
+  await expectOpen(page, QUESTION);
+  await expect(line).toHaveText(NOT_SURE);
+  given.view = ANSWERED; // everything was read, and it is not there
+  await expect(line, 'the claim of a whole read').toHaveText(GONE, { timeout: 15_000 });
+
+  await openHome(page, SAMPLES.broken, '/home?item=ask%3A00000000%3Agone');
+  await expect(page.getByTestId('home-item-gone'), 'an unknown id').toHaveText(NOT_SURE);
+  await expect(page.getByTestId('home-item')).toHaveCount(0);
 });
 
 // ---------------------------------------------------------------- 10

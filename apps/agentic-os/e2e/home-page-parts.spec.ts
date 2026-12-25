@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { asker, dataAge, footText, indexLines, itemFacts, itemLinkText, lineParts, questionHidden, rowNote, sectionRows } from '../src/lib/home-page';
+import { asker, dataAge, footText, goneText, indexLines, isCut, itemFacts, itemLinkText, lineParts, problemsText, questionHidden, rowNote, sectionRows } from '../src/lib/home-page';
 import type { HomeGroup, HomeGroupKey, HomeItem } from '../src/lib/home-types';
 
 /**
@@ -15,6 +15,11 @@ import type { HomeGroup, HomeGroupKey, HomeItem } from '../src/lib/home-types';
  *   6 the second half of a long section line is lost
  *   7 a session with no name cannot be found
  *   8 a fact that does not exist shows as an empty line, or a dialog says that its words came from a note
+ *   9 (no failure of its own: the last line, the note of a row and the words of a link)
+ *  10 the page says "It was answered" about an item whose source nobody could read, so a question that waits looks settled
+ *  11 a title that somebody typed with "..." at its end loses its words, although no other place on the page holds them
+ *  12 one name stands in the line two times, with two reasons
+ *  13 a lane mark sends Dave to "the session that asks", and no session asked
  */
 
 const READ = '2026-12-25T15:49:00.000Z';
@@ -94,4 +99,42 @@ test('9 the last line, the note of a row and the words of a link', () => {
   expect(rowNote(item('t', 'todo', { when: 'now', condition: 'At the computer', since: READ }), READ)).toBe('just now');
   expect(itemLinkText(item('land:7', 'merge', { opens: { section: 'pulls', ref: '7' } }))).toBe('Open pull request 7 on GitHub');
   expect(itemLinkText(item('typed:1', 'todo', { opens: { section: 'pulls', ref: null } }))).toBe('Open Pull requests');
+});
+
+test('10 an item is gone only when its source was read whole, and an unknown id only when everything was', () => {
+  const GONE = 'This is gone. It was answered or it moved.';
+  const NOT_SURE = 'Not in the list now, and not everything was read. It can still wait.';
+  const problems = [{ name: 'Open questions', text: 'read in part' }, { name: 'Spend', text: 'not read yet' }];
+  expect(goneText(problems, 'Open questions')).toBe(NOT_SURE);
+  expect(goneText(problems, 'Spend')).toBe(NOT_SURE);
+  expect(goneText(problems, 'Lane marks'), 'its own source was read whole').toBe(GONE);
+  expect(goneText(problems, null), 'nobody knows the source of an unknown id').toBe(NOT_SURE);
+  expect(goneText([], 'Open questions')).toBe(GONE);
+  expect(goneText([], null)).toBe(GONE);
+});
+
+test('11 a title is cut only when the detail starts with the same words', () => {
+  expect(isCut({ sentence: 'Should the report wait\u2026', detail: 'Should the report wait for the server?' })).toBe(true);
+  expect(isCut({ sentence: 'Should the report wait\u2026', detail: 'Should the report wait for the server?\nLane a/b, Title: note' })).toBe(true);
+  expect(isCut({ sentence: 'Wait for the word\u2026', detail: 'The seat sends it in the evening.' }), 'somebody typed the dots').toBe(false);
+  expect(isCut({ sentence: 'Wait for the word\u2026', detail: null })).toBe(false);
+  expect(isCut({ sentence: 'Is it fine?', detail: 'Is it fine to go on?' }), 'the server did not cut it').toBe(false);
+});
+
+test('12 a name shows once, with the reason that is not "read in part"', () => {
+  const part = { name: 'Pull requests', text: 'read in part' };
+  const not = { name: 'Pull requests', text: 'not read since 16:31' };
+  const other = { name: 'Lane marks', text: 'read in part' };
+  expect(problemsText([part, other, not])).toBe('Not fully read: Pull requests (not read since 16:31), Lane marks (read in part)');
+  expect(problemsText([not, other, part])).toBe('Not fully read: Pull requests (not read since 16:31), Lane marks (read in part)');
+  expect(problemsText([part, part])).toBe('Not fully read: Pull requests (read in part)');
+});
+
+test('13 a lane mark names the place where Dave answers it, also when it is old', () => {
+  const place = (one: HomeItem) => itemFacts(one, READ).find(({ name }) => name === 'Where you answer')?.text;
+  const words = 'In the session that holds this lane. When none holds it: in the session of the seat. This page only reads.';
+  expect(place(item('lane:board/card', 'question', { section: 'lanes' }))).toBe(words);
+  expect(place(item('lane:board/card', 'old', { section: 'lanes' }))).toBe(words);
+  expect(place(item('stall:start-no-end:card', 'stall', { section: 'lanes' })), 'a stall is no question').toBeUndefined();
+  expect(place(item('q-1', 'question', { section: 'seat' }))).toBe('In the session of the seat. This page only reads.');
 });

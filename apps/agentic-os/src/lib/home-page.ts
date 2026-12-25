@@ -130,6 +130,11 @@ export function questionHidden(groups: readonly HomeGroup[]): boolean {
   return group === undefined || group.state === 'failed' || (group.state === 'part' && group.items.length === 0);
 }
 
+/**
+ * The line for an item that the list does not hold. `source`: the one of the open item. Null: no list of this visit held the id, so its source is not known.
+ */
+export const goneText = (_problems: HomeView['problems'], _source: string | null): string => 'This is gone. It was answered or it moved.';
+
 export const readTime = (readAt: string): string => timeOf(readAt, readAt) ?? 'an unknown time';
 export const footText = ({ read_at, silent }: Pick<HomeView, 'read_at' | 'silent'>): string =>
   `Read at ${readTime(read_at)}.${silent.length > 0 ? ` Not seen here: ${silent.join(', ')}.` : ''}`;
@@ -199,6 +204,9 @@ export function asker({ answer_in, section }: Pick<HomeItem, 'answer_in' | 'sect
   if (answer_in !== null) return `${answer_in.name ?? `Session ${answer_in.handle}`} asks`;
   return section === 'seat' ? 'The seat asks' : section === 'lanes' ? 'A lane asks' : 'A session asks';
 }
+
+/** True when the server cut the sentence and the whole text stands in `detail`: then two rows of the title are enough. */
+export const isCut = ({ sentence, detail }: Pick<HomeItem, 'sentence' | 'detail'>): boolean => sentence.endsWith('\u2026') && detail !== null;
 
 /** The small words at the right of a row: the condition of a later to do, else the age. */
 export const rowNote = (item: HomeItem, readAt: string): string | null =>
