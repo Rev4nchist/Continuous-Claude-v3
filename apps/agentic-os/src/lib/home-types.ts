@@ -10,6 +10,8 @@ export const HOME_GROUPS = ['question', 'merge', 'todo', 'stall', 'old'] as cons
 export const HOME_SECTIONS = ['lanes', 'sessions', 'pulls', 'seat', 'projects', 'spend', 'clock'] as const;
 export type HomeGroupKey = (typeof HOME_GROUPS)[number];
 export type HomeSectionKey = (typeof HOME_SECTIONS)[number];
+/** Data that is older than this is not "now": the line that shows it says its time. Another program writes the feed of the pull requests every 15 minutes. */
+export const DATA_NOW_MS = 5 * 60_000;
 
 // ---------------------------------------------------------------- the answer
 
@@ -48,7 +50,10 @@ export type HomeGroup = {
   key: HomeGroupKey;
   /** ok: all its sources were read whole. part: something is missing. failed: no source that gives items was read. */
   state: 'ok' | 'part' | 'failed';
-  /** The last time when all sources that give items to this group were read. Null: not since the server started. */
+  /**
+   * The time of the data: the oldest one of the sources that give items to this group. When a source failed, its last good read. Null: not since the
+   * server started.
+   */
   last_ok: string | null;
   /** The number of `items`, and null when the state is failed. Never 0 for "not known". */
   count: number | null;

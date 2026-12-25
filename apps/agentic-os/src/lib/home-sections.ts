@@ -1,5 +1,5 @@
 import { centralTime } from './home-sentence';
-import { HOME_SECTIONS, type HomeFacts, type HomeGroup, type HomeItem, type HomeRead, type HomeSection, type HomeSectionKey, type HomeSources, type HomeView } from './home-types';
+import { DATA_NOW_MS, HOME_SECTIONS, type HomeFacts, type HomeGroup, type HomeItem, type HomeRead, type HomeSection, type HomeSectionKey, type HomeSources, type HomeView } from './home-types';
 
 /**
  * The seven lines of Home, and the list of what was not read (card app-home-page). PURE: no file, no clock, no server.
@@ -118,6 +118,10 @@ function itemLine(key: HomeSectionKey, items: readonly HomeItem[], limit: Limit)
   return stalls > 0 ? { state: 'stall', line: stuck } : null;
 }
 
+/** " at 16:41" behind the words about pull requests when their feed is not of now. A line with no fact gets no time. */
+const feedTime = (key: HomeSectionKey, line: string, atMs: number, nowMs: number): string =>
+  (key === 'pulls' && line !== NOT_WHOLE && nowMs - atMs > DATA_NOW_MS ? ` at ${centralTime(atMs, nowMs)}` : '');
+
 export function homeSections(sources: HomeSources, groups: readonly HomeGroup[]): HomeSection[] {
   const { facts, feedRepo, nowMs } = sources;
   return HOME_SECTIONS.map((key) => {
@@ -132,7 +136,9 @@ export function homeSections(sources: HomeSources, groups: readonly HomeGroup[])
     const found = itemLine(key, mine, limitOf(fact.partial, sources));
     const { line, scope, more, warn } = plain;
     const base = { key, scope, at: isoOf(fact.atMs), items };
-    return found ? { ...base, ...found, more: [line, ...more] } : { ...base, line, state: warn ? 'stall' : 'plain', more };
+    const shown = found?.line ?? line;
+    const words = shown + feedTime(key, shown, fact.atMs, nowMs);
+    return found ? { ...base, state: found.state, line: words, more: [line, ...more] } : { ...base, line: words, state: warn ? 'stall' : 'plain', more };
   });
 }
 

@@ -1,6 +1,6 @@
 import { isDue } from './home-due';
 import { centralTime } from './home-sentence';
-import { HOME_GROUPS, HOME_SECTIONS, type HomeGroup, type HomeGroupKey, type HomeItem, type HomeSection, type HomeSectionKey, type HomeView } from './home-types';
+import { DATA_NOW_MS, HOME_GROUPS, HOME_SECTIONS, type HomeGroup, type HomeGroupKey, type HomeItem, type HomeSection, type HomeSectionKey, type HomeView } from './home-types';
 
 /**
  * What the Home page shows, from the answer of GET /api/home (card app-home-page, step 3). PURE: no file, no clock, no server, no browser.
@@ -72,6 +72,12 @@ export function groupRows({ items }: HomeGroup): GroupRows {
   return { open, rest: items.filter((item) => !open.includes(item)) };
 }
 
+/** " at 11:00" when the pull requests come from a feed that is not of now. The other groups are read at the time of the list. */
+function feedTime({ key, state, last_ok }: HomeGroup, readAt: string): string {
+  const old = key === 'merge' && state !== 'failed' && (passed(last_ok, readAt) ?? 0) > DATA_NOW_MS;
+  return old ? ` at ${timeOf(last_ok, readAt)}` : '';
+}
+
 /** The number of the rows behind a line, with the word that is true for every one of them. */
 function restText(key: HomeGroupKey, rest: HomeItem[]): string {
   const n = rest.length;
@@ -88,7 +94,7 @@ export function groupWord(group: HomeGroup, readAt: string): GroupWord | null {
     const since = timeOf(group.last_ok, readAt);
     return { kind: 'not_checked', text: since === null ? 'not checked yet' : `not checked since ${since}` };
   }
-  if (group.items.length === 0) return group.state === 'ok' ? { kind: 'none', text: 'none' } : { kind: 'part', text: 'not everything was read' };
+  if (group.items.length === 0) return group.state === 'ok' ? { kind: 'none', text: `none${feedTime(group, readAt)}` } : { kind: 'part', text: 'not everything was read' };
   const { rest } = groupRows(group);
   return rest.length === 0 ? null : { kind: 'rest', text: restText(group.key, rest) };
 }
@@ -96,22 +102,24 @@ export function groupWord(group: HomeGroup, readAt: string): GroupWord | null {
 /** One line of the index: one group, or the empty groups that stand side by side (`groups` has more than one). */
 export type IndexLine = { groups: HomeGroup[]; title: string };
 
-const isEmpty = (group: HomeGroup): boolean => group.state === 'ok' && group.items.length === 0;
+/** Read whole, now, and empty: only such groups share one line "none". */
+const isEmpty = (group: HomeGroup, readAt: string): boolean => group.state === 'ok' && group.items.length === 0 && feedTime(group, readAt) === '';
 /** "Ready to merge, to do for you, stalls". The title of the old marks has a comma in it, so it gets another name in a row of names. */
 const joinedTitle = (groups: HomeGroup[]): string =>
   groups.length === 1 ? groupTitle(groups[0].key) : groups.map(({ key }, i) => (key === 'old' ? 'old marks' : i === 0 ? groupTitle(key) : groupTitle(key).toLowerCase())).join(', ');
 
 /** The groups under the sentence, in their order. The questions are not here: they stand under the sentence. */
-export function indexLines(groups: readonly HomeGroup[]): IndexLine[] {
+export function indexLines(groups: readonly HomeGroup[], readAt: string): IndexLine[] {
   const runs: HomeGroup[][] = [];
   for (const key of HOME_GROUPS.filter((one) => one !== 'question')) {
     const group = groups.find((one) => one.key === key);
     const last = runs.at(-1);
     if (!group) continue;
-    if (last && isEmpty(group) && last.every(isEmpty)) last.push(group);
+    if (last && [group, ...last].every((one) => isEmpty(one, readAt))) last.push(group);
     else runs.push([group]);
   }
-  return runs.map((run) => ({ groups: run, title: joinedTitle(run) }));
+  // With rows the time stands behind the name, because the line can have no word at its right side.
+  return runs.map((run) => ({ groups: run, title: joinedTitle(run) + (run[0].items.length > 0 ? feedTime(run[0], readAt) : '') }));
 }
 
 // ---------------------------------------------------------------- what was not read

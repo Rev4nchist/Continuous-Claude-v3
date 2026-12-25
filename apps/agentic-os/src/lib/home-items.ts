@@ -271,10 +271,11 @@ const FEEDS: Record<HomeGroupKey, { gives: SourceKey[]; closes: SourceKey[] }> =
 /** The state of a group says what an empty list means: only `ok` means that nothing is there. A group with a row (of an earlier day) is not failed. */
 function groupOf(key: HomeGroupKey, items: HomeItem[], sources: HomeSources): HomeGroup {
   const { gives, closes } = FEEDS[key];
-  const failed = gives.map((name): HomeRead<unknown> => sources[name]).flatMap((read) => (read.ok ? [] : [read.lastOkMs]));
+  const reads = gives.map((name): HomeRead<unknown> => sources[name]);
+  const failed = reads.flatMap((read) => (read.ok ? [] : [read.lastOkMs]));
   const whole = [...gives, ...closes].every((name) => { const read: HomeRead<unknown> = sources[name]; return read.ok && !read.partial; });
   const state = failed.length === gives.length && items.length === 0 ? 'failed' : whole ? 'ok' : 'part';
-  const lastOkMs = failed.length === 0 ? sources.nowMs : failed.includes(null) ? null : Math.min(...failed.map(Number));
+  const lastOkMs = failed.length === 0 ? Math.min(...reads.map((read) => (read.ok ? read.atMs : sources.nowMs))) : failed.includes(null) ? null : Math.min(...failed.map(Number));
   return { key, state, last_ok: isoOf(lastOkMs), count: state === 'failed' ? null : items.length, items };
 }
 

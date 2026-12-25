@@ -90,7 +90,7 @@ export const HomeIndex = memo(function HomeIndex(shared: Shared) {
   return (
     <div className={s.index}>
       <section className={s.part} aria-label="Right now">
-        {indexLines(view.groups).map((line) => (
+        {indexLines(view.groups, view.read_at).map((line) => (
           <Group key={line.groups[0].key} line={line} {...shared} />
         ))}
       </section>
