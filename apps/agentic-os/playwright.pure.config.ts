@@ -17,6 +17,8 @@ export default defineConfig({
     'lane-coord-drift.spec.ts',
     // card fleet-floor-card-step-ask: the step text and the ask text of each card
     'card-step-ask.spec.ts',
+    // card app-home-page, step 2: small tests of the builder (the lines, the tap log, the notes of a lane, the masked ids)
+    'home-parts.spec.ts',
     'keel-model.spec.ts',
     'keel-history.spec.ts',
     'pr-feed-parse.spec.ts',

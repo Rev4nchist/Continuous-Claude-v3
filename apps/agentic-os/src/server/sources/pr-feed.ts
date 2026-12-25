@@ -6,9 +6,11 @@ import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
 
 import { db } from '@/db';
+import type { HomePull } from '@/lib/home-types';
 import {
   buildPrFeedView,
   laneLookupKeys,
+  matchLane,
   parseOpenPrs,
   parsePrSpend,
   type LaneRef,
@@ -27,7 +29,7 @@ import { CLIP, str } from './state-files';
  * and each file fails alone. The dir is `AGENTIC_OS_LANE_DASH_DIR`, else `~/.claude/state/lane-dash`.
  *
  * The lane join is one SELECT (role agentic_os_app), board continuous-claude, keyed on the head refs and their last
- * segments. It returns lane id and branch only, and the branch never leaves this file: the view holds the lane id.
+ * segments. It returns lane id, branch and title. No view of the table holds the branch or the title: Home alone names a pull request with them (readHomePulls).
  * The table has about 200 rows and `id` is its primary key, so the plan is a small scan; the query runs only on the
  * Overview poll (mission-control.ts).
  */
@@ -60,20 +62,22 @@ async function readJson(name: 'open-prs' | 'pr-spend'): Promise<unknown> {
 /** Strip, redact and clip, the same as every other text the app shows. */
 const cleanLabel = (text: string): string | null => str(text, CLIP.label);
 
-async function lanesFor(feed: OpenPrFeed): Promise<{ lanes: LaneRef[]; status: PrFeedSnapshot['laneLookup'] }> {
+type LaneRow = LaneRef & { title: string | null };
+
+async function lanesFor(feed: OpenPrFeed): Promise<{ lanes: LaneRow[]; status: PrFeedSnapshot['laneLookup'] }> {
   const { refs, leaves } = laneLookupKeys(feed);
   if (refs.length === 0) return { lanes: [], status: 'skipped' };
   const list = (values: string[]) => sql.join(values.map((v) => sql`${v}`), sql`, `);
   const leafPart = leaves.length > 0 ? sql` OR l.id IN (${list(leaves)})` : sql``;
   try {
-    const { rows } = await db.execute<{ id: string; branch: string | null }>(sql`
-      SELECT l.id, l.branch
+    const { rows } = await db.execute<{ id: string; branch: string | null; title: string | null }>(sql`
+      SELECT l.id, l.branch, l.title
       FROM agentic_os.lane l
       WHERE l.project_key = ${BOARD}
         AND (l.branch IN (${list(refs)})${leafPart})
       LIMIT ${LANE_LOOKUP_LIMIT}
     `);
-    return { lanes: rows.map((r) => ({ id: r.id, branch: r.branch })), status: 'ok' };
+    return { lanes: rows.map((r) => ({ id: r.id, branch: r.branch, title: r.title })), status: 'ok' };
   } catch {
     return { lanes: [], status: 'failed' };
   }
@@ -85,6 +89,22 @@ async function lanesFor(feed: OpenPrFeed): Promise<{ lanes: LaneRef[]; status: P
  */
 export async function readOpenPrRows(): Promise<OpenPrFeed> {
   return parseOpenPrs(await readJson('open-prs'), cleanLabel);
+}
+
+/**
+ * The open pull requests for the item list of Home (card app-home-page), with what the join needs: the head, and the lane when exactly one matches. The feed
+ * holds no title on purpose (scripts/github/open-prs.mjs), so the title of that lane names the pull request, else its branch. Server only: home-items.ts
+ * masks each text. The feed comes with it, so that one read gives the rows, their age and their number. Never throws, as readOpenPrRows.
+ */
+export async function readHomePulls(): Promise<{ feed: OpenPrFeed; pulls: HomePull[] }> {
+  const feed = await readOpenPrRows();
+  const { lanes } = await lanesFor(feed);
+  const pulls = feed.rows.map((row): HomePull => {
+    const match = matchLane(row.headRef, lanes);
+    const lane = match.kind === 'one' ? lanes.find(({ id }) => id === match.id) : undefined;
+    return { pr: row.pr, head: row.head, draft: row.draft, ready: row.status === 'ok' ? row.ready : null, lane: lane ? { id: lane.id, title: lane.title ?? lane.id } : null, branch: row.headRef };
+  });
+  return { feed, pulls };
 }
 
 /** The table's data. Never throws: a failed lane lookup shows every lane as a dash. */
