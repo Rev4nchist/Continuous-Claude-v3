@@ -182,6 +182,16 @@ test('SK54: every git call has a timeout, and a call past the deadline is not st
   assert.ok(Date.now() - t1 < 200, 'no process was started');
 });
 
+// Card small-fixes-failed-runs. Way it can fail: a busy machine makes one git call take more than the default limit, and a full run fails.
+test('SK54b: a git call of 6 s passes with the default limit', async () => {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { 'docs/notes/x.md': 'a note\n' } });
+  const { makeGit } = await gitMod();
+  const t0 = Date.now();
+  const slow = makeGit(s.dir)(['-c', 'alias.slow=!node -e "setTimeout(()=>{},6000)"', 'slow']);
+  assert.equal(slow.ok, true, slow.err);
+  assert.ok(Date.now() - t0 >= 5500, `control: the call took ${Date.now() - t0} ms, so the alias did not sleep`);
+});
+
 test('SK55: core.fsmonitor of the repository is never run by the carry\'s git reads (T5)', async () => {
   const s = scenario({ cardEdits: cardEdit, mainEdits: { 'docs/notes/x.md': 'a note\n' } });
   const marker = path.join(s.dir, 'fsmonitor-ran.txt');

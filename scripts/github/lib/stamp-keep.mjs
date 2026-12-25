@@ -169,7 +169,7 @@ export function voidMarkerOf(stampFile) {
  * `rootOfScript` must be the top level of `cwd`: the gate table that runs is the one of the folder the verdict is for. `gatesFor` and `ghMain` are test seams.
  */
 export function stampKeep({ stamp, head, cwd, bodySha, mainSha: preRead, rootOfScript = scriptRoot(), gatesFor: gatesOverride = null, ghMain = ghMainReal, now = Date.now(), deadlineMs = PREDICATE_DEADLINE_MS }) {
-  const git = makeGit(cwd, { deadline: Date.now() + deadlineMs }); // every git call has its own 5 s bound and the whole predicate a deadline (T5)
+  const git = makeGit(cwd, { deadline: Date.now() + deadlineMs }); // every git call has its own bound (GIT_CALL_TIMEOUT_MS) and the whole predicate a deadline (T5)
   if (!stamp || !HEX40.test(String(stamp.head)) || typeof stamp.branch !== 'string' || !HEX40.test(String(head))) return no('the stamp has no head or branch, or the head is not 40 hex');
   if (!HEX40.test(String(stamp.base_commit))) return no('the stamp has no base_commit');
   const top = git(['rev-parse', '--show-toplevel']);

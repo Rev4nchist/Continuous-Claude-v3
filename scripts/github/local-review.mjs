@@ -714,6 +714,24 @@ function atTip(d, branch, head) {
   return tip.status === 0 && String(tip.stdout).trim() === head;
 }
 
+const OPEN_PR_RETRY_MS = 2000;
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/**
+ * The open-PR read, tried a second time after a short wait: one network stop must not end the run. When both reads fail, a skip row
+ * names the head, so the lists show a head with no review, and the run is still refused.
+ */
+async function readOpenPrTwice(s, target) {
+  const { d, opts: { branch } } = s;
+  const read = () => d.readOpenPr({ branch, repo: d.repo });
+  try { return await read(); } catch { await (d.slotDeps.sleep ?? pause)(OPEN_PR_RETRY_MS); }
+  try { return await read(); } catch (err) {
+    const why = clip(err?.message ?? err, 120);
+    skip(d, { pr: s.opts.pr, range: s.opts.range, head: target.head, branch, reason: `open-pr-unreadable: ${why}` });
+    throw badInput(`--live-range: the open PR of ${branch} cannot be read (${why})`);
+  }
+}
+
 /**
  * The guards of --live-range, and what an open PR adds to the synthetic pull (draft, author, labels). The record folder is the branch's, where READY reads it.
  * Throws BAD_INPUT (exit 2) when the head is not the tip of refs/heads/<branch>, the range base is not merge-base(<remote>/main, head), or the open PR, its
@@ -724,8 +742,7 @@ async function liveTarget(s, target) {
   if (!atTip(d, branch, target.head)) throw badInput(`--live-range: ${target.head.slice(0, 8)} is not the tip of refs/heads/${branch}`);
   const base = d.git(['merge-base', target.head, `refs/remotes/${d.remote}/main`]);
   if (base.status !== 0 || String(base.stdout).trim() !== target.pullBaseSha) throw badInput(`--live-range: the range base ${target.pullBaseSha.slice(0, 8)} is not merge-base(${d.remote}/main, head)`);
-  let pr;
-  try { pr = await d.readOpenPr({ branch, repo: d.repo }); } catch (err) { throw badInput(`--live-range: the open PR of ${branch} cannot be read (${clip(err?.message ?? err, 120)})`); }
+  const pr = await readOpenPrTwice(s, target);
   if (pr === null) return { ...target, branch };
   const login = pr?.user?.login;
   if (typeof login !== 'string' || login === '' || !Array.isArray(pr.labels) || !pr.labels.every(labelReadable)) throw badInput(`--live-range: the author or the labels of the open PR of ${branch} cannot be read`);

@@ -173,7 +173,8 @@ test('S2: hooks source runs tsc, the build with a dist check, the payload gate, 
   // hooks-vitest-git is the second pass of the same suite (card prepr-hooks-git-heavy): the eleven serial files, one at a time.
   // hook-contract and lane-path are the built static guards (card guards-wire-ci): the hook sources are files they read.
   // repo-shape (card llm-rules-to-semgrep) reads the hook sources to find the ones that read stdin.
-  assert.deepEqual(ids(got).sort(), ['context-budget', 'hook-contract', 'hook-payload', 'hooks-build', 'hooks-tsc', 'hooks-vitest', 'hooks-vitest-git', 'lane-path', 'repo-shape', 'semgrep-ccv3']);
+  // github-tests (card small-fixes-failed-runs): pre-pr-gate.ts is a guard source, and pre-pr.cases.mjs runs the built guards.
+  assert.deepEqual(ids(got).sort(), ['context-budget', 'github-tests', 'hook-contract', 'hook-payload', 'hooks-build', 'hooks-tsc', 'hooks-vitest', 'hooks-vitest-git', 'lane-path', 'repo-shape', 'semgrep-ccv3']);
   const build = got.find((g) => g.id === 'hooks-build');
   assert.ok(build.postCheck.argv.every((a) => a.includes('.claude/hooks/dist')));
   assert.deepEqual(build.postCheck.argv.map((a) => a[0]), ['diff', 'ls-files'], 'content changes and new files; never git status');
