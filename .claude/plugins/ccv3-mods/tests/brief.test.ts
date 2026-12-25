@@ -1884,9 +1884,11 @@ describe('a question the mod told the model to ask', () => {
     expect(tapDecisions(both)).toEqual(['Question 2: PG'])
   })
 
-  // A question with a PR card at HIGH or CRITICAL recommends nothing (card prflow-one-tap), so it has no mark. The scripts and these labels are compared in
-  // scripts/github/pr-checkpoint-land-pick.test.mjs (LP28), because this runner cannot load a script.
-  const asked = (header: string, labels: string[], pick = labels[0] ?? '') => answered(auth({ question: `${header}?`, header, options: labels.map(label => ({ label, description: 'd' })) }), pick)
+  // A question with a PR card that must hold recommends nothing (card prflow-one-tap), so it has no mark. The scripts, the first line of the card and these labels are
+  // compared in scripts/github/pr-checkpoint-land-pick.test.mjs (LP28), because this runner cannot load a script.
+  const CARD = 'Approve and merge PR 349 at aaaaaaa?\nDoes: "It prints one line."'
+  const asked = (header: string, labels: string[], pick = labels[0] ?? '', question = CARD) =>
+    answered(auth({ question, header, options: labels.map(label => ({ label, description: 'd' })) }), pick)
 
   test('TAP-U7 a card question with no recommended option is a mod question when every label is the one of the script, and stores nothing', () => {
     for (const go of ['Land now', 'Land when READY']) expect(tapDecisions(asked('Land', ['Keep open', go, 'Return to draft'], go))).toEqual([])
@@ -1908,6 +1910,10 @@ describe('a question the mod told the model to ask', () => {
       expect(tapDecisions(asked('PR #349', labels))).toEqual([`PR #349: ${draft}`])
     }
     expect(tapDecisions(asked('PR #349', ['No review, land on CI ($0)', draft], draft))).toEqual([`PR #349: ${draft}`])
+    // The labels of a script under a question of the model: the decision ledger has no offer for it, so the brief must keep the tap.
+    for (const question of ['Delete the old store?', `One thing first.\n${CARD}`, 'Approve and merge PR 349 at main?\nx', 'Approve and merge PR 349 at aaaaaaa?']) {
+      expect(tapDecisions(asked('Land', land, 'Land now', question))).toEqual(['Land: Land now'])
+    }
   })
 })
 

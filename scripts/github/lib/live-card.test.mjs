@@ -9,7 +9,7 @@
 //   LV8  a question shows a card while oneTap is not "on", or a card with another band or an old title     -> the value, the band or the title is not read
 //   LV9  a test or a second store reads the cards of the live store                                        -> the folder does not follow the store file
 //   LV10 a card with no session, or with no word on Recommended, is saved                                  -> the shape is not checked
-//   LV11 a second save of the same card replaces its answers while Dave can tap                            -> the files of a whole card are written again
+//   LV11 a second save of the same card replaces its answers while Dave can tap, or does not show           -> its answers are written again, or its time stays old
 //   LV12 the newest version of a card was refused and the older card still shows                           -> the refusal is not saved or not read
 //   LV13 a refusal voids the tap that Dave gave on the earlier card of the same head                       -> the land step reads the refusals
 //   LV14 a refusal holds a text of an answer, or a refusal that cannot be read counts as none              -> the shape is not checked, or a bad file is skipped
@@ -143,20 +143,22 @@ test('LV10: a card with no session, no word on Recommended, a short head or an e
   assert.equal(existsSync(dir), false);
 });
 
-test('LV11: a second save of the same card writes nothing: the row and both answers stay byte for byte, and a tap holds; a broken card is written again, and so is one with another title', () => {
+test('LV11: a second save of the same card changes no text and no answer, so a tap holds; its row gets the new time, so the card that was saved last shows; a broken card is written again, and so is one with another title', () => {
   const dir = folder();
   const first = save(dir);
-  const files = () => Object.fromEntries(readdirSync(dir).sort().map((n) => [n, readFileSync(path.join(dir, n), 'utf8')]));
+  save(dir, { now: at(1), text: `${TEXT}\nanother` });
+  const files = () => Object.fromEntries(readdirSync(dir).filter((n) => !/-[0-9a-f]{64}\.json$/.test(n)).sort().map((n) => [n, readFileSync(path.join(dir, n), 'utf8')]));
   const before = files();
-  const again = { title: '{"wrong":0,"note":"another note"}', now: at(1) };
-  assert.deepEqual(save(dir, again), first, 'the caller gets the row of the first save');
+  const again = { title: '{"wrong":0,"note":"another note"}', now: at(2) };
+  assert.deepEqual(save(dir, again), { ...first, at: at(2).toISOString() }, 'the row still names the answers of the first save');
   assert.deepEqual(files(), before);
   assert.equal(cardTapProblem({ dir, pr: 42, tree: cardTreeOf(first.cardSha256) }), null);
+  assert.equal(liveCardFor({ dir, pr: 42, head: HEAD }).text, TEXT, 'the card that was saved last');
   writeFileSync(fileOf(dir, first, '.title.json'), 'broken');
-  assert.equal(save(dir, again).at, at(1).toISOString());
+  assert.notEqual(save(dir, { ...again, now: at(3) }).titleSha256, first.titleSha256);
   assert.equal(liveCardFor({ dir, pr: 42, head: HEAD }).text, TEXT, 'the broken card is good again');
   // The quote marks of the card make two titles look alike: "fix x" and its form with round marks give one text.
-  assert.equal(save(dir, { prTitle: 'another title', now: at(2) }).prTitle, 'another title');
+  assert.equal(save(dir, { prTitle: 'another title', now: at(4) }).prTitle, 'another title');
   assert.equal(liveCardFor({ dir, pr: 42, head: HEAD }).row.prTitle, 'another title');
 });
 

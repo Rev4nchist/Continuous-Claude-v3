@@ -486,7 +486,7 @@ test('LP27: a title that is reworded after the pick "No review, land when READY"
   assert.match(JSON.parse(fresh.stdout).ledger.note, /the title of the PR changed after the card was made/, 'control: the new title is there, and the next question does read it');
 });
 
-test('LP28: the brief of the mod knows the card questions of both scripts by their labels, so it does not store the tap a second time; with one other label it does', async () => {
+test('LP28: the brief of the mod knows the card questions of both scripts by the first line of the card and by their labels, so it does not store the tap a second time; with one other label or another first line it does', async () => {
   const { landSpec } = await import(pathToFileURL(path.join(HERE, 'ship-ask.mjs')).href);
   const t = setup({ oneTap: 'on' });
   saveCard(t);
@@ -495,7 +495,7 @@ test('LP28: the brief of the mod knows the card questions of both scripts by the
   const landAsk = (ready) => landSpec({ pr: PR, head: HEAD, ready, reasons: [], card, band: { band: BAND } });
   const asks = [review, landAsk(true), landAsk(false)];
   for (const ask of asks) assert.ok(ask.options.every((o) => !RECOMMENDED.test(o.label)), 'control: no option has the mark that the mod looks for');
-  const other = asks.map((ask) => ({ ...ask, options: ask.options.map((o, i) => (i === 0 ? { ...o, label: 'Wait' } : o)) }));
+  const other = [...asks.map((ask) => ({ ...ask, options: ask.options.map((o, i) => (i === 0 ? { ...o, label: 'Wait' } : o)) })), ...asks.map((ask) => ({ ...ask, question: `Delete the old store?\n${ask.question}` }))];
   // brief.ts is TypeScript, and it imports with no file ending. Node 22.13 needs a flag for the first and a resolver for the second, so a child loads it.
   const child = [
     "import { register } from 'node:module';",
@@ -509,5 +509,5 @@ test('LP28: the brief of the mod knows the card questions of both scripts by the
   assert.equal(r.status, 0, r.stderr);
   const stored = JSON.parse(r.stdout);
   assert.deepEqual(stored.slice(0, 3), [[], [], []], 'the decision ledger has these taps already');
-  assert.deepEqual(stored.slice(3).map((rows) => rows.length), [1, 1, 1], 'a question with another label is a question of the model');
+  assert.deepEqual(stored.slice(3).map((rows) => rows.length), [1, 1, 1, 1, 1, 1], 'a question with another label or another first line is a question of the model');
 });
