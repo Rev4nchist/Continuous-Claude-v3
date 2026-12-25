@@ -105,6 +105,7 @@ describe('the script against a git repo and a scratch database', () => {
     git('config', `url.${st.repo.replaceAll('\\', '/')}.insteadOf`, CCV3_URL);
     for (let i = 0; i < 4; i++) put(`apps/agentic-os/drizzle/000${i}_m.sql`, `-- m${i}\n`);
     put('apps/agentic-os/drizzle/meta/_journal.json', journal(4));
+    put('apps/agentic-os/drizzle/0001_down.sql', '-- undo 1\n');
     put('README.md', 'x\n');
     git('add', '-A');
     git('commit', '-q', '--no-verify', '-m', 'main');
@@ -155,6 +156,22 @@ describe('the script against a git repo and a scratch database', () => {
     };
     heads.editedOld = oneChange('pr-edit-old', () => put('apps/agentic-os/drizzle/0001_m.sql', '-- changed\n'));
     heads.deletedOld = oneChange('pr-delete-old', () => fs.rmSync(path.join(st.repo, 'apps/agentic-os/drizzle/0001_m.sql')));
+    // Journal edits: drizzle runs what the journal lists, so a PR can change what runs with no new .sql file.
+    const journalOf = (change) => () => {
+      const doc = JSON.parse(journal(4));
+      change(doc.entries);
+      put('apps/agentic-os/drizzle/meta/_journal.json', JSON.stringify(doc));
+    };
+    heads.listsDown = oneChange('pr-lists-down', journalOf((e) => e.push({ idx: 4, tag: '0001_down', when: 104 })));
+    heads.movedWhen = oneChange('pr-moved-when', journalOf((e) => { e[1].when = 900; }));
+    heads.droppedEntry = oneChange('pr-dropped-entry', journalOf((e) => e.splice(1, 1)));
+    heads.badTag = oneChange('pr-bad-tag', journalOf((e) => e.push({ idx: 4, tag: '../x', when: 104 })));
+    heads.editedDown = oneChange('pr-edit-down', () => put('apps/agentic-os/drizzle/0001_down.sql', '-- undo 1, again\n'));
+    heads.two = oneChange('pr-two', () => {
+      put('apps/agentic-os/drizzle/0004_per_project_lanes.sql', '-- 0004\n');
+      put('apps/agentic-os/drizzle/0005_m.sql', '-- 0005\n');
+      put('apps/agentic-os/drizzle/meta/_journal.json', journal(6));
+    });
   });
 
   after(async () => {
@@ -206,6 +223,65 @@ describe('the script against a git repo and a scratch database', () => {
     const r = gate(heads.deletedOld, { CONTINUOUS_CLAUDE_DB_URL: unreachable, DATABASE_URL: unreachable, OPC_POSTGRES_URL: unreachable });
     assert.equal(r.code, 1, r.all);
     assert.match(r.out, /changes or deletes a migration/);
+  });
+
+  const down = () => ({ CONTINUOUS_CLAUDE_DB_URL: unreachable, DATABASE_URL: unreachable, OPC_POSTGRES_URL: unreachable });
+
+  it('a journal that newly lists a file already on main asks for that file in the database', () => {
+    const r = gate(heads.listsDown, down());
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /cannot verify migrations; refusing/);
+    assert.match(r.out, /0001_down/);
+  });
+
+  it('refuses a PR that moves the time of an old journal entry, or drops one', () => {
+    for (const head of [heads.movedWhen, heads.droppedEntry]) {
+      const r = gate(head, down());
+      assert.equal(r.code, 1, r.all);
+      assert.match(r.out, /changes or deletes a migration/);
+      assert.match(r.out, /0001_m/);
+    }
+  });
+
+  it('refuses a journal tag that is not a plain migration name', () => {
+    const r = gate(heads.badTag, down());
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /refusing/);
+  });
+
+  it('a changed down file that no journal lists passes with no database', () => {
+    const r = gate(heads.editedDown, down());
+    assert.equal(r.code, 0, r.all);
+  });
+
+  it('refuses when one of two new migrations is not applied', async () => {
+    await rows(5);
+    await st.db.query('INSERT INTO agentic_os.__migrations (hash, created_at) VALUES ($1,$2)', [sha('-- other\n'), 105]);
+    const r = gate(heads.two);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /not applied: 0005_m\./);
+  });
+
+  it('refuses a row with the right text and another journal time', async () => {
+    await rows(4);
+    await st.db.query('INSERT INTO agentic_os.__migrations (hash, created_at) VALUES ($1,$2)', [sha('-- 0004\n'), 999]);
+    const r = gate(heads.mig);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /not applied/);
+  });
+
+  it('reads the remote base, so a local main that already holds the PR hides nothing', () => {
+    const before = git('rev-parse', 'main');
+    git('update-ref', 'refs/remotes/fork/main', before);
+    git('update-ref', 'refs/heads/main', heads.editedOld);
+    try {
+      const r = gate(heads.editedOld, down());
+      assert.equal(r.code, 1, r.all);
+      assert.match(r.out, /changes or deletes a migration/);
+    } finally {
+      git('update-ref', 'refs/heads/main', before);
+      git('update-ref', '-d', 'refs/remotes/fork/main');
+    }
   });
 
   it('refuses a PR that adds a migration when the database is unreachable', () => {

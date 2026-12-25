@@ -332,6 +332,14 @@ test('FI25: a kept gate with a newline in its id is refused, and so are args tha
   }
 });
 
+test('FI26: a kept gate that CI would read as other words than pre-pr is refused', () => {
+  const odd = [{ args: ['--test', '#', 'x.test.js'] }, { cmd: 'NODE_OPTIONS=--require=./x.cjs' }, { args: ['-e', 'process.exit(1) '] },
+    { args: ["'a'"] }, { args: ['*.test.js'] }, { args: ['--test\u2028    permissions: write-all'] }, { id: { x: 1 } }];
+  for (const gate of odd) assert.notEqual(planInit({ root: keptGate(gate), name: 'rev4nchist/x' }).refusal, null, JSON.stringify(gate));
+  const plain = planInit({ root: keptGate({ id: 'type-check', args: ['--test', '--test-reporter=tap', 'critical/a_b.test.mjs'] }), name: 'rev4nchist/x' });
+  assert.equal(plain.refusal, null);
+});
+
 // ---- Card factory-init-pnpm ----
 // Ways it can fail: a pnpm app gets the npm install; the runner has no pnpm; the version floats; a version text reaches the `run:` line unchecked;
 // an npm app with a stray pnpm lockfile changes; a damaged field gives npm in silence; a pnpm gate gets a runner with no pnpm.
