@@ -72,13 +72,14 @@ export function groupRows({ items }: HomeGroup): GroupRows {
   return { open, rest: items.filter((item) => !open.includes(item)) };
 }
 
-/** The number of the rows behind a line, with the word that says what they are. */
+/** The number of the rows behind a line, with the word that is true for every one of them. */
 function restText(key: HomeGroupKey, rest: HomeItem[]): string {
   const n = rest.length;
   if (key === 'question') return String(n);
   if (key === 'old') return `${n} ${n === 1 ? 'mark' : 'marks'}`;
-  if (key === 'merge' || rest.some(isDue)) return `${n} more`;
-  return key === 'todo' ? `${n} later` : `${n} guessed`;
+  if (key === 'todo' && rest.every(({ when }) => when === 'later')) return `${n} later`;
+  if (key === 'stall' && rest.every(({ certainty }) => certainty === 'guessed')) return `${n} guessed`;
+  return `${n} more`;
 }
 
 /** The words at the right side of the line of a group. Null: every row stands in the open, so the line has no number. */
@@ -117,9 +118,10 @@ export function indexLines(groups: readonly HomeGroup[]): IndexLine[] {
 
 /** "Not read: Lane marks, Reminders (not read since 16:31), The list of the seat (of 24 December)". Null: everything was read. */
 export function problemsText(problems: HomeView['problems']): string | null {
-  const byText = new Map<string, string[]>();
-  for (const { name, text } of problems) byText.set(text, [...(byText.get(text) ?? []), name]);
-  return byText.size === 0 ? null : `Not read: ${[...byText].map(([text, names]) => `${names.join(', ')} (${text})`).join(', ')}`;
+  // A set of names: "Pull requests" is the name of a source of items and of a section.
+  const byText = new Map<string, Set<string>>();
+  for (const { name, text } of problems) byText.set(text, (byText.get(text) ?? new Set<string>()).add(name));
+  return byText.size === 0 ? null : `Not read: ${[...byText].map(([text, names]) => `${[...names].join(', ')} (${text})`).join(', ')}`;
 }
 
 /** True when a question can wait that the page does not show: nobody read the questions, or a part of them was read and it held none. */
@@ -168,11 +170,14 @@ export const sectionAddress = (key: HomeSectionKey): Address => ({ href: SECTION
 export function itemAddress({ opens }: Pick<HomeItem, 'opens'>): Address | null {
   if (opens === null) return null;
   const { section, ref } = opens;
-  if (ref === null) return sectionAddress(section);
-  if (section === 'pulls') return PULL_REF.test(ref) ? { href: `${PULLS}${ref}`, external: true } : null;
-  if (section === 'sessions') return SESSION_REF.test(ref) ? { href: `${SECTION_PATHS.sessions}&session=${ref}`, external: false } : null;
-  const board = section === 'lanes' ? LANE_REF.exec(ref)?.[1] : undefined;
-  return board === undefined ? null : { href: `${SECTION_PATHS.lanes}&project=${board}`, external: false };
+  if (section === 'pulls' && ref !== null) return PULL_REF.test(ref) ? { href: `${PULLS}${ref}`, external: true } : null;
+  if (section === 'sessions' && ref !== null) return SESSION_REF.test(ref) ? { href: `${SECTION_PATHS.sessions}&session=${ref}`, external: false } : null;
+  if (section === 'lanes' && ref !== null) {
+    const board = LANE_REF.exec(ref)?.[1];
+    return board === undefined ? null : { href: `${SECTION_PATHS.lanes}&project=${board}`, external: false };
+  }
+  // The other sections have no form of a reference, so their items lead to the section.
+  return sectionAddress(section);
 }
 
 /** The address of an open item on the page itself: "/home?item=...". */
@@ -186,6 +191,8 @@ export const HOME_MENU: { title: string; href: string }[] = [
 ];
 
 // ---------------------------------------------------------------- one item
+
+export const findItem = ({ groups }: Pick<HomeView, 'groups'>, id: string): HomeItem | undefined => groups.flatMap(({ items }) => items).find((item) => item.id === id);
 
 /** Who asks. A session with no name shows its handle, else nobody can find it. */
 export function asker({ answer_in, section }: Pick<HomeItem, 'answer_in' | 'section'>): string {

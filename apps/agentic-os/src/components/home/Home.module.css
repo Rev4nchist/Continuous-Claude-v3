@@ -1,0 +1,151 @@
+/*
+ * The Home page, look 4 (card app-home-page). Taken from .claudedocs/agentic-os-home/design/look-4.html, which Dave picked on 24 December.
+ * The tokens stand on the root element of the page, so no other page changes. The resets (margins, lists, buttons) come from globals.css.
+ *
+ * Colour: orange has one meaning, a question that needs him now. Red is a stall that is sure, or a thing that nobody checked. Purple is a link, the
+ * selection and the focus. Cyan is old data. No colour stands alone: a word or a shape stands beside it.
+ */
+
+/* 1 TOKENS of design A, only the ones this page uses */
+.page {
+  --bg: #0f1419; --panel: #151b23; --raised: #1c2430; --edge: #6f8094;
+  --ink: #e6ebf1; --ink-2: #b9c4d0; --ink-3: #9aa8b8;
+  --pur: #8b7cf6; --pur-ink: #a99dfa; --sel: #2a2556;
+  --org: #f59e42; --red: #ff7a94;
+  --nc-ink: #aab7c6; --nc-mark: #8697aa; --stale-ink: #8fd0e6;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  /* four sizes: note, body, question, sentence */
+  --fs-note: .875rem; --fs-body: 1rem; --fs-ask: 1.5rem; --fs-say: 1.75rem;
+  /* space on the 4 px grid */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px; --sp-7: 56px;
+  --hit: 44px; --row: 48px; --gut: 20px; --mark: 20px; --half: 300px; --r-sm: 6px; --r: 10px;
+  --side: max(var(--gut), env(safe-area-inset-left), env(safe-area-inset-right));
+  --ease: cubic-bezier(.22, 1, .36, 1);
+  color-scheme: dark;
+}
+
+/* 2 BASE */
+.page { min-height: 100vh; padding: 0 max(var(--side), calc(50vw - var(--half) + var(--gut))) var(--sp-6); background: var(--bg); color: var(--ink); font: 400 var(--fs-body)/1.5 var(--sans); font-variant-numeric: tabular-nums; -webkit-text-size-adjust: 100%; }
+.page :where(button) { text-align: left; cursor: pointer; touch-action: manipulation; }
+.page :where(a) { color: var(--pur-ink); touch-action: manipulation; }
+.page :focus-visible { outline: 2px solid var(--pur); outline-offset: 2px; border-radius: 4px; }
+
+/* 3 TOP LINE */
+.top { height: 52px; display: flex; align-items: center; justify-content: space-between; color: var(--ink-3); }
+.top button { min-width: var(--hit); min-height: var(--hit); padding: 0 var(--sp-2); margin-right: calc(-1 * var(--sp-2)); text-align: right; }
+.menu { position: fixed; inset: 52px max(var(--side), calc(50vw - var(--half) + var(--gut))) auto auto; max-height: calc(100dvh - 60px); margin: 0; padding: var(--sp-2) 0; overflow: auto; border: 1px solid var(--edge); border-radius: var(--r); background: var(--raised); color: var(--ink); }
+.menu a { display: flex; align-items: center; min-height: var(--hit); padding: 0 20px; color: var(--ink); }
+.menu a:focus-visible { outline-offset: -2px; }
+
+/* 4 THE VOICE: the sentence, what was not read, and the question in its fixed place */
+.voice { padding: var(--sp-5) 0 44px; min-height: 148px; }
+.say { font: 400 var(--fs-say)/1.22 var(--serif); text-wrap: balance; }
+.say.dim { color: var(--ink-3); }
+.say, .q, .s, .missed, .val { overflow-wrap: anywhere; }
+.slot { margin-top: 28px; }
+.who { position: relative; display: flex; align-items: baseline; gap: var(--sp-2); padding-right: var(--mark); font-size: var(--fs-note); color: var(--ink-3); }
+.who b { min-width: 0; font-weight: 600; color: var(--org); overflow-wrap: anywhere; }
+.who b::before { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 9px 1px 1px; background: currentColor; transform: rotate(45deg); }
+.age { flex: none; margin-left: auto; }
+.ask { display: block; width: 100%; min-height: var(--hit); }
+.q { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin-top: var(--sp-1); font: 400 var(--fs-ask)/1.32 var(--serif); text-wrap: pretty; }
+.two { margin: 20px 0 var(--sp-3); }
+.two .q { font: 400 var(--fs-body)/1.5 var(--sans); -webkit-line-clamp: 2; color: var(--ink-2); }
+.missed { margin-top: var(--sp-4); font-size: var(--fs-note); color: var(--ink-2); text-wrap: pretty; }
+.gone { margin-top: var(--sp-4); color: var(--stale-ink); }
+.blind { display: flex; gap: var(--sp-3); align-items: baseline; margin-top: 28px; border: 1px solid var(--red); border-radius: var(--r-sm); padding: var(--sp-3) 14px; }
+.blind::before { content: ""; flex: none; width: 11px; height: 11px; background: var(--red); clip-path: polygon(18% 0, 50% 32%, 82% 0, 100% 18%, 68% 50%, 100% 82%, 82% 100%, 50% 68%, 18% 100%, 0 82%, 32% 50%, 0 18%); }
+.blind .missed { margin-top: var(--sp-1); }
+
+/* 5 THE INDEX: name, dotted leader, value. Bright means now. Dim means later, guessed, old or plain */
+.part + .part { margin-top: var(--sp-7); }
+.line { position: relative; display: flex; align-items: baseline; width: 100%; min-height: var(--row); padding: var(--sp-3) var(--mark) var(--sp-3) 0; color: var(--ink-3); }
+.name { flex: 0 1 auto; color: var(--ink-2); }
+.lead { flex: 1 0 var(--sp-4); height: 2px; margin: 0 var(--sp-2); background: radial-gradient(circle, var(--edge) .8px, transparent 1.1px) right/8px 2px repeat-x; opacity: .4; }
+.val { flex: 0 1 auto; min-width: 0; text-align: right; text-wrap: balance; }
+.val b { font-weight: 400; color: var(--ink); }
+.nc { color: var(--nc-ink); box-shadow: 0 0 0 1px var(--bg); outline: 1px dashed var(--nc-mark); outline-offset: 0; border-radius: 4px; padding: 0 6px; }
+.sure { flex: none; margin-right: -14px; }
+.sure::before { content: ""; display: inline-block; width: 10px; height: 9px; margin-right: 6px; background: var(--red); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+/* a group with something for now: a small label, the names, and the rest behind its own number */
+.has { padding-bottom: var(--sp-3); }
+.has .line { font-size: var(--fs-note); }
+.label, .has .name { color: var(--ink-3); }
+.label { font-size: var(--fs-note); padding: var(--sp-3) 0 0; }
+.now { position: relative; display: flex; gap: var(--sp-4); align-items: baseline; width: 100%; min-height: var(--hit); padding: var(--sp-2) var(--mark) var(--sp-2) 0; }
+.has h2:not(.label) + ul { margin-top: calc(-1 * var(--sp-1)); }
+.go[aria-expanded] { color: var(--pur-ink); text-decoration: underline; }
+/* a long value: on the phone its second part goes to a second line */
+.line:has(.long) { flex-wrap: wrap; }
+.long { display: contents; }
+.tail { flex: 1 0 100%; text-align: right; }
+.tail span { display: none; }
+.turn { position: absolute; right: 3px; top: 20px; width: 7px; height: 7px; border: solid var(--edge); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.who .turn { top: 7px; right: 5px; border-color: var(--pur-ink); transform: rotate(-45deg); }
+.now .turn { top: 17px; right: 5px; border-color: var(--pur-ink); transform: rotate(-45deg); }
+.line[aria-expanded="true"] .turn { transform: translateY(3px) rotate(225deg); border-color: var(--pur-ink); }
+.line[aria-expanded="true"] .name { color: var(--ink); }
+.line[aria-expanded="true"] .lead { visibility: hidden; }
+
+/* 6 WHAT OPENS UNDER A LINE */
+.fold { padding-bottom: var(--sp-4); }
+.row { display: flex; gap: var(--sp-4); align-items: baseline; width: 100%; min-height: var(--hit); padding: 10px var(--sp-3); border-radius: var(--r-sm); background: var(--panel); }
+.fold li + li { margin-top: 2px; }
+.s { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.m { flex: none; max-width: 40%; font-size: var(--fs-note); color: var(--ink-3); text-align: right; overflow-wrap: anywhere; }
+.row[aria-current="true"], .now[aria-current="true"] { background: var(--sel); }
+.fold p { padding: var(--sp-1) var(--sp-3); color: var(--ink-2); overflow-wrap: anywhere; }
+.fold .old { color: var(--stale-ink); }
+.go { display: inline-flex; align-items: center; max-width: 100%; min-height: var(--hit); padding: 0 var(--sp-3); text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+
+/* 7 AN OPEN ITEM. Phone: a sheet. Desktop: it takes the place of the question */
+.item { border: 0; padding: 0; color: var(--ink); background: var(--panel); width: 100%; max-width: 640px; max-height: calc(100dvh - 40px); margin: auto auto 0; border-radius: 14px 14px 0 0; overflow: auto; overscroll-behavior: contain; }
+.item::backdrop { background: rgb(5 8 11 / .66); }
+.in { padding: var(--sp-2) var(--side) calc(var(--sp-5) + env(safe-area-inset-bottom)); }
+.bar { display: flex; align-items: center; gap: var(--sp-3); min-height: var(--hit); color: var(--ink-3); font-size: var(--fs-note); }
+.bar .who { padding: 0; }
+.shut { flex: none; min-width: var(--hit); min-height: var(--hit); padding: 0 var(--sp-2); margin: 0 calc(-1 * var(--sp-2)) 0 auto; color: var(--pur-ink); font-size: var(--fs-body); }
+.item .gone { margin: 0 0 var(--sp-3); }
+.item h2 { font: 400 var(--fs-ask)/1.32 var(--serif); text-wrap: pretty; overflow-wrap: anywhere; }
+.full { margin-top: var(--sp-3); color: var(--ink-2); max-width: 62ch; white-space: pre-line; overflow-wrap: anywhere; }
+.item dl { margin-top: var(--sp-5); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); }
+.item dt { font-size: var(--fs-note); color: var(--ink-3); }
+.item dd { overflow-wrap: anywhere; text-wrap: pretty; }
+.item .go { padding: 0; margin-top: var(--sp-3); }
+/* the page behind a sheet stays where it is */
+:global(html):has(.item:modal) { overflow: hidden; }
+
+/* 8 FOOT */
+.foot { margin-top: var(--sp-6); font-size: var(--fs-note); color: var(--ink-3); max-width: 70ch; text-wrap: pretty; overflow-wrap: anywhere; }
+
+/* 9 HOVER AND MOTION */
+@media (hover: hover) {
+  .line:hover .name, .ask:hover .q, .row:hover .s, .now:hover .s, .menu a:hover, .top button:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .item[open] { animation: rise .2s var(--ease); }
+  @keyframes rise { from { transform: translateY(20px); opacity: 0; } }
+  .turn { transition: transform .15s var(--ease); }
+}
+
+/* 10 DESKTOP: an open book. Left the reading page, right the contents */
+@media (min-width: 960px) {
+  .page { --fs-say: 2.5rem; --fs-ask: 1.75rem; --gut: 40px; --half: 560px; --row: 44px; --sp-7: 40px; }
+  .book { display: grid; grid-template-columns: minmax(0, 1fr) 420px; column-gap: clamp(48px, 8vw, 104px); padding-top: 56px; }
+  .voice { padding: 0; min-height: 0; }
+  .say { line-height: 1.18; }
+  .slot, .blind { margin-top: 44px; }
+  .line { padding-block: 10px; }
+  .turn { top: 18px; }
+  .line:has(.long) { flex-wrap: nowrap; }
+  .long { display: block; }
+  .tail span { display: inline; }
+  .index { margin-top: 2px; }
+  .has:first-child .label { padding-top: var(--sp-2); }
+  .foot { margin-top: 44px; }
+  .item { background: none; border-radius: 0; position: static; margin: 32px 0 0; max-width: none; max-height: none; overflow: visible; }
+  .in { padding: 0; }
+  .item h2 { margin-top: -7px; }
+  .reading .slot { display: none; }
+}
