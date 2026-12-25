@@ -1883,6 +1883,38 @@ describe('a question the mod told the model to ask', () => {
     const both = resultOf([mod, model], { [mod.question]: `No, keep it free${REC}`, [model.question]: 'PG' })
     expect(tapDecisions(both)).toEqual(['Question 2: PG'])
   })
+
+  // A question with a PR card that must hold recommends nothing (card prflow-one-tap), so it has no mark. The scripts, the first line of the card and these labels are
+  // compared in scripts/github/pr-checkpoint-land-pick.test.mjs (LP28), because this runner cannot load a script.
+  const CARD = 'Approve and merge PR 349 at aaaaaaa?\nDoes: "It prints one line."'
+  const asked = (header: string, labels: string[], pick = labels[0] ?? '', question = CARD) =>
+    answered(auth({ question, header, options: labels.map(label => ({ label, description: 'd' })) }), pick)
+
+  test('TAP-U7 a card question with no recommended option is a mod question when every label is the one of the script, and stores nothing', () => {
+    for (const go of ['Land now', 'Land when READY']) expect(tapDecisions(asked('Land', ['Keep open', go, 'Return to draft'], go))).toEqual([])
+    const pick = ['Keep as draft ($0)', 'CodeRabbit review (may cost up to $2.50)', 'No review, land on CI ($0)', 'No review, land when READY ($0)']
+    expect(tapDecisions(asked('PR #349', pick, pick[3]))).toEqual([])
+    expect(tapDecisions(asked('PR #349', ['Keep as draft ($0)', 'CodeRabbit now (free slot, $0)', 'CodeRabbit + Greptile (may cost up to $12.75 + 3 credits)']))).toEqual([])
+    expect(tapDecisions(asked('PR #349', pick, 'my own words'))).toEqual([])
+  })
+
+  test('TAP-U8 one label less, one other label, another order or another header is a question of the model, and its tap is stored', () => {
+    const land = ['Keep open', 'Land now', 'Return to draft']
+    for (const labels of [['Keep open', 'Land now'], ['Keep open', 'Land now', 'Wait'], ['Land now', 'Keep open', 'Return to draft'], [...land, 'Ask me tomorrow'], ['Keep open', 'Land now', 'Land when READY', 'Return to draft']]) {
+      expect(tapDecisions(asked('Land', labels, 'Land now'))).toEqual(['Land: Land now'])
+    }
+    expect(tapDecisions(asked('Merge', land))).toEqual(['Merge: Keep open'])
+    expect(tapDecisions(asked('PR #349', land))).toEqual(['PR #349: Keep open'])
+    const draft = 'Keep as draft ($0)'
+    for (const labels of [[draft], [draft, 'Merge it'], [draft, 'No review, land on CI ($0)', 'Something else'], [draft, 'CodeRabbit review (may cost a lot)']]) {
+      expect(tapDecisions(asked('PR #349', labels))).toEqual([`PR #349: ${draft}`])
+    }
+    expect(tapDecisions(asked('PR #349', ['No review, land on CI ($0)', draft], draft))).toEqual([`PR #349: ${draft}`])
+    // The labels of a script under a question of the model: the decision ledger has no offer for it, so the brief must keep the tap.
+    for (const question of ['Delete the old store?', `One thing first.\n${CARD}`, 'Approve and merge PR 349 at main?\nx', 'Approve and merge PR 349 at aaaaaaa?']) {
+      expect(tapDecisions(asked('Land', land, 'Land now', question))).toEqual(['Land: Land now'])
+    }
+  })
 })
 
 type TapQ = { question: string; header?: string; options?: { label: string }[]; multiSelect?: boolean; kind?: string }
