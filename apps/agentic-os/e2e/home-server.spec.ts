@@ -16,6 +16,7 @@ import { IDS, IDS_WITH_WORD } from './listed-id-fixtures';
  *   7b a failed read stays, and Home does not come back when its sources do
  *   7c an answer that was masked with an old id list goes out after the list changed, or an answer goes out while there is no list
  *   7d the route does not use the store
+ *   7e one read that never ends blocks Home until the app starts again
  *   8  the 8 characters that Home gives open no session, or open one of two that start with them
  */
 
@@ -62,6 +63,19 @@ test('7c a new id list empties the store, and with no list nothing goes out', as
   expect(await Promise.all([get(good(IDS)), get(good(IDS_WITH_WORD))])).toEqual(['read 3', 'read 4']);
   for (const list of [{ ok: false, reason: 'absent' }, good([])] as ListedIds[]) await expect(get(list)).rejects.toThrow(ListedIdsUnavailable);
   expect(used.length, 'no read without a list').toBe(4);
+});
+
+test('7e a read that never ends gives its place to a new one after 30 seconds', async () => {
+  // Breaks when the store waits without an end: the client gives up after 15 seconds, and each later request would wait for the same dead read.
+  const { at, get, raw } = storeWith();
+  const dead = raw(good(IDS), () => new Promise<HomeView>(() => undefined));
+  const first = (call: Promise<unknown>) => Promise.race([call, new Promise((done) => setTimeout(() => done('still waiting'), 50))]);
+  at.now += 29_999;
+  expect(await first(get()), 'before the limit it shares the read that runs').toBe('still waiting');
+  at.now += 1;
+  expect(await first(get()), 'after it').toBe('read 1');
+  expect(await first(dead), 'the dead read stays dead').toBe('still waiting');
+  expect(await get(), 'and the new answer is kept').toBe('read 1');
 });
 
 test('7d the route answers from the store', async () => {
