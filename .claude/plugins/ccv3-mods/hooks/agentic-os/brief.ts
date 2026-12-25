@@ -693,21 +693,38 @@ const pickOf = (q: TapQuestion, answer: string): string => {
  * Both markers must hold: the header, and an option that ends ` (Recommended)` (on any option: the pr_checkpoint ledger question has a $0 row
  * first and marks a later one). A model question with only one marker is Dave's tap and is stored. The match is on the result's
  * echo of the question, so the model-written call input is never read. A new offer header must be added here.
+ * One kind of script question has no mark: one with a PR card where nothing may be recommended (card prflow-one-tap). It is known by the first line of the
+ * card and by its labels, all of them. One other label or another first line makes it a question of the model: the decision ledger has no offer for it, so
+ * the brief must keep that tap. scripts/github/pr-checkpoint-land-pick.test.mjs (LP28) compares both with the two scripts.
  */
 const MOD_ASK_HEADERS = new Set(['Push', 'Commit', 'Open PR', 'Land', 'Paid round'])
 const MOD_ASK_PR_HEADER = /^PR #\d+$/
 const MOD_ASK_MARK = / \(Recommended\)$/
 
+/** The first line of each PR card (cardText in scripts/github/pr-card-lint.mjs). The question starts with it. */
+const CARD_FIRST = /^Approve and merge PR \d+ at [0-9a-f]{7}\?\n/
+/** The Land question with a card: exactly these labels, in this order. */
+const CARD_LAND = /^Keep open\nLand (?:now|when READY)\nReturn to draft$/
+/** The review question with a card: Keep as draft, then one or more rows that pr_checkpoint writes, and no other row. */
+const CARD_PICK =
+  /^Keep as draft \(\$0\)(?:\n(?:No review, land (?:on CI|when READY) \(\$0\)|CodeRabbit now \(free slot, \$0\)|CodeRabbit review \(may cost up to \$\d+\.\d\d\)|CodeRabbit \+ Greptile \(may cost up to \$\d+\.\d\d \+ \d+ credits\)))+$/
+
 const isModAsk = (q: TapQuestion): boolean => {
   const header = typeof q.header === 'string' ? q.header : ''
+  const labels = labelsOf(q.options)
+  const isPick = MOD_ASK_PR_HEADER.test(header)
+  if (!MOD_ASK_HEADERS.has(header) && !isPick) return false
   // Any option may carry the mark: the pr_checkpoint ledger question puts a $0 row first and marks a later row (CodeRabbit CLI m3 of PR 649).
-  return (MOD_ASK_HEADERS.has(header) || MOD_ASK_PR_HEADER.test(header)) && labelsOf(q.options).some(label => MOD_ASK_MARK.test(label))
+  if (labels.some(label => MOD_ASK_MARK.test(label))) return true
+  if (typeof q.question !== 'string' || !CARD_FIRST.test(q.question)) return false
+  const all = labels.join('\n')
+  return isPick ? CARD_PICK.test(all) : header === 'Land' && CARD_LAND.test(all)
 }
 
 /**
  * One decision text per answered question of a model AskUserQuestion result: "<header>: <pick>". [] when nothing is a Dave tap
  * (a shape the tool does not return, an idle auto-resolve, a follow-up). The header is the model's own word, never cut before
- * redact; the question text and `result.response` are never read. Order: bound, redact, clip.
+ * redact; the question text and `result.response` are never stored, and only the first line of the question is read (isModAsk). Order: bound, redact, clip.
  */
 export const tapDecisions = (result: unknown): string[] => {
   if (!isRecord(result) || result.afkTimeoutMs !== undefined || result.followUp === true) return []

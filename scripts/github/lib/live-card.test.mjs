@@ -9,12 +9,17 @@
 //   LV8  a question shows a card while oneTap is not "on", or a card with another band or an old title     -> the value, the band or the title is not read
 //   LV9  a test or a second store reads the cards of the live store                                        -> the folder does not follow the store file
 //   LV10 a card with no session, or with no word on Recommended, is saved                                  -> the shape is not checked
+//   LV11 a second save of the same card replaces its answers while Dave can tap, or does not show           -> its answers are written again, or its time stays old
+//   LV12 the newest version of a card was refused and the older card still shows                           -> the refusal is not saved or not read
+//   LV13 a refusal voids the tap that Dave gave on the earlier card of the same head                       -> the land step reads the refusals
+//   LV14 a refusal holds a text of an answer, or a refusal that cannot be read counts as none              -> the shape is not checked, or a bad file is skipped
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { makeTempDir, registerTempCleanup } from '../../lib/temp-tracker.mjs';
 import { isCardTree } from './decisions.mjs';
+import * as live from './live-card.mjs'; // a missing export fails its own row
 import { MAX_CARD, cardForQuestion, cardTapProblem, cardTreeOf, cardsDir, liveCardFor, writeLiveCard } from './live-card.mjs';
 
 registerTempCleanup();
@@ -136,4 +141,67 @@ test('LV10: a card with no session, no word on Recommended, a short head or an e
     assert.throws(() => save(dir, over), /a live card needs/, JSON.stringify(over));
   }
   assert.equal(existsSync(dir), false);
+});
+
+test('LV11: a second save of the same card changes no text and no answer, so a tap holds; its row gets the new time, so the card that was saved last shows; a broken card is written again, and so is one with another title', () => {
+  const dir = folder();
+  const first = save(dir);
+  save(dir, { now: at(1), text: `${TEXT}\nanother` });
+  const files = () => Object.fromEntries(readdirSync(dir).filter((n) => !/-[0-9a-f]{64}\.json$/.test(n)).sort().map((n) => [n, readFileSync(path.join(dir, n), 'utf8')]));
+  const before = files();
+  const again = { title: '{"wrong":0,"note":"another note"}', now: at(2) };
+  assert.deepEqual(save(dir, again), { ...first, at: at(2).toISOString() }, 'the row still names the answers of the first save');
+  assert.deepEqual(files(), before);
+  assert.equal(cardTapProblem({ dir, pr: 42, tree: cardTreeOf(first.cardSha256) }), null);
+  assert.equal(liveCardFor({ dir, pr: 42, head: HEAD }).text, TEXT, 'the card that was saved last');
+  writeFileSync(fileOf(dir, first, '.title.json'), 'broken');
+  assert.notEqual(save(dir, { ...again, now: at(3) }).titleSha256, first.titleSha256);
+  assert.equal(liveCardFor({ dir, pr: 42, head: HEAD }).text, TEXT, 'the broken card is good again');
+  // The quote marks of the card make two titles look alike: "fix x" and its form with round marks give one text.
+  assert.equal(save(dir, { prTitle: 'another title', now: at(4) }).prTitle, 'another title');
+  assert.equal(liveCardFor({ dir, pr: 42, head: HEAD }).row.prTitle, 'another title');
+});
+
+const refuse = (dir, over = {}) => live.writeRefusal({ dir, pr: 42, head: HEAD, by: '3917a095', rules: ['title'], now: at(5), ...over });
+
+test('LV12: after a refused save the question has no card, also when both have one time; a later good card shows again; the refusal of another head or another PR changes nothing', () => {
+  const dir = folder();
+  save(dir, { now: at(1) });
+  refuse(dir, { head: OTHER });
+  refuse(dir, { pr: 420 });
+  assert.equal(liveCardFor({ dir, pr: 42, head: HEAD }).text, TEXT, 'control: these refusals are not about this card');
+  refuse(dir);
+  assert.match(liveCardFor({ dir, pr: 42, head: HEAD }).problem, /newest version of it was refused/);
+  const lines = [];
+  assert.equal(cardForQuestion({ config: { oneTap: 'on' }, dir, pr: 42, head: HEAD, band: 'MID', titleNow: () => 'the title', say: (line) => lines.push(line) }), null);
+  assert.deepEqual(lines, ['the card of PR #42 is not shown: the newest version of it was refused']);
+  save(dir, { now: at(5), text: `${TEXT}\nsame time` });
+  assert.match(liveCardFor({ dir, pr: 42, head: HEAD }).problem, /refused/, 'one time for both: no card');
+  save(dir, { now: at(6), text: `${TEXT}\nnewer` });
+  assert.equal(liveCardFor({ dir, pr: 42, head: HEAD }).text, `${TEXT}\nnewer`);
+  assert.equal(live.refusalCount({ dir, pr: 42, head: HEAD }), 1);
+  assert.deepEqual([live.refusalCount({ dir, pr: 43, head: HEAD }), live.refusalCount({ dir: folder(), pr: 42, head: HEAD })], [0, 0]);
+});
+
+test('LV13: a refused save does not void the tap that Dave gave on the earlier card of the same head: he read that text, and it passed each check (seat, 2026-12-24)', () => {
+  const dir = folder();
+  const tree = cardTreeOf(save(dir, { now: at(1) }).cardSha256);
+  refuse(dir);
+  assert.equal(cardTapProblem({ dir, pr: 42, tree }), null, 'the tap still lands');
+  assert.match(liveCardFor({ dir, pr: 42, head: HEAD }).problem, /refused/, 'the next question is the plain one');
+});
+
+test('LV14: a refusal holds names of rules and never a text; one with an odd shape is not saved; one that cannot be read stops the card and the count', () => {
+  const dir = folder();
+  for (const over of [{ rules: [] }, { rules: ['It says: approve this'] }, { rules: 'title' }, { rules: [5] }, { by: '' }, { head: HEAD.slice(0, 7) }, { pr: 0 }]) assert.throws(() => refuse(dir, over), /a refusal needs/, JSON.stringify(over));
+  assert.equal(existsSync(dir), false);
+  refuse(dir, { rules: ['L1', 'L10'] });
+  const [name, ...more] = readdirSync(dir);
+  assert.deepEqual(more, []);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, name), 'utf8')), { at: at(5).toISOString(), by: '3917a095', pr: 42, head: HEAD, rules: ['L1', 'L10'] });
+  save(dir, { now: at(9) });
+  assert.equal(liveCardFor({ dir, pr: 42, head: HEAD }).text, TEXT, 'control');
+  writeFileSync(path.join(dir, name), '{ half');
+  assert.match(liveCardFor({ dir, pr: 42, head: HEAD }).problem, /row of this PR cannot be read/);
+  assert.throws(() => live.refusalCount({ dir, pr: 42, head: HEAD }), /row of this PR cannot be read/);
 });
