@@ -16,6 +16,7 @@ import { IDS, IDS_WITH_WORD } from './listed-id-fixtures';
  *   7b a failed read stays, and Home does not come back when its sources do
  *   7c an answer that was masked with an old id list goes out after the list changed, or an answer goes out while there is no list
  *   7d the route does not use the store
+ *   7f the page cannot know that the id list changed, so it keeps a text that the new mask hides; or an answer of the old list looks like one of the new list
  *   7e one read that never ends blocks Home until the app starts again
  *   8  the 8 characters that Home gives open no session, or open one of two that start with them
  */
@@ -63,6 +64,25 @@ test('7c a new id list empties the store, and with no list nothing goes out', as
   expect(await Promise.all([get(good(IDS)), get(good(IDS_WITH_WORD))])).toEqual(['read 3', 'read 4']);
   for (const list of [{ ok: false, reason: 'absent' }, good([])] as ListedIds[]) await expect(get(list)).rejects.toThrow(ListedIdsUnavailable);
   expect(used.length, 'no read without a list').toBe(4);
+});
+
+test('7f each answer says since when its id list is in use, and says nothing about the list', async () => {
+  // Breaks when the time stays the same after a change of the list, when it changes without one, or when a slow read of the old list gets the time of the new one.
+  const { at, raw } = storeWith();
+  const since = async (ids: string[], read = async () => ({ sentence: 'x' }) as HomeView) => (await raw(good(ids), read)).masked_since;
+  const first = await since(IDS);
+  at.now += 10_000;
+  expect(await since([...IDS]), 'the same ids').toBe(first);
+  let finish: (view: HomeView) => void = () => undefined;
+  at.now += 10_000;
+  const slow = since(IDS, () => new Promise((done) => { finish = done; }));
+  const second = await since(IDS_WITH_WORD);
+  finish({ sentence: 'old' } as HomeView);
+  expect(await slow, 'a read of the old list keeps its time').toBe(first);
+  expect(Date.parse(second)).toBeGreaterThan(Date.parse(first));
+  // Back to the first list in the same moment: a new time again, or a text of the second list would count as one of the first.
+  expect(Date.parse(await since(IDS))).toBeGreaterThan(Date.parse(second));
+  expect(second).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
 });
 
 test('7e a read that never ends gives its place to a new one after 30 seconds', async () => {

@@ -99,7 +99,7 @@ test('8 an open item shows only the facts that exist, and a guess says where it 
   const facts = (one: HomeItem) => Object.fromEntries(itemFacts(one, READ).map(({ name, text }) => [name, text]));
   expect(facts(item('land:7', 'merge', { source: 'Pull requests', source_at: '2026-12-25T15:42:00.000Z' }))).toEqual({ Source: 'Pull requests, read 09:42' });
   expect(facts(item('dialog:a1b2c3d4', 'question', { source: 'Dialog flags', certainty: 'guessed', answer_in: { name: 'Lead', handle: 'a1b2c3d4' } }))).toEqual({
-    'Where you answer': 'In the session Lead. This page only reads.', Source: 'Dialog flags, guessed, the session wrote nothing since',
+    'Where you answer': 'In the session Lead. This page only reads.', Source: 'Dialog flags, guessed: the session wrote nothing after the dialog opened',
   });
   expect(facts(item('stall:x', 'stall', { source: 'Stalls', certainty: 'guessed' })).Source).toBe('Stalls, guessed from the words of a note');
 });

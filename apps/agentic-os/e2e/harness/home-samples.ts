@@ -1,4 +1,4 @@
-import { HOME_GROUPS, type HomeGroup, type HomeGroupKey, type HomeItem, type HomeSection, type HomeSectionKey, type HomeView } from '../../src/lib/home-types';
+import { HOME_GROUPS, type HomeGroup, type HomeGroupKey, type HomeItem, type HomeSection, type HomeSectionKey, type HomeAnswer } from '../../src/lib/home-types';
 
 /**
  * Card app-home-page, step 3: the four made-up lists of Home, in the form of GET /api/home. Used by home-page.spec.ts (pure) and home-page-view.spec.ts (browser).
@@ -45,15 +45,16 @@ const section = (key: HomeSectionKey, at: string, line: string, more: string[] =
   ({ key, line, state: 'plain', scope: null, at, more, items: [], ...patch });
 
 /** The same list with other groups. The sections name the items of the new groups, as the server does. */
-export function withGroups(view: HomeView, groups: HomeGroup[], patch: Partial<HomeView> = {}): HomeView {
+export function withGroups(view: HomeAnswer, groups: HomeGroup[], patch: Partial<HomeAnswer> = {}): HomeAnswer {
   const next = view.groups.map((old) => groups.find(({ key }) => key === old.key) ?? old);
   const idsOf = (key: HomeSectionKey) => next.flatMap(({ items }) => items).filter((one) => one.section === key).map(({ id }) => id);
   return { ...view, groups: next, sections: view.sections.map((one) => ({ ...one, items: idsOf(one.key) })), ...patch };
 }
 
-function list(read_at: string, sentence: string, items: Partial<Record<HomeGroupKey, HomeItem[]>>, sections: HomeSection[]): HomeView {
-  const empty: HomeView = {
+function list(read_at: string, sentence: string, items: Partial<Record<HomeGroupKey, HomeItem[]>>, sections: HomeSection[]): HomeAnswer {
+  const empty: HomeAnswer = {
     read_at, sentence, sections, groups: HOME_GROUPS.map((key) => group(key, [], { last_ok: read_at })), sources: { total: 16, ok: 16 }, problems: [], silent: ['Sessions of the second account'],
+    masked_since: '2026-12-24T12:00:00.000Z',
   };
   return withGroups(empty, HOME_GROUPS.map((key) => group(key, items[key] ?? [], { last_ok: read_at })));
 }
@@ -171,7 +172,7 @@ const BUSY = list(AT_1420, '7 questions wait, 3 pull requests can go in, and 2 t
   section('spend', AT_1420, '86% of the week used', ['over the 80% line', 'resets Fri 23:00'], { state: 'stall' }), section('clock', AT_1420, '14:30, a reminder is due'),
 ]);
 
-export const SAMPLES: Record<SampleName, HomeView> = { now: NOW, quiet: QUIET, busy: BUSY, broken: BROKEN };
+export const SAMPLES: Record<SampleName, HomeAnswer> = { now: NOW, quiet: QUIET, busy: BUSY, broken: BROKEN };
 
 // ---------------------------------------------------------------- what the page must show, counted by hand
 

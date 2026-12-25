@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page, test } from '@playwright/test';
 
-import type { HomeView } from '../src/lib/home-types';
+import type { HomeAnswer } from '../src/lib/home-types';
 import { AT_1631, group, item, SAMPLES, SHOWN, type Shown, unread, withGroups } from './harness/home-samples';
 
 /**
@@ -40,8 +40,8 @@ const keysOf = (parts: Locator, name: string) => parts.evaluateAll((all, attribu
 const alone = (n: number): RegExp => new RegExp(`(?<!\\d)${n}(?!\\d)`);
 
 /** Opens the page with a made-up list. The test can change `view` later; null is a read that fails. `reads` counts the answers. */
-async function openHome(page: Page, first: HomeView, address = '/home') {
-  const given: { view: HomeView | null; reads: number } = { view: first, reads: 0 };
+async function openHome(page: Page, first: HomeAnswer, address = '/home') {
+  const given: { view: HomeAnswer | null; reads: number } = { view: first, reads: 0 };
   await page.route('**/api/home', async (route) => {
     if (given.view) await route.fulfill({ json: given.view });
     else await route.fulfill({ status: 503, json: { error: 'made-up failure', code: 'failed' } });
@@ -68,8 +68,14 @@ test('5 the sentence of the page is the one of the list, on all four lists', asy
     await openHome(page, view);
     await expect(page.locator('h1')).toHaveCount(1);
     expect(await say(page).evaluate((el) => el.tagName)).toBe('H1');
-    // The words of the code (home-sentence.ts). No made-up sentence has them.
-    await expect(page.getByTestId('home-page')).not.toContainText(/nothing\swaits\sfor\syou|questions?\sfor\syou|pull\srequests?\s(is|are)\sready|have\snot\sbeen\schecked/i);
+    // The words of the code (home-sentence.ts) stand nowhere on the page. The lines of the sections are left out: "4 questions for you" is right there.
+    const words = await page.getByTestId('home-page').evaluate((el) => {
+      const copy = el.cloneNode(true) as Element;
+      for (const section of copy.querySelectorAll('[data-testid="home-section"]')) section.remove();
+      return copy.textContent ?? '';
+    });
+    expect(words).toContain(view.sentence);
+    expect(words).not.toMatch(/nothing\swaits\sfor\syou|questions?\sfor\syou|pull\srequests?\s(is|are)\sready|have\snot\sbeen\schecked/i);
   }
 });
 
@@ -303,7 +309,7 @@ test('8f an item opened from the step of a gone one takes that step, so Back nev
 /** The new row comes first, so every other row gets another place. */
 const LATER_ONE = item('todo', 'seat', 'todo-new', 'Water the plants', { when: 'later', typed: true });
 const NEXT = withGroups(SAMPLES.now, [group('todo', [LATER_ONE, ...TODOS])], { sentence: 'The second list stands here now.', read_at: '2026-12-24T22:54:05.000Z' });
-const NEXT_LIST: HomeView = { ...NEXT, sections: NEXT.sections.map((one) => (one.key === 'lanes' ? { ...one, line: '10 in progress' } : one)) };
+const NEXT_LIST: HomeAnswer = { ...NEXT, sections: NEXT.sections.map((one) => (one.key === 'lanes' ? { ...one, line: '10 in progress' } : one)) };
 
 test('9 a new list changes the numbers and closes no item and no fold', async ({ page }) => {
   // Breaks when the open item is kept by its place in the list, when a new list draws the page again from nothing, or when it takes the focus.
@@ -331,6 +337,29 @@ test('9 a new list changes the numbers and closes no item and no fold', async ({
 
 /** Dave answered the question in its session, so the next list has none. */
 const ANSWERED = withGroups(SAMPLES.now, [group('question', [])], { sentence: 'Only one pull request can go in now.' });
+
+test('9d an open item goes from the screen and from the address when the list of protected ids changed and the new list does not hold it', async ({ page }) => {
+  // Breaks when the page keeps the text of an item that only an older mask has seen: the number that the new mask hides stays on the screen (9b is the other case).
+  const masked = item('merge', 'pulls', 'land:masked-id', 'Card masked-id: ready to merge', { opens: null });
+  const NEW_MASK = withGroups(SAMPLES.now, [group('merge', [masked])], { sentence: 'The same things, with a new mask.', masked_since: '2026-12-24T22:54:03.000Z' });
+  for (const address of ['/home', `/home?item=${encodeURIComponent(LAND.id)}`]) {
+    const given = await openHome(page, SAMPLES.now, address);
+    if (address === '/home') await itemRow(page, LAND.id).tap();
+    await expectOpen(page, LAND);
+    given.view = NEW_MASK;
+    await expect(say(page)).toHaveText(NEW_MASK.sentence, { timeout: 15_000 });
+    await expectClosed(page);
+    await expect(page.locator('body')).not.toContainText(LAND.sentence);
+    // The step ahead must not bring the old id back.
+    await page.goForward().catch(() => null);
+    expect(itemInAddress(page)).toEqual(['/home', null]);
+    // And the page still works.
+    await page.getByTestId('home-question').tap();
+    await expectOpen(page, QUESTION);
+    await page.getByTestId('home-item-close').tap();
+    await expectClosed(page);
+  }
+});
 
 test('9b an open item that leaves the list stays open with its text, and says that it is gone', async ({ page }) => {
   // Breaks when the open item is only looked up in the newest list, when it closes by itself, or when it still looks like a question that waits.
@@ -387,7 +416,7 @@ test('10 two failed reads in a row show the box with the time, and one good read
   await page.clock.pauseAt(new Date('2026-12-24T23:04:30.000Z'));
   await expect.poll(() => given.reads).toBeGreaterThan(before);
   await page.clock.runFor(200);
-  const read = async (view: HomeView | null): Promise<void> => {
+  const read = async (view: HomeAnswer | null): Promise<void> => {
     const done = given.reads + 1;
     given.view = view;
     await page.clock.runFor(4_900);
@@ -512,7 +541,7 @@ test('14 with no made-up list, the page of the server shows the sentence of /api
   const sentence = async (): Promise<string> => {
     const response = await request.get('/api/home');
     expect(response.status(), 'GET /api/home').toBe(200);
-    return ((await response.json()) as HomeView).sentence.replace(/\s+/g, ' ');
+    return ((await response.json()) as HomeAnswer).sentence.replace(/\s+/g, ' ');
   };
   // The page gets no list of its own, so what it shows is what the server drew.
   await page.route('**/api/home', (route) => route.abort());
