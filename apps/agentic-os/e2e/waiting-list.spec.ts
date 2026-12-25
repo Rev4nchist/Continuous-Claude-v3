@@ -289,3 +289,32 @@ test('19 a lane id named like an Object member is hidden only by its own entry',
   const own = JSON.parse(`{"day": "${TODAY}", "decisions": {"constructor": {"action": "none"}, "__proto__": {"action": "none"}}}`);
   expect(laneIds(tapsOf(facts, own))).toEqual(['toString']);
 });
+
+/*
+ * Card app-home-page, test 13: a typed row may carry id, kind, when, condition and until. The Home list needs them; the old form stays good.
+ * Ways it can fail:
+ *   20 a row of the old form (text and recommendation only) is dropped or gets an id from its place; a new field is lost, or a value that the app does not know goes on
+ */
+test('20 a typed row of the old form still shows, and the new fields of a row are kept', () => {
+  // Breaks when the reader asks for the new fields, when it copies only text and recommendation, or when the id is tap-1.
+  const until = Date.parse('2026-12-02T21:30:00.000Z');
+  const rows = buildWaitingList({
+    facts: FACTS_TODAY, decisions: null,
+    notes: { day: TODAY, open_taps: [
+      { text: 'Pick the color of the chart', recommendation: 'Blue' },
+      { text: 'Pick the review of the chart card', recommendation: 'Free review', id: 'review:23', kind: 'question', when: 'now', condition: 'after the tests are green', until },
+      { text: 'Read the plan', kind: 'maybe', when: 'some day' },
+    ] },
+  }).groups.find((g) => g.id === 'open-taps');
+  expect(rows).toMatchObject({ checked: true });
+  const items = rows?.items ?? [];
+  expect(items.map((i) => [i.title, i.recommended])).toEqual([['Pick the color of the chart', 'Blue'], ['Pick the review of the chart card', 'Free review'], ['Read the plan', undefined]]);
+  expect(items[0].id).toMatch(/^typed:[0-9a-f]{8}$/);
+  expect(items[1]).toMatchObject({ id: 'review:23', kind: 'question', when: 'now', condition: 'after the tests are green' });
+  // The contract names the field and not its form: a number of milliseconds or ISO text gives the same time.
+  const saved = (items[1] as { until?: number | string }).until;
+  expect(typeof saved === 'string' ? Date.parse(saved) : saved).toBe(until);
+  // A word that is not on the list of the contract is no kind, and the row stays.
+  const odd = items[2] as { kind?: unknown; when?: unknown };
+  expect([odd.kind ?? null, odd.when ?? null]).toEqual([null, null]);
+});
