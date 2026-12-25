@@ -996,3 +996,32 @@ test('C79: the retry line holds the test name with no colour code, no line end a
   assert.match(out.message, /passed only on a retry: .*flaky one/);
   assert.doesNotMatch(out.message, /[\x00-\x1f\x7f]|steady one/);
 });
+
+// Card faster-test-runs: a changed test that makes a scratch database got CI's dead address, died in its before step, and node said "fail 0, cancelled 36".
+const DEAD = 'postgresql://127.0.0.1:1/none';
+const dbStub = (body) => `import '../coordination/scratch-db.mjs';\nimport { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('db', () => { ${body} });\n`;
+const nodeRuns = (files) => {
+  const tree = treeWith({ 'scripts/coordination/scratch-db.mjs': 'export const stub = 1;\n', ...files });
+  const checks = defaultChecks(Object.keys(files), tree, { which: STUB_WHICH }).filter((c) => /node --test/.test(c.name));
+  return checks.map((c) => ({ ...c, ...helper.runOne(c, 60, { NODE_TEST_CONTEXT: undefined }), name: c.name, argv: c.argv }));
+};
+
+test('C80: a changed test that imports scratch-db gets the database address of this machine, and every other test keeps the dead one', () => {
+  const runs = nodeRuns({
+    'scripts/x/db.test.mjs': dbStub(`assert.notEqual(process.env.CONTINUOUS_CLAUDE_DB_URL, '${DEAD}');`),
+    'scripts/x/plain.test.mjs': `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('plain', () => assert.equal(process.env.CONTINUOUS_CLAUDE_DB_URL, '${DEAD}'));\n`,
+  });
+  assert.deepEqual(runs.map((r) => [r.argv.filter((a) => a.endsWith('.test.mjs')).join(), r.ok]), [['scripts/x/plain.test.mjs', true], ['scripts/x/db.test.mjs', true]], JSON.stringify(runs.map((r) => r.tail)));
+});
+
+test('C81: when the database does not answer, the refusal names the file and says that it needs a database', () => {
+  const [run] = nodeRuns({ 'scripts/x/db.test.mjs': dbStub(`throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' });`) });
+  assert.equal(run.ok, false);
+  assert.match(run.tail, /needs a database.*scripts\/x\/db\.test\.mjs/);
+});
+
+test('C82: cancelled tests are named by their file, not only counted', () => {
+  const [run] = nodeRuns({ 'scripts/x/plain.test.mjs': "import { describe, it, before } from 'node:test';\ndescribe('s', () => { before(() => { throw new Error('boom'); }); it('a', () => {}); });\n" });
+  assert.equal(run.ok, false);
+  assert.match(run.tail, /scripts\/x\/plain\.test\.mjs/);
+});
