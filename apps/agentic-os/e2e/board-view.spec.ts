@@ -7,7 +7,7 @@ import { BOARD_COLUMN_KEYS, needsDaveOf, type BoardProblem, type BoardView } fro
 import type { ListedIds } from '../src/lib/listed-id-mask';
 import { readCardView } from '../src/server/queries/board-card';
 import {
-  TITLE_MAX, answerBoard, createBoardStore, createFailureLog, listedOrStop, nameLookup, readActivityView, readyPrsOf, type BoardContext, type BoardReads,
+  TITLE_MAX, answerBoard, boardGuard, createBoardStore, createFailureLog, listedOrStop, nameLookup, readActivityView, readyPrsOf, type BoardContext, type BoardReads,
 } from '../src/server/queries/board-view';
 import type { PrFeedView, PrRowView } from '../src/server/queries/pr-feed-parse';
 import { BOARD_CONTRACT, BoardUnavailable, createBoardLoader, type BoardModules } from '../src/server/sources/board-shared';
@@ -109,7 +109,10 @@ test('4 a failed load is not kept, and its error text holds no path', async () =
  *   20 an error text or the log line holds the message of the database
  *   21 each poll of each open tab writes a log line while the database is away
  *   22 a fault in our own view code goes out, or looks like a leak in the log
- *   23 a board key of a request that holds a listed id is repeated in an answer
+ *   23 a board key of a request comes back in the answer, or a listed id in it changes the answer: then anybody can ask which numbers are listed
+ *   24 a reason is cut before a secret or a session id is taken out of it, and the first part goes out
+ *   25 a listed number with an invisible character inside is joined after the mask, and a cut leaves its first digits
+ *   26 a flag that says "this is not all" or "this is old" is lost on the way
  */
 
 type RawBoard = Awaited<ReturnType<BoardModules['read']['readBoard']>>;
@@ -181,7 +184,7 @@ const leaks = async (answer: unknown): Promise<number> => (await createBoardLoad
 
 /** The reads of the route with only `board` in it. */
 const readsOf = (board: BoardReads['board']): BoardReads => ({
-  board, activity: async () => { throw new Error('not asked for'); }, card: async () => { throw new Error('not asked for'); },
+  knows: async () => true, board, activity: async () => { throw new Error('not asked for'); }, card: async () => { throw new Error('not asked for'); },
 });
 const silent = () => {};
 
@@ -292,7 +295,7 @@ test('13 the pull requests are the ready ones that Dave has not answered at this
     ...NO_PRS, status: 'ok', stale: false, exportedAt: TIME,
     rows: [
       row(11, { lane: { kind: 'one', id: 'one' } }), row(12, { tap: tap('land', true) }), row(13, { tap: tap('land', false) }), row(14, { tap: tap('review', true) }),
-      row(15, { ready: false }), row(Number(PR), { lane: { kind: 'one', id: `fix-${COMMENT}` } }), row(16, { lane: { kind: 'many', count: 2 } }),
+      row(15, { ready: false }), row(18, { draft: true }), row(Number(PR), { lane: { kind: 'one', id: `fix-${COMMENT}` } }), row(16, { lane: { kind: 'many', count: 2 } }),
     ],
   };
   const { ready_prs } = await boardOf({ board: rawBoard([]), prs }, 'continuous-claude');
@@ -302,6 +305,7 @@ test('13 the pull requests are the ready ones that Dave has not answered at this
   expect([ready_prs?.as_of, ready_prs?.stale, ready_prs?.complete]).toEqual([TIME, false, true]);
   const unknown = { ...prs, rows: [row(17, { ready: null })] };
   expect(readyPrsOf(unknown), 'a pull request with no known state').toMatchObject({ rows: [], complete: false });
+  expect(readyPrsOf({ ...prs, rows: [row(19, { draft: true, ready: null })] }), 'a draft never waits for him').toMatchObject({ rows: [], complete: true });
   for (const cut of [{ ...prs, capped: true }, { ...prs, skipped: 1 }]) expect(readyPrsOf(cut)?.complete, 'a list that was cut').toBe(false);
   expect(readyPrsOf(NO_PRS)).toBeNull();
   expect((await boardOf({ board: rawBoard([]), prs })).ready_prs, 'the list is of another board').toBeNull();
@@ -316,6 +320,8 @@ test('14 the activity keeps its order and its cursor, and a cursor that the mask
   expect(calls[0]?.opts).toMatchObject({ project: 'made-up-board', after: '6' });
   expect(view.events.map((e) => [e.id, e.openable, e.body])).toEqual([['7', true, 'see #masked-id'], ['8', false, 'see #masked-id'], ['9', false, 'see #masked-id']]);
   expect([view.next_after, view.more]).toEqual(['9', true]);
+  const nothingNew = await fakeContext({ activity: { ...activity, events: [], next_after: COMMENT, more: false } });
+  expect((await readActivityView(nothingNew.context, 'made-up-board', COMMENT)).next_after, 'nothing newer: the page keeps its own cursor').toBeNull();
   const bad = await fakeContext({ activity: { ...activity, events: [event(COMMENT, null)], next_after: COMMENT } });
   expect(await codeOf(readActivityView(bad.context, 'made-up-board'))).toBe('mask');
 });
@@ -380,6 +386,7 @@ test('17 a key that is no board gives an empty board and does not grow the store
 function noteReads() {
   const asked: string[] = [];
   const reads = {
+    knows: async () => true,
     board: async (project: string) => { asked.push(`board ${project}`); return { project }; },
     activity: async (project: string, after?: string) => { asked.push(`activity ${project} ${after}`); return { project }; },
     card: async (project: string, id: string) => { asked.push(`card ${project} ${id}`); return null; },
@@ -465,18 +472,70 @@ test('22 a fault in the view stays closed with the code mask, and the log names 
   };
   expect(await faultOf(rawBoard([lane('one', { counts: undefined as unknown as RawLane['counts'] })])), 'our own fault').toEqual(['mask', 'TypeError']);
   expect(await faultOf(rawBoard([lane('one', { title: 5n as unknown as string })])), 'a coded error of board-mask').toEqual(['mask', 'MASK_INPUT']);
+  const { context } = await fakeContext({ board: rawBoard([lane('one')]) });
+  const run = createBoardStore(async () => ({ ...context, ids: [...IDS_WITH_WORD, ''] })).board('made-up-board');
+  expect(await codeOf(run), 'a list that the mask refuses is no fault of the database').toBe('mask');
 });
 
-test('23 a board key that holds a listed id shows the token in all three answers', async () => {
-  // Breaks when `project` goes into an answer after the mask: it is the text of the request.
-  const key = `br-${COMMENT}`;
-  const activity = { as_of: TIME, project: key, events: [], next_after: null, more: false };
-  const { context } = await fakeContext({ board: { ...rawBoard([]), project: key }, card: { ...rawCard(), project: key }, activity });
+test('23 a key that is no board gets one 404 for all three parts, and the answer does not tell if a number in it is listed', async () => {
+  // Breaks when `project` goes into an answer, or when an unknown board gives an empty one: the masked key then names a listed id.
+  const { context, calls } = await fakeContext({ board: rawBoard([]), card: rawCard(), activity: { as_of: TIME, project: 'x', events: [], next_after: null, more: false } });
+  const store = createBoardStore(async () => context);
   const reads: BoardReads = {
-    board: createBoardStore(async () => context).board, activity: (project, after) => readActivityView(context, project, after), card: (project, id) => readCardView(context, project, id),
+    knows: store.knows, board: store.board, activity: (project, after) => readActivityView(context, project, after), card: (project, id) => readCardView(context, project, id),
   };
-  for (const query of ['', '&part=activity', '&part=card&card=one']) {
-    const { status, body } = await answerBoard(new URLSearchParams(`project=${key}${query}`), reads, silent);
-    expect([status, (body as BoardView).project, await leaks(body)]).toEqual([200, 'br-masked-id', 0]);
+  const answers = [];
+  for (const key of [`br-${COMMENT}`, 'br-1000000001', `pr-${PR}`, 'constructor']) {
+    for (const query of ['', '&part=activity', '&part=card&card=one']) answers.push(await answerBoard(new URLSearchParams(`project=${key}${query}`), reads, silent));
   }
+  expect(new Set(answers.map((a) => JSON.stringify(a))).size, 'the same bytes for each').toBe(1);
+  expect([answers[0]?.status, (answers[0]?.body as BoardProblem).code]).toEqual([404, 'no_board']);
+  expect(calls.filter((c) => c.read !== 'readBoards'), 'no board is read for it').toEqual([]);
+  expect((await answerBoard(new URLSearchParams('project=made-up-board'), reads, silent)).status, 'control: a real board').toBe(200);
+});
+
+test('a board whose own key holds a listed id is shown with the token and cannot be opened', async () => {
+  // Breaks when the board switcher takes the raw key.
+  const key = `br-${COMMENT}`;
+  const { context } = await fakeContext({ board: { ...rawBoard([]), project: key } });
+  context.modules.read.readBoards = async () => ({ as_of: TIME, boards: [{ project: key, open: 1 }] });
+  const view = await createBoardStore(async () => context).board(key);
+  expect([view.project, view.boards, await leaks(view)]).toEqual(['br-masked-id', [{ project: 'br-masked-id', openable: false, open: 1 }], 0]);
+});
+
+test('24 a reason is cut only after the secrets and the session ids are out of it', async () => {
+  // Breaks when the read gets the listed-id mask alone: the column rule cuts at 200 characters, and half a token has no pattern any more.
+  const { context } = await fakeContext({});
+  const { mask } = boardGuard(context).readOptions;
+  const token = ['ghp', '_', 'A1b2'.repeat(9)].join('');
+  for (const [name, secret, first] of [['a session id', SESSION, SESSION.slice(0, 13)], ['a token', token, token.slice(0, 8)]] as const) {
+    for (const before of [150, 165, 180]) {
+      const reason = mask(`${'reason '.repeat(30).slice(0, before)} ${secret} and more words`);
+      const place = context.modules.columns.columnOf({ ...lane('one'), state: 'blocked', blocked_reason: reason, note: null, waits_on: [] });
+      expect([place.column, place.why.includes(first)], `${name} after ${before} characters`).toEqual(['blocked', false]);
+    }
+  }
+  expect(mask(`PR ${PR}`), 'control: the listed ids are still masked').toBe('PR masked-id');
+});
+
+test('25 a listed number with an invisible character inside is masked before a cut', async () => {
+  // Breaks when the invisible characters go out after the first mask: the digits join, and the cut leaves the first of them.
+  const hidden = `${COMMENT.slice(0, 4)}\u0001${COMMENT.slice(4)}`;
+  const title = `${'word '.repeat(80).slice(0, TITLE_MAX - 3 - 7)}${hidden} and more words`;
+  const view = await boardOf({ board: rawBoard([lane('long', { title })]) });
+  expect(view.columns.next[0]?.title.includes(COMMENT.slice(0, 7))).toBe(false);
+  expect(await leaks(view)).toBe(0);
+});
+
+test('26 each flag that says "this is not all" or "this is old" reaches the answer', async () => {
+  // Breaks when a flag is set by hand, or when an unknown list becomes an empty one.
+  const many = Array.from({ length: 12 }, (_, i) => `dep-${i}`);
+  const old: PrFeedView = { ...NO_PRS, status: 'ok', stale: true, exportedAt: TIME };
+  const board = { ...rawBoard([lane('many', { waits_on: many }), lane('unknown', { waits_on: null })]), truncated: true };
+  const view = await boardOf({ board, prs: old }, 'continuous-claude');
+  expect([view.truncated, view.ready_prs?.stale]).toEqual([true, true]);
+  expect(view.columns.next.map((l) => [l.waits_on?.length ?? null, l.waits_on_more])).toEqual([[10, 2], [null, 0]]);
+  const raw = rawCard();
+  const card = await readCardView((await fakeContext({ card: { ...raw, more: { ...raw.more, events: true } } })).context, 'made-up-board', 'one');
+  expect(card?.events_more).toBe(true);
 });
