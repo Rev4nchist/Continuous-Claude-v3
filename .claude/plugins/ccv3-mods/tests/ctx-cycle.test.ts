@@ -27,6 +27,8 @@ type Opts = {
   env?: Record<string, string>
   guard?: 'clear' | 'deferred' | 'exit1' | 'junk' | 'throw' | 'timeout'
   answer?: string | 'dismiss'
+  // The label that `answer: 'late'` gives when the test calls host.answer(); unset = Yes.
+  lateAnswer?: string
   // Another copy writes the record once, right after it was read.
   raceOnce?: boolean
   drop?: boolean
@@ -237,10 +239,10 @@ const world = (on: On, o: Opts = {}) => {
     // Card ctx-cycle-failed-unmute: a question Dave never answers.
     if (o.answer === 'hang') await new Promise(() => undefined)
     if (o.answer === 'dismiss') return { deny: 'dismissed' }
-    // A Yes that comes when the test calls host.answer().
+    // An answer that comes when the test calls host.answer().
     if (o.answer === 'late') {
       await new Promise<void>(done => { host.answer = done })
-      return { result: { questions: [], answers: { [question]: YES } } }
+      return { result: { questions: [], answers: { [question]: o.lateAnswer ?? YES } } }
     }
     return { result: { questions: [], answers: { [question]: o.answer ?? YES } } }
   })
@@ -1239,7 +1241,7 @@ describe('ctx-cycle resume turn (engine)', () => {
 // U1  a failed record at level 40 and a 71 percent turn: the question comes back at level 60 (the seat missed 71.9 and 70.1 percent for hours)
 // U2  run 2: a failed record is reset on the first later answer turn and asks at the current level (a failed level 40 at 55 percent stayed silent for 5 hours, 12-17)
 // U3  a record that fails on THIS turn is not reset on the same turn (the failure stays shown until a later turn)
-// U4  an asking deadline at level 40 and a 55 percent turn: the question comes again
+// U4  an asking deadline gives the level back, so each later turn asks again (card team-duty-states: 21 questions with no answer in one night)
 // U5  "Not now" still keeps the level: no second question at the same level
 // L1-L5 one line per ask outcome in ~/.claude/state/ctx-cycle/<sid>.log.jsonl, with no question text
 describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () => {
@@ -1303,7 +1305,7 @@ describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () =>
     expect(w.seen.asks.length).toBe(2)
   })
 
-  test('U4 a question that nobody answers for 10 minutes comes again at the next answer turn', async ($, on) => {
+  test('U4 a question that nobody answers for 10 minutes keeps its level: the next answer turn asks nothing', async ($, on) => {
     const w = world(on, { tokens: 550_000, answer: 'hang' })
     await start($)
     await turn($)
@@ -1311,10 +1313,10 @@ describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () =>
     expect(w.seen.asks.length).toBe(1)
     await w.clock.advance(10 * 60_000 + 1000)
     expect(phaseOf(w)).toBe('idle')
-    expect(levelOf(w)).toBe(0)
+    expect(levelOf(w)).toBe(40)
     await turn($, { turnId: 't2' })
     await settle(w)
-    expect(w.seen.asks.length).toBe(2)
+    expect(w.seen.asks.length).toBe(1)
   })
 
   test('U5 Not now keeps the level: no second question at the same level', async ($, on) => {
@@ -2081,6 +2083,192 @@ describe('ctx-cycle asks again after a compact (engine)', () => {
   })
 })
 
+// Card team-duty-states (Dave, 12-25): one question for each level, then silence until Dave types in that session. In the night of 12-24 one session drew
+// 21 questions that nobody answered, because an unanswered question gave its level back. Each row names the failure it catches.
+// DT1  a turn that a timer, a peer or a background task starts asks again after a question with no answer
+// DT2  the silence also covers the next line: no question at 60 percent
+// DT3  Dave types and the question still does not come (the miss of 12-15 comes back)
+// DT4  a prompt that is not Dave's (timer, peer, Monitor line, the mod's own text) ends the silence
+// DT5  the mark of an unanswered question outlives a compact or a reading under 30 percent, and a later prompt raises the level
+// DT6  typing after Not now brings the question back
+// DT7  a tap on a question that is already closed: a late Yes starts a cycle or the question never comes back; a late Not now does not count as an answer
+// DT8  a question lost by a reload stays silent when Dave types
+// DT9  a prompt writes the record when nothing is unanswered, or with the kill switch on
+// DT10 a write at the same moment loses Dave's prompt
+// DT11 a fault in this mod stops Dave's prompt
+describe('ctx-cycle one question for each level (engine)', () => {
+  const TEN = 10 * 60_000 + 1000
+  const KEY = `ctx-cycle:${SID}`
+  const type = ($: Engine, kind = 'composer', text = 'go on') => $.prompt.submit({ text, wait: false, origin: { kind } } as never)
+  const asksAt = async ($: Engine, w: ReturnType<typeof world>, o: Opts, tokens: number): Promise<number> => {
+    o.tokens = tokens
+    await turn($)
+    await settle(w)
+    return w.seen.asks.length
+  }
+  /** A question at `tokens` that nobody answers, past its 10 minutes. */
+  const unanswered = async ($: Engine, on: On, tokens: number, more: Opts = {}) => {
+    const o: Opts = { tokens, answer: 'hang', ...more }
+    const w = world(on, o)
+    await start($)
+    expect(await asksAt($, w, o, tokens)).toBe(1)
+    await w.clock.advance(TEN)
+    expect(phaseOf(w)).toBe('idle')
+    return { o, w }
+  }
+  const AT_40 = { store: { [KEY]: { ...OLD, level: 40 } } }
+
+  test('DT1 no answer, then three turns that a timer starts: one question, not four', async ($, on) => {
+    const { o, w } = await unanswered($, on, 450_000)
+    for (let i = 0; i < 3; i++) {
+      await type($, 'scheduled-trigger', 'Seat tick.')
+      expect(await asksAt($, w, o, 450_000 + i * 1000)).toBe(1)
+      await w.clock.advance(TEN)
+    }
+  })
+
+  test('DT2 no answer at 40, then 60 percent: one more question, then silence again', async ($, on) => {
+    const { o, w } = await unanswered($, on, 450_000)
+    expect(await asksAt($, w, o, 620_000)).toBe(2)
+    await w.clock.advance(TEN)
+    expect(await asksAt($, w, o, 640_000)).toBe(2)
+    expect(await asksAt($, w, o, 900_000)).toBe(2)
+  })
+
+  for (const kind of ['composer', 'bridge']) {
+    test(`DT3 no answer, then Dave types (${kind}): the next answer turn asks once more`, async ($, on) => {
+      const { o, w } = await unanswered($, on, 450_000)
+      await type($, kind)
+      expect(await asksAt($, w, o, 451_000)).toBe(2)
+      await w.clock.advance(TEN)
+      expect(await asksAt($, w, o, 452_000)).toBe(2)
+    })
+  }
+
+  test('DT3b no answer at 60 in a session at level 40, then Dave types: the 60 question comes, not the 40 one', async ($, on) => {
+    const { o, w } = await unanswered($, on, 620_000, AT_40)
+    await type($)
+    expect(levelOf(w)).toBe(40)
+    expect(await asksAt($, w, o, 621_000)).toBe(2)
+    expect(levelOf(w)).toBe(60)
+  })
+
+  for (const [name, kind, text] of [
+    ['a timer', 'scheduled-trigger', 'Seat tick.'],
+    ['a peer message', 'peer', 'START WORK'],
+    ['a Monitor line', 'task-notification', 'done'],
+    ['an unknown kind', 'new-kind', 'x'],
+    ["the mod's own handoff text", 'composer', 'Context handoff (code-sent by ctx-cycle; Dave tapped Yes at 10:00). Run'],
+    ['a PR watcher line', 'composer', 'PR watcher: #12 head abc1234 is READY'],
+  ] as const) {
+    test(`DT4 no answer, then ${name}: silence`, async ($, on) => {
+      const { o, w } = await unanswered($, on, 450_000)
+      await type($, kind, text)
+      expect(await asksAt($, w, o, 451_000)).toBe(1)
+    })
+  }
+
+  test('DT5 no answer at 60, then a compact: level 0, and a prompt of Dave does not raise it', async ($, on) => {
+    const { o, w } = await unanswered($, on, 620_000, AT_40)
+    await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'x', toolUses: [] }] } as never)
+    expect(levelOf(w)).toBe(0)
+    await type($)
+    expect(levelOf(w)).toBe(0)
+    expect(await asksAt($, w, o, 450_000)).toBe(2)
+  })
+
+  test('DT5b no answer at 60, then a reading under 30 percent: level 0, and a prompt of Dave does not raise it', async ($, on) => {
+    const { o, w } = await unanswered($, on, 620_000, AT_40)
+    expect(await asksAt($, w, o, 200_000)).toBe(1)
+    expect(levelOf(w)).toBe(0)
+    await type($)
+    expect(w.kv.get(KEY)?.value).not.toHaveProperty('unanswered')
+    expect(await asksAt($, w, o, 450_000)).toBe(2)
+  })
+
+  test('DT6 Not now, then Dave types: no second question at the same level', async ($, on) => {
+    const o: Opts = { tokens: 450_000, answer: 'Not now' }
+    const w = world(on, o)
+    await start($)
+    expect(await asksAt($, w, o, 450_000)).toBe(1)
+    await type($)
+    expect(await asksAt($, w, o, 451_000)).toBe(1)
+  })
+
+  test('DT6b no answer, Dave types, then Not now: silence, also when he types again', async ($, on) => {
+    const { o, w } = await unanswered($, on, 450_000)
+    await type($)
+    o.answer = 'Not now'
+    expect(await asksAt($, w, o, 451_000)).toBe(2)
+    await type($)
+    expect(await asksAt($, w, o, 452_000)).toBe(2)
+  })
+
+  test('DT7 a late Yes on a question that timed out starts no handoff, Dave is told, and the next turn asks', async ($, on) => {
+    const { o, w } = await unanswered($, on, 450_000, { answer: 'late' })
+    w.host.answer?.()
+    await settle(w)
+    expect(handoffs(w)).toEqual([])
+    expect(phaseOf(w)).toBe('idle')
+    expect(w.seen.toasts.filter(t => t.includes('already closed')).length).toBe(1)
+    expect(await asksAt($, w, o, 451_000)).toBe(2)
+  })
+
+  test('DT7b a late Not now is an answer: silence, also after Dave types', async ($, on) => {
+    const { o, w } = await unanswered($, on, 450_000, { answer: 'late', lateAnswer: 'Not now' })
+    w.host.answer?.()
+    await settle(w)
+    await type($)
+    expect(await asksAt($, w, o, 451_000)).toBe(1)
+    expect(levelOf(w)).toBe(40)
+  })
+
+  test('DT8 a reload while the question is open: silence on a timer turn, a question after Dave types', async ($, on) => {
+    const o: Opts = { tokens: 450_000, answer: 'hang' }
+    const w = world(on, o)
+    await start($)
+    expect(await asksAt($, w, o, 450_000)).toBe(1)
+    await start($)
+    expect(phaseOf(w)).toBe('idle')
+    expect(await asksAt($, w, o, 451_000)).toBe(1)
+    await type($)
+    expect(await asksAt($, w, o, 452_000)).toBe(2)
+  })
+
+  test('DT9 a prompt with nothing unanswered writes no record; a session with no record gets none', async ($, on) => {
+    const w = world(on, { tokens: 100_000, ...AT_40 })
+    await start($)
+    const before = JSON.stringify(w.kv.get(KEY))
+    await type($)
+    expect(JSON.stringify(w.kv.get(KEY))).toBe(before)
+    w.kv.clear()
+    await type($)
+    expect(w.kv.has(KEY)).toBe(false)
+  })
+
+  test('DT9b the kill switch of this mod: a prompt moves nothing', async ($, on) => {
+    const { w } = await unanswered($, on, 450_000)
+    w.env.CCV3_MOD_CTX_CYCLE_OFF = '1'
+    const before = JSON.stringify(w.kv.get(KEY))
+    await type($)
+    expect(JSON.stringify(w.kv.get(KEY))).toBe(before)
+  })
+
+  test('DT10 another write at the moment Dave types: his prompt still counts', async ($, on) => {
+    const { o, w } = await unanswered($, on, 450_000)
+    o.raceOnce = true
+    await type($)
+    expect(o.raceOnce).toBe(false)
+    expect(await asksAt($, w, o, 451_000)).toBe(2)
+  })
+
+  test('DT11 a record that cannot be read when Dave types: his prompt goes on, once', async ($, on) => {
+    const { o, w } = await unanswered($, on, 450_000)
+    o.storeFail = true
+    await type($, 'composer', 'my words')
+    expect(w.seen.submits.filter(s => s.text === 'my words').length).toBe(1)
+  })
+})
 
 describe('compactReason', () => {
   test('DC8 the probe message keeps its words and loses the call prefix', () => {
