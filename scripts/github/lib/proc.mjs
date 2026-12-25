@@ -84,7 +84,7 @@ function planTree(rows, pid, born, self) {
  * nothing. The planned rows are read a second time right before the stops. POSIX kills the process group (the child is spawned
  * detached, so it leads one). A pid that is already gone is ignored.
  */
-export function killTree(pid, { born = null, platform = process.platform, table = processTable, self = process.pid, kill = (p) => process.kill(p, 'SIGKILL'), exited = false } = {}) {
+export function killTree(pid, { born = null, platform = process.platform, table = processTable, self = process.pid, kill = (p) => process.kill(p, 'SIGKILL'), exited = born?.[2] !== undefined } = {}) {
   const stop = (p) => { try { kill(p); } catch { /* already gone */ } };
   if (!Number.isInteger(pid) || pid <= 0) return; // -0 is the group of this process
   if (platform !== 'win32') {
