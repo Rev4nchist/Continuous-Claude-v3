@@ -19,6 +19,7 @@ import { defaultExecAsync, makeGit, runGate } from './pre-pr.mjs';
 import { TREE_CHECKS, treeCheckGates } from './lib/tree-checks.mjs';
 
 registerTempCleanup();
+delete process.env.NODE_TEST_CONTEXT; // a `node --test` gate inside a test run would report to the parent and exit 0
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const treeWith = (files) => {
