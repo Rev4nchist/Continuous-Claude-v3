@@ -61,6 +61,8 @@ const LISTS: { label: string; ids: string[] }[] = [
   { label: 'with a word id', ids: IDS_WITH_WORD },
   { label: 'a sha only', ids: [SHA] },
   { label: 'a digit id only', ids: [PR] },
+  // "id" stands in the token itself: each round finds it again, so the rule must stop with the token alone.
+  { label: 'with the short word id "id"', ids: [...IDS, 'id'] },
   { label: 'empty list', ids: [] },
 ];
 
