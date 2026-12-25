@@ -338,10 +338,12 @@ test('9 a new list changes the numbers and closes no item and no fold', async ({
 /** Dave answered the question in its session, so the next list has none. */
 const ANSWERED = withGroups(SAMPLES.now, [group('question', [])], { sentence: 'Only one pull request can go in now.' });
 
+/** The list of protected ids changed: the pull request has another id and another text now. */
+const NEW_MASK = withGroups(SAMPLES.now, [group('merge', [item('merge', 'pulls', 'land:masked-id', 'Card masked-id: ready to merge', { opens: null })])],
+  { sentence: 'The same things, with a new mask.', masked_since: '2026-12-24T22:54:03.000Z' });
+
 test('9d an open item goes from the screen and from the address when the list of protected ids changed and the new list does not hold it', async ({ page }) => {
   // Breaks when the page keeps the text of an item that only an older mask has seen: the number that the new mask hides stays on the screen (9b is the other case).
-  const masked = item('merge', 'pulls', 'land:masked-id', 'Card masked-id: ready to merge', { opens: null });
-  const NEW_MASK = withGroups(SAMPLES.now, [group('merge', [masked])], { sentence: 'The same things, with a new mask.', masked_since: '2026-12-24T22:54:03.000Z' });
   for (const address of ['/home', `/home?item=${encodeURIComponent(LAND.id)}`]) {
     const given = await openHome(page, SAMPLES.now, address);
     if (address === '/home') await itemRow(page, LAND.id).tap();
@@ -359,6 +361,19 @@ test('9d an open item goes from the screen and from the address when the list of
     await page.getByTestId('home-item-close').tap();
     await expectClosed(page);
   }
+});
+
+test('9e a new mask in the moment of Close makes no second step back', async ({ page }) => {
+  // Breaks when the page goes back for the new mask although its own step back is on its way: two steps back can leave the page. Here the browser never lands the first one.
+  const given = await openHome(page, SAMPLES.now);
+  await itemRow(page, LAND.id).tap();
+  await expectOpen(page, LAND);
+  await page.evaluate(() => { (window as unknown as { backs: number }).backs = 0; window.history.back = () => { (window as unknown as { backs: number }).backs += 1; }; });
+  await page.getByTestId('home-item-close').tap();
+  given.view = NEW_MASK;
+  await expect(say(page)).toHaveText(NEW_MASK.sentence, { timeout: 15_000 });
+  await expectClosed(page);
+  expect(await page.evaluate(() => (window as unknown as { backs: number }).backs)).toBe(1);
 });
 
 test('9b an open item that leaves the list stays open with its text, and says that it is gone', async ({ page }) => {
