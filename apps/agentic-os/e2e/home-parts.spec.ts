@@ -9,7 +9,7 @@ import type { HomeFacts, HomeRead, HomeSources } from '../src/lib/home-types';
 import { maskString } from '../src/lib/listed-id-mask';
 import { askSince, noteOf } from '../src/server/queries/home-lane-asks';
 import { readTapLog } from '../src/server/sources/tap-log';
-import { IDS, PR } from './listed-id-fixtures';
+import { IDS, IDS_WITH_WORD, PR, WORD_ID } from './listed-id-fixtures';
 
 /**
  * Card app-home-page, step 2: small tests of the builder for the parts that the contract does not name (home-items.spec.ts and home-sentence.spec.ts hold its
@@ -22,6 +22,7 @@ import { IDS, PR } from './listed-id-fixtures';
  *   4 a listed number of a pull request goes out in the id, the sentence or the address
  *   5 a path, a key or a full session id that a source let through goes out
  *   6 a lane mark goes to a newer ask of its session, or an old mark is lost in an ask
+ *   7 a listed word goes out because the code wrote a colon beside it before the mask
  */
 
 const NOW = Date.parse('2026-12-24T22:54:00.000Z'); // 16:54 Central, a Thursday
@@ -98,4 +99,20 @@ test('6 a lane mark goes to the oldest ask of its holder, and an old mark stands
   const [question, old] = [view.groups[0].items, view.groups[4].items];
   expect(question.map(({ sentence, detail, answer_in }) => [sentence, detail, answer_in])).toEqual([['first', 'Lane x/young, Card young: Dave picks', 'lion #aaaa1111'], ['new', null, 'lion #aaaa1111']]);
   expect(old.map(({ id }) => id)).toEqual(['lane:x/old']);
+});
+
+test('7 a listed word id does not go out beside a colon that the code writes', () => {
+  // Breaks when the code joins a raw text or an id with ":" and masks after it: the matcher takes a word with a colon at its side for a part of a longer key.
+  const mark = (lane: string, holderSid8: string | null) => ({ board: 'x', lane, title: `Card ${WORD_ID}`, ask: 'Dave picks', sinceMs: NOW - DAY, atLeast: false, holderSid8 });
+  const view = buildHome(sources({
+    asks: ok([{ sid8: 'aaaa1111', session: 'lion #aaaa1111', project: 'x', text: 'Which one?', recommend: null, sinceMs: NOW, lastSignMs: NOW }]), laneAsks: ok([mark('held', 'aaaa1111'), mark('free', null)]),
+    typed: ok([{ id: `todo:${WORD_ID}`, text: 'Look at it.', recommend: null, kind: null, when: null, condition: null, untilMs: null }]), finish: ok([{ id: WORD_ID, question: 'Old one?', recommend: null }]),
+    reminders: ok([{ board: WORD_ID, lane: 'pass', title: 'Renew', dueMs: NOW }]), stalls: ok([{ kind: 'lease-ran-out', subject: WORD_ID, sentence: 'It stands.', certainty: 'sure', sinceMs: NOW }]),
+  }), (text) => maskString(text, IDS_WITH_WORD).text);
+  const items = view.groups.flatMap((group) => group.items);
+  expect(items.map(({ id, sentence, opens }) => [id.replace(/^(ask:.*:).*/, '$1hash'), sentence, opens !== null])).toEqual([
+    ['ask:aaaa1111:hash', 'Which one?', true], ['lane:x/free', 'Card masked-id: Dave picks', true], ['remind:masked-id/pass', 'Reminder: Renew', false], ['todo:masked-id', 'Look at it.', false],
+    ['stall:lease-ran-out:masked-id', 'masked-id: It stands.', false], ['finish:masked-id', 'Old one?', false],
+  ]);
+  expect(JSON.stringify(view)).not.toContain(WORD_ID);
 });
