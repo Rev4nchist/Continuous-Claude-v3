@@ -3,7 +3,8 @@
 // is recorded. The tap is a ship-ask cli-run2 question, stored as step `cli-skip` with the key `<branch key>!run2` and the head, and is used once.
 // The plain branch key of the step cli-skip is the flag skip of pre-pr-gate: a run-2 tap must never read as one, and the other way round.
 // The cap override (lib/cap-override.mjs) is a different tap with its own key suffix; this file never reads or changes it.
-// With oneTap "on" on main (card prflow-one-tap) run 2 needs no tap: Dave's word for that value covers it (standingRun2). The run limit, the daily cap and the cap override stay.
+// With oneTap "on" on main (card prflow-one-tap) run 2 needs no tap, one time for each branch: Dave's word for that value covers it (standingRun2, standingUsed). The run limit,
+// the daily cap and the cap override stay.
 import { readMainConfig } from '../config-stricter.mjs';
 import { decisionKey, decisionRead, decisionUse } from './decisions.mjs';
 
@@ -43,10 +44,20 @@ export function claimCliRun2({ branch, head }, deps = {}) {
 export const STANDING_TEXT = 'CLI review run 2 starts with no question (oneTap is on)';
 
 /**
- * True when the router config committed on main says oneTap "on". Never the file of a branch: a branch must not free itself from the tap. A config that cannot be read, or
- * no main at all, is not "on", so the tap is needed as before. `git(args)` gives { status, stdout }.
+ * True when the router config committed on refs/remotes/fork/main says oneTap "on". Never the file of a branch: a branch must not free itself from the tap. Never the local
+ * main of a clone with no fork: a session can write that one. A config that cannot be read, or no main at all, is not "on", so the tap is needed as before.
+ * `git(args)` gives { status, stdout }.
  */
-export const standingRun2 = ({ git }) => readMainConfig({ git }).config?.oneTap === 'on';
+export function standingRun2({ git }) {
+  const main = readMainConfig({ git });
+  return main.source === 'fork-main' && main.config?.oneTap === 'on';
+}
+
+/**
+ * True when a run of this branch already started with no tap: its row says standing: true, written before the CLI starts. A run that died uses no slot of the run limit, so
+ * without this rule paid runs could start again and again with no question. The next run needs the tap.
+ */
+export const standingUsed = (runs) => runs.some((r) => r?.standing === true);
 
 /** The head the CLI last reviewed to the end, or null. */
 export const lastReviewedOf = (runs) => [...runs].reverse().find((r) => r?.complete === true)?.head ?? null;
@@ -55,7 +66,7 @@ export const lastReviewedOf = (runs) => [...runs].reverse().find((r) => r?.compl
  * Will this pre-pr run ask for the run-2 tap? One rule for the claim in pre-pr.mjs and the read-only peek (card prepr-run2-peek), in the
  * run's own order. { needed: true | false | 'unknown', reason }. `runs` is the run counter, null when it cannot be read. `limit` and `counted`
  * come from the caller (this file never imports pre-pr.mjs). A stop before the lock or in preflight needs `true`: 'unknown' goes on, and the
- * claim still fails closed. `standing` (standingRun2) is read last, so every other reason keeps its words; the answer then holds standing: true.
+ * claim still fails closed. `standing` (standingRun2) is read last, so every other reason keeps its words; the answer then holds standing: true. It counts one time (standingUsed).
  */
 export function run2Needed({ skip = false, savedHead = false, runs, newCode, counted, limit, extraRun = false, usageBlocked = false, standing = false }) {
   const no = (reason) => ({ needed: false, reason });
@@ -68,7 +79,7 @@ export function run2Needed({ skip = false, savedHead = false, runs, newCode, cou
   if (counted >= limit) return no('both counted runs are used');
   if (extraRun) return no('the extra-run flag is refused below the limit before the claim');
   if (usageBlocked) return no('the usage read stops the run before the claim');
-  if (standing === true) return { ...no(STANDING_TEXT), standing: true };
+  if (standing === true && !standingUsed(runs)) return { ...no(STANDING_TEXT), standing: true };
   return { needed: true, reason: 'run 2: new code since the last reviewed head' };
 }
 
