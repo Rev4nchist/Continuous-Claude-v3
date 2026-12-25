@@ -16,7 +16,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { defaultCrRunner, killActiveCr } from './pre-pr.mjs';
+import { defaultCrRunner, handleRunSignal, killActiveCr } from './pre-pr.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PRE_PR_URL = pathToFileURL(resolve(HERE, 'pre-pr.mjs')).href;
@@ -147,4 +147,21 @@ test('the registry forgets the child when the run settles by timeout, even if th
   let killed = 0;
   assert.equal(killActiveCr(() => { killed += 1; }), false, 'a settled run leaves no child in the registry');
   assert.equal(killed, 0);
+});
+
+// Breaks if the default stop of the signal handler goes by number again: the number of an ended child can belong to a stranger.
+test('a handled signal stops a live child on Windows by its handle', { skip: process.platform !== 'win32' }, async () => {
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const calls = [];
+  const child = Object.assign(new EventEmitter(), { pid: 2 ** 30, stdout: new PassThrough(), stderr: new PassThrough(), kill: (signal) => calls.push(signal) });
+  const run = defaultCrRunner({ cwd: mk('prepr-signal-'), args: REVIEW, timeoutMs: 60_000 }, { spawnFn: () => child, tickMs: 60_000 });
+  try {
+    const none = () => {};
+    handleRunSignal(130, { endRow: none, release: none, keepTemp: none, killTrees: none, exit: none, root: null, headNow: () => null });
+    assert.deepEqual(calls, ['SIGKILL']);
+  } finally {
+    child.emit('close', 0);
+    await run;
+  }
 });

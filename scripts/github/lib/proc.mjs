@@ -43,7 +43,9 @@ function planTree(rows, pid, born, self) {
   const safe = protectedPids(rows, self);
   const root = rows.get(pid);
   if (safe.has(pid) || (root && root.started === null)) return [];
-  const ours = Boolean(root) && (!born || (root.started >= born[0] - SLACK_MS && root.started <= born[1] + SLACK_MS));
+  // After its exit was seen the number is free, so a process that started later is not ours. No slack on that bound.
+  const exitSeen = born?.[2] ?? Infinity;
+  const ours = Boolean(root) && (!born || (root.started >= born[0] - SLACK_MS && root.started <= Math.min(born[1] + SLACK_MS, exitSeen)));
   if (!ours && !born) return [];
   const kids = new Map();
   for (const [id, { parent }] of rows) kids.set(parent, [...(kids.get(parent) ?? []), id]);
@@ -61,15 +63,15 @@ function planTree(rows, pid, born, self) {
     }
   };
   if (ours) walk(pid, root.started, Infinity);
-  else walk(pid, born[0] - SLACK_MS, Math.min(root?.started ?? Infinity, born[2] === undefined ? Infinity : born[2] + SLACK_MS));
+  else walk(pid, born[0] - SLACK_MS, Math.min(root?.started ?? Infinity, exitSeen));
   if (ours) plan.push(pid);
   return plan;
 }
 
 /**
  * Stops a process and everything it started, children first. The tree-kill switch of the Windows task killer is forbidden on
- * this machine, so Windows walks the process table. `born` is [Date.now() before the spawn, Date.now() after it]: with it, the
- * walk also works when the root already ended, and a new owner of its number is left alone. Without it, a gone root stops
+ * this machine, so Windows walks the process table. `born` is [Date.now() before the spawn, Date.now() after it, and once seen,
+ * the time of the exit] (recordBorn): with it, the walk also works when the root already ended, and a new owner of its number is left alone. Without it, a gone root stops
  * nothing. The planned rows are read a second time right before the stops. POSIX kills the process group (the child is spawned
  * detached, so it leads one). A pid that is already gone is ignored.
  */

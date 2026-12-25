@@ -3196,7 +3196,7 @@ function dropCarriedForSignal(d = {}) {
 }
 
 /**
- * What a handled signal does (SIGINT, SIGTERM, SIGHUP, SIGBREAK). The old order stays (seat ruling 11:56, card coord-prepr-close-in-gate): 1. the live children by pid, 2. the END row and the lock
+ * What a handled signal does (SIGINT, SIGTERM, SIGHUP, SIGBREAK). The old order stays (seat ruling 11:56, card coord-prepr-close-in-gate): 1. the live children by their handles, 2. the END row and the lock
  * (file work, milliseconds), then the carried-row drop (bounded, never throws), 3. the tree walk, then the exit. `d` holds the seams of a test: the five actions, exit and the drop seams.
  */
 export function handleRunSignal(code, d = {}) {
@@ -3229,7 +3229,7 @@ export function killActiveCr(killer = (c) => killChild(c)) {
  * next acquire drops it (dead pid).
  * A signal handler runs at once: the CodeRabbit step and the gates (defaultExecAsync) are async, so the event loop is free
  * (a gate used to run with spawnSync and blocked the loop, so a closed terminal freed nothing: card coord-prepr-close-in-gate).
- * The handler stops the live children by pid, writes the END row, frees the lock, then walks the process trees and exits.
+ * The handler stops the live children by their handles, writes the END row, frees the lock, then walks the process trees and exits.
  * The 'exit' handler stops the same children again and frees the lock if the handler did not. Before this function runs no handler
  * exists, so a signal ends the process at once and a lock written by then stays. The next acquire drops it (dead pid).
  */
@@ -3248,7 +3248,7 @@ export function installRunLockHandlers({ handle = handleRunSignal } = {}) {
   const signals = [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ...(process.platform === 'win32' ? [['SIGBREAK', 149]] : [])];
   for (const [signal, code] of signals) {
     // Order (seat ruling 11:56, card coord-prepr-close-in-gate): Windows ends node about 5 s after CTRL_CLOSE and the tree walk reads the process
-    // table for about 5 s, two times when there is something to stop. So: 1. the live children by pid (instant), 2. the END row and the lock (file work, milliseconds), 3. the tree walk.
+    // table for about 5 s, two times when there is something to stop. So: 1. the live children by their handles (instant), 2. the END row and the lock (file work, milliseconds), 3. the tree walk.
     // The carried-row drop sits between 2 and 3 (handleRunSignal).
     on(signal, () => handle(code));
   }
