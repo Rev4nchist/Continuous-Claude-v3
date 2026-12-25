@@ -125,6 +125,17 @@ test('killChild passes the born window that the spawn site recorded on the child
   assert.deepEqual(killed, [11]);
 });
 
+// Breaks if a Windows stop goes by number again: the number of an ended child can belong to a stranger. The handle cannot.
+test('stopByHandle on Windows stops by the child handle only, and on POSIX stops the group', () => {
+  const byHandle = [];
+  const byPid = [];
+  const child = { pid: 10, kill: (signal) => byHandle.push(signal) };
+  proc.stopByHandle(child, { platform: 'win32', kill: (p) => byPid.push(p) });
+  assert.deepEqual([byHandle, byPid], [['SIGKILL'], []]);
+  proc.stopByHandle(child, { platform: 'linux', kill: (p) => { byPid.push(p); if (p < 0) throw new Error('no such group'); } });
+  assert.deepEqual([byHandle, byPid], [['SIGKILL'], [-10, 10]]);
+});
+
 // Breaks if the POSIX path stops signalling the process group (-pid), or its fallback after a failed group kill is dropped.
 test('killTree on POSIX kills the group, and falls back to the single pid', () => {
   const posix = [];
