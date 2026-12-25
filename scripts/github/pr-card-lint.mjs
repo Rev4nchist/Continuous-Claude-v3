@@ -1,5 +1,5 @@
 // pr-card-lint: the deterministic lint of the one-tap PR card (card prflow-one-tap; design note .claudedocs/e2e-prflow-one-tap/01-pr-card-design.md).
-// SHADOW ONLY: nothing here asks Dave, gates a land, writes a store or calls a model. pr-card.mjs feeds it `facts` read from GitHub (the diff, the check
+// Nothing here asks Dave, gates a land, writes a store or calls a model. With oneTap "on", pr-card.mjs saves no live card that fails this lint. It feeds it `facts` read from GitHub (the diff, the check
 // runs, bandOf) and the `card`. The model writes only `does` and `effect`; the builder wrote `title`; code fills every other field from the same facts.
 // The lint checks the texts, the files, the band, the counts, the head and the options; no rule reads `renames`, `critical` or `readAt`. Pure functions: no I/O.
 // Tests: pr-card-lint.test.mjs.
@@ -102,7 +102,7 @@ const PATH_TOKEN = /[\w.@-]+(?:\/[\w.@-]+)+\.[A-Za-z0-9]+/g;
 const WORD = /[\w.-]*\w/g;
 const FILE_NAME = /\.(?:mjs|cjs|ts|tsx|ps1|py|sh|bat|json|jsonl|md|ya?ml|sql|toml)(?:\.template)?$/;
 /** What only code may say on a card: the risk, the state of the checks or tests, and an option. The judge reads for other wordings. */
-const CODE_CLAIM = /\brisk(?:\s+is|:)?\s+(?:low|mid|elevated|high|critical)\b|\b\d+\s*(?:(?:out\s+)?of|\/)\s*\d+\s+(?:checks|tests)\b|\bdid\s+not\s+run\s*:|\ball\s+(?:checks|tests)\s+(?:are|pass|passed)\b|\bapprove\s+and\s+merge\b|\(recommended\)|\brecommended:/i;
+export const CODE_CLAIM = /\brisk(?:\s+is|:)?\s+(?:low|mid|elevated|high|critical)\b|\b\d+\s*(?:(?:out\s+)?of|\/)\s*\d+\s+(?:checks|tests)\b|\bdid\s+not\s+run\s*:|\ball\s+(?:checks|tests)\s+(?:are|pass|passed)\b|\bapprove\s+and\s+merge\b|\(recommended\)|\brecommended:/i;
 const PR_REFERENCE = /(?:#|\bPR\s*[:#]?\s*|\bpulls?\/|\bpull\s+request\s*#?)(\d+)/gi;
 
 // ---------- rules: each one gives a message, or '' when the card keeps it ----------

@@ -22,7 +22,8 @@
  *       stop the pass, because the builder wrote it: the number of wrong titles and their PRs stand beside the pass (seat, 2026-12-23).
  *   --dir <folder>  the log folder (default: .claudedocs/e2e-prflow-one-tap/shadow of the primary checkout, git-ignored). That one holds round one, whose
  *                   verdicts have no doubt count, so it never passes: give each new round its own folder.
- * Exit 0 done, 1 the card failed its lint or the report is no pass, 2 an error (nothing saved), 3 the flag is off.
+ * Exit 0 done, 1 the card failed its lint or the report is no pass, 2 an error (nothing saved; a live card can leave a refusal row), 3 the command does not run with the
+ * value of the flag.
  *
  * The flag: oneTap in review-router.config.json. `shadow` is the log above. `on` (Dave's own tap) makes live cards, the ones that Dave reads on his question:
  *   node scripts/github/pr-card.mjs save <pr> --head <sha> --text <writer answer> --title <title answer>
@@ -31,7 +32,8 @@
  *       The card is saved only when the lint passes, no line poses as a line of the question, and the title answer is good: wrong 0, unsure 0, and the title of the PR
  *       now. The caller gives no text of its own. Exit 1 = no card, and Dave gets the old questions. Each refused save leaves a row with the names of the rules
  *       (lib/live-card.mjs): then the card before it does not show any more, and the next good card says how many were refused. A draft gets a card at HIGH and
- *       CRITICAL only, because its review pick comes before it is ready. A PR that does not go into main gets none. judge does not run with `on`.
+ *       CRITICAL only, because its review pick comes before it is ready. A PR that does not go into main gets none. judge does not run with `on`. save takes no --dir
+ *       then: a refusal in another folder would not be counted.
  * Every other value is off. `on` counts only in the config that is committed on main: a branch that changes the value makes no live card.
  * A listed (holdout) PR gets no card. A text that holds a listed id is refused before anything is printed or saved. Tests: pr-card.test.mjs.
  */
@@ -46,7 +48,7 @@ import { matchGlob } from './lib/answer-paths.mjs';
 import { countIdsIn } from './lib/holdout-ids.mjs';
 import { ODD_CHAR, refusalCount, titleLine, tooLongProblem, writeLiveCard, writeRefusal } from './lib/live-card.mjs';
 import { readMainConfig } from './config-stricter.mjs';
-import { cardText, lintCard, mustHold, surfaceOf } from './pr-card-lint.mjs';
+import { CODE_CLAIM, cardText, lintCard, mustHold, surfaceOf } from './pr-card-lint.mjs';
 import { DEFAULT_REPO, bandOf, changedPaths, classify, makeGh } from './review-router.mjs';
 import { REQUIRED_CHECK_RUNS, pullLabelNames } from './review-status.mjs';
 import { posesOnScreen } from './ship-ask.mjs';
@@ -162,7 +164,7 @@ function agentText(text) {
 }
 
 /** `refused`: how many versions of a live card were refused for this head. The shadow log has no such number. */
-function notCheckedOf({ tests, checks, refused = 0 }) {
+function notCheckedOf({ tests, checks }, refused = 0) {
   const out = ['the builder wrote the title', 'a model wrote the Does and Effect lines'];
   if (tests === null) out.push('GitHub has no test counts');
   if (checks.green < checks.total) out.push(`only ${checks.green} of ${checks.total} checks are green`);
@@ -255,7 +257,7 @@ function liveAnswers({ writer, title, listedIds }) {
 function titleProblem(answer, title) {
   if (Object.keys(answer).length !== 4 || ![answer.wrong, answer.unsure].every(isCount) || ![answer.title, answer.note].every((v) => typeof v === 'string')) return 'the title answer must hold head, wrong and unsure, each a whole number, and title and note, each a text, and nothing else';
   if (answer.wrong > 0 || answer.unsure > 0) return `the title check found ${answer.wrong} wrong and ${answer.unsure} unsure claims in the title`;
-  return answer.title.trim() === title ? null : 'the title check was for another title than the title of the PR now';
+  return titleLine(answer.title) === title ? null : 'the title check was for another title than the title of the PR now';
 }
 
 /**
@@ -263,14 +265,17 @@ function titleProblem(answer, title) {
  * reads "text withheld". A card is refused, because it must be whole. PLAIN_TEXT lists what may stand there, because letters and signs that look like an "a", a colon or a
  * quote mark are too many to list: "State" with one of them passes every word rule. A file name with a space, a bracket or a colon could carry a sentence. Other words that
  * read like a line of the card are not refused: the quote marks of liveText show whose words they are. Measured on main, 2026-12-24: PLAIN_TEXT refuses 2 of the lines in
- * three months of commit messages, not counting tabs, and PLAIN_NAME 15 of 4869 files. MARKUP is an entity, a tag or a link: a screen that draws it would show Dave another
- * text than the one that is saved. It refuses 5 of the 5383 titles on main. "a < b & c" is no markup.
+ * three months of commit messages, not counting tabs, and PLAIN_NAME 15 of 4869 files.
+ * A screen can draw Markdown or HTML, and then Dave would read another text than the one that is saved. So a backslash is not plain, and MARKUP is refused: an entity (some
+ * need no semicolon), a tag, "<?" (all after it is hidden), a link. "a < b & c" is no markup. The word rules also read the text without the signs of Markdown and without
+ * accents (bareOf), because "Risk **LOW**" and "Stàte:" look like a line of the code. Together they refuse 5 more of the 5402 titles on main.
  */
-const PLAIN_TEXT = /^[\x20-\x7e\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u00ff·→…—–‘’“”≈✓]*$/;
+const PLAIN_TEXT = /^[\x20-\x5b\x5d-\x7e\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u00ff·→…—–‘’“”≈✓]*$/;
 const PLAIN_NAME = /^[A-Za-z0-9._\-/@+]{1,120}$/;
-const MARKUP = /&(?:#\w+|[a-z]\w*);|<[a-z!/]|\]\(/i;
+const MARKUP = /&(?:#|quot|apos|amp|nbsp|[lg]t|[a-z]\w*;)|<[a-z!/?]|\]\(|https?:\/\/|www\./i;
+const bareOf = (text) => text.normalize('NFD').replace(/[\p{M}*_~`]/gu, '').replace(/\s+/g, ' ');
 function posing(card) {
-  const odd = (text) => posesOnScreen(text) || !PLAIN_TEXT.test(text) || MARKUP.test(text);
+  const odd = (text) => !PLAIN_TEXT.test(text) || MARKUP.test(text) || CODE_CLAIM.test(bareOf(text)) || [text, bareOf(text)].some(posesOnScreen);
   const lines = Object.entries({ title: card.title, Does: card.does, Effect: card.effect }).filter(([, text]) => odd(text)).map(([name]) => name);
   const names = new Set([...card.surfaces.flatMap((s) => s.files), ...card.renames.flatMap((r) => [r.from, r.to])].filter((f) => !PLAIN_NAME.test(f)));
   if (lines.length > 0) return `reads like a line or an option of the question, or holds an odd character or markup: ${lines.join(', ')}`;
@@ -292,9 +297,9 @@ function liveText(card, by) {
 
 /**
  * The text of one live card: { text }, or { rules, why } when an answer is not good. `rules` are the names for the refusal row. Throws when an answer has an odd shape or holds
- * a listed id, and when the card is too long.
+ * a listed id. The number of refused versions goes on the card after the lint: its words must not make a good card too long, because that would be one more refusal.
  */
-function liveTextOf({ facts, writer, title, headNow, by }) {
+function liveTextOf({ facts, refused, writer, title, headNow, by }) {
   const no = (rules, ...why) => ({ rules, why });
   const [wrote, checked] = liveAnswers({ writer, title, listedIds: facts.listedIds });
   if ([wrote, checked].some((a) => a.head !== facts.head)) return no(['head'], `an answer does not name the commit ${facts.head.slice(0, 7)} as the head that the agent read`);
@@ -305,11 +310,10 @@ function liveTextOf({ facts, writer, title, headNow, by }) {
   if (!ok) return no(fails.map((f) => f.rule), ...fails.map((f) => `${f.rule}: ${f.msg}`));
   const pose = posing(card);
   if (pose) return no(['words'], pose);
-  const text = liveText(card, by);
+  const text = liveText({ ...card, notChecked: notCheckedOf(facts, refused) }, by);
   refuseListed(text, facts.listedIds);
   const tooLong = tooLongProblem(text);
-  if (tooLong) throw new Error(tooLong);
-  return { text };
+  return tooLong ? no(['long'], tooLong) : { text };
 }
 
 /**
@@ -322,7 +326,7 @@ export function saveLive({ dir, facts, writer, title, headNow, by, now = new Dat
   const at = { dir, pr: facts.pr, head: facts.head, by, now };
   const refused = refusalCount(at);
   let made;
-  try { made = liveTextOf({ facts: { ...facts, refused }, writer, title, headNow, by }); } catch (err) { writeRefusal({ ...at, rules: ['answer'] }); throw err; }
+  try { made = liveTextOf({ facts, refused, writer, title, headNow, by }); } catch (err) { writeRefusal({ ...at, rules: ['answer'] }); throw err; }
   if (made.why) { writeRefusal({ ...at, rules: made.rules }); return { ok: false, why: made.why }; }
   return { ok: true, row: writeLiveCard({ ...at, band: facts.band, hold: mustHold(facts), prTitle: facts.title, text: made.text, writer, title }) };
 }
@@ -404,7 +408,7 @@ export function reportOf({ cards, verdicts }) {
 
 // ---------- command line ----------
 
-const USAGE = 'usage: pr-card.mjs facts <pr> | save <pr> --head <sha> --text <file> [--planted wrong-path|wrong-effect] (oneTap on: --title <file>, no --planted) | judge <card file> --verdict <file> | report  [--dir <folder>]';
+const USAGE = 'usage: pr-card.mjs facts <pr> | save <pr> --head <sha> --text <file> [--planted wrong-path|wrong-effect] (oneTap on: --title <file>, no --planted, no --dir) | judge <card file> --verdict <file> | report  [--dir <folder>]';
 const isPr = (v) => /^[1-9]\d{0,8}$/.test(v);
 const isAny = (v) => v !== '';
 /** For each command: the check of its one argument (null: none), the options it needs and the options it may have. */
@@ -464,7 +468,7 @@ const saveCommand = async ({ a, dir, live, out }) => {
 const saveLiveCommand = async ({ a, live, out, err }) => {
   const [writer, title] = [a.text, a.title].map((file) => readFileSync(file));
   const now = await live();
-  const saved = saveLive({ dir: a.dir ? path.resolve(a.dir) : undefined, facts: { ...now, head: a.head }, writer, title, headNow: now.head, by: sessionNow() });
+  const saved = saveLive({ facts: { ...now, head: a.head }, writer, title, headNow: now.head, by: sessionNow() });
   if (saved.ok) out(JSON.stringify(saved.row));
   else err(`pr-card: no card was saved, so Dave gets the old questions: ${saved.why.join(' | ')}`);
   return saved.ok ? 0 : 1;
@@ -495,8 +499,8 @@ export async function main(argv, deps = {}) {
     const mode = !on && modeOf(config) === 'on' ? 'off' : modeOf(config);
     const off = offReason(a.cmd, mode);
     if (off) { err(`pr-card: ${off}. Nothing was read or saved.`); return 3; }
-    // --title belongs to a live card and --planted to the shadow log. A live card with no title answer is refused, never saved.
-    if (a.cmd === 'save' && (on ? a.title === undefined || a.planted !== undefined : a.title !== undefined)) throw new Error(USAGE);
+    // --title belongs to a live card, --planted and --dir to the shadow log. A live card with no title answer is refused, never saved.
+    if (a.cmd === 'save' && (on ? a.title === undefined || a.planted !== undefined || a.dir !== undefined : a.title !== undefined)) throw new Error(USAGE);
     const dir = a.dir ? path.resolve(a.dir) : path.join(primaryRoot(REPO_ROOT), ...SHADOW_DIR);
     const listedIds = () => deps.listedIds ?? readIdList(primaryRoot(REPO_ROOT));
     const live = () => {

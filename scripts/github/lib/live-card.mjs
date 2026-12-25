@@ -52,7 +52,8 @@ export function tooLongProblem(text) {
 /**
  * Saves one card. `text` is the finished card text, `prTitle` the title of the PR as titleLine gives it, `writer` and `title` are the raw bytes of the two answers, `hold`
  * says that no option may be Recommended. The caller checked the lint and the title first. Throws when a value has the wrong shape or the text is too long; nothing is
- * written then. Returns the row. A card that stands whole already is not written again, because Dave can tap on it at that moment: then it is the row of the first save.
+ * written then. Returns the row. When the same card stands whole already, only its row is written, with the new time: Dave can tap on it at that moment, so its text and its
+ * answers stay as they are, and it must be the newest card. Another head, band, hold word or title is not the same card.
  */
 export function writeLiveCard({ dir = cardsDir(), pr, head, band, hold, prTitle, text, writer, title, by, now = new Date() }) {
   if (!isPr(pr) || !FULL_SHA.test(String(head)) || typeof hold !== 'boolean' || ![band, prTitle, by, text].every(isText)) throw new Error('a live card needs a PR number, a full head, a band, a hold word, the title of the PR, a text and the session that saves it');
@@ -60,9 +61,12 @@ export function writeLiveCard({ dir = cardsDir(), pr, head, band, hold, prTitle,
   if (tooLong) throw new Error(tooLong);
   const row = { at: now.toISOString(), by, pr, head, band, hold, prTitle, cardSha256: sha256(text), writerSha256: sha256(writer), titleSha256: sha256(title) };
   const { row: saved } = readCard(dir, pr, row.cardSha256);
-  if (saved && ['head', 'band', 'hold', 'prTitle'].every((key) => saved[key] === row[key])) return saved;
-  mkdirSync(dir, { recursive: true });
-  for (const [ext, data] of [['.txt', text], ['.writer.json', writer], ['.title.json', title], ['.json', `${JSON.stringify(row, null, 2)}\n`]]) writeWhole(fileOf(dir, pr, row.cardSha256, ext), data);
+  if (saved && ['head', 'band', 'hold', 'prTitle'].every((key) => saved[key] === row[key])) Object.assign(row, saved, { at: row.at });
+  else {
+    mkdirSync(dir, { recursive: true });
+    for (const [ext, data] of [['.txt', text], ['.writer.json', writer], ['.title.json', title]]) writeWhole(fileOf(dir, pr, row.cardSha256, ext), data);
+  }
+  writeWhole(fileOf(dir, pr, row.cardSha256, '.json'), `${JSON.stringify(row, null, 2)}\n`);
   return row;
 }
 
