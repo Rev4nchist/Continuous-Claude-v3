@@ -693,15 +693,29 @@ const pickOf = (q: TapQuestion, answer: string): string => {
  * Both markers must hold: the header, and an option that ends ` (Recommended)` (on any option: the pr_checkpoint ledger question has a $0 row
  * first and marks a later one). A model question with only one marker is Dave's tap and is stored. The match is on the result's
  * echo of the question, so the model-written call input is never read. A new offer header must be added here.
+ * One kind of script question has no mark: one with a PR card at HIGH or CRITICAL, where nothing may be recommended (card prflow-one-tap). It is known
+ * by its labels, all of them: one other label makes it a question of the model. scripts/github/pr-checkpoint-land-pick.test.mjs (LP28) compares them
+ * with the two scripts.
  */
 const MOD_ASK_HEADERS = new Set(['Push', 'Commit', 'Open PR', 'Land', 'Paid round'])
 const MOD_ASK_PR_HEADER = /^PR #\d+$/
 const MOD_ASK_MARK = / \(Recommended\)$/
 
+/** The Land question with a card: exactly these labels, in this order. */
+const CARD_LAND = /^Keep open\nLand (?:now|when READY)\nReturn to draft$/
+/** The review question with a card: Keep as draft, then one or more rows that pr_checkpoint writes, and no other row. */
+const CARD_PICK =
+  /^Keep as draft \(\$0\)(?:\n(?:No review, land (?:on CI|when READY) \(\$0\)|CodeRabbit now \(free slot, \$0\)|CodeRabbit review \(may cost up to \$\d+\.\d\d\)|CodeRabbit \+ Greptile \(may cost up to \$\d+\.\d\d \+ \d+ credits\)))+$/
+
 const isModAsk = (q: TapQuestion): boolean => {
   const header = typeof q.header === 'string' ? q.header : ''
+  const labels = labelsOf(q.options)
+  const isPick = MOD_ASK_PR_HEADER.test(header)
+  if (!MOD_ASK_HEADERS.has(header) && !isPick) return false
   // Any option may carry the mark: the pr_checkpoint ledger question puts a $0 row first and marks a later row (CodeRabbit CLI m3 of PR 649).
-  return (MOD_ASK_HEADERS.has(header) || MOD_ASK_PR_HEADER.test(header)) && labelsOf(q.options).some(label => MOD_ASK_MARK.test(label))
+  if (labels.some(label => MOD_ASK_MARK.test(label))) return true
+  const all = labels.join('\n')
+  return isPick ? CARD_PICK.test(all) : header === 'Land' && CARD_LAND.test(all)
 }
 
 /**

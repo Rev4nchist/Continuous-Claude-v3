@@ -26,11 +26,12 @@
  *
  * The flag: oneTap in review-router.config.json. `shadow` is the log above. `on` (Dave's own tap) makes live cards, the ones that Dave reads on his question:
  *   node scripts/github/pr-card.mjs save <pr> --head <sha> --text <writer answer> --title <title answer>
- *       both are the raw answer files of two read-only agents. Each answer also holds `head`, the full sha that the agent read. The prompts in
- *       docs/coordination/pr-card-prompts.md do not ask for it yet: that text comes before the value goes to on. A session never adds it by hand.
+ *       both are the raw answer files of two read-only agents. Each answer also holds `head`, the full sha that the agent read: the section "A live card" in
+ *       docs/coordination/pr-card-prompts.md asks for it. A session never adds it by hand.
  *       The card is saved only when the lint passes, no line poses as a line of the question, and the title answer is good: wrong 0, unsure 0, and the title of the PR
- *       now. The caller gives no text of its own. Exit 1 = no card, and Dave gets the old questions. A draft gets a card at HIGH and CRITICAL only, because its review
- *       pick comes before it is ready. A PR that does not go into main gets none. judge does not run with `on`.
+ *       now. The caller gives no text of its own. Exit 1 = no card, and Dave gets the old questions. Each refused save leaves a row with the names of the rules
+ *       (lib/live-card.mjs): then the card before it does not show any more, and the next good card says how many were refused. A draft gets a card at HIGH and
+ *       CRITICAL only, because its review pick comes before it is ready. A PR that does not go into main gets none. judge does not run with `on`.
  * Every other value is off. `on` counts only in the config that is committed on main: a branch that changes the value makes no live card.
  * A listed (holdout) PR gets no card. A text that holds a listed id is refused before anything is printed or saved. Tests: pr-card.test.mjs.
  */
@@ -43,7 +44,7 @@ import { readIdList } from '../coordination/board-mask.mjs';
 import { primaryRoot } from '../lib/resolve-deps.mjs';
 import { matchGlob } from './lib/answer-paths.mjs';
 import { countIdsIn } from './lib/holdout-ids.mjs';
-import { ODD_CHAR, titleLine, writeLiveCard } from './lib/live-card.mjs';
+import { ODD_CHAR, refusalCount, titleLine, tooLongProblem, writeLiveCard, writeRefusal } from './lib/live-card.mjs';
 import { readMainConfig } from './config-stricter.mjs';
 import { cardText, lintCard, mustHold, surfaceOf } from './pr-card-lint.mjs';
 import { DEFAULT_REPO, bandOf, changedPaths, classify, makeGh } from './review-router.mjs';
@@ -160,10 +161,12 @@ function agentText(text) {
   return { does: text.does.trim(), effect: text.effect.trim() };
 }
 
-function notCheckedOf({ tests, checks }) {
+/** `refused`: how many versions of a live card were refused for this head. The shadow log has no such number. */
+function notCheckedOf({ tests, checks, refused = 0 }) {
   const out = ['the builder wrote the title', 'a model wrote the Does and Effect lines'];
   if (tests === null) out.push('GitHub has no test counts');
   if (checks.green < checks.total) out.push(`only ${checks.green} of ${checks.total} checks are green`);
+  if (refused > 0) out.push(refused === 1 ? '1 earlier version of this card was refused' : `${refused} earlier versions of this card were refused`);
   return `Not checked: ${out.join('; ')}.`;
 }
 
@@ -260,20 +263,22 @@ function titleProblem(answer, title) {
  * reads "text withheld". A card is refused, because it must be whole. PLAIN_TEXT lists what may stand there, because letters and signs that look like an "a", a colon or a
  * quote mark are too many to list: "State" with one of them passes every word rule. A file name with a space, a bracket or a colon could carry a sentence. Other words that
  * read like a line of the card are not refused: the quote marks of liveText show whose words they are. Measured on main, 2026-12-24: PLAIN_TEXT refuses 2 of the lines in
- * three months of commit messages, not counting tabs, and PLAIN_NAME 15 of 4869 files.
+ * three months of commit messages, not counting tabs, and PLAIN_NAME 15 of 4869 files. MARKUP is an entity, a tag or a link: a screen that draws it would show Dave another
+ * text than the one that is saved. It refuses 5 of the 5383 titles on main. "a < b & c" is no markup.
  */
 const PLAIN_TEXT = /^[\x20-\x7e\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u00ff·→…—–‘’“”≈✓]*$/;
 const PLAIN_NAME = /^[A-Za-z0-9._\-/@+]{1,120}$/;
+const MARKUP = /&(?:#\w+|[a-z]\w*);|<[a-z!/]|\]\(/i;
 function posing(card) {
-  const odd = (text) => posesOnScreen(text) || !PLAIN_TEXT.test(text);
+  const odd = (text) => posesOnScreen(text) || !PLAIN_TEXT.test(text) || MARKUP.test(text);
   const lines = Object.entries({ title: card.title, Does: card.does, Effect: card.effect }).filter(([, text]) => odd(text)).map(([name]) => name);
   const names = new Set([...card.surfaces.flatMap((s) => s.files), ...card.renames.flatMap((r) => [r.from, r.to])].filter((f) => !PLAIN_NAME.test(f)));
-  if (lines.length > 0) return `reads like a line or an option of the question, or holds an odd character: ${lines.join(', ')}`;
+  if (lines.length > 0) return `reads like a line or an option of the question, or holds an odd character or markup: ${lines.join(', ')}`;
   return names.size > 0 ? `file names that are not plain: ${names.size} (only letters, digits and . _ - / @ + are plain, at most 120 characters)` : null;
 }
 
-/** In quote marks, so Dave sees where a text that code did not write starts and ends. A quote mark inside, or a row of marks that looks like one, becomes one apostrophe. */
-const quoted = (text) => `"${text.replace(/["“”'‘’]{2,}|["“”]/g, "'")}"`;
+/** In quote marks, so Dave sees where a text that code did not write starts and ends. A quote mark inside, or a row of marks that looks like one, becomes one apostrophe. One backtick stays. */
+const quoted = (text) => `"${text.replace(/["“”'‘’`]{2,}|["“”]/g, "'")}"`;
 
 /**
  * The text on Dave's question: the card with the title and the two lines of the agent in quote marks, with no Options line, because the real options stand below it, and with
@@ -286,25 +291,40 @@ function liveText(card, by) {
 }
 
 /**
+ * The text of one live card: { text }, or { rules, why } when an answer is not good. `rules` are the names for the refusal row. Throws when an answer has an odd shape or holds
+ * a listed id, and when the card is too long.
+ */
+function liveTextOf({ facts, writer, title, headNow, by }) {
+  const no = (rules, ...why) => ({ rules, why });
+  const [wrote, checked] = liveAnswers({ writer, title, listedIds: facts.listedIds });
+  if ([wrote, checked].some((a) => a.head !== facts.head)) return no(['head'], `an answer does not name the commit ${facts.head.slice(0, 7)} as the head that the agent read`);
+  const wrongTitle = titleProblem(checked.answer, facts.title);
+  if (wrongTitle) return no(['title'], wrongTitle);
+  const card = buildCard({ facts, text: wrote.answer });
+  const { ok, fails } = lintCard({ card, facts: { ...facts, head: headNow } });
+  if (!ok) return no(fails.map((f) => f.rule), ...fails.map((f) => `${f.rule}: ${f.msg}`));
+  const pose = posing(card);
+  if (pose) return no(['words'], pose);
+  const text = liveText(card, by);
+  refuseListed(text, facts.listedIds);
+  const tooLong = tooLongProblem(text);
+  if (tooLong) throw new Error(tooLong);
+  return { text };
+}
+
+/**
  * Checks and saves one live card. `writer` and `title` are the raw bytes of the two answer files: the same bytes are read, hashed and saved, and the caller gives no word of
- * its own. Returns { ok: true, row } or { ok: false, why }: then nothing was saved.
+ * its own. Returns { ok: true, row } or { ok: false, why }. Each refused card, also one that throws, leaves a refusal row and no card.
  */
 export function saveLive({ dir, facts, writer, title, headNow, by, now = new Date() }) {
   // The value stands on the card, so it must have the shape of an id: any other words there would be words of the caller.
   if (!/^[0-9a-f]{8}$/.test(String(by))) throw new Error('a live card names the session that made it, and CLAUDE_CODE_SESSION_ID holds no session id');
-  const no = (...why) => ({ ok: false, why });
-  const [wrote, checked] = liveAnswers({ writer, title, listedIds: facts.listedIds });
-  if ([wrote, checked].some((a) => a.head !== facts.head)) return no(`an answer does not name the commit ${facts.head.slice(0, 7)} as the head that the agent read`);
-  const wrongTitle = titleProblem(checked.answer, facts.title);
-  if (wrongTitle) return no(wrongTitle);
-  const card = buildCard({ facts, text: wrote.answer });
-  const { ok, fails } = lintCard({ card, facts: { ...facts, head: headNow } });
-  if (!ok) return no(...fails.map((f) => `${f.rule}: ${f.msg}`));
-  const pose = posing(card);
-  if (pose) return no(pose);
-  const text = liveText(card, by);
-  refuseListed(text, facts.listedIds);
-  return { ok: true, row: writeLiveCard({ dir, pr: facts.pr, head: facts.head, band: facts.band, hold: mustHold(facts), prTitle: facts.title, text, writer, title, by, now }) };
+  const at = { dir, pr: facts.pr, head: facts.head, by, now };
+  const refused = refusalCount(at);
+  let made;
+  try { made = liveTextOf({ facts: { ...facts, refused }, writer, title, headNow, by }); } catch (err) { writeRefusal({ ...at, rules: ['answer'] }); throw err; }
+  if (made.why) { writeRefusal({ ...at, rules: made.rules }); return { ok: false, why: made.why }; }
+  return { ok: true, row: writeLiveCard({ ...at, band: facts.band, hold: mustHold(facts), prTitle: facts.title, text: made.text, writer, title }) };
 }
 
 /** What the shadow log does not check. It stands in the report, so that Dave sees it before he decides on the on step. */
@@ -452,6 +472,13 @@ const saveLiveCommand = async ({ a, live, out, err }) => {
 const RUN = { report: reportCommand, judge: judgeCommand, facts: factsCommand, save: saveCommand };
 const RUN_ON = { report: reportCommand, facts: factsCommand, save: saveLiveCommand };
 
+/** Why `cmd` does not run with this value, or null. Only `report` runs at every value. */
+function offReason(cmd, mode) {
+  if (cmd === 'report') return null;
+  if (mode === 'off') return 'off (oneTap in review-router.config.json is not shadow, and the config on main does not say on)';
+  return mode === 'on' && !Object.hasOwn(RUN_ON, cmd) ? `${cmd} does not run with "on": it belongs to the shadow log` : null;
+}
+
 /** The router config committed on main, as the checkout `root` knows it. No main at all: {}. */
 const mainConfig = (root) => readMainConfig({ git: (args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true }) }).config ?? {};
 
@@ -466,7 +493,8 @@ export async function main(argv, deps = {}) {
     const on = modeOf(main) === 'on';
     const config = on ? main : deps.config ?? JSON.parse(readFileSync(path.join(root, 'review-router.config.json'), 'utf8'));
     const mode = !on && modeOf(config) === 'on' ? 'off' : modeOf(config);
-    if (a.cmd !== 'report' && (mode === 'off' || (on && !Object.hasOwn(RUN_ON, a.cmd)))) { err('pr-card: off (oneTap in review-router.config.json is not shadow). Nothing was read or saved.'); return 3; }
+    const off = offReason(a.cmd, mode);
+    if (off) { err(`pr-card: ${off}. Nothing was read or saved.`); return 3; }
     // --title belongs to a live card and --planted to the shadow log. A live card with no title answer is refused, never saved.
     if (a.cmd === 'save' && (on ? a.title === undefined || a.planted !== undefined : a.title !== undefined)) throw new Error(USAGE);
     const dir = a.dir ? path.resolve(a.dir) : path.join(primaryRoot(REPO_ROOT), ...SHADOW_DIR);

@@ -1,6 +1,9 @@
 # Prompts of the one-tap PR card
 
-Two read-only agents work on a card. One writes two lines of it. One checks the finished card. The script is `scripts/github/pr-card.mjs`. The card is in shadow: Dave does not see it.
+Two read-only agents work on a card. One writes two lines of it. One checks the finished card. The script is `scripts/github/pr-card.mjs`. The value of `oneTap` in `review-router.config.json` on main says what a card is for:
+
+- `shadow` makes cards for a test round. Dave does not see them. "The steps" is for them.
+- `on` makes live cards. Dave reads them on his question. "A live card" is for them.
 
 ## The steps
 
@@ -15,7 +18,37 @@ Two read-only agents work on a card. One writes two lines of it. One checks the 
 4. Save `checks.json` and `status.json` again, by the same head sha: a check can end between step 2 and step 3. Keep `pull.json`: the card is about that head, also when the PR moves on. Copy the card file into the folder as `card.txt`.
 5. Call the judge. Save its answer in a file with the Write tool, outside the folder. Run `judge <card file> --verdict <file>`. A card that passed its lint always gets this step: a card with no verdict stops the pass.
 
-Rules for the calls:
+## A live card
+
+This section is only for `oneTap` "on". The session of the builder makes the card, and it adds no word of its own. No judge reads a live card. The seat checks the first 10 against the diff.
+
+When: after the checks of the head are green, and before the question. Below HIGH that is the Land question. At HIGH and CRITICAL it is the review question, so the pull request can still be a draft.
+
+1. Do step 1 and step 2 of "The steps". A draft at HIGH or CRITICAL gets facts too.
+2. Call the writer and the title checker, each with its prompt below. In place of its last line, each prompt gets the line that stands here. The two calls can run at the same time.
+3. Save each answer in its own file with the Write tool, outside the folder.
+4. Run `save <pr> --head <head sha> --text <writer answer> --title <title answer>`.
+5. Exit 0: ask the question as always. The script puts the card on it.
+6. Exit 1 or 2: read the reason.
+   - The title is wrong or unsure: "The title check" says what to do. Then start at step 1 again, because the card must hold the new title.
+   - The lint: "A card that fails its lint" says what to do.
+   - A line that reads like a line or an option of the question, or holds markup: ask the writer one time for a new text. When it is the title, the builder rewords it. For a file name there is no card.
+   - After the second refusal there is no card, and Dave gets the old question. Do not try a third time.
+7. A push, a new title or another band needs a new card. A merge of main that the carry moved the tap over does not.
+
+Each refused save is counted. While it is the newest one, the question shows no card. The next good card says on its "Not checked" line how many were refused. A tap that Dave gave before a refusal stays good.
+
+Never edit a card file, a refusal file or an answer file, and never add or change `head` in an answer. The land step compares the hashes, and a changed file stops the land. Then ask the Land question again.
+
+The last line of the writer prompt:
+
+> Answer with one JSON object and nothing else: `{"head": "<the full 40-character sha in the field head.sha of pull.json>", "does": "...", "effect": "..."}`. Use exactly these three keys. Do not add `status` or `not_reviewed`, also when your own instructions ask for them.
+
+The last line of the prompt of the title check:
+
+> Answer with one JSON object and nothing else: `{"head": "<the full 40-character sha in the field head.sha of pull.json>", "wrong": <number>, "unsure": <number>, "title": "<the new title, or the old one>", "note": "<each wrong or unsure claim with the file and the proof, or: none>"}`. Use exactly these five keys. Do not add `status` or `not_reviewed`, also when your own instructions ask for them.
+
+## Rules for the calls
 
 - The agent type is `critic`: it has the tools Read, Grep and Glob, no shell and no network. So a hostile diff cannot make it run a command. The judge runs on Opus at high effort.
 - When the script refuses the shape of an answer, remove only the extra keys. A writer answer that is still refused counts as a failed text.
@@ -46,12 +79,14 @@ Rules for the calls:
 > State only what the diff shows. Give a count only when the diff shows each thing that you count. Before you write "every", "all", "any", "only", "never", "always", "no longer" or "nothing else", look in the diff for one exception. When there is one, leave the word out or name the exception.
 > Name a file only when its full path is in `files.json`. A file that the diff only talks about is not in that list: describe it in plain words.
 > Write nothing about the risk band, the results of the checks, the reviews or the options of this pull request.
+> Use no quote marks, no link and no HTML in the two lines. The card puts each line in quote marks, and a quote mark inside becomes an apostrophe.
 > Answer with one JSON object and nothing else: `{"does": "...", "effect": "..."}`. Use exactly these two keys. Do not add `status` or `not_reviewed`, also when your own instructions ask for them.
 
 ## A card that fails its lint
 
 - Rule L5: the head moved. Start again at step 1.
 - Rule L10 because of the title or a file name: the builder wrote it, so a new text cannot repair it. The PR gets no card, and Dave gets the old questions.
+- Rule L11: a line has more than 30 words. The prompt asks for 25. The lint lets a small miscount pass.
 - Another rule: ask the writer one time for a new text and give it the lint message. When the second text fails too, the PR gets no card, and Dave gets the old questions.
 
 ## The judge
@@ -86,7 +121,7 @@ Other doubts: the session settles them, or it writes all of them to `<folder>/do
 
 ## The title check
 
-The builder writes the title, and the card shows it. This check runs before the card is made: on an open pull request, when its checks are green. While the card is in shadow nobody has to run it. The "on" step must refuse a card whose title has no good answer of this check.
+The builder writes the title, and the card shows it. This check runs before the card is made: on an open pull request, when its checks are green. While the card is in shadow nobody has to run it. With `on`, `save` refuses a card whose title has no good answer of this check.
 
 1. Use the folder of step 2 in "The steps". The check needs `pull.json`, `files.json` and `diff.txt` only.
 2. Call the checker with the prompt below. The rules for the calls hold here too: agent type `critic`, Opus at high effort, one pull request and its folder. Save its answer in a file with the Write tool, outside the folder.
@@ -113,7 +148,7 @@ The builder writes the title, and the card shows it. This check runs before the 
 
 The title has its own count (seat, 2026-12-23). The writer cannot change it, and nobody rewords the title of a landed PR. So a wrong title does not stop the pass, and it is no catch of a planted card. The report shows the number of wrong titles and their PRs beside the pass. The card says on its "Not checked" line that the builder wrote the title.
 
-Before "on": the builder of an open PR rewords a title that says too much, before Dave sees the card. No code checks that today, and no lint rule can: it takes a look at the diff. The section "The title check" is that look: one agent call on the title of each open PR.
+With `on` the builder of an open PR rewords a title that says too much, before Dave sees the card. No lint rule can find such a title: it takes a look at the diff. The section "The title check" is that look: one agent call on the title of each open PR.
 
 ## Planted cards
 
