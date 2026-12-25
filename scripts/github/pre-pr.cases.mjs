@@ -1745,7 +1745,7 @@ const HOOK = path.join(REPO_ROOT, '.claude', 'hooks', 'dist', 'pre-pr-gate.mjs')
 // The hook denies a body that is not a file, so the default command names a file that holds the body prePr() hashed.
 const STAMPED_BODY = 'Proof type: docs\n';
 // The hook also has a limit for its whole run (guard-deadline.ts), with no switch. Its late answer is asked again; every other answer counts.
-const LATE_ANSWER = /did not finish inside its time limit of/;
+const LATE_ANSWER = /\(pre-pr-gate\): the check did not finish inside its time limit of/;
 function hookVerdict(repoDir, command, hook = HOOK, tries = 1) {
   if (command === undefined) {
     const bodyFile = path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-hookbody-')), 'body.md');

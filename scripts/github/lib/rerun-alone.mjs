@@ -5,6 +5,7 @@
 // more than RERUN_MAX_FILES files).
 // vitest gates are never rerun: their retry and flake ledger rule stays as it is.
 // Counsel 2026-12-08: a file passed alone only when each test that failed in it is seen passing there, and the reruns have a time cap.
+// A cases file is one name in the flakes list and the flake ledger, whatever row failed; its shards past the file cap read as REAL.
 import { readdirSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
@@ -160,10 +161,10 @@ export async function rerunAlone({ gate, first, root, exec, log = () => {}, limi
     }
     log(`pre-pr: gate ${gate.id} failed; running ${name} alone`);
     const fromCwd = (f) => path.relative(real(cwd), f).replace(/\\/g, '/');
-    // A cases file runs through all its shards at once: the name filter (TAP escapes # and \) leaves the one shard that holds the row.
+    // A cases file runs through all its shards at once, each one whole: a row that fails only after an earlier row of its
+    // shard must fail here too. A name filter would skip that earlier row and read the failure as a FLAKE.
     const shards = shardsOf(file);
-    const only = found.names.get(file).map((n) => `--test-name-pattern=^${literal(n.replace(/\\([#\\])/g, '$1'))}$`);
-    const args = shards.length ? [...flags, ...only, ...shards.map(fromCwd)] : [...flags, fromCwd(file)];
+    const args = [...flags, ...(shards.length ? shards : [file]).map(fromCwd)];
     const r = await exec({ id: gate.id, cmd: gate.cmd, args, cwd, timeoutMs: Math.min(gate.timeoutMs ?? limits.fileMs, limits.fileMs, left), root });
     (passedAlone(r, found.names.get(file)) ? flaky : broken).push(name);
     output += `\n---------- alone: ${name} ----------\n${textOf(r)}`;
