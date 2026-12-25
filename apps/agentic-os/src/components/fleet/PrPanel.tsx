@@ -1,6 +1,8 @@
-import type { PrRow } from '@/server/queries/mission-control';
+import type { CoreReads, PrRow } from '@/server/queries/mission-control';
 
 import { cn } from '@/lib/utils';
+
+import { ALL_READ, liveFilesRead } from './format';
 
 /** States that need a person are drawn warm. Everything else, including an unknown word, is plain. */
 const PERSON_STATES = new Set(['LIMITED', 'REVIEWED', 'PROOF', 'STALLED']);
@@ -10,7 +12,7 @@ const PERSON_STATES = new Set(['LIMITED', 'REVIEWED', 'PROOF', 'STALLED']);
  * is a real button; the click selects the session and keeps the view. A null state reads
  * "unchecked". The note says what this list is not.
  */
-export function PrPanel({ prs, onSelect }: { prs: PrRow[]; onSelect: (id: string) => void }) {
+export function PrPanel({ prs, onSelect, reads = ALL_READ }: { prs: PrRow[]; onSelect: (id: string) => void; reads?: CoreReads }) {
   return (
     <section data-testid="pr-panel" className="space-y-3">
       <div
@@ -26,7 +28,7 @@ export function PrPanel({ prs, onSelect }: { prs: PrRow[]; onSelect: (id: string
           data-testid="pr-panel-empty"
           className="px-1 text-xs text-muted-foreground"
         >
-          No PR is watched by a live session.
+          {liveFilesRead(reads) ? 'No PR is watched by a live session.' : 'Pull requests not checked: a read failed.'}
         </p>
       ) : (
         <ul className="space-y-2">
