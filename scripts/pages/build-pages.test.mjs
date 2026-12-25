@@ -353,6 +353,37 @@ test('S11 a relative AGENTIC_OS_NOTES_FILE is refused with one line, and an abso
 });
 
 /*
+ * Card app-home-page: an open tap may hold id, kind, when, condition and a length (ends_after_hours).
+ *   S12 a word that the home does not know is saved and lost there without a sign, or two rows get one id
+ *   S13 the page drops the condition of a row, or prints it as markup
+ */
+test('S12 a bad field of an open tap, or an id that stands twice, stops the save and names the row', (t) => {
+  const row = { text: 'Land the package card.' };
+  const bad = [
+    { id: 'land 1201' }, { id: 'land:' }, { id: 7 }, { kind: 'merge' }, { when: 'tomorrow' }, { condition: ' ' }, { condition: 5 },
+    { ends_after_hours: 0 }, { ends_after_hours: -1 }, { ends_after_hours: '6' }, { ends_after_hours: 169 },
+  ];
+  for (const field of bad) {
+    const a = snWrite(snDir(t), { open_taps: [row, { ...row, ...field }] });
+    const r = saveNotes(a);
+    assert.equal(r.code, 1, JSON.stringify(field));
+    assert.match(r.err, /open_taps\[1\]/);
+    assert.equal(fs.existsSync(a.out), false);
+  }
+  assert.match(saveNotes(snWrite(snDir(t), { open_taps: [{ ...row, id: 'land:1201' }, { ...row, id: 'land:1201' }] })).err, /open_taps\[1\].*id/);
+  const good = { ...row, id: 'todo:package-card', kind: 'todo', when: 'later', condition: 'After the last run of today', ends_after_hours: 1.5 };
+  assert.equal(saveNotes(snWrite(snDir(t), { open_taps: [row, row, good] })).code, 0, 'control: good fields, and rows with no id');
+});
+
+test('S13 the Today page prints when a tap is for, as text', () => {
+  const html = renderToday({ ...SN_FACTS, lands: [], sources: [] }, { open_taps: [
+    { text: 'First', when: 'later', condition: 'after <b>the run</b>' }, { text: 'Second', when: 'now' }, { text: 'Third' },
+  ] });
+  assert.match(html, /<li>First<br><span class="sub">Later: after &lt;b&gt;the run&lt;\/b&gt;<\/span><\/li>/);
+  assert.match(html, /<li>Second<br><span class="sub">Now<\/span><\/li><li>Third<\/li>/);
+});
+
+/*
  * Card pages-today-decide-key (A2): Today shows a decide list the seat marks, the raw flagged count beside it, live held leases only,
  * the gh wording on a day with no land, the notes stamped with the facts clock, and no typed headline number that the facts hold.
  *
