@@ -64,13 +64,12 @@ export function sessionWaits({ snapshots, stats }: StateFiles, facts: SessionFac
 
 type Names = ReadonlyMap<string, string>;
 const sid8Of = (sessionId: string): string => sessionId.slice(0, 8);
-const labelOf = (sessionId: string, names: Names): string => `${names.get(sessionId) ?? 'session'} #${sid8Of(sessionId)}`;
 
 export const toAsks = (sessions: readonly WaitingSession[], names: Names): HomeAsk[] => sessions.flatMap(({ sessionId, projectKey, asks, askedMs, lastSignMs }) =>
-  asks.map(({ text, recommend }) => ({ sid8: sid8Of(sessionId), session: labelOf(sessionId, names), project: projectKey, text, recommend, sinceMs: askedMs, lastSignMs })));
+  asks.map(({ text, recommend }) => ({ sid8: sid8Of(sessionId), session: names.get(sessionId) ?? null, project: projectKey, text, recommend, sinceMs: askedMs, lastSignMs })));
 
 export const toDialogs = (sessions: readonly WaitingSession[], names: Names): HomeDialog[] => sessions.flatMap(({ sessionId, projectKey, flag }) =>
-  (flag === null ? [] : [{ sid8: sid8Of(sessionId), session: labelOf(sessionId, names), project: projectKey, ...flag }]));
+  (flag === null ? [] : [{ sid8: sid8Of(sessionId), session: names.get(sessionId) ?? null, project: projectKey, ...flag }]));
 
 /** The files over the limit are the oldest ones, so they make no read partial. But what waits in them shows nowhere, and Home says how many there are. */
 export const olderFiles = ({ tooMany }: Pick<StateFileStats, 'tooMany'>): string[] => (tooMany > 0 ? [`${tooMany} older session file${tooMany === 1 ? '' : 's'}`] : []);

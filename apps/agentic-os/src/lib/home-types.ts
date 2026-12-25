@@ -33,8 +33,8 @@ export type HomeItem = {
   detail: string | null;
   /** What the session or the seat recommends. Null: it gave none, and nobody writes one for it. */
   recommend: string | null;
-  /** The session where Dave answers, as "name #1234abcd". */
-  answer_in: string | null;
+  /** The session where Dave answers. Two fields: the mask can take a handle for a listed number, and then the name must stay whole. */
+  answer_in: { name: string | null; handle: string } | null;
   when: 'now' | 'later' | null;
   condition: string | null;
   source: string;
@@ -88,7 +88,8 @@ export type HomeRead<T> = { ok: true; value: T; atMs: number; partial: boolean }
 /** An open ask of a session (the brief of its state file). One row for each open ask, not one for each session. */
 export type HomeAsk = {
   sid8: string;
-  session: string;
+  /** The name of the session, without its handle. Null: it has none. */
+  session: string | null;
   project: string | null;
   text: string;
   recommend: string | null;
@@ -98,7 +99,7 @@ export type HomeAsk = {
 };
 
 /** The flag "a dialog is open", which holds no text. */
-export type HomeDialog = { sid8: string; session: string; project: string | null; certainty: 'sure' | 'guessed'; sinceMs: number | null };
+export type HomeDialog = { sid8: string; session: string | null; project: string | null; certainty: 'sure' | 'guessed'; sinceMs: number | null };
 
 /** A lane in the column Waiting on Dave, on any board. */
 export type HomeLaneAsk = {

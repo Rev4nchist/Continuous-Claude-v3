@@ -79,8 +79,8 @@ type Maker = ReturnType<typeof rowMaker>;
 // ---------------------------------------------------------------- sessions and lanes
 
 const older = (a: { sinceMs: number | null }, b: { sinceMs: number | null }): boolean => (a.sinceMs ?? Infinity) < (b.sinceMs ?? Infinity);
-/** "name #1234abcd": the place where Dave answers. */
-const placeOf = ({ session, sid8 }: { session: string; sid8: string }, make: Maker): string => (session.includes(sid8) ? make.write(session) : `${make.write(session)} #${sid8}`);
+/** The place where Dave answers. The name and the handle pass the mask apart. */
+const placeOf = ({ session, sid8 }: { session: string | null; sid8: string }, make: Maker): HomeItem['answer_in'] => ({ name: make.orNull(session), handle: make.write(sid8) });
 
 /**
  * The asks of the sessions, their dialog flags and the lane marks. An ask that waits now wins over the flag of its session, and takes the mark of a lane
@@ -103,7 +103,7 @@ function sessionRows({ asks, dialogs, laneAsks, nowMs }: HomeSources, make: Make
     ...valueOf(asks).map((ask) => askRow(ask, isOld(ask), notes.get(ask) ?? [], make)),
     ...valueOf(dialogs).filter(({ sid8 }) => !first.has(sid8)).map((flag) => make.row({
       ...make.idOf('dialog', [flag.sid8]), kind: flag.sinceMs !== null && nowMs - flag.sinceMs > FLAG_OLD_MS ? 'old' : 'question', section: 'sessions', source: 'dialogs', ref: flag.sid8,
-      text: `A dialog is open in ${make.write(flag.session)}`, project: make.orNull(flag.project), sinceMs: flag.sinceMs, certainty: flag.certainty, answer_in: placeOf(flag, make),
+      text: `A dialog is open in ${make.orNull(flag.session) ?? 'a session with no name'}`, project: make.orNull(flag.project), sinceMs: flag.sinceMs, certainty: flag.certainty, answer_in: placeOf(flag, make),
     })),
     ...marks.map((mark) => markRow(mark, isOldMark(mark, nowMs), make)),
   ];
