@@ -100,6 +100,7 @@
  * A failed node --test gate runs each failed file alone once (lib/rerun-alone.mjs): all pass alone = FLAKE, the gate is PASS and the console, the
  * stamp, the gate row and the END row name each file; a fail alone = REAL. vitest gates and app gates are never rerun.
  * Exit 0 = no step failed and a stamp was written. Exit 1 = a step failed (any old stamp is removed).
+ * The stamp of an earlier run goes when the base is pinned, so a run that dies later leaves none. A stop before that (exit 75, --preflight) keeps it.
  * Exit 2 = bad usage (no --body, or the body file cannot be read). Exit 3 = an internal error (an exception inside the run,
  * for example a missing review-router.config.json); the message goes to stderr.
  * Files (all under the gitignored .claude/cache/):
@@ -520,7 +521,8 @@ export const SURFACES = [
   { id: 'github-scripts', globs: ['scripts/github/**'], gates: [GITHUB_TESTS, nodeTest('github-lib-tests', 'scripts/github/lib/*.test.mjs', 5 * MIN), nodeTest('local-review-tests', 'scripts/github/local-review/**/*.test.mjs', 5 * MIN)] },
   // Dependency row: scripts/github tests read scripts/coordination (CI github-tests caught a drift that #343 never ran locally).
   // Only github-tests, not the lib and local-review suites. scripts/github/pre-pr.mjs is already owned by github-scripts above.
-  { id: 'github-deps', globs: ['scripts/coordination/**'], gates: [GITHUB_TESTS] },
+  // The guards too: pre-pr.cases.mjs runs the built guards inside github-tests, so a guard change must run them before CI does.
+  { id: 'github-deps', globs: ['scripts/coordination/**', '.claude/hooks/src/decision-gate.ts', '.claude/hooks/src/pre-pr-gate.ts', '.claude/hooks/src/shared/create-reader.ts', '.claude/hooks/dist/decision-gate.mjs', '.claude/hooks/dist/pre-pr-gate.mjs'], gates: [GITHUB_TESTS] },
   // The trex-tests gate went in step 3 of card coord-test-gate-coverage (Dave, 2026-11-17): scripts/trex does not exist, so it ran nothing.
   // test-map.mjs keeps its own gate test-map-tests in the checks-scripts surface.
   {
@@ -1406,8 +1408,11 @@ function withAlso(detail, gate, clean) {
 export const CR_RUN_LIMIT = 2;
 /** The hard time limit of one review. Set --cr-timeout-min or PRE_PR_CR_TIMEOUT_MIN to change it. */
 export const CR_TIMEOUT_MIN_DEFAULT = 30;
-// Steps whose FAIL ends the run even with --keep-going (card prepr-behind-stops-run): the head cannot get a stamp, so no gate result counts.
-const ALWAYS_STOP_STEPS = ['git:behind'];
+// Steps whose FAIL ends the run even with --keep-going (card prepr-behind-stops-run): the run cannot write a stamp, so no gate result counts. The text is the reason in each SKIP line.
+const ALWAYS_STOP_STEPS = {
+  'git:behind': (base) => `a head that is behind gets no stamp, also with --keep-going (merge ${base} by V7.10, then run pre-pr again)`,
+  'stamp-lock': () => 'a run that cannot void the old stamp writes no new one, also with --keep-going',
+};
 /** How often a running review prints a progress line. */
 export const CR_TICK_MS = 60_000;
 const USAGE_TIMEOUT_MS = 60_000;
@@ -2790,6 +2795,14 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   durations.set(results.find((r) => r.step === 'git:behind') ?? results[0], Math.round(fetchMs + performance.now() - checkT0));
   // R1: the base is pinned once, after the fetch. The changes step, the guard and the CLI all read this commit.
   const baseCommit = head ? resolveBaseCommit(git, base) : '';
+  // Card prflow-one-tap: from here the run works on this head, so the stamp of an earlier run goes now and not only at the end. A run that dies later (an error, a stop signal, a hard
+  // kill) then leaves no stamp that a gate accepts. A stop before this line keeps it (exit 75, --preflight, an unreadable config): nothing ran on the head, so its proof did not change.
+  // When the old stamp can neither be removed nor voided, the run is a FAIL here, before its gates (aegis, pre-slot).
+  const oldStamp = {};
+  if (!removeStampLocked(stampPath, oldStamp)) {
+    log(`pre-pr: ${stampNotRemovedText(oldStamp)}`);
+    if (oldStamp.markerDown === false) results.push(result('stamp-lock', 'FAIL', stampNotRemovedText(oldStamp)));
+  }
   const noBase = head && !baseCommit ? { paths: [], result: result('changes', 'FAIL', `cannot resolve the base commit (git merge-base HEAD ${remoteOf(git)}/${base} failed): no change set and no CLI review without it`) } : null;
   const changes = noBase ?? (head ? measure(() => changedFiles(git, base, baseCommit)) : { paths: [], result: result('changes', 'FAIL', 'cannot read HEAD') });
   if (head && !noBase) durations.set(changes.result, durations.get(changes));
@@ -2804,7 +2817,7 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   const settledByGates = head && bodyPath && greenRewriteCandidate({ git, base, bodyText, head, evidence: results[evidenceAt] }) ? results[evidenceAt] : null;
   // Card prepr-behind-stops-run (Dave, 2026-11-28): a git:behind FAIL ends the run even with --keep-going. A behind head gets no stamp,
   // so its gate results prove nothing (three runs spent 6.5 to 7.7 minutes on gates after a 2 second git:behind FAIL).
-  const stopsEvenKeepGoing = (r) => ALWAYS_STOP_STEPS.includes(r.step);
+  const stopsEvenKeepGoing = (r) => Object.hasOwn(ALWAYS_STOP_STEPS, r.step);
   const stopCause = () => results.find((r) => r.status === 'FAIL' && r !== settledByGates && (!keepGoing || stopsEvenKeepGoing(r)));
   // The env step (after git:clean, before the gates): each gate that will run must find its packages. A missing one is ONE FAIL
   // line that names the package, the folders tried and the fix, and that gate does not run. A clean primary or CI adds no line.
@@ -2817,7 +2830,7 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
     const cause = stopCause();
     const gateResult = envRes.blocked.has(gate.id) ? result(`gate:${gate.id}`, 'SKIP', 'not run: env failed, a package this gate needs is missing (see the env line)')
       : cause ? result(`gate:${gate.id}`, 'SKIP', stopsEvenKeepGoing(cause)
-        ? `not run: ${cause.step} failed, and a head that is behind gets no stamp, also with --keep-going (merge ${remoteOf(git)}/${base} by V7.10, then run pre-pr again)`
+        ? `not run: ${cause.step} failed, and ${ALWAYS_STOP_STEPS[cause.step](`${remoteOf(git)}/${base}`)}`
         : `not run: ${cause.step} failed, and a run stops at the first FAIL (pass --keep-going to run every gate)`)
         : await measureAsync(async () => {
           const ran = withBase(gate, base, baseCommit);
@@ -2908,6 +2921,9 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   if (existsSync(stampPath)) unlinkSync(stampPath);
   clearVoidMarker(stampPath); // a stamp for this run's head replaces the old one: an earlier marker no longer applies
   if (ok) {
+    // `at` is the start of the run. A marker of this run's own pin is newer, so with that marker left the gate refuses the stamp: say it now, not at the open. A marker of an earlier
+    // run that stays is a FAIL too, also when it is older than this stamp: a marker that nobody can remove is a fault to repair, not to work around.
+    if (existsSync(`${stampPath}.void`)) throw new Error(`the void marker could not be removed: delete ${stampPath}.void`);
     const slim = results.map(({ step, status, detail }) => ({ step, status, detail }));
     const flakes = results.flatMap((r) => r.flakes ?? []); // test files that failed in a suite and passed alone
     const cr = results.find((r) => r.step === 'coderabbit');
@@ -2922,7 +2938,8 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   if (stampLock?.ok === false) {
     const markerDown = writeVoidMarker(stampPath); // counsel T4: the stamp already on disk (an older head) must not stand. The time is NOW, not the start of the run: a carry that finished meanwhile must be voided too.
     const markerText = markerDown ? '' : ' The void marker could not be written either: an older stamp may still stand. Run pre-pr again, or tell the seat.';
-    results.push(result('stamp-lock', 'FAIL', `the stamp lock is held by another process (${stampLock.detail ?? 'lock'}): the stamp was not written. Run again.${markerText}`));
+    const cause = `${stampLock.reason === 'lock' ? 'the stamp lock is held by another process' : 'the stamp write stopped'} (${stampLock.detail ?? 'lock'})`;
+    results.push(result('stamp-lock', 'FAIL', `${cause}: the stamp was not written. Run again.${markerText}`));
     ok = false;
     lines = formatLines(results);
   }

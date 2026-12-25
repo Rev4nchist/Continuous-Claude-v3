@@ -10,6 +10,31 @@
  * until it isn't.
  */
 
+import type { CoreReads } from '@/server/queries/mission-control';
+
+/** What a block shows in place of a number or of its empty words when its read did not answer. */
+export const NOT_CHECKED = 'not checked';
+
+/** Every session read answered: the default for a caller that passes no `reads`. */
+export const ALL_READ: CoreReads = {
+  sessions: true,
+  roster: true,
+  heldLanes: true,
+  activeLanes: true,
+  quietAsks: true,
+  stateFiles: true,
+  fleetOverview: true,
+};
+
+/** The session cards and what is counted from them need the join and the folder. */
+export const liveFilesRead = (reads: CoreReads): boolean => reads.sessions && reads.stateFiles;
+
+/** Quota and spend are folded from the state files of the live sessions: the roster and the folder, no join. */
+export const costRead = (reads: CoreReads): boolean => reads.roster && reads.stateFiles;
+
+/** Every ask is known only when the quiet sessions were looked up too. */
+export const asksRead = (reads: CoreReads): boolean => liveFilesRead(reads) && reads.quietAsks;
+
 /** Compact age: "just now", "4m", "2h", "3d". Null renders as an em-dash. */
 export function formatAge(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined) return '—';

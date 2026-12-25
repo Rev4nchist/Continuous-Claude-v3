@@ -103,7 +103,7 @@ export function MissionControl({
       initialData: initial,
     });
 
-  const { fleet, active, database, ready, cards, tiles, sources, prs } = data;
+  const { fleet, active, database, ready, cards, tiles, sources, prs, reads } = data;
 
   // After an endpoint change the hook keeps the old data until the new answer lands, so the detail
   // is shown only when it belongs to the selection.
@@ -213,14 +213,14 @@ export function MissionControl({
           <div className={panel !== null ? 'order-2 lg:order-none' : undefined}>
             <WaitingHome
               waiting={data.waiting}
-              lead={<ReadyForDave embedded items={ready} onSelect={(id) => choose(id, 'overview')} />}
+              lead={<ReadyForDave embedded items={ready} reads={reads} onSelect={(id) => choose(id, 'overview')} />}
             />
           </div>
         ) : (
-          <ReadyForDave items={ready} onSelect={(id) => choose(id, 'overview')} />
+          <ReadyForDave items={ready} reads={reads} onSelect={(id) => choose(id, 'overview')} />
         )}
 
-        <StatTiles tiles={tiles} databaseOk={database.ok} />
+        <StatTiles tiles={tiles} databaseOk={database.ok} reads={reads} />
 
         {/* Below the tiles on purpose: fleet-layout.spec.ts pins the tile row inside the first phone screen, and this list grows with the lane board. */}
         {/* Card agentic-os-polish-1, fault 10: on a phone the overview shows the lane-board section after the health strip, so the strip starts in the first screen. */}
@@ -255,7 +255,7 @@ export function MissionControl({
         ) : view === 'spend' ? (
           // Same rule as the Board: the old data stays until the answer for this view lands.
           data.spend !== null ? (
-            <SpendView spend={data.spend} />
+            <SpendView spend={data.spend} reads={reads} />
           ) : (
             <p
               data-testid="spend-loading"
@@ -282,6 +282,7 @@ export function MissionControl({
         ) : view === 'sessions' ? (
           <div className="space-y-6">
             <SessionsTable
+              reads={reads}
               cards={shownCards}
               selectedId={selected}
               filter={filter}
@@ -305,6 +306,7 @@ export function MissionControl({
 
               <div className="order-3 min-w-0 lg:order-none">
                 <SessionCards
+                  reads={reads}
                   cards={shownCards}
                   filter={filter}
                   onClear={clearFilter}
@@ -314,15 +316,15 @@ export function MissionControl({
               </div>
 
               <div className="order-4 min-w-0 lg:order-none">
-                <ActiveSessionsStrip active={active} asks={ready} />
+                <ActiveSessionsStrip active={active} asks={ready} reads={reads} />
               </div>
 
               <div className="order-5 min-w-0 lg:order-none">
-                <AccountingBar fleet={fleet} />
+                <AccountingBar fleet={fleet} reads={reads} />
               </div>
 
               <div className="order-6 min-w-0 lg:order-none">
-                <UnmatchedPanel unmatched={fleet.unmatched} />
+                <UnmatchedPanel unmatched={fleet.unmatched} reads={reads} />
               </div>
             </div>
 
@@ -343,7 +345,7 @@ export function MissionControl({
               </div>
 
               <div className="order-7 min-w-0 lg:order-none">
-                <PrPanel prs={prs} onSelect={(id) => choose(id)} />
+                <PrPanel prs={prs} reads={reads} onSelect={(id) => choose(id)} />
               </div>
 
               {/* Below the old panel: fleet-layout.spec.ts pins that panel directly under the session detail. */}

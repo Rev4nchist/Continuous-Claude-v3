@@ -3,7 +3,7 @@
  *
  * A COPY, like src/server/sources/redact.ts: scripts/coordination/board-mask.mjs and scripts/github/lib/holdout-ids.mjs sit outside
  * apps/agentic-os, so Next and tsc cannot import them. What is copied: the matcher (countIdsIn), the id list rules (holdoutIdsOf, goldIdsOf,
- * checkGoldShape), the mask (maskListed) and its field rule (maskString: the text as a reader sees it). The copy has no id in it. The list is
+ * checkGoldShape), the mask (maskListed) and its field rule (maskString: maskText, every view of the text). The copy has no id in it. The list is
  * read at run time (src/server/sources/listed-ids.ts) from the same files as readIdList.
  *
  * DRIFT: e2e/listed-id-drift.spec.ts imports both originals, read only, and fails when this copy and they differ in a file name, the token,
@@ -142,7 +142,7 @@ export function countListed(text: unknown, ids: string[]): number {
   return n;
 }
 
-// ---------- the mask (board-mask.mjs maskListed, maskLaneRows field rule) ----------
+// ---------- the mask (board-mask.mjs maskListed, maskText) ----------
 
 const HEX_RUN = /(?<![0-9a-f])[0-9a-f]{7,}(?![0-9a-f])/gi;
 const DIGIT_RUN = /\d+/g;
@@ -213,22 +213,49 @@ export function maskListed(text: string, ids: string[]): Masked {
 }
 
 /**
- * The field rule of the board page: two passes, composed. The raw text is masked, then the reader view of the masked text (white space collapsed,
- * invisible marks gone, fullwidth folded) is masked ("PR", 7 spaces, a number escapes the 8-character look-back of the matcher). Never "the
- * bigger count": on equal counts that kept the raw text and left an id that only the reader view finds (CodeRabbit CLI run 1).
+ * The views of one text in which the matcher can find an id (viewsOf in board-mask.mjs): as written, and as a reader sees it, each with and
+ * without the token in it. The token ends in a hex letter, so a sha or a word id right after it is part of a longer run and the matcher does not
+ * see it. `mark` stands in for the token: no digit, no hex letter, no ":" and no white space. A text with no token has two views, not four.
+ */
+function viewsOf(text: string, mark: string): string[] {
+  const bare = text.split(TOKEN).join(mark);
+  const views = bare === text ? [text, readerView(text)] : [bare, text, readerView(bare), readerView(text)];
+  return views.filter((view, i) => views.indexOf(view) === i);
+}
+
+/** How many characters of a text stand outside the token and the mark. */
+const restOf = (text: string, mark: string): number => text.split(TOKEN).join(mark).split(mark).join('').length;
+
+/**
+ * The field rule of the board page (maskText in board-mask.mjs), with the prepared mask: the text is masked in every view, in rounds, until no view
+ * holds a listed id. One pass is not enough: "PR", 7 spaces, a number escapes the 8-character look-back of the matcher, and a mask can bring out the
+ * id next to it. Never "the bigger count": on equal counts that kept the raw text and left an id that only the reader view finds (CodeRabbit CLI
+ * run 1). The text becomes the token alone (fail closed) when no character is free for the mark, and when a round takes nothing away from its view:
+ * an id such as "id" stands in the token itself, and the text would grow for ever. The compare stays inside one view, because the reader view alone
+ * can make a text longer.
  */
 export function maskStringWith(mask: (text: string) => Masked, text: string): Masked {
   if (typeof text !== 'string' || text === '') return { text, masked: 0 };
-  const m = mask(text);
-  // The token ends in a hex letter, so before the second pass it is swapped for one private-use character that the text does not hold, and
-  // swapped back after: a folded fullwidth sha glued to the token must not make one long hex run (CodeRabbit CLI run 2, finding 1).
-  const mark = freeMark(m.text);
-  if (mark === '') return { text: TOKEN, masked: 1 }; // no free character: fail closed, the field is the token alone
-  const swapped = m.text.split(TOKEN).join(mark);
-  const flat = readerView(swapped);
-  const f = flat === swapped ? { text: m.text, masked: 0 } : mask(flat);
-  const total = m.masked + f.masked;
-  return total > 0 ? { text: f.masked > 0 ? f.text.split(mark).join(TOKEN) : m.text, masked: total } : { text, masked: 0 };
+  const mark = freeMark(text);
+  if (mark === '') return { text: TOKEN, masked: 1 };
+  let now = text;
+  let masked = 0;
+  for (;;) {
+    const round = firstHit(mask, viewsOf(now, mark));
+    if (round === null) return { text: now, masked };
+    masked += round.hit.masked;
+    if (restOf(round.hit.text, mark) >= restOf(round.view, mark)) return { text: TOKEN, masked };
+    now = round.hit.text.split(mark).join(TOKEN);
+  }
+}
+
+/** The first view that holds a listed id, and what the mask makes of it; null when no view holds one. */
+function firstHit(mask: (text: string) => Masked, views: string[]): { view: string; hit: Masked } | null {
+  for (const view of views) {
+    const hit = mask(view);
+    if (hit.masked > 0) return { view, hit };
+  }
+  return null;
 }
 
 /** One private-use character that the text does not hold, or '' when it holds them all. */

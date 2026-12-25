@@ -1,9 +1,9 @@
-import type { ReadyItem } from '@/server/queries/mission-control';
+import type { CoreReads, ReadyItem } from '@/server/queries/mission-control';
 import type { ActiveSessions } from '@/server/queries/sessions';
 
 import { cn } from '@/lib/utils';
 
-import { formatAge, formatAgo } from './format';
+import { ALL_READ, formatAge, formatAgo, NOT_CHECKED } from './format';
 
 /**
  * Two panels: sessions the app cannot place, and sessions that just closed.
@@ -17,13 +17,17 @@ import { formatAge, formatAgo } from './format';
 export function ActiveSessionsStrip({
   active,
   asks = [],
+  reads = ALL_READ,
 }: {
   active: ActiveSessions;
   asks?: ReadyItem[];
+  reads?: CoreReads;
 }) {
   const { sessions, recentlyEnded, windowMinutes, truncated } = active;
   const unmatched = sessions.filter((session) => session.projectKey === null);
   const askOf = new Map(asks.map((item) => [item.sessionId, item]));
+  // A roster that was not read arrives empty, with a window of 0 minutes: neither is a fact.
+  const emptyWord = reads.sessions ? 'none' : NOT_CHECKED;
 
   return (
     <div className="flex flex-wrap gap-3.5">
@@ -31,13 +35,13 @@ export function ActiveSessionsStrip({
         <header className="flex items-baseline justify-between gap-3 border-b px-3 py-2 text-xs text-muted-foreground">
           <h2 className="text-foreground">
             Unmatched sessions
-            <span className="ml-2 font-normal text-muted-foreground">{unmatched.length}</span>
+            <span className="ml-2 font-normal text-muted-foreground">{reads.sessions ? unmatched.length : '-'}</span>
           </h2>
           {truncated && <span className="text-warn">list truncated</span>}
         </header>
         <div className="p-3">
           {unmatched.length === 0 ? (
-            <p className="text-sm text-muted-foreground">none</p>
+            <p className="text-sm text-muted-foreground">{emptyWord}</p>
           ) : (
             <ul className="flex flex-col gap-2">
               {unmatched.map((session) => {
@@ -80,13 +84,13 @@ export function ActiveSessionsStrip({
       <section data-testid="closed-sessions" className="min-w-0 flex-[1_1_300px] rounded-md border bg-card">
         <header className="flex items-baseline justify-between gap-3 border-b px-3 py-2 text-xs text-muted-foreground">
           <h2 className="text-foreground">
-            Closed in the last {windowMinutes}m
-            <span className="ml-2 font-normal text-muted-foreground">{recentlyEnded.length}</span>
+            {reads.sessions ? `Closed in the last ${windowMinutes}m` : 'Closed sessions'}
+            <span className="ml-2 font-normal text-muted-foreground">{reads.sessions ? recentlyEnded.length : '-'}</span>
           </h2>
         </header>
         <div className="p-3">
           {recentlyEnded.length === 0 ? (
-            <p className="text-sm text-muted-foreground">none</p>
+            <p className="text-sm text-muted-foreground">{emptyWord}</p>
           ) : (
             <ul className="flex flex-col gap-2">
               {recentlyEnded.map((session) => (

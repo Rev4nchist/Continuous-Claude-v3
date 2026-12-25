@@ -1,6 +1,6 @@
-import type { ReadyCoord as ReadyCoordData, ReadyItem } from '@/server/queries/mission-control';
+import type { CoreReads, ReadyCoord as ReadyCoordData, ReadyItem } from '@/server/queries/mission-control';
 
-import { formatAge, plural } from './format';
+import { ALL_READ, asksRead, formatAge, NOT_CHECKED, plural } from './format';
 import { SessionLabel } from './SessionLabel';
 
 /**
@@ -19,13 +19,18 @@ export function ReadyForDave({
   items,
   onSelect,
   embedded = false,
+  reads = ALL_READ,
 }: {
   items: ReadyItem[];
   onSelect: (sessionId: string) => void;
   /** Card agentic-os-polish-1 (fault 1): inside the Waiting for you box on the overview. The strip draws no box of its own then. */
   embedded?: boolean;
+  reads?: CoreReads;
 }) {
   const quiet = items.filter((item) => !item.live).length;
+  const allAsks = asksRead(reads);
+  // With rows on screen and a read missing, the number is a part: say so.
+  const count = allAsks ? `${items.length} waiting` : items.length > 0 ? `${items.length} waiting, others ${NOT_CHECKED}` : NOT_CHECKED;
 
   return (
     <section data-testid="ready-for-dave" className={embedded ? 'min-w-0' : 'rounded-md border bg-card'}>
@@ -35,14 +40,16 @@ export function ReadyForDave({
           <span className="ml-2 font-normal text-muted-foreground">· every item waiting on you</span>
         </h2>
         <span className="shrink-0 tabular-nums text-warn">
-          {items.length} waiting
+          {count}
           {quiet > 0 && ` · ${quiet} from quiet sessions`}
         </span>
       </header>
 
       <div className="p-3">
         {items.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Nothing waiting on Dave.</p>
+          <p className="text-sm text-muted-foreground">
+            {allAsks ? 'Nothing waiting on Dave.' : 'Asks not checked: a read failed.'}
+          </p>
         ) : (
           <ul className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))]">
             {items.map((item) => (

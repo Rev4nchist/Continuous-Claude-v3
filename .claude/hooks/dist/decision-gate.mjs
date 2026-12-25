@@ -482,7 +482,7 @@ var init_trace_boot = __esm({
       "smarter-everyday",
       "test-run-tracker"
     ];
-    DAY_CAP_BYTES = 32 * 1024 * 1024;
+    DAY_CAP_BYTES = 128 * 1024 * 1024;
     PRUNE_DAYS = 10;
     STDIN_KEEP = 64 * 1024;
     STDOUT_KEEP = 8 * 1024;

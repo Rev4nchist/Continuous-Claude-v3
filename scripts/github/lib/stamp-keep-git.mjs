@@ -12,7 +12,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 const NULL_FILE = process.platform === 'win32' ? 'NUL' : '/dev/null';
-export const GIT_CALL_TIMEOUT_MS = 5000;
+// 30 s: on a loaded machine one git call took more than 5 s and a full run failed. A caller with a `deadline` is still bound by it.
+export const GIT_CALL_TIMEOUT_MS = 30_000;
 
 // The global and system git config are not read (a merge driver or an attributes file there would change what a merge keeps), but the line-end and file-system settings of the user
 // are passed on by name: without core.autocrlf a Windows checkout with CRLF files reads as modified wherever git must hash a file again, and the carry would never run.

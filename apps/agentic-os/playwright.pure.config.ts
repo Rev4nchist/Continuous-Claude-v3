@@ -83,6 +83,11 @@ export default defineConfig({
     'sticky-scroll.spec.ts',
     // card fleet-floor-lane-notes: the WAITS ON and NEXT texts of held lanes (parse, cut, scrub)
     'lane-notes-parse.spec.ts',
+    // card app-home-one-db-pool: one database pool per process, and a failed session read never reads as a fact
+    'db-pool.spec.ts',
+    'session-reads.spec.ts',
+    // card board-mcp-p2-app-read-only: the /board page loads the board modules at run time
+    'board-view.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,

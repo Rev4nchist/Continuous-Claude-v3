@@ -38,7 +38,7 @@
     "lib/run-command.ts": "e224fc5c77934ea845fbce88c7c42379901f155670ddf33a8c0038b81ce746be",
     "lib/skill-validation-prompt.ts": "418211d39d35d9955b4e6eaea3bacc1b209f7b28038427623c76ee8d1494f386",
     "lib/spawn-hidden.ts": "d948c649f15a486a6da5e5807ed5e9cee18aac9bf4c04098080a371d19aa5610",
-    "lib/trace-boot.ts": "a719c138abba4ee3769dabd37d110e3358f24d91129e68fc6f2f3dd7e67efecf",
+    "lib/trace-boot.ts": "e93b723ccdc472255b9ce28c21cad454ddb1e2d89c7ea2062d71de4fced7a5ad",
     "lib/transcript-parser.ts": "561e3b405f7b9e245a68c7d7a0a33dc397a6b58d1297c00b34901d3a2c81a785",
     "linear-branch-context.ts": "2606d2b4673e20578e60bda30bd1f973fa0f53f0572ca9c1bca71fa103eb9346",
     "mcp-activity-tracker.ts": "0ca80468de7242925b84036eee99e62fc531a78f860d7050fee1ba896eb246ed",
@@ -91,7 +91,7 @@
     "session-register.ts": "04d9062c7a82b557327675683a5fe5cd3b7be9b0c40ea8588101786cb55d7981",
     "session-start-context-loaders.ts": "9e842084cd65b03828963453890b660f3bb60453c39431dd56cfa1077c6c7401",
     "session-start-continuity.ts": "7d2679b613d57739fe6fe7d21bfa002e2e80eddcfe1c7fd63b57c0a8415a6edf",
-    "session-start-docker.ts": "8c60b41403290a646a493f7f49c247256a6a35e237f77ef244dc7356711acf18",
+    "session-start-docker.ts": "cb36f916f30aba52b0d253ae2cf6fd908ebdced1d69dbcfa728db2de33c628e5",
     "session-start-init-check.ts": "23a055443559dfb8822163c638054104af0f6fc9d92267a69caf35d3c660c591",
     "session-start-intel-prune.ts": "b0042fc097c8ec191b7c1dacfac1daf4b60e31a3111798e44d0ce4ec01c690f5",
     "session-start-memory-loaders.ts": "280a85df117818a8e63f3e81d8290cf3c9c835ace614d4e4d4e4c3e6fa1485c5",
@@ -112,6 +112,7 @@
     "shared/coordination-events.ts": "6947b42589253cdc6437e1bb70048c536564ce50721dfe0de14a916eddd3aff0",
     "shared/create-reader.ts": "63cfb8deaa0343d107c61cc042b6cf83ba27186e1608eb785f1921ba7f8d4eb8",
     "shared/data-spans.ts": "1b34245b2ab95c9043dc0cd63b0aa6365afa8a0fe8b38ead20ed12113e2a045d",
+    "shared/db-url-vars.ts": "82559d2ba25102f59b4bb0ef3880cbc9bda04e5afe12fd2e3533077b940ef498",
     "shared/db-utils-pg.ts": "0fcf1b7ca2a369cbb6f4234e6d2c129b701cc7b606a35afe4d550977a9f2627d",
     "shared/db-utils.ts": "84cc10b397f44fd3ab2782463de896ea2f2ce0b232995be7b0c6a2a0ebb10a48",
     "shared/decisions-store.ts": "7337aa805a8be59423ee1ca8a0957c8cf0c0e1ad534b06424ad009d75fe46525",
@@ -163,7 +164,7 @@
     "shared/pattern-router.ts": "ab1d747fb3ae599e240142ef950fac59f0d3a69a7f7512db070231dd1bc807fc",
     "shared/pattern-selector.ts": "e2f8f3ed29dcdfdc5febd0e86edf06dfca2d3d43da732572735cd9c008dbf43a",
     "shared/payload-log.ts": "b1d60b097d18333d6e647c2619accb30672dcff3a9a1780818076498d8b080d1",
-    "shared/pg-client.ts": "656e422158d828eeac7519cacc56b3dd9259f45f6349ceda5adb46e5e296e9fc",
+    "shared/pg-client.ts": "2630dc6532c239306d770f1d71e19ace7b7b75f0625d95ea4b10ad3eee002204",
     "shared/precompact-signals.ts": "73650f48a941bc9a272ac1520b9a5918ebc08a0ed3a539d833a77ccc152e94be",
     "shared/project-id.ts": "21201d0211bfc5301b76a934b4652a1ee3d5fd9f5cd8dcb7f4e184b7de4cd724",
     "shared/project-relevance.ts": "c37db568e215a09c427339fb980bd6e8978948fe85103aa65bf8ea0755161b40",
@@ -224,7 +225,7 @@
   },
   "external": {
     ".claude/hooks/src/shared/malicious-packages.json": {
-      "sha256": "284a0c8bbd0f582607b72895d0be3dac5f42a67bfef0a5e90af6cb8164c47430"
+      "sha256": "3f9f4fe1f3c55eedb5a71b2e182d8df1857be60bb076a45abe61975d77c47cb6"
     },
     ".claude/hooks/src/shell-ast-walk.ps1": {
       "sha256": "e75cb941647a46cc4860057df3662f4b07349abdb30959572b0eb73895aefbbb"
@@ -239,7 +240,7 @@
       "sha256": "e75f807c902a4fc1a192412f184d346e6b55c05c7b3ac96f46f9a00d722bda15"
     },
     "scripts/github/lib/decisions.mjs": {
-      "sha256": "f995d8cacbe643afe105bafcb6c8f529a434c37013b27047c01a099c41b81ac8"
+      "sha256": "b2a598829137b984434ebd99e6f6d2bf2693d9c0ea5eb423bad2b9176e176e1b"
     },
     "scripts/github/lib/file-lock.mjs": {
       "sha256": "919e371d4b10bbfff7904a1e84933ccc02b34379a2072f827e297fffc5c30927"
@@ -251,10 +252,10 @@
       "sha256": "e0d573f05d6fe3dc403fe179f398fbef97c4c8273d2c58644c64e2a15357feb3"
     },
     "scripts/github/lib/stamp-keep-git.mjs": {
-      "sha256": "33e30f2d421124162c545ba5e693215bf541aac85d51619f58ff68406f9f65b4"
+      "sha256": "1159d80e75cdb1aa09d92e22f8dfaabf8c1596946dbbff98539432956b151ace"
     },
     "scripts/github/lib/stamp-keep.mjs": {
-      "sha256": "4058c0dc218d763969e8fed7213cf56266217749543336350aabafb74d590b4c"
+      "sha256": "e45f1b274cf031f7f445049774c3b1fcc4cf58e458fddabc31baf9556cd73925"
     },
     "scripts/ratchets/lib/review-md.mjs": {
       "sha256": "7aa0e85a921cd543a0dd42f2eef50b6a5c5d265d41ca01e7750fb47fad511cdc"

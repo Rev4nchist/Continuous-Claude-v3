@@ -1,6 +1,7 @@
+import type { CoreReads } from '@/server/queries/mission-control';
 import type { UnmatchedBucket } from '@/server/queries/projects';
 
-import { formatCount, plural } from './format';
+import { ALL_READ, formatCount, plural } from './format';
 
 /**
  * What the grid above is NOT accounting for, split three ways.
@@ -17,7 +18,7 @@ import { formatCount, plural } from './format';
  * outcome worse than shipping no grid at all, and this panel is what makes that
  * failure mode visible rather than invisible.
  */
-export function UnmatchedPanel({ unmatched }: { unmatched: UnmatchedBucket }) {
+export function UnmatchedPanel({ unmatched, reads = ALL_READ }: { unmatched: UnmatchedBucket; reads?: CoreReads }) {
   const rows = [
     {
       key: 'notOnboarded',
@@ -39,12 +40,12 @@ export function UnmatchedPanel({ unmatched }: { unmatched: UnmatchedBucket }) {
     },
   ];
 
-  if (unmatched.sessionCount === 0) {
+  if (!reads.fleetOverview || unmatched.sessionCount === 0) {
     return (
       <section className="rounded-lg border border-dashed p-4">
         <h2 className="text-sm font-medium tracking-tight">Unaccounted sessions</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          None. Every non-heartbeat session row maps to a project.
+          {reads.fleetOverview ? 'None. Every non-heartbeat session row maps to a project.' : 'Unaccounted sessions not checked: the read failed.'}
         </p>
       </section>
     );

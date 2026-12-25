@@ -209,7 +209,7 @@ var HOT_PROGRAMS = [
   "smarter-everyday",
   "test-run-tracker"
 ];
-var DAY_CAP_BYTES = 32 * 1024 * 1024;
+var DAY_CAP_BYTES = 128 * 1024 * 1024;
 var PRUNE_DAYS = 10;
 var STDIN_KEEP = 64 * 1024;
 var STDOUT_KEEP = 8 * 1024;

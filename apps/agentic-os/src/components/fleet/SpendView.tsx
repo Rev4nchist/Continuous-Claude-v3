@@ -1,10 +1,10 @@
-import type { SpendView as SpendData } from '@/server/queries/mission-control';
+import type { CoreReads, SpendView as SpendData } from '@/server/queries/mission-control';
 import { engineKind, formatCtClock, RUN_CAP, type EngineSum, type EstRow, type Usd } from '@/server/queries/spend-fold';
 import type { RollupView } from '@/server/queries/spend-rollup-parse';
 
 import { cn } from '@/lib/utils';
 
-import { costLabel, formatUsd } from './format';
+import { ALL_READ, costLabel, formatUsd } from './format';
 import { SessionLabel } from './SessionLabel';
 
 /**
@@ -207,10 +207,21 @@ function splitText(split: SpendData['split']): string {
   return `${part(split.ended, 'engine', 'ended sessions')} · ${part(split.live, 'est', 'live sessions')} · whole running cost of each session, not only today's`;
 }
 
-export function SpendView({ spend }: { spend: SpendData }) {
+export function SpendView({ spend, reads = ALL_READ }: { spend: SpendData; reads?: CoreReads }) {
   const { engine, est, quota, quality } = spend;
   const estTotal = est.usd;
   const rollup = spend.rollup.status === 'ok' ? spend.rollup.rollup : null;
+  // Every number of this tab but the rollup is folded from the state files: with the folder not read it has none.
+  if (!reads.stateFiles) {
+    return (
+      <div data-testid="spend-view" className="min-w-0 space-y-3.5">
+        <p data-testid="spend-unread" className={DASHED}>
+          Spend not checked: the session state files were not read.
+        </p>
+        <Rollup result={spend.rollup} />
+      </div>
+    );
+  }
   return (
     <div data-testid="spend-view" className="min-w-0 space-y-3.5">
       <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -239,11 +250,11 @@ export function SpendView({ spend }: { spend: SpendData }) {
           {/* C16: one `est` for the whole day hid that ended sessions are final. C6: it is each session's whole running cost. */}
           <p
             data-testid="spend-split"
-            data-live-usd={spend.split.live.usd ?? undefined}
-            data-ended-usd={spend.split.ended.usd ?? undefined}
+            data-live-usd={reads.roster ? (spend.split.live.usd ?? undefined) : undefined}
+            data-ended-usd={reads.roster ? (spend.split.ended.usd ?? undefined) : undefined}
             className={cn(WRAP, 'text-xs text-muted-foreground')}
           >
-            {splitText(spend.split)}
+            {reads.roster ? splitText(spend.split) : 'Ended and live split not checked: the sessions were not read.'}
           </p>
           <p
             data-testid="spend-est"

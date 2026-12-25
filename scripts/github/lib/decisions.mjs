@@ -298,6 +298,11 @@ function update(fn, { strict = false, lockWaitMs = null } = {}) {
   return locked;
 }
 
+/** The start of the `tree` of an offer or tap whose question showed a PR card (see offerWrite). */
+export const CARD_PREFIX = 'card:';
+/** True for every value that says it is a card, a broken one too, so that a broken one is refused and never read as "no card". A git tree is no card. */
+export const isCardTree = (tree) => typeof tree === 'string' && tree.startsWith(CARD_PREFIX);
+
 /** Why a spec cannot be an offer, or null. 2 to 4 options with distinct text labels. */
 function specProblem(spec) {
   const options = spec?.options;
@@ -312,6 +317,11 @@ function specProblem(spec) {
  * Opens the question for (step, key, head). It drops an older decision for the triple (a new question needs a new tap) and keeps the miss
  * count (a re-ask must not reset it). It closes every other open offer with the same step and key (older heads), so a stale offer takes no tap. spec is { header, question, options: [{ label, ... }] }; extra keys are stored as given.
  * Do not call it when you still want to use a recorded decision.
+ * `tree` says what the tap is bound to, and its meaning depends on the step. The hook copies it to the tap and to the decision log:
+ *   ship          the git tree id of the commit that Dave approves (decision-gate compares it with the tree of the push; it reads the field for this step only)
+ *   review, land  "card:<sha256 of the card text>" when the question showed a card (lib/live-card.mjs; land-decision.mjs compares the full hash), else null
+ *   other steps   null
+ * The prefix keeps the two apart: a git tree id has no colon.
  */
 export function offerWrite({ step, key, head, spec, tree, cwd }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: 'bad-offer: step, key and head are needed' };
@@ -375,13 +385,13 @@ export function decisionRead({ step, key, head }) {
 const stampedRow = (d) => ({ label: d.label, at: d.at, tapAt: isText(d.tapAt) ? d.tapAt : null, entry: isText(d.entry) ? d.entry : null });
 
 /**
- * decisionRowRead({ step, key, head }) -> { label, at, tapAt, entry, sessionId } | null. Like decisionRead, with the stamp and the recording session.
- * `sessionId` is the full id that decisionRecord stored, or null (never defaulted). No lock; any read error is null.
+ * decisionRowRead({ step, key, head }) -> { label, at, tapAt, entry, sessionId, tree? } | null. Like decisionRead, with the stamp and the recording session.
+ * `sessionId` is the full id that decisionRecord stored, or null (never defaulted). `tree` is there only for a tap on a card. No lock; any read error is null.
  */
 export function decisionRowRead({ step, key, head }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return null;
   const d = readStore(decisionsPath()).decisions[idOf({ step, key, head })];
-  return d && typeof d.label === 'string' ? { ...stampedRow(d), sessionId: isText(d.sessionId) && d.sessionId !== '' ? d.sessionId : null } : null;
+  return d && typeof d.label === 'string' ? { ...stampedRow(d), sessionId: isText(d.sessionId) && d.sessionId !== '' ? d.sessionId : null, ...(isCardTree(d.tree) ? { tree: d.tree } : {}) } : null;
 }
 
 /** The cap in whole cents that a label names with "up to $X" (up to 2 decimals), or null: a label with no price is no paid yes. Only a positive price counts. */
@@ -477,6 +487,34 @@ function landRowFrom(store, { key, head, row }) {
   }
   store.decisions[landId] = { label: LAND_PICK_LABEL, at: new Date().toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
   return { ok: true };
+}
+
+/**
+ * landPickFromCard({ key, head, label, at, check }) -> { ok: true, row, land } | { ok: false, reason }. The use of a tap on "No review, land when READY" whose question showed
+ * a card. The guards are those of decisionUse (label-changed, tap-changed, slot-changed). Then, in ONE lock, the tap, its offer and its misses go, and the land row gets the
+ * `tree` of the tap, so the land step checks the card that Dave read. An earlier Land yes of Dave's own at this head goes when this tap is newer: his last word was on this card.
+ * decisionUse writes the land row with `tree: null` and stays as it is: two built hooks hold a copy of it and of landRowFrom, so a change there needs a hook build. No hook
+ * imports this function.
+ */
+export function landPickFromCard({ key, head, label, at, check }) {
+  if (![key, head, label, at].every(isText) || typeof check !== 'function') return { ok: false, reason: 'no-decision' };
+  return update((store) => {
+    const id = idOf({ step: 'review', key, head });
+    const row = store.decisions[id];
+    if (!row) return { ok: false, reason: 'no-decision' };
+    if (row.label !== label) return { ok: false, reason: 'label-changed' };
+    if (row.at !== at) return { ok: false, reason: 'tap-changed' };
+    if (check(row) !== true) return { ok: false, reason: 'slot-changed' };
+    if (!isCardTree(row.tree)) return { ok: false, reason: 'no-card: the tap names no card' };
+    for (const group of [store.decisions, store.offers, store.misses]) delete group[id];
+    const landId = idOf({ step: 'land', key, head });
+    const older = store.decisions[landId];
+    // Only a tap with a stamp can write a land row (landRowFrom), so only such a tap may take an older yes away.
+    if (older && isText(row.entry) && Date.parse(row.tapAt) > Date.parse(older.tapAt ?? older.at)) delete store.decisions[landId];
+    const land = landRowFrom(store, { key, head, row });
+    if (land.ok === true && land.kept !== true) store.decisions[landId].tree = row.tree;
+    return { ok: true, row: stampedRow(row), land };
+  });
 }
 
 /**

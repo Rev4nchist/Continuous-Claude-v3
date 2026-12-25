@@ -7,9 +7,12 @@
 //   use   <pr> --repo <o/r> --head <sha>   uses the tap up. land-pr.ps1 calls it AFTER the merge succeeds, never before.
 // The tap is bound to the head. A push after the tap moves the head, so the tap no longer counts. Keep open, Return to draft and every
 // other label refuse. An unreadable store reads as "no tap" and refuses (fail closed).
+// A tap whose question showed a card (lib/live-card.mjs) is also bound to the text of that card: the saved card must stand unchanged under the full hash of
+// the tap. There is no fallback: a card that is missing, unreadable or changed refuses the land, whatever the oneTap flag says now. A tap with no card lands as before.
 // Tests: land-decision.test.mjs. The same label rule is in .claude/hooks/src/decision-gate.ts (isLandLabel).
 import { pathToFileURL } from 'node:url';
-import { decisionKey, decisionRead, decisionUse } from './lib/decisions.mjs';
+import { decisionKey, decisionRowRead, decisionUse } from './lib/decisions.mjs';
+import { cardTapProblem } from './lib/live-card.mjs';
 import { canonRepo } from './lib/repo-of-folder.mjs';
 
 const REPO = 'Rev4nchist/Continuous-Claude-v3';
@@ -30,9 +33,11 @@ function parse(argv) {
 
 export function landVerdict({ pr, repo, head }) {
   const triple = { step: 'land', key: decisionKey({ repo, pr }), head };
-  const d = decisionRead(triple);
-  if (d && LAND_LABEL.test(d.label)) return { ok: true, text: `land decision: Dave tapped "${d.label}" for PR #${pr} at ${head.slice(0, 7)} (${d.at}).`, triple };
-  const why = d ? `his tap for this head was "${d.label}", which does not land the PR` : 'no tap from Dave is on record for this PR at this head';
+  const d = decisionRowRead(triple);
+  const lands = d !== null && LAND_LABEL.test(d.label);
+  const badCard = lands ? cardTapProblem({ pr, tree: d.tree }) : null;
+  if (lands && badCard === null) return { ok: true, text: `land decision: Dave tapped "${d.label}" for PR #${pr} at ${head.slice(0, 7)} (${d.at}).`, triple };
+  const why = badCard ?? (d ? `his tap for this head was "${d.label}", which does not land the PR` : 'no tap from Dave is on record for this PR at this head');
   return { ok: false, triple, text: `REFUSED: ${why}. Ask him first: run node scripts/github/ship-ask.mjs land --pr ${pr} --json and pass its JSON to AskUserQuestion word for word. Only "Land now" or "Land when READY" lets the land run.` };
 }
 

@@ -55,8 +55,10 @@ import { STAMP_REL, parseAgentStream } from './pre-pr.mjs';
 import { monthOf } from './cr-paid.mjs';
 import { answerKeyHitsOf } from './lib/answer-key.mjs';
 import { capacityFact, idleCapacity, parseRateLimitReply } from './lib/capacity-fact.mjs';
-import { askSpecOf, isLandRowLabel, ledgerConfirmCheck, ledgerStep, ledgerUse, slotStateOf } from './lib/checkpoint-ledger.mjs';
+import { askSpecOf, isLandRowLabel, ledgerConfirmCheck, ledgerStep, ledgerUse, ledgerUseCard, slotStateOf } from './lib/checkpoint-ledger.mjs';
 import { DECISIONS_ENV, capCentsOfLabel, decisionKey, decisionsPath, dropKey, isCcv3Repo, prKeyOf } from './lib/decisions.mjs';
+import { cardForQuestion } from './lib/live-card.mjs';
+import { readMainConfig } from './config-stricter.mjs';
 
 export { capacityFact, parseRateLimitReply };
 
@@ -1146,8 +1148,10 @@ function runConfirm(o) {
   let used = null;
   if (ledger && args.by === 'dave') {
     // The tap must be the one that was read (label AND time), and its row must still be a row of the question at THIS clock (a free slot can go while the lock waits).
-    const rowNow = (row) => askSpecOf(pr, args.result, '', consumeClock(o, facts), o['--repo']).values[row.label] === args.pathway;
-    used = ledgerUse({ pr, repo: o['--repo'], head: facts.head, label: check.label, at: check.at, check: rowNow, returnRow: true, paidRound: paidCheck?.ok === true, landRow: landCheck?.ok === true });
+    const rowNow = (row) => askSpecOf(pr, args.result, '', consumeClock(o, facts), o['--repo'], [], check.card === true).values[row.label] === args.pathway;
+    const tap = { pr, repo: o['--repo'], head: facts.head, label: check.label, at: check.at, check: rowNow };
+    // The question of this tap showed a PR card: the land row keeps the card, so the land step checks the text that Dave read (landPickFromCard).
+    used = check.card === true && landCheck?.ok === true ? ledgerUseCard(tap) : ledgerUse({ ...tap, returnRow: true, paidRound: paidCheck?.ok === true, landRow: landCheck?.ok === true });
     if (!used.ok) return refuse(`Dave's tap for ${args.pathway} on PR #${pr} could not be used up (${used.reason}). Nothing was recorded. Call pr_checkpoint {pr} again.`);
   }
   writeFileSync(path.join(stateDir, path.basename(PATHWAY_REL)), `${JSON.stringify(record, null, 2)}\n`);
@@ -1239,6 +1243,21 @@ export async function blockOf(result, { repo, branch, fixture = false } = {}) {
   try { return (await import('./ship-ask.mjs')).reviewBlockFor(result.head, branch); } catch { return []; }
 }
 
+/** The router config committed on main, or null. The value of oneTap comes from there, so a branch that sets it to "on" shows no card before Dave approved that change. */
+const mainPolicy = () => readMainConfig({ git: (args) => spawnSync('git', args, { cwd: workTop(), encoding: 'utf8', windowsHide: true }) }).config;
+/** The title of the PR from GitHub. A failed read throws, and the question then shows no card. */
+const titleOf = (pr) => JSON.parse(ghRunner(process.env, PAID_VIEW_TIMEOUT_MS)(['pr', 'view', String(pr), '--json', 'title', ...repoArgsOf(undefined)]).stdout).title;
+
+/**
+ * The PR card of the review question ({ text, tree }), or null: only at HIGH and CRITICAL of a CCv3 PR, and only with oneTap "on" (cardForQuestion). It takes the place of
+ * the plain block. Below HIGH the card stands on the Land question (ship-ask.mjs), so this question stays as it is. `configOf` and `titleNow` are read only when needed.
+ */
+export function reviewCardOf(result, { pr, repo, configOf = mainPolicy, titleNow = () => titleOf(pr), say }) {
+  const band = result.auto?.band;
+  if (!['HIGH', 'CRITICAL'].includes(band) || !isCcv3Repo(repo)) return null;
+  return cardForQuestion({ config: configOf(), pr, head: result.head, band, titleNow, say });
+}
+
 async function runRecommend(o) {
   const pr = o['--pr'] === undefined ? null : Number(o['--pr']);
   // The ledger step (an offer, a miss, a use of a tap) is refused for a fixture run outside test mode, even with the ledger flag off in the fixture config.
@@ -1249,8 +1268,15 @@ async function runRecommend(o) {
   const result = recommend(facts, policy);
   const asks = o['--json'] && pr !== null && !o['--no-ledger'] && ledgerOn(policy);
   const branch = asks ? (spawnSync('git', ['branch', '--show-current'], { encoding: 'utf8', windowsHide: true }).stdout ?? '').trim() : '';
-  const block = asks ? await blockOf(result, { repo: o['--repo'], branch, fixture: o['--facts'] !== undefined }) : [];
-  const ledger = asks ? ledgerStep({ pr, repo: o['--repo'], result, slotLine: slotText(result.capacity, clockMs(facts)), askAnyway: o['--ask-anyway'] === true, now: clockMs(facts), repickSince: o['--repick-since'] ?? null, block }) : null;
+  const cardNotes = []; // why a card is not shown: the mod shows Dave the `note` of a question, and drops its text and the stderr of a good run
+  const card = asks ? reviewCardOf(result, { pr, repo: o['--repo'], ...(o['--config'] === undefined ? {} : { configOf: () => policy }), say: (line) => cardNotes.push(line) }) : null;
+  const block = asks && card === null ? await blockOf(result, { repo: o['--repo'], branch, fixture: o['--facts'] !== undefined }) : [];
+  const ledger = asks ? ledgerStep({ pr, repo: o['--repo'], result, slotLine: slotText(result.capacity, clockMs(facts)), askAnyway: o['--ask-anyway'] === true, now: clockMs(facts), repickSince: o['--repick-since'] ?? null, block, card }) : null;
+  if (ledger?.state === 'ask' && cardNotes.length > 0) {
+    const why = `${cardNotes.join('; ')}.`.replace(/^t/, 'T');
+    ledger.note = [why, ledger.note].filter(Boolean).join(' ');
+    ledger.text = `${why} ${ledger.text}`; // the note leads the text, as in askAgain
+  }
   console.log(o['--json'] ? JSON.stringify(ledger ? { ...result, ledger } : result) : renderText(result));
 }
 
