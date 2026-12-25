@@ -332,8 +332,8 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
     ].join('\n'));
     return ['--require', file];
   };
-  // The two texts of the gate for a read that ran out of time. Every other deny is a deny of a rule.
-  const CLOCK = /the time of the hook ran out before its reads could run|could not verify Dave's tap \(spawnSync .* ETIMEDOUT\)/;
+  // The texts of the gate for a time limit: a read, the whole hook, or the start of a git call. Every other deny is a deny of a rule.
+  const CLOCK = /the time of the hook ran out before its reads could run|did not finish inside its time limit of|passed before git .* could run|(could not verify Dave's tap|the push check could not run) \(spawnSync .* ETIMEDOUT\)/;
   const clocks = []; // the reason of each deny of the clock that a try ended on
   const denied = (rows, hook = gate, nodeArgs = () => [], tries = 1) => {
     fresh();

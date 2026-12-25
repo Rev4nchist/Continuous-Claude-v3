@@ -156,7 +156,7 @@ const HOOKS_VITEST_OPTIONS = ['--retry=2', '--testTimeout=30000', '--reporter=ve
 
 /** The line for tests that passed only on a retry: with retries alone such a pass is silent. */
 function retryNote(res) {
-  const names = String(res.stdout ?? '').replace(/\x1b\[[0-9;]*m/g, '').split('\n').filter((l) => /^\s*✓ .*\(retry x\d+\)/.test(l)).map((l) => l.replace(/^\s*✓\s*/, '').trim());
+  const names = String(res.stdout ?? '').replace(/\x1b\[[0-9;]*m/g, '').split('\n').filter((l) => /^\s*✓ .*\(retry x\d+\)/.test(l)).map((l) => l.replace(/^\s*✓\s*/, '').replace(/[\x00-\x1f\x7f]/g, '').trim()); // a test name is PR text: no control character reaches the terminal
   return names.length ? `${names.length} test(s) passed only on a retry: ${names.join('; ').slice(0, 600)}` : '';
 }
 
@@ -386,8 +386,10 @@ export function runOne(check, timeoutSec, runEnv = {}, testSpawn = undefined) {
     return { ok: false, timedOut: false, status: null, tail: '', error: `prepare failed: ${String(err.message).split('\n')[0]}` };
   }
   const base = check.cleanEnv ? Object.fromEntries(ALLOWED_ENV.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])) : process.env;
-  const res = spawn(cmd, args, { cwd: check.cwd, env: { ...base, ...CHILD_ENV, ...runEnv, ...(check.env ?? {}) }, encoding: 'utf8', timeout: timeoutSec * 1000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
-  const timedOut = res.error?.code === 'ETIMEDOUT' || (res.signal === 'SIGKILL' && res.status === null);
+  // The default output limit of spawnSync is 1 MB, and the verbose reporter of vitest prints one line for each test.
+  const res = spawn(cmd, args, { cwd: check.cwd, env: { ...base, ...CHILD_ENV, ...runEnv, ...(check.env ?? {}) }, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: timeoutSec * 1000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
+  // Node also stops a child with the kill signal for another reason (the output limit): the error then names it, and it is no time-out.
+  const timedOut = res.error ? res.error.code === 'ETIMEDOUT' : res.signal === 'SIGKILL' && res.status === null;
   const doubt = Boolean(timedOut || res.error || res.signal || res.status === null || res.status === undefined);
   const tail = `${res.stdout ?? ''}${res.stderr ?? ''}`.trim().split('\n').slice(-6).join(' | ').slice(0, 400);
   let verdict = null;
