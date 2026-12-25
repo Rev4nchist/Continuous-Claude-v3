@@ -334,6 +334,7 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
   };
   // The two texts of the gate for a read that ran out of time. Every other deny is a deny of a rule.
   const CLOCK = /the time of the hook ran out before its reads could run|could not verify Dave's tap \(spawnSync .* ETIMEDOUT\)/;
+  const clocks = []; // the reason of each deny of the clock that a try ended on
   const denied = (rows, hook = gate, nodeArgs = () => [], tries = 1) => {
     fresh();
     for (const [step, value] of rows) {
@@ -349,6 +350,7 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
     if (!CLOCK.test(r.stdout)) return true;
     const why = /"permissionDecisionReason":\s*"((?:[^"\\]|\\.)*)"/.exec(r.stdout)?.[1] ?? r.stdout;
     console.error(`D20: a deny of the clock, try ${tries} of 3: ${why}`);
+    clocks.push(why);
     assert.ok(tries < 3, `3 tries ended on the clock: ${why}`);
     return denied(rows, hook, nodeArgs, tries + 1);
   };
@@ -359,8 +361,25 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
   assert.equal(denied([['land', tree]]), true, 'a land tap that holds the tree of the push');
   assert.equal(denied([['ship', card]]), true, 'a ship tap that names a card');
   // The first call of the gate and the second end on two different clock texts.
-  for (const n of [1, 2]) assert.equal(denied([['ship', tree]], gate, (tries) => (tries === 1 ? slow(n) : [])), false, `git call ${n} too slow once: the push is tried again`);
+  const seen = [1, 2].map((n) => {
+    clocks.length = 0;
+    assert.equal(denied([['ship', tree]], gate, (tries) => (tries === 1 ? slow(n) : [])), false, `git call ${n} too slow once: the push is tried again`);
+    assert.equal(clocks.length, 1, `git call ${n} too slow once: the first try ended on the clock`);
+    return clocks[0];
+  });
+  assert.notEqual(seen[0], seen[1], 'the two slow calls end on two texts');
   assert.throws(() => denied([], gate, () => slow(1)), /3 tries ended on the clock/, 'a deny of the clock is no deny of a rule');
+  // The other texts of the gate for a time limit. A stand-in gate gives each one once, then no deny.
+  for (const [i, text] of [
+    'BLOCKED (decision-gate): the gate did not finish inside its time limit of 8500 ms, so this call is refused unread.',
+    'BLOCKED (decision-gate): the push check could not run (spawnSync git ETIMEDOUT), so this push was not judged.',
+    "BLOCKED (decision-gate): could not verify Dave's tap (the time limit of the hook (8 s) passed before git rev-parse could run).",
+  ].entries()) {
+    const fake = path.join(slowDir, `fake-gate-${i}.cjs`);
+    const out = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: text } });
+    writeFileSync(fake, `const fs = require('node:fs'); const mark = __filename + '.ran';\nif (fs.existsSync(mark)) process.stdout.write('{}'); else { fs.writeFileSync(mark, ''); process.stdout.write(${JSON.stringify(out)}); }\n`);
+    assert.equal(denied([], fake), false, `a deny of the clock is tried again: ${text}`);
+  }
 });
 
 test('D11: an offer older than a week is dropped on the next write', async () => {

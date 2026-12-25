@@ -975,3 +975,24 @@ test('C76: the merge check, pre-pr and CI give the hook tests the same retry cou
   assert.deepEqual(pick(read('scripts/github/pre-pr.mjs', 'const HOOKS_VITEST_ARGS')), want, 'pre-pr.mjs');
   assert.deepEqual(pick(read('.github/workflows/ccv3-checks.yml', 'npx --no-install vitest run')), want, 'ccv3-checks.yml');
 });
+
+test('C77: a check that prints 2 MB and exits 0 passes (breaks if the output limit of spawnSync, 1 MB, stops the child)', () => {
+  const one = helper.runOne({ argv: [process.execPath, '-e', 'process.stdout.write("x".repeat(2 * 1024 * 1024))'], cwd: tmpdir() }, 60);
+  assert.deepEqual([one.ok, one.timedOut, one.status, one.error], [true, false, 0, '']);
+});
+
+test('C78: only a time limit is called a time-out: a child that Node stopped for another reason is a failed check that names the reason', () => {
+  const stopped = (code) => () => ({ status: null, signal: 'SIGKILL', stdout: '', stderr: '', ...(code ? { error: Object.assign(new Error(`spawnSync node ${code}`), { code }) } : {}) });
+  const full = helper.runOne({ argv: ['node'], cwd: tmpdir() }, 60, {}, stopped('ENOBUFS'));
+  assert.deepEqual([full.ok, full.timedOut, full.doubt], [false, false, true]);
+  assert.match(full.error, /ENOBUFS/);
+  assert.equal(helper.runOne({ argv: ['node'], cwd: tmpdir() }, 60, {}, stopped('ETIMEDOUT')).timedOut, true, 'the time limit');
+  assert.equal(helper.runOne({ argv: ['node'], cwd: tmpdir() }, 60, {}, stopped(null)).timedOut, true, 'a kill with no error');
+});
+
+test('C79: the retry line holds the test name with no colour code, no line end and no control character (breaks if test output can write to the terminal)', () => {
+  const stdout = ' \x1b[32m✓\x1b[39m src/a.test.ts > flaky\x07 \x1b[1mone\x1b[22m\x1b]0;title 6ms\x1b[33m (retry x1)\x1b[39m\r\n \x1b[32m✓\x1b[39m src/a.test.ts > steady one 1ms\r\n';
+  const out = runCombinedCheck(opts(renameCase(), { checks: [{ ...vitestCheck(), cwd: tmpdir() }] }), { spawn: () => ({ status: 0, stdout, stderr: '' }) });
+  assert.match(out.message, /passed only on a retry: .*flaky one/);
+  assert.doesNotMatch(out.message, /[\x00-\x1f\x7f]|steady one/);
+});
