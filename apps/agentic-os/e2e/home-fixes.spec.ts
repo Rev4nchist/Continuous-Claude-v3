@@ -1,5 +1,6 @@
 import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { expect, test } from '@playwright/test';
 
@@ -9,9 +10,12 @@ import type { HomeFacts, HomeRead, HomeSources, HomeTyped, HomeView, TapAnswer }
 import { parseStepFields } from '../src/lib/open-question';
 import { maskString } from '../src/lib/listed-id-mask';
 import { buildWaitingList, textHash } from '../src/lib/waiting-list';
+import type { BoardContext } from '../src/server/queries/board-view';
+import { readLaneState } from '../src/server/queries/home-lane-asks';
+import { createBoardLoader } from '../src/server/sources/board-shared';
 import { readAnswers } from '../src/server/sources/tap-log';
-import { HOUR, MIN, NOW, withDir, withEnv, withServer, withServerFiles } from './home-fixture';
-import { IDS, SHA } from './listed-id-fixtures';
+import { HOUR, MIN, NOW, withDir, withEnv, withServer, withServerFiles } from './home-helpers';
+import { IDS, PR, SHA } from './listed-id-fixtures';
 
 /**
  * Card app-home-page, step 3: the corrections of the list behind the Home page (section 3 of the build contract). PURE: no server, no database.
@@ -23,6 +27,7 @@ import { IDS, SHA } from './listed-id-fixtures';
  *   4 the rows of the seat vanish at the start of a new day; or they come back as rows of today, stand twice, or stay after their answer
  *   5 a handle that looks like a listed number by chance takes a part of the name of its session away
  *   6 the line Sessions says "quiet", with no word of when or of how that differs from "live"
+ *   9 an id that the seat typed is replaced by a hash; or a lane that waits because of its reminder has no start time, or one from before the reminder was due
  */
 
 const DAY = 24 * HOUR;
@@ -188,6 +193,43 @@ test('5 a handle that looks like a listed number leaves the name of the session 
   const byId = Object.fromEntries(view.groups[0].items.map((item) => [item.id.slice(0, 6), item]));
   expect(byId.dialog).toMatchObject({ id: 'dialog:masked-id', sentence: 'A dialog is open in Chart 17 builder', answer_in: { name: 'Chart 17 builder', handle: 'masked-id' }, opens: null });
   expect(byId['ask:aa'].answer_in, 'control: another handle stays').toEqual({ name: 'Chart 17 builder', handle: 'aaaa1111' });
+});
+
+test('9a only an automatic id is made again from the cleaned text', () => {
+  // Breaks when each id that starts with "typed:" is hashed again (the seat may type one), or when the form with a number behind it goes out with the hash of the raw text.
+  const mask = (text: string) => maskString(text, IDS).text;
+  const idsOf = (id: string, text = 'Look at it.') => home({ typed: ok([typedRow({ id, text })]) }, {}, mask).groups[2].items.map((item) => [item.id, item.opens !== null])[0];
+  expect(idsOf('typed:review-plan')).toEqual(['typed:review-plan', true]);
+  expect(idsOf(`typed:fix-${PR}`), 'a listed number in a typed id').toEqual(['typed:fix-masked-id', false]);
+  const made = `typed:${textHash('Land PR masked-id')}`;
+  const raw = textHash(`Land PR ${PR}`);
+  for (const id of [`typed:${raw}`, `typed:${raw}:2`]) expect(idsOf(id, `Land PR ${PR}`), id).toEqual([made, true]);
+});
+
+const COORD = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'scripts', 'coordination');
+
+test('9b a lane that waits only because of its reminder waits since the reminder was due', async () => {
+  // Breaks when readMarks asks askOf with no remind_state (then there is no start), or when a note from before the due time is the start: after 7 days the row would be an old mark.
+  const modules = await createBoardLoader(COORD)();
+  const REMINDER = modules.columns.askOf({ note: '', remind_state: 'needs_dave' });
+  const nothing = 'GOAL: the chart. WAITS ON: nothing';
+  const asks = 'WAITS ON: Dave picks the color';
+  /** One lane: its notes as [hours ago, text], newest first, and the hours since its reminder was due. */
+  const startOf = async (notes: [number, string][], due: number | null) => {
+    const note = notes[0]?.[1] ?? null;
+    const row = { project_key: 'made-up-board', id: 'renew-pass', title: 'Renew the pass', note, remind_state: 'needs_dave', owner_session_id: null, due_ms: due === null ? null : String(NOW - due * HOUR) };
+    const events = notes.map(([ago, body]) => ({ project_key: row.project_key, lane_id: row.id, kind: 'note', body, state: null, reason: null, parked: false, at_ms: String(NOW - ago * HOUR) }));
+    const board = { project: row.project_key, lanes: [{ id: row.id, column_why: modules.columns.askOf(row) }], columns: { waiting: [row.id] }, totals: { by_column: {} }, seat: { state: 'no_seat' } };
+    const read = { ...modules.read, readBoards: async () => ({ boards: [{ project: row.project_key, open: 1 }] }), readBoard: async () => board };
+    const context = { modules: { ...modules, read }, ids: IDS, nameOf: () => null, db: { query: async (sql: string) => ({ rows: sql.includes('CROSS JOIN LATERAL') ? events : [row] }) } };
+    const [mark] = (await readLaneState(context as unknown as BoardContext)).asks;
+    return [mark.ask, mark.sinceMs === null ? null : (NOW - mark.sinceMs) / HOUR, mark.atLeast];
+  };
+  expect(await startOf([[30, nothing], [400, nothing]], 2), 'the notes are older than the due time').toEqual([REMINDER, 2, false]);
+  expect(await startOf([], 2), 'a lane with no note').toEqual([REMINDER, 2, false]);
+  expect(await startOf([[1, nothing], [5, asks]], 9), 'until one hour ago it asked something else').toEqual([REMINDER, 1, false]);
+  expect(await startOf([[3, nothing]], null), 'no due time: the first note').toEqual([REMINDER, 3, false]);
+  expect(await startOf([[3, asks], [300, asks]], 2), 'control: the note asks, and the reminder changes nothing').toEqual(['Dave picks the color', 300, false]);
 });
 
 test('6 the line Sessions says in plain words which sessions went quiet', () => {

@@ -4,7 +4,7 @@ import { createHomeStore } from '../src/lib/home-store';
 import type { HomeView } from '../src/lib/home-types';
 import type { ListedIds } from '../src/lib/listed-id-mask';
 import { ListedIdsUnavailable } from '../src/lib/snapshot-mask';
-import { withServer } from './home-fixture';
+import { withServer } from './home-helpers';
 import { IDS, IDS_WITH_WORD } from './listed-id-fixtures';
 
 /**
