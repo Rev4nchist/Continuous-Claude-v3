@@ -6,6 +6,8 @@
 //   .writer.json  the raw answer of the agent that wrote Does and Effect
 //   .title.json   the raw answer of the agent that checked the title
 //   .json         { at, by, pr, head, band, hold, prTitle, cardSha256, writerSha256, titleSha256 }: written last, so a save that stops in the middle leaves no card
+// and <pr>.refused.<random>.json for each refused save: { at, by, pr, head, rules }. `rules` are names of rules, never a text of an answer. While a refusal is the newest row
+// of a head, the question shows no card. It does not void a tap that Dave gave on the card before it: he read that text, and it passed each check (seat, 2026-12-24).
 //
 // The binding: the offer of the question holds "card:<sha256>" in its field `tree`, the hook copies that field to the tap, and the land step reads the file with
 // that hash again. The name holds the hash and not the head, so a card stays good when a carry (stamp-keep.mjs) moves the tap to a head that main only added to.
@@ -17,6 +19,7 @@ import { CARD_PREFIX, decisionsPath, isCardTree } from './decisions.mjs';
 
 const SHA256 = /^[0-9a-f]{64}$/;
 const FULL_SHA = /^[0-9a-f]{40}$/;
+const RULE_NAME = /^[A-Za-z0-9]{1,12}$/;
 /** The longest card of the three test rounds had 1506 characters. A longer card than this is refused, never cut: a cut card hides a fact. */
 export const MAX_CARD = 1600;
 /** A line break, another control character or an invisible one: it could make one line look like two, or hide a letter. */
@@ -37,20 +40,41 @@ function writeWhole(file, data) {
   renameSync(temp, file);
 }
 
+const isPr = (pr) => Number.isInteger(pr) && pr >= 1;
+const isText = (v) => typeof v === 'string' && v.trim() !== '';
+
+/** Why this text is too long for a card, or null. */
+export function tooLongProblem(text) {
+  const length = [...text].length;
+  return length > MAX_CARD ? `the card has ${length} characters, the limit is ${MAX_CARD}: it was not saved and not cut` : null;
+}
+
 /**
  * Saves one card. `text` is the finished card text, `prTitle` the title of the PR as titleLine gives it, `writer` and `title` are the raw bytes of the two answers, `hold`
  * says that no option may be Recommended. The caller checked the lint and the title first. Throws when a value has the wrong shape or the text is too long; nothing is
- * written then. Returns the row.
+ * written then. Returns the row. When the same card stands whole already, only its row is written, with the new time: Dave can tap on it at that moment, so its text and its
+ * answers stay as they are, and it must be the newest card. Another head, band, hold word or title is not the same card.
  */
 export function writeLiveCard({ dir = cardsDir(), pr, head, band, hold, prTitle, text, writer, title, by, now = new Date() }) {
-  const texts = [band, prTitle, by, text].every((v) => typeof v === 'string' && v.trim() !== '');
-  if (!Number.isInteger(pr) || pr < 1 || !FULL_SHA.test(String(head)) || typeof hold !== 'boolean' || !texts) throw new Error('a live card needs a PR number, a full head, a band, a hold word, the title of the PR, a text and the session that saves it');
-  const length = [...text].length;
-  if (length > MAX_CARD) throw new Error(`the card has ${length} characters, the limit is ${MAX_CARD}: it was not saved and not cut`);
+  if (!isPr(pr) || !FULL_SHA.test(String(head)) || typeof hold !== 'boolean' || ![band, prTitle, by, text].every(isText)) throw new Error('a live card needs a PR number, a full head, a band, a hold word, the title of the PR, a text and the session that saves it');
+  const tooLong = tooLongProblem(text);
+  if (tooLong) throw new Error(tooLong);
   const row = { at: now.toISOString(), by, pr, head, band, hold, prTitle, cardSha256: sha256(text), writerSha256: sha256(writer), titleSha256: sha256(title) };
-  mkdirSync(dir, { recursive: true });
-  for (const [ext, data] of [['.txt', text], ['.writer.json', writer], ['.title.json', title], ['.json', `${JSON.stringify(row, null, 2)}\n`]]) writeWhole(fileOf(dir, pr, row.cardSha256, ext), data);
+  const { row: saved } = readCard(dir, pr, row.cardSha256);
+  if (saved && ['head', 'band', 'hold', 'prTitle'].every((key) => saved[key] === row[key])) Object.assign(row, saved, { at: row.at });
+  else {
+    mkdirSync(dir, { recursive: true });
+    for (const [ext, data] of [['.txt', text], ['.writer.json', writer], ['.title.json', title]]) writeWhole(fileOf(dir, pr, row.cardSha256, ext), data);
+  }
+  writeWhole(fileOf(dir, pr, row.cardSha256, '.json'), `${JSON.stringify(row, null, 2)}\n`);
   return row;
+}
+
+/** Saves that a card was refused. `rules` names what refused it. A text in it is an error, so no word of an answer gets into a file that nobody checks for listed ids. */
+export function writeRefusal({ dir = cardsDir(), pr, head, by, rules, now = new Date() }) {
+  if (!isPr(pr) || !FULL_SHA.test(String(head)) || !isText(by) || !Array.isArray(rules) || rules.length === 0 || !rules.every((r) => typeof r === 'string' && RULE_NAME.test(r))) throw new Error('a refusal needs a PR number, a full head, a session and names of rules');
+  mkdirSync(dir, { recursive: true });
+  writeWhole(path.join(dir, `${pr}.refused.${randomUUID()}.json`), `${JSON.stringify({ at: now.toISOString(), by, pr, head, rules })}\n`);
 }
 
 /** The files of one saved card against its row: { text, row } or { problem }. The name, the row and the bytes must all give the same hash. */
@@ -67,25 +91,44 @@ function readCard(dir, pr, sha) {
 }
 
 /**
- * The newest card of this PR at this head: { text, tree, row }, { problem } when that card is broken, or null when there is none.
- * A broken newest card is a problem, not a reason to show an older one: the older text can hold what the newer one put right.
+ * The rows of this PR at this head, the newest first: { rows: [{ sha, row }] }, or { problem }. `sha` is null for a refusal, and a refusal stands before a card of the same
+ * time. One row that cannot be read is a problem for the whole PR, because it may be the newest one.
+ */
+function rowsAt({ dir, pr, head }) {
+  let names;
+  try { names = readdirSync(dir); } catch (err) { return err?.code === 'ENOENT' ? { rows: [] } : { problem: `the card folder cannot be read (${err?.code})` }; }
+  const name = new RegExp(`^${Number(pr)}(?:-([0-9a-f]{64})|\\.refused\\.[0-9a-f-]{36})\\.json$`);
+  const found = names.flatMap((n) => {
+    const hit = name.exec(n);
+    if (!hit) return [];
+    let row = null;
+    try { row = JSON.parse(readFileSync(path.join(dir, n), 'utf8')); } catch { /* judged below */ }
+    return [{ sha: hit[1] ?? null, row }];
+  });
+  if (found.some((r) => !Number.isFinite(Date.parse(r.row?.at)))) return { problem: 'a card row of this PR cannot be read' };
+  const rows = found.filter((r) => r.row.head === String(head).toLowerCase());
+  return { rows: rows.sort((a, b) => Date.parse(b.row.at) - Date.parse(a.row.at) || Number(a.sha !== null) - Number(b.sha !== null)) };
+}
+
+/**
+ * The newest card of this PR at this head: { text, tree, row }, { problem } when that card is broken or was refused, or null when there is none.
+ * A broken or refused newest card is a problem, not a reason to show an older one: the older text can hold what the newer one put right.
  */
 export function liveCardFor({ dir = cardsDir(), pr, head }) {
-  let names;
-  try { names = readdirSync(dir); } catch (err) { return err?.code === 'ENOENT' ? null : { problem: `the card folder cannot be read (${err?.code})` }; }
-  const name = new RegExp(`^${Number(pr)}-([0-9a-f]{64})\\.json$`);
-  const found = names.flatMap((n) => {
-    const sha = name.exec(n)?.[1];
-    if (!sha) return [];
-    let row = null;
-    try { row = JSON.parse(readFileSync(path.join(dir, n), 'utf8')); } catch { /* a row that cannot be read is judged below: it may be the newest card */ }
-    return [{ sha, row }];
-  });
-  if (found.some((c) => !c.row || !Number.isFinite(Date.parse(c.row.at)))) return { problem: 'a card row of this PR cannot be read' };
-  const mine = found.filter((c) => c.row.head === String(head).toLowerCase()).sort((a, b) => Date.parse(b.row.at) - Date.parse(a.row.at));
-  if (mine.length === 0) return null;
-  const card = readCard(dir, Number(pr), mine[0].sha);
-  return card.problem ? { problem: card.problem } : { text: card.text, tree: cardTreeOf(mine[0].sha), row: card.row };
+  const { rows, problem } = rowsAt({ dir, pr, head });
+  if (problem) return { problem };
+  if (rows.length === 0) return null;
+  const [{ sha }] = rows;
+  if (sha === null) return { problem: 'the newest version of it was refused' };
+  const card = readCard(dir, Number(pr), sha);
+  return card.problem ? { problem: card.problem } : { text: card.text, tree: cardTreeOf(sha), row: card.row };
+}
+
+/** How many versions of the card were refused for this head. Throws when a row cannot be read: a number that is too low would hide one. */
+export function refusalCount({ dir = cardsDir(), pr, head }) {
+  const { rows, problem } = rowsAt({ dir, pr, head });
+  if (problem) throw new Error(problem);
+  return rows.filter((r) => r.sha === null).length;
 }
 
 /** Why this card does not fit the PR now, or null. A label can move the band, and the builder can reword the title, both with no new head. */

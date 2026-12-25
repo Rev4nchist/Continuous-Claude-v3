@@ -58,12 +58,15 @@ describe('TB: the built gate, a real repo, a flag stamp and the real store', { t
     const run = (): { permissionDecision?: string; permissionDecisionReason?: string } => {
       const command = `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -f head=feat/x -f base=main -f title=t -F draft=true -F "body=@${bodyPath.replace(/\\/g, '/')}"`;
       const payload = JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir, session_id: 's-tap-built' });
-      const env: NodeJS.ProcessEnv = { ...process.env, CCV3_DECISIONS_FILE: file, CCV3_GUARD_DECISIONS_LOG: join(dir, 'guard.jsonl') };
+      // HOME and USERPROFILE are the temp folder: the built hook must not read the live config or state of the machine.
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: dir, USERPROFILE: dir, CCV3_DECISIONS_FILE: file, CCV3_GUARD_DECISIONS_LOG: join(dir, 'guard.jsonl') };
       delete env.VITEST;
       const r = spawnSync('node', [DIST], { input: payload, encoding: 'utf8', windowsHide: true, env });
       expect(r.error, 'the hook did not start').toBeUndefined();
       expect(r.status, `exit code; stderr: ${r.stderr}`).toBe(0);
-      return (JSON.parse(r.stdout || '{}') as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } }).hookSpecificOutput ?? {};
+      // An empty answer is never an allow: an allow prints {}.
+      expect(r.stdout.trim().length, 'stdout must not be empty').toBeGreaterThan(0);
+      return (JSON.parse(r.stdout) as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } }).hookSpecificOutput ?? {};
     };
     const tapKept = (): boolean => real.decisionRead({ step: 'cli-skip', key: KEY, head }) !== null;
     return { dir, file, tapRow, run, tapKept, real };

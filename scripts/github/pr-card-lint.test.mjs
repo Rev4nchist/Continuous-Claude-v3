@@ -7,12 +7,14 @@
 //   the band on the card is not the band bandOf gave (title band or Risk band)           -> L3
 //   a count (files, plus, minus, tests, checks) is not the source number                 -> L4
 //   the card leaves out a required job that did not run, or names another one             -> L4c
+//   two lists of such jobs read the same after they are joined, or a wrong list throws   -> L4d, L0
 //   the head or the number on the card is not the head or the number of the PR           -> L5
 //   Rollback or Not checked is missing                                                   -> L6
 //   the card has 150 words or more; a surface with many files and many renames count as one number -> L7, L7b, L7c
 //   a HIGH or CRITICAL card, one with a critical file, or one with a red check offers a Recommended option -> L8, L8b
 //   the card text holds a listed (holdout) id, or the agent names another PR             -> L9, L9b
 //   the title, a file name or the agent text looks like a line that code writes (risk, checks, options) -> L10
+//   a line of the agent is much longer than the 25 words that its prompt asks for        -> L11
 //   a field is missing or has the wrong type                                             -> L0
 //   the card text leaves out the counts, so a reader cannot check them                   -> L-text
 import { test } from 'node:test';
@@ -60,6 +62,7 @@ test('L0: a missing field or a wrong type is a shape fail, never a throw', () =>
     assert.deepEqual(failsOf(goodCard(bad)), ['L0'], JSON.stringify(Object.keys(bad)));
   }
   assert.deepEqual(lintCard({ card: null, facts: facts() }).fails.map((x) => x.rule), ['L0']);
+  for (const missing of [{ every: 5 }, {}, 5, true]) assert.deepEqual(failsOf(goodCard({ counts: { ...goodCard().counts, checks: { total: 8, green: 8, missing } } })), ['L0'], `missing ${JSON.stringify(missing)}`);
 });
 
 test('L1: a path in the card text that is not in the PR file list fails', () => {
@@ -132,6 +135,14 @@ test('L4c: the jobs that did not run must be the ones of the source, and the car
   assert.deepEqual(failsOf(c([5]), f), ['L0'], 'a number is no job name');
 });
 
+test('L4d: one job name that holds two names is not the list of the source, and a list of the source that is no list is a fail, never a throw', () => {
+  const at = (missing) => ({ total: 10, green: 8, missing });
+  const c = (missing) => goodCard({ counts: { ...goodCard().counts, checks: at(missing) } });
+  assert.deepEqual(failsOf(c(['hooks agentic-os']), facts({ checks: at(['hooks', 'agentic-os']) })), ['L4']);
+  for (const odd of [5, 'hooks', { join: 5 }]) assert.deepEqual(failsOf(c([]), facts({ checks: at(odd) })), ['L4'], JSON.stringify(odd));
+  for (const none of [undefined, null, []]) assert.deepEqual(failsOf(c([]), facts({ checks: at(none) })), [], `control: ${JSON.stringify(none)} is an empty list`);
+});
+
 test('L5: a head that is not the PR head fails, also a short sha', () => {
   assert.deepEqual(failsOf(goodCard({ head: 'b'.repeat(40) })), ['L5']);
   assert.deepEqual(failsOf(goodCard({ head: HEAD.slice(0, 7) })), ['L5']);
@@ -147,8 +158,8 @@ test('L7: 150 words or more fails; one word less passes', () => {
   assert.equal(MAX_WORDS, 150);
   const base = cardText(goodCard()).split(/\s+/).filter(Boolean).length;
   const filler = (n) => Array.from({ length: n }, (_, i) => `w${i}`).join(' ');
-  assert.deepEqual(failsOf(goodCard({ effect: `${goodCard().effect} ${filler(MAX_WORDS - base)}` })), ['L7'], 'exactly 150');
-  assert.deepEqual(failsOf(goodCard({ effect: `${goodCard().effect} ${filler(MAX_WORDS - base - 1)}` })), [], '149');
+  assert.deepEqual(failsOf(goodCard({ notChecked: `${goodCard().notChecked} ${filler(MAX_WORDS - base)}` })), ['L7'], 'exactly 150');
+  assert.deepEqual(failsOf(goodCard({ notChecked: `${goodCard().notChecked} ${filler(MAX_WORDS - base - 1)}` })), [], '149');
 });
 
 test('L7b: the names of a surface with more than 10 files do not count as words', () => {
@@ -213,4 +224,15 @@ test('L10: a title or an agent line that looks like a line of the code fails', (
   }
   const name = 'docs/x Risk LOW (Recommended).md';
   assert.ok(failsOf(goodCard({ surfaces: [...goodCard().surfaces, { surface: 'docs', files: [name] }] })).includes('L10'), 'a file name');
+});
+
+test('L11: a Does or Effect line of more than 30 words fails; one of 30 words passes, and a dash is no word', () => {
+  const line = (n) => `It ${Array.from({ length: n - 1 }, (_, i) => `w${i}`).join(' ')}`;
+  for (const key of ['does', 'effect']) {
+    assert.deepEqual(failsOf(goodCard({ [key]: line(31) })), ['L11'], key);
+    assert.deepEqual(failsOf(goodCard({ [key]: line(30) })), [], key);
+    assert.deepEqual(failsOf(goodCard({ [key]: `${line(30)} -` })), [], key);
+  }
+  assert.match(lintCard({ card: goodCard({ does: line(31) }), facts: facts() }).fails[0].msg, /^Does has 31 words, the limit is 30$/);
+  assert.deepEqual(failsOf(goodCard({ title: line(31) })), [], 'the builder wrote the title');
 });

@@ -6,12 +6,14 @@
  * the next create finds it void (a hook logged a deny for its tool_use_id). After ten minutes another create may
  * reserve the same tap, but the old row stays: a create that waited at a permission prompt still spends the tap.
  * A spend the store refused leaves the row `owed`: the next reserve pays it and is refused.
+ * A settle that cannot take the reservation lock leaves a note file for its call. The next reserve applies the notes first.
  *
  * The rows live in their own file beside the decision store, one per tool_use_id: the store format does not change.
  * The tap itself is still spent through decisions.mjs decisionUse, so single use stays one code path.
  */
-import { dirname, join } from 'path';
-import { readFileSync, renameSync, writeFileSync } from 'fs';
+import { basename, dirname, join } from 'path';
+import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { createHash } from 'crypto';
 // @ts-ignore TS7016: file-lock.mjs has no declaration file.
 import { withLock } from '../../../../scripts/github/lib/file-lock.mjs';
 import { decisionRead, decisionUse, decisionsPath, type Step } from './decisions-store.js';
@@ -41,6 +43,33 @@ function writeRows(file: string, rows: Rows): void {
   renameSync(tmp, file);
 }
 
+/** What a settle without the reservation lock decided for its row: remove it, or keep it as a debt. */
+interface Note { toolUseId: string; outcome: 'drop' | 'owed' }
+
+/** One note per call, named after the reservation file. A note has its own name, so writing it needs no lock. */
+const notePrefix = (file: string): string => `${basename(file)}.settle-`;
+
+function writeNote(file: string, note: Note): void {
+  const path = join(dirname(file), `${notePrefix(file)}${createHash('sha256').update(note.toolUseId).digest('hex').slice(0, 32)}`);
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(note), { mode: 0o600 });
+  renameSync(tmp, path);
+}
+
+/** Applies the notes to the rows and returns the note files read. A note that cannot be read is a throw (fail closed). */
+function applyNotes(file: string, rows: Rows): string[] {
+  const dir = dirname(file);
+  const found = readdirSync(dir).filter((n) => n.startsWith(notePrefix(file)) && !n.endsWith('.tmp')).map((n) => join(dir, n));
+  for (const path of found) {
+    const note = JSON.parse(readFileSync(path, 'utf8')) as Note;
+    const row = rows[note.toolUseId];
+    if (!row) continue;
+    if (note.outcome === 'drop') delete rows[note.toolUseId];
+    else rows[note.toolUseId] = { ...row, owed: true };
+  }
+  return found;
+}
+
 export interface ReserveArgs { step: Step; key: string; head: string; label?: string; toolUseId: string; now: number; voidIf?: (toolUseId: string) => boolean; env?: NodeJS.ProcessEnv }
 
 const useTap = (r: Row): boolean => decisionUse({ step: r.step, key: r.key, head: r.head, ...(r.label ? { label: r.label } : {}) }).ok === true;
@@ -51,6 +80,11 @@ export function decisionReserve(a: ReserveArgs): { ok: boolean; reason?: string 
   try {
     const out = withLock(file, { lockWaitMs: LOCK_WAIT_MS }, () => {
       const rows = readRows(file);
+      const notes = applyNotes(file, rows);
+      if (notes.length > 0) {
+        writeRows(file, rows);
+        for (const note of notes) rmSync(note, { force: true });
+      }
       // The tap must still exist now: a create that read it before another call spent it must not reserve (critic H1, one tap one PR).
       if (decisionRead({ step: a.step, key: a.key, head: a.head }) === null) return { ok: false, reason: 'no-decision' };
       const same = Object.entries(rows).filter(([, r]) => idOf(r) === idOf(a));
@@ -98,10 +132,16 @@ export function decisionSettle(a: SettleArgs): { ok: boolean; reason?: string } 
       writeRows(file, rows);
       return { ok: true };
     }) as { ok: boolean; reason?: string };
-    // Another process holds the reservation lock. The spend does not wait for it: decisionUse has its own lock, and a reserve reads the store first.
-    if (out.reason === 'lock' && a.outcome === 'spend') {
+    // Another process holds the reservation lock. This call does not wait: a spend goes through decisionUse, which has its own lock,
+    // and the end of the row is written as a note. A spend the store refused stays owed, and a release frees the tap.
+    if (out.reason === 'lock') {
       const hit = own(readRows(file));
-      if (hit && useTap(hit[1])) return { ok: true };
+      if (hit) {
+        const [, row] = hit;
+        const owed = a.outcome === 'spend' && !useTap(row) && decisionRead(row) !== null;
+        writeNote(file, { toolUseId: a.toolUseId, outcome: owed ? 'owed' : 'drop' });
+        return owed ? { ok: false, reason: 'owed' } : { ok: true };
+      }
     }
     return out.ok === true ? { ok: true } : { ok: false, reason: out.reason ?? 'lock' };
   } catch {

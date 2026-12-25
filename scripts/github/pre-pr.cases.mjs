@@ -67,7 +67,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import { createHash } from 'node:crypto';
-import { closeSync, cpSync, existsSync,mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync, readdirSync, rmSync, utimesSync, unlinkSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync, readdirSync, rmSync, utimesSync, unlinkSync } from 'node:fs';
 import nodeFs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
@@ -1922,8 +1922,12 @@ function git(cwd, ...args) {
   return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', windowsHide: true }).trim();
 }
 
-function makeRepo({ files = { 'docs/a.md': 'hello\n' } } = {}) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'prepr-repo-'));
+// The start repository of each set of files is built once for this process (9 git programs) and then copied: git programs wait for each other when many
+// tests run at once. Two repositories with the same files have the same commit ids. A test that needs two different ids commits in one of them.
+const BUILT_REPOS = new Map();
+
+function buildRepo(files) {
+  const dir = makeTempDir('prepr-built-');
   git(dir, 'init', '-q', '-b', 'main');
   writeFileSync(path.join(dir, '.gitignore'), '.claude/cache/\n');
   writeFileSync(path.join(dir, 'README.md'), 'root\n');
@@ -1941,11 +1945,20 @@ function makeRepo({ files = { 'docs/a.md': 'hello\n' } } = {}) {
   if (Object.keys(files).length > 0) {
     git(dir, 'commit', '-q', '--allow-empty', '-m', 'red');
     red = git(dir, 'rev-parse', 'HEAD');
-    LAST_RED = red;
     git(dir, 'add', '.');
     git(dir, 'commit', '-q', '-m', 'work');
   }
   return { dir, head: git(dir, 'rev-parse', 'HEAD'), red };
+}
+
+function makeRepo({ files = { 'docs/a.md': 'hello\n' } } = {}) {
+  const key = JSON.stringify(files);
+  if (!BUILT_REPOS.has(key)) BUILT_REPOS.set(key, buildRepo(files));
+  const built = BUILT_REPOS.get(key);
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'prepr-repo-'));
+  cpSync(built.dir, dir, { recursive: true });
+  if (built.red) LAST_RED = built.red;
+  return { dir, head: built.head, red: built.red };
 }
 
 const RED_PLACEHOLDER = 'b'.repeat(40);

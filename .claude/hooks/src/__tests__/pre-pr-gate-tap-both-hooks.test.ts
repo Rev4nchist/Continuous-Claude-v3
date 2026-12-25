@@ -71,12 +71,15 @@ async function setup() {
   };
   const hook = (name: string, command: string): Out => {
     const payload = JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir, session_id: 's-tap-both' });
-    const env: NodeJS.ProcessEnv = { ...process.env, CCV3_DECISIONS_FILE: file, CCV3_GUARD_DECISIONS_LOG: join(dir, 'guard.jsonl') };
+    // HOME and USERPROFILE are the temp folder: the built hooks must not read the live config or state of the machine.
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: dir, USERPROFILE: dir, CCV3_DECISIONS_FILE: file, CCV3_GUARD_DECISIONS_LOG: join(dir, 'guard.jsonl') };
     delete env.VITEST;
     const r = spawnSync('node', [join(DIST_DIR, `${name}.mjs`)], { input: payload, encoding: 'utf8', windowsHide: true, env });
     expect(r.error, `${name} did not start`).toBeUndefined();
     expect(r.status, `${name} exit code; stderr: ${r.stderr}`).toBe(0);
-    return (JSON.parse(r.stdout || '{}') as { hookSpecificOutput?: Out }).hookSpecificOutput ?? {};
+    // An empty answer is never an allow: an allow prints {}.
+    expect(r.stdout.trim().length, `${name}: stdout must not be empty`).toBeGreaterThan(0);
+    return (JSON.parse(r.stdout) as { hookSpecificOutput?: Out }).hookSpecificOutput ?? {};
   };
   const pair = (command: string) => ({ prePr: hook('pre-pr-gate', command), decisionGate: hook('decision-gate', command) });
   const stored = (step: 'cli-skip' | 'open-pr', branch: string, head: string) => real.decisionRead({ step, key: keyOf(branch), head }) !== null;
@@ -120,6 +123,7 @@ describe('BH: both built hooks, a real repo, a temp store (counsel verification 
       const state = { cliSkipKept: t.stored('cli-skip', 'feat/x', t.headX), openPrKept: t.stored('open-pr', 'feat/x', t.headX) };
       save('row2-valid-head-in-title', command, a, state);
       expect(a.prePr.permissionDecision, JSON.stringify(a.prePr)).not.toBe('deny');
+      expect(a.decisionGate.permissionDecision, JSON.stringify(a.decisionGate)).not.toBe('deny');
       expect(state.cliSkipKept).toBe(false);
       expect(state.openPrKept).toBe(true);
     } finally { t.done(); }

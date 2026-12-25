@@ -522,7 +522,7 @@ if (!Object.hasOwn(process.env, "VITEST")) bootTrace(process.env, "__CCV3_HOOK_T
 
 // src/pre-pr-gate.ts
 import { spawnSync } from "child_process";
-import { createHash } from "crypto";
+import { createHash as createHash2 } from "crypto";
 import { accessSync, appendFileSync as appendFileSync3, constants, existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync5, statSync as statSync4 } from "fs";
 import { dirname as dirname4, isAbsolute, join as join6, posix, resolve as resolve2, win32 } from "path";
 
@@ -1320,8 +1320,9 @@ var decisionKey2 = decisionKey;
 var decisionsPath2 = decisionsPath;
 
 // src/shared/cli-skip-reserve.ts
-import { dirname as dirname3, join as join5 } from "path";
-import { readFileSync as readFileSync4, renameSync as renameSync2, writeFileSync as writeFileSync3 } from "fs";
+import { basename as basename2, dirname as dirname3, join as join5 } from "path";
+import { readdirSync as readdirSync2, readFileSync as readFileSync4, renameSync as renameSync2, rmSync, writeFileSync as writeFileSync3 } from "fs";
+import { createHash } from "crypto";
 var RESERVE_TTL_MS = 10 * 6e4;
 var LOCK_WAIT_MS = 1500;
 var reservePath = (env = process.env) => join5(dirname3(decisionsPath2(env)), "cli-skip-reservations.json");
@@ -1346,12 +1347,36 @@ function writeRows(file, rows) {
   writeFileSync3(tmp, JSON.stringify({ rows }), { mode: 384 });
   renameSync2(tmp, file);
 }
+var notePrefix = (file) => `${basename2(file)}.settle-`;
+function writeNote(file, note) {
+  const path3 = join5(dirname3(file), `${notePrefix(file)}${createHash("sha256").update(note.toolUseId).digest("hex").slice(0, 32)}`);
+  const tmp = `${path3}.${process.pid}.tmp`;
+  writeFileSync3(tmp, JSON.stringify(note), { mode: 384 });
+  renameSync2(tmp, path3);
+}
+function applyNotes(file, rows) {
+  const dir = dirname3(file);
+  const found = readdirSync2(dir).filter((n) => n.startsWith(notePrefix(file)) && !n.endsWith(".tmp")).map((n) => join5(dir, n));
+  for (const path3 of found) {
+    const note = JSON.parse(readFileSync4(path3, "utf8"));
+    const row = rows[note.toolUseId];
+    if (!row) continue;
+    if (note.outcome === "drop") delete rows[note.toolUseId];
+    else rows[note.toolUseId] = { ...row, owed: true };
+  }
+  return found;
+}
 var useTap = (r) => decisionUse2({ step: r.step, key: r.key, head: r.head, ...r.label ? { label: r.label } : {} }).ok === true;
 function decisionReserve(a) {
   const file = reservePath(a.env);
   try {
     const out = withLock(file, { lockWaitMs: LOCK_WAIT_MS }, () => {
       const rows = readRows(file);
+      const notes = applyNotes(file, rows);
+      if (notes.length > 0) {
+        writeRows(file, rows);
+        for (const note of notes) rmSync(note, { force: true });
+      }
       if (decisionRead2({ step: a.step, key: a.key, head: a.head }) === null) return { ok: false, reason: "no-decision" };
       const same = Object.entries(rows).filter(([, r]) => idOf2(r) === idOf2(a));
       const owed = same.find(([, r]) => r.owed);
@@ -1394,9 +1419,14 @@ function decisionSettle(a) {
       writeRows(file, rows);
       return { ok: true };
     });
-    if (out.reason === "lock" && a.outcome === "spend") {
+    if (out.reason === "lock") {
       const hit = own(readRows(file));
-      if (hit && useTap(hit[1])) return { ok: true };
+      if (hit) {
+        const [, row] = hit;
+        const owed = a.outcome === "spend" && !useTap(row) && decisionRead2(row) !== null;
+        writeNote(file, { toolUseId: a.toolUseId, outcome: owed ? "owed" : "drop" });
+        return owed ? { ok: false, reason: "owed" } : { ok: true };
+      }
     }
     return out.ok === true ? { ok: true } : { ok: false, reason: out.reason ?? "lock" };
   } catch {
@@ -2423,9 +2453,15 @@ function makeCtx(input, command, deps, shapes, plan, bodyView) {
     top,
     isCcv3At,
     ccv3: inCcv3,
-    // No usable config in the cwd checkout: fail closed for a command that names CCv3, a self-confirm (repo-free, pr-checkpoint is CCv3-only)
-    // and a command that runs in a CCv3 checkout. Any other command is warn mode. A readable config keeps its own value.
-    enforcing: once(() => enforceIn(deps, top(cwd)) ?? (named === CCV3_REPO || shapes.self || inCcv3()))
+    // A command about CCv3 (it names CCv3, is a self-confirm, or runs in a CCv3 checkout) takes a weaker value only from the config of a CCv3
+    // checkout it starts in: another folder can make the rule stricter, never weaker. No usable config fails closed for such a command.
+    // Any other command keeps the value of its own folder, and is warn mode with none.
+    enforcing: once(() => {
+      const own = enforceIn(deps, top(cwd));
+      if (own === true) return true;
+      const aboutCcv3 = named === CCV3_REPO || shapes.self || inCcv3();
+      return aboutCcv3 && (own === null || !isCcv3At(cwd));
+    })
   };
 }
 function enforceIn(deps, top) {
@@ -2541,18 +2577,21 @@ function openPrDecided(deps, key, head) {
   }
 }
 function spendAfterCreate(deps) {
+  return homeDecision(deps, "spendAfterCreate") === true;
+}
+function homeDecision(deps, key) {
   try {
     const home = deps.env.USERPROFILE || deps.env.HOME || homedir4();
     const cfg = JSON.parse(deps.readFile(join6(home, "continuous-claude", "review-router.config.json")) ?? "null");
-    return cfg?.decisions?.spendAfterCreate === true;
+    return cfg?.decisions?.[key];
   } catch {
-    return false;
+    return null;
   }
 }
 function decisionsEnforced(deps, dir) {
   try {
     const home = deps.env.USERPROFILE || deps.env.HOME || homedir4();
-    return routerFlag(dir, deps.readFile, home, "decisions", "enforce");
+    return homeDecision(deps, "enforce") === true || routerFlag(dir, deps.readFile, home, "decisions", "enforce");
   } catch {
     return true;
   }
@@ -2645,7 +2684,7 @@ function pathwayLabel(deps, ctx, dir) {
   if (!p || typeof p.head !== "string" || typeof p.label !== "string") return null;
   return p.head.toLowerCase() === head.stdout.trim().toLowerCase() ? p.label.toLowerCase() : null;
 }
-var sha256Of = (text) => text === null ? null : createHash("sha256").update(text).digest("hex");
+var sha256Of = (text) => text === null ? null : createHash2("sha256").update(text).digest("hex");
 function errorContext(err, input) {
   const code = err?.code;
   const cwd = input?.cwd;
@@ -2861,10 +2900,10 @@ function isPostEvent(raw) {
   }
 }
 var PR_URL2 = /https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+/;
-function responseText2(response) {
+function responseText2(response, depth = 0) {
   if (typeof response === "string") return response;
-  if (typeof response !== "object" || response === null) return "";
-  return Object.values(response).filter((v) => typeof v === "string").join("\n");
+  if (typeof response !== "object" || response === null || depth > 3) return "";
+  return Object.values(response).map((v) => responseText2(v, depth + 1)).filter(Boolean).join("\n");
 }
 function exitFailed(response) {
   if (typeof response !== "object" || response === null) return false;
@@ -2883,7 +2922,8 @@ function handlePost(raw, deps) {
     const text = `${responseText2(input.tool_response)}
 ${typeof input.error === "string" ? input.error : ""}`;
     const made = PR_URL2.test(text) && !/already exists/i.test(text);
-    const settled = deps.decisionSettle({ toolUseId: id, outcome: made || !failed ? "spend" : "release" });
+    const refused = isDesktopCommander(input) && /pull request[^\n]{0,200}already exists/i.test(text) && !text.includes('"html_url"');
+    const settled = deps.decisionSettle({ toolUseId: id, outcome: made || !(failed || refused) ? "spend" : "release" });
     if (settled && settled.ok !== true && settled.reason !== "no-reservation") deps.logError?.(`cli-skip settle failed: ${settled.reason ?? "unknown"}`, errorContext(null, input));
   } catch (err) {
     try {

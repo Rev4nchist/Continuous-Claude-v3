@@ -850,9 +850,11 @@ describe('C14 F1: a repo is read only where gh takes one, in the gh segment itse
     const d = decide(input, await withParsed(JSON.stringify(input), deps()));
     expect(d.action === 'deny' ? d.pattern : 'allow').toBe('repo-differs');
   });
-  it('a variable -R of another segment does not make a covered create unreadable; its own -R $R does', () => {
+  it('a chain with a covered create is denied as in a CCv3 folder, and the variable -R of the other segment is not read as the repo; the create alone passes, its own -R $R does not', () => {
     openX();
-    expect(passes(bash(`ls -R $D && ${CREATE}`))).toBe(true);
+    // The first hole of the hardening card: a chain is an unread create, so no tap can be tied to it.
+    expect(denyOf(bash(`ls -R $D && ${CREATE}`))?.pattern).toBe('create-unread');
+    expect(passes(bash(CREATE))).toBe(true);
     // Round 3 C1: a $ outside quotes is refused by the create reader first (head-unresolved; still a deny, other text).
     expect(denyOf(bash(`${CREATE} -R $R`))?.pattern).toBe('head-unresolved');
   });
@@ -2602,5 +2604,69 @@ describe('RP3 ready-guard-comment-number: a comment is no PR number', () => {
       expect(JSON.stringify(d), 'the reason names the #').toMatch(/# anywhere in the command/);
     }
     expect(passes(pwsh('gh pr ready 7')), 'the tap is still unused and a plain numbered call works').toBe(true);
+  });
+});
+
+// Card tap-spend-flag-hardening, first fix: a create the old parser does not see passed in a covered app folder, with no tap and no deny.
+describe('H1 a create the gate cannot read is denied in a covered app folder', () => {
+  const rest = (path: string, extra = '') => `gh api ${path} -X POST -f head=feat -f base=main -f title=t${extra}`;
+  const ENCODED = rest('repos/acme/app-x/pul%6cs');
+  const BUILT = `$p='pul'+'ls'; ${rest('"repos/acme/app-x/$p"')}`;
+  const asPwsh = (command: string) => ({ ...bash(command), tool_name: 'PowerShell' });
+
+  it('H1a: an encoded path is denied and the deny names the app folder', () => {
+    // Breaks when: the unread-create rule asks only about CCv3 folders.
+    openX();
+    const r = denyOf(bash(ENCODED));
+    expect(r?.pattern).toBe('create-unread');
+    expect(r?.reason).toContain('/work/app-x');
+  });
+  it('H1b: a path built from a variable is denied', () => {
+    openX();
+    expect(denyOf(asPwsh(BUILT))?.pattern).toBe('create-unread');
+  });
+  it('H1c: an unread create chained after a read one is denied', () => {
+    // Breaks when: one judged create in the command excuses every other create in it.
+    tap('open-pr', 'acme/app-x@feat:main', HEAD, 'Open draft PR (Recommended)');
+    const read = rest('repos/acme/app-x/pulls');
+    expect(passes(bash(read)), 'the read create has its tap').toBe(true);
+    expect(denyOf(bash(`${read}; ${ENCODED}`))?.pattern).toBe('create-unread');
+  });
+  it('H1d: the deny reads decisions.enforce from the home copy, not from a config in the app folder', () => {
+    // Breaks when: the deny lacks homeFlags.
+    expect(denyOf(bash(ENCODED), { appConfig: JSON.stringify({ decisions: { enforce: false } }) })?.pattern).toBe('create-unread');
+    // The other direction: with no enforce key in the home copy, a config in the app folder cannot turn this deny on.
+    const soft = verdict(bash(ENCODED), { config: JSON.stringify({ decisions: {} }), appConfig: JSON.stringify({ decisions: { enforce: true } }) });
+    expect(soft.action === 'allow' && soft.warn).toBeTruthy();
+  });
+  it('H1e: control: a create the gate reads, with a body file and another base, still passes with its tap', () => {
+    // Breaks when: every create the strict reader refuses is denied in an app folder: a base other than main is normal there.
+    tap('open-pr', 'acme/app-x@feat:dev', HEAD, 'Open draft PR (Recommended)');
+    expect(passes(bash('gh api repos/acme/app-x/pulls -X POST -f head=feat -f base=dev -f title=t -F body=@/work/app-x/b.md'))).toBe(true);
+  });
+  it('H1f: control: an uncovered folder is left alone', () => {
+    expect(passes(bash(rest('repos/acme/stray/pul%6cs'), '/work/stray'))).toBe(true);
+  });
+});
+
+// Same card, second hole (row F2 of the full test): an action that names CCv3 reads its flag from the folder of the command,
+// so a folder with its own config and no decisions key only gets a warning.
+describe('H2 an action that names CCv3 is denied from a folder whose own config has no decisions key', () => {
+  const CC = 'Rev4nchist/Continuous-Claude-v3';
+  const judged = (command: string, cwd: string, home: Record<string, boolean>): Decision => {
+    const d = deps({ config: JSON.stringify({ decisions: home }) });
+    const read = d.readFile;
+    return decide(bash(command, cwd), { ...d, readFile: (p) => (slash(p) === '/work/stray/review-router.config.json' ? '{}' : read(p)) });
+  };
+  it.each([
+    ['merge', `gh pr merge 7 --merge --repo ${CC}`, { enforce: true }],
+    ['merge by api', `gh api -X PUT repos/${CC}/pulls/7/merge -f sha=${HEAD}`, { enforce: true }],
+    ['open', `gh api repos/${CC}/pulls -X POST -f head=feat -f base=main -f title=t -F draft=true -F body=@/work/cc/b.md`, { enforce: true }],
+    ['land', 'pwsh -File /work/cc/scripts/github/land-pr.ps1 -Pr 7', { enforce: true }],
+    ['push', 'git -C /work/cc push fork feat', { enforce: true, enforcePush: true }],
+  ])('H2 %s', (_name, command, home) => {
+    // Breaks when: the flag of a CCv3 action is read from the folder the command starts in.
+    expect(judged(command, '/work/cc', home).action, 'control: denied in the CCv3 folder').toBe('deny');
+    expect(judged(command, '/work/stray', home).action).toBe('deny');
   });
 });

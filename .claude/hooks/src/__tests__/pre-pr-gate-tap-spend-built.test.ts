@@ -72,7 +72,8 @@ async function setup(opts: { enforce?: boolean; openPrTap?: boolean; spendAfterC
     expect(real.decisionRecord({ step, key: keyOf('feat/x'), head: headX, label })).toEqual({ ok: true });
   }
   const env = (name: string): NodeJS.ProcessEnv => {
-    const e: NodeJS.ProcessEnv = { ...process.env, CCV3_DECISIONS_FILE: file, CCV3_GUARD_DECISIONS_LOG: join(dir, 'guard.jsonl'), ...(name === 'pre-pr-gate' ? { HOME: home, USERPROFILE: home } : {}) };
+    // Both hooks get the temp home: neither may read the live config or state of the machine.
+    const e: NodeJS.ProcessEnv = { ...process.env, CCV3_DECISIONS_FILE: file, CCV3_GUARD_DECISIONS_LOG: join(dir, 'guard.jsonl'), HOME: home, USERPROFILE: home };
     delete e.VITEST;
     return e;
   };
@@ -80,7 +81,9 @@ async function setup(opts: { enforce?: boolean; openPrTap?: boolean; spendAfterC
     const r = spawnSync('node', [join(DIST_DIR, `${name}.mjs`)], { input: JSON.stringify({ tool_name: 'Bash', cwd: dir, session_id: 's-tap-spend', ...payload }), encoding: 'utf8', windowsHide: true, env: env(name) });
     expect(r.error, `${name} did not start`).toBeUndefined();
     expect(r.status, `${name} exit code; stderr: ${r.stderr}`).toBe(0);
-    return { out: (JSON.parse(r.stdout || '{}') as { hookSpecificOutput?: Out }).hookSpecificOutput ?? {}, raw: r.stdout };
+    // An empty answer is never an allow: an allow prints {}.
+    expect(r.stdout.trim().length, `${name}: stdout must not be empty`).toBeGreaterThan(0);
+    return { out: (JSON.parse(r.stdout) as { hookSpecificOutput?: Out }).hookSpecificOutput ?? {}, raw: r.stdout };
   };
   const command = createOf(bodyPath);
   const pre = (name: string, id: string, extra: Record<string, unknown> = {}) => hook(name, { hook_event_name: 'PreToolUse', tool_use_id: id, tool_input: { command }, ...extra });

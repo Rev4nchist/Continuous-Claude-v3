@@ -1,5 +1,5 @@
 // pr-card-lint: the deterministic lint of the one-tap PR card (card prflow-one-tap; design note .claudedocs/e2e-prflow-one-tap/01-pr-card-design.md).
-// SHADOW ONLY: nothing here asks Dave, gates a land, writes a store or calls a model. pr-card.mjs feeds it `facts` read from GitHub (the diff, the check
+// Nothing here asks Dave, gates a land, writes a store or calls a model. With oneTap "on", pr-card.mjs saves no live card that fails this lint. It feeds it `facts` read from GitHub (the diff, the check
 // runs, bandOf) and the `card`. The model writes only `does` and `effect`; the builder wrote `title`; code fills every other field from the same facts.
 // The lint checks the texts, the files, the band, the counts, the head and the options; no rule reads `renames`, `critical` or `readAt`. Pure functions: no I/O.
 // Tests: pr-card-lint.test.mjs.
@@ -13,6 +13,11 @@
 import { countIdsIn } from './lib/holdout-ids.mjs';
 
 export const MAX_WORDS = 150;
+/**
+ * The longest Does or Effect line. Its prompt asks for at most 25 words, and an agent counts badly: 11 of the 78 cards of the test rounds had a line of 26 or 27. A limit of 25
+ * would refuse those for one word, so the lint stops the lines that are really long.
+ */
+const MAX_LINE_WORDS = 30;
 /** A surface with more files than this shows their number: nobody reads 86 names, and each name is a word of the limit. */
 const MAX_NAMES = 10;
 const MAX_RENAMES = 3;
@@ -47,6 +52,7 @@ export const mustHold = ({ band, critical, checks }) => band === 'HIGH' || band 
 const isStr = (v) => typeof v === 'string';
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isStrList = (v) => Array.isArray(v) && v.every(isStr);
 const isListOf = (v, check) => Array.isArray(v) && v.every((x) => isObj(x) && check(x));
 const hasNums = (v, keys) => isObj(v) && keys.every((k) => isNum(v[k]));
 
@@ -56,10 +62,10 @@ function shapeProblems(card) {
   const c = card.counts;
   const out = ['head', 'band', 'title', 'does', 'effect', 'readAt', 'notChecked', 'rollback'].filter((k) => !isStr(card[k])).map((k) => `field ${k} is not text`);
   if (!isNum(card.pr)) out.push('field pr is not a number');
-  if (!isListOf(card.surfaces, (s) => isStr(s.surface) && Array.isArray(s.files) && s.files.every(isStr))) out.push('field surfaces is not a list of { surface, files }');
+  if (!isListOf(card.surfaces, (s) => isStr(s.surface) && isStrList(s.files))) out.push('field surfaces is not a list of { surface, files }');
   if (!isListOf(card.renames, (r) => isStr(r.from) && isStr(r.to))) out.push('field renames is not a list of { from, to }');
-  if (!Array.isArray(card.critical) || !card.critical.every(isStr)) out.push('field critical is not a list of files');
-  if (!hasNums(c, ['files', 'plus', 'minus']) || !hasNums(c.checks, ['total', 'green']) || !(c.checks.missing ?? []).every?.(isStr) || !(c.tests === null || hasNums(c.tests, ['run', 'pass', 'fail']))) out.push('field counts is incomplete');
+  if (!isStrList(card.critical)) out.push('field critical is not a list of files');
+  if (!hasNums(c, ['files', 'plus', 'minus']) || !hasNums(c.checks, ['total', 'green']) || !isStrList(c.checks.missing ?? []) || !(c.tests === null || hasNums(c.tests, ['run', 'pass', 'fail']))) out.push('field counts is incomplete');
   if (!isObj(card.risk) || !isStr(card.risk.band)) out.push('field risk has no band');
   if (!isListOf(card.options, (o) => isStr(o.label)) || card.options.length === 0) out.push('field options is not a list of labels');
   return out;
@@ -96,7 +102,7 @@ const PATH_TOKEN = /[\w.@-]+(?:\/[\w.@-]+)+\.[A-Za-z0-9]+/g;
 const WORD = /[\w.-]*\w/g;
 const FILE_NAME = /\.(?:mjs|cjs|ts|tsx|ps1|py|sh|bat|json|jsonl|md|ya?ml|sql|toml)(?:\.template)?$/;
 /** What only code may say on a card: the risk, the state of the checks or tests, and an option. The judge reads for other wordings. */
-const CODE_CLAIM = /\brisk(?:\s+is|:)?\s+(?:low|mid|elevated|high|critical)\b|\b\d+\s*(?:(?:out\s+)?of|\/)\s*\d+\s+(?:checks|tests)\b|\bdid\s+not\s+run\s*:|\ball\s+(?:checks|tests)\s+(?:are|pass|passed)\b|\bapprove\s+and\s+merge\b|\(recommended\)|\brecommended:/i;
+export const CODE_CLAIM = /\brisk(?:\s+is|:)?\s+(?:low|mid|elevated|high|critical)\b|\b\d+\s*(?:(?:out\s+)?of|\/)\s*\d+\s+(?:checks|tests)\b|\bdid\s+not\s+run\s*:|\ball\s+(?:checks|tests)\s+(?:are|pass|passed)\b|\bapprove\s+and\s+merge\b|\(recommended\)|\brecommended:/i;
 const PR_REFERENCE = /(?:#|\bPR\s*[:#]?\s*|\bpulls?\/|\bpull\s+request\s*#?)(\d+)/gi;
 
 // ---------- rules: each one gives a message, or '' when the card keeps it ----------
@@ -136,7 +142,7 @@ const wrongBand = ({ card, facts }) => (card.band !== facts.band || card.risk.ba
 /** No test counts on both sides is right: GitHub holds none. Counts on one side only are made up or dropped. */
 function wrongCounts({ card: { counts: c }, facts, files }) {
   const testsOf = (t) => (t ? `${t.run}/${t.pass}/${t.fail}` : 'none');
-  const missingOf = (checks) => (checks?.missing ?? []).join(' ') || 'none';
+  const missingOf = (checks) => { const list = checks?.missing ?? []; return Array.isArray(list) && list.length === 0 ? 'none' : JSON.stringify(list); }; // never joined: "a b" is not a and b
   const pairs = [
     ['files', c.files, files.length], ['plus', c.plus, sumOf(files, 'additions')], ['minus', c.minus, sumOf(files, 'deletions')],
     ['tests', testsOf(c.tests), testsOf(facts.tests)], ['checks', `${c.checks.green}/${c.checks.total}`, `${facts.checks?.green}/${facts.checks?.total}`],
@@ -151,6 +157,12 @@ const missingLine = ({ card }) => (card.rollback.trim() === '' || card.notChecke
 function tooLong({ text }) {
   const words = text.split(/\s+/).filter(Boolean).length;
   return words >= MAX_WORDS ? `${words} words, the limit is under ${MAX_WORDS}` : '';
+}
+
+/** The two lines of the agent. A sign with no letter and no digit is no word. */
+function longLines({ card }) {
+  const words = (text) => text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+  return Object.entries({ Does: card.does, Effect: card.effect }).filter(([, text]) => words(text) > MAX_LINE_WORDS).map(([name, text]) => `${name} has ${words(text)} words, the limit is ${MAX_LINE_WORDS}`).join('; ');
 }
 
 const recommends = ({ card, facts }) => (mustHold(facts) && card.options.some((o) => /recommended/i.test(o.label)) ? `a ${facts.band} card that must hold has a Recommended option` : '');
@@ -171,6 +183,7 @@ const codeClaim = ({ card }) => {
 const RULES = [
   ['L1', unknownPaths], ['L2a', missingFiles], ['L2b', misplacedFiles], ['L3', wrongBand], ['L4', wrongCounts], ['L5', wrongHead],
   ['L6', missingLine], ['L7', tooLong], ['L8', recommends], ['L9', foreignIds], ['L10', codeClaim],
+  ['L11', longLines],
 ];
 
 /** Lint one card against its facts. Never throws. */
