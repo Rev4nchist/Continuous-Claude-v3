@@ -90,6 +90,9 @@ export default defineConfig({
     'session-reads.spec.ts',
     // card board-mcp-p2-app-read-only: the /board page loads the board modules at run time
     'board-view.spec.ts',
+    // card app-home-page: the item list of Home, and its sentence (the DB twin home-lane-asks-db runs in the main config)
+    'home-items.spec.ts',
+    'home-sentence.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,

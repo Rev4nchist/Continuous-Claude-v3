@@ -384,6 +384,34 @@ test('S13 the Today page prints when a tap is for, as text', () => {
 });
 
 /*
+ * Card app-home-page, test 13: the seat types how long a row is good, and code makes the time. The model types no clock time.
+ *   S14 the length does not become `until`, or it is counted from the clock of the facts, which can be hours old at the save; a typed `until` is saved; or a new
+ *       field of a row is lost
+ * The clock of the save goes in as `nowMs`: the contract does not name it.
+ */
+test('S14 a length becomes until from the clock of the save, and a typed until stops the save', (t) => {
+  const nowMs = Date.parse('2026-12-02T15:30:00.000Z'); // two and a half hours after the facts
+  const ms = (v) => (typeof v === 'string' ? Date.parse(v) : v);
+  const row = { text: 'Pick the review of the chart card', recommendation: 'Free review', id: 'review:23', kind: 'question', when: 'now', condition: 'after the tests are green' };
+  const old = { text: 'Pick the color of the chart', recommendation: 'Blue' };
+  const a = snWrite(snDir(t), { ...SN_NOTES, open_taps: [{ ...row, ends_after_hours: 6 }, old] });
+  const r = saveNotes({ ...a, nowMs });
+  assert.equal(r.code, 0, r.err);
+  const [saved, plain] = JSON.parse(fs.readFileSync(a.out, 'utf8')).open_taps;
+  assert.equal(ms(saved.until), Date.parse('2026-12-02T21:30:00.000Z'), 'six hours after the save');
+  assert.deepEqual(Object.fromEntries(Object.keys(row).map((k) => [k, saved[k]])), row, 'every field of the row is kept');
+  assert.deepEqual(plain, old, 'a row of the old form is saved as it is');
+
+  for (const until of [nowMs, '2026-12-02', 'tomorrow evening', '2026-12-02T21:30:00.000Z']) {
+    const b = snWrite(snDir(t), { ...SN_NOTES, open_taps: [{ ...row, until }] });
+    const refused = saveNotes({ ...b, nowMs });
+    assert.equal(refused.code, 1, `a typed until of ${JSON.stringify(until)}`);
+    assert.match(refused.err, /until/);
+    assert.equal(fs.existsSync(b.out), false);
+  }
+});
+
+/*
  * Card pages-today-decide-key (A2): Today shows a decide list the seat marks, the raw flagged count beside it, live held leases only,
  * the gh wording on a day with no land, the notes stamped with the facts clock, and no typed headline number that the facts hold.
  *
