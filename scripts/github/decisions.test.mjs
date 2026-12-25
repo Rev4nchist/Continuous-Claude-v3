@@ -23,7 +23,9 @@ import { mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
 
+registerTempCleanup();
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MODULE = path.join(HERE, 'lib', 'decisions.mjs');
 const load = () => import(pathToFileURL(MODULE).href);
@@ -298,7 +300,7 @@ test('D19: decisionRowRead names the card of a tap and never the git tree of a s
 
 test('D20: the built push gate takes a ship tap for the tree of the push and nothing else: a tap on a card, or a ship tap that names a card, opens no push', async () => {
   const d = await load();
-  const repo = mkdtempSync(path.join(os.tmpdir(), 'decisions-push-'));
+  const repo = makeTempDir('decisions-push-');
   const git = (...a) => { const r = spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: repo, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
   git('init', '-q', '-b', 'feat/x');
   git('remote', 'add', 'fork', 'https://github.com/Rev4nchist/Continuous-Claude-v3.git');
