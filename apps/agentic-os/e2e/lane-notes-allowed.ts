@@ -31,5 +31,5 @@ export function withoutHolder(html: string, sessionId: string, allowed: number):
 /** How many lane views of the answer this session holds. */
 export function holderViews(answer: string, sessionId: string): number {
   const body = JSON.parse(answer) as Notes;
-  return (body.laneNotes?.lanes ?? []).filter((view) => view.holder === sessionId).length;
+  return [...(body.laneNotes?.lanes ?? []), ...(body.detail?.laneNotes ?? [])].filter((view) => view.holder === sessionId).length;
 }

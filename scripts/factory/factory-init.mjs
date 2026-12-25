@@ -58,12 +58,18 @@ export function gateRefusal(text) {
   return bad ? `refusing --gate "${s}": the shell character '${bad}' is not allowed (no shell runs a gate, so put arguments in plain words)` : null;
 }
 
-/** Why a gate of a config that stays is refused, or null. Its id, command and arguments go into the CI file like a --gate text. */
+/** A word that the shell, YAML and pre-pr (no shell) all read the same way. */
+const PLAIN_WORD = /^[A-Za-z0-9_@%+,./:=-]+$/;
+
+/** Why a gate of a config that stays is refused, or null. Its id, command and arguments go into the CI file as written. */
 function keptGateRefusal(gate) {
   const args = gate.args ?? [];
   if (!Array.isArray(args) || args.some((a) => typeof a !== 'string')) return 'refusing the existing review-router.config.json: the args of a gate are not a list of texts. Nothing was written.';
   const bad = [gate.id, gate.cmd, ...args].map(gateRefusal).find((r) => r !== null);
-  return bad ? `${bad.replace('refusing --gate', 'refusing a gate of the existing review-router.config.json')}. Nothing was written.` : null;
+  if (bad) return `${bad.replace('refusing --gate', 'refusing a gate of the existing review-router.config.json')}. Nothing was written.`;
+  const plain = (w) => typeof w === 'string' && PLAIN_WORD.test(w);
+  if (/^[\w-]+$/.test(typeof gate.id === 'string' ? gate.id : '') && plain(gate.cmd) && !gate.cmd.includes('=') && args.every(plain)) return null;
+  return `refusing a gate of the existing review-router.config.json: CI would not read ${JSON.stringify([gate.id, gate.cmd, ...args])} as pre-pr does. Use plain words. Nothing was written.`;
 }
 
 /** "node --test" -> { id, cmd, args }. The command is one program, as pre-pr app mode wants (no shell runs it). */

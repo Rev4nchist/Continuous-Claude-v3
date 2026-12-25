@@ -14,10 +14,11 @@
  * The rule (card factory-migration-gate). A remote url that names the CCv3 repo, or no readable url in this script's own clone, takes
  * the CCv3 rule. Any other repo takes the app rule. No readable url in another clone is refused.
  *
- * CCv3 rule: the .sql files the PR adds in apps/agentic-os/drizzle. Database: CONTINUOUS_CLAUDE_DB_URL, then DATABASE_URL, then
+ * CCv3 rule: drizzle runs what the journal of apps/agentic-os/drizzle lists, so the new migrations are the journal entries
+ * the merge base does not have. Database: CONTINUOUS_CLAUDE_DB_URL, then DATABASE_URL, then
  * OPC_POSTGRES_URL, then the live default (same chain as lane.mjs). It reads agentic_os.__migrations (the drizzle table): each
- * new migration needs the row drizzle writes for it (the sha256 of the file text and the journal `when`). A migration that the
- * journal of the merge base lists may not be changed or deleted.
+ * new migration needs the row drizzle writes for it (the sha256 of the file text and the journal `when`). An entry of the merge
+ * base may not be changed or dropped, and its file may not be changed or deleted.
  *
  * App rule: every .sql file the PR adds, changes or deletes, anywhere. The repo's contract (appRepos on CCv3 main) says where migrations live.
  * A delete outside the folder (or under "none") passes. Refused: no contract; SQL under "none"; SQL outside the folder; a changed or deleted migration; the variable named by db_url_env not set;
@@ -112,46 +113,62 @@ function hashesOf(text) {
   return [lf, lf.replace(/\n/g, '\r\n')].map((t) => createHash('sha256').update(t).digest('hex'));
 }
 
-const journalAt = (repoPath, ref) => JSON.parse(git(repoPath, ['show', `${ref}:${JOURNAL_REL}`])).entries;
+const journalAt = (repoPath, ref) => {
+  try {
+    const { entries } = JSON.parse(git(repoPath, ['show', `${ref}:${JOURNAL_REL}`]));
+    return Array.isArray(entries) && entries.every((e) => typeof e?.tag === 'string') ? entries : null;
+  } catch { return null; }
+};
 
-/** The migration files that exist at the merge base and that the PR changes or deletes. A base with no readable journal judges every numbered file. */
-function changedOldMigrations({ head, repoPath, mergeBase }) {
+/** A journal tag becomes a file name, so only the form drizzle-kit writes passes. */
+const PLAIN_TAG = /^\d{4}_\w+$/;
+
+/** The merge base with the remote's base when the clone has it: a local main that already holds the PR's commits would hide them. */
+function mergeBaseOf({ head, repoPath, base, remote }) {
+  const tracking = `refs/remotes/${remote}/${base}`;
+  const from = remote && tryGit(repoPath, ['rev-parse', '--verify', '--quiet', tracking]) ? tracking : base;
+  return git(repoPath, ['merge-base', from, head]).trim();
+}
+
+/** The .sql files (paths) and journal entries of the merge base that the PR changes or drops. */
+function changedOldMigrations({ head, repoPath, mergeBase, before, after }) {
+  const listed = new Set(before.map((e) => e.tag.toLowerCase()));
   const parts = git(repoPath, ['diff', '--no-renames', '--name-status', '-z', mergeBase, head, '--', `:(icase)${DRIZZLE_REL}`]).split('\0');
   const touched = [];
   for (let i = 0; i + 1 < parts.length; i += 2) if (parts[i] !== 'A') touched.push(parts[i + 1]);
-  const files = addedMigrationFiles(touched);
-  if (!files.length) return [];
-  let listed = null;
-  try { listed = new Set(journalAt(repoPath, mergeBase).map((e) => e.tag.toLowerCase())); } catch { /* judged below */ }
-  return files.map((f) => f.slice(DRIZZLE_REL.length + 1)).filter((name) => listed === null || listed.has(name.slice(0, -4).toLowerCase()));
+  const files = addedMigrationFiles(touched).map((f) => f.slice(DRIZZLE_REL.length + 1)).filter((name) => listed.has(name.slice(0, -4).toLowerCase()));
+  const same = (a, b) => a.tag === b.tag && a.when === b.when && a.idx === b.idx && a.breakpoints === b.breakpoints;
+  const entries = before.filter((e) => !after.some((n) => same(e, n))).map((e) => `journal entry ${e.tag}`);
+  return [...files, ...entries];
 }
 
-/** { newMigrations, journalCount, changedOld, files } for the PR head, from git only. Throws a short message when the head is unknown. */
+/** { newMigrations, journalCount, changedOld, files } for the PR head, from git only. Throws a short message when it cannot be sure. */
 export function readPrFacts({ head, repoPath, base = 'main', remote }) {
   ensureHead({ head, repoPath, remote });
-  const mergeBase = git(repoPath, ['merge-base', base, head]).trim();
+  const mergeBase = mergeBaseOf({ head, repoPath, base, remote });
   // --no-renames: a deleted migration plus a similar new one is a rename to git, and --diff-filter=A would drop the new file.
   // :(icase): git matches the folder case-blind too, so an upper-case folder name is read
   const added = addedMigrationFiles(git(repoPath, ['diff', '--no-renames', '--name-only', '--diff-filter=A', mergeBase, head, '--', `:(icase)${DRIZZLE_REL}`]).split(/\r?\n/));
-  const changedOld = changedOldMigrations({ head, repoPath, mergeBase });
-  let entries = [];
-  let tags = [];
-  try {
-    entries = journalAt(repoPath, head);
-    tags = entries.map((e) => e.tag);
-  } catch {
-    // Fail closed: a PR that adds a numbered .sql file and has no readable journal cannot be told from a migration.
-    if (added.length) throw new Error(`the PR adds ${added.map((f) => f.split('/').pop()).join(', ')} but the journal at the head (${JOURNAL_REL}) cannot be read`);
+  const before = journalAt(repoPath, mergeBase) ?? [];
+  const after = journalAt(repoPath, head);
+  // Fail closed: with no readable journal at the head, a new .sql file or a lost journal cannot be judged.
+  if (!after && (added.length || before.length)) {
+    throw new Error(`the journal at the head (${JOURNAL_REL}) cannot be read${added.length ? ` and the PR adds ${added.map((f) => f.split('/').pop()).join(', ')}` : ''}`);
   }
-  // Only files the journal lists are migrations: 0004_down.sql is documentation.
-  // The tag in the journal is the name; the file name may differ in case.
-  const files = [];
-  for (const file of added) {
-    const name = file.slice(DRIZZLE_REL.length + 1, -4).toLowerCase();
-    const entry = entries.find((e) => e.tag.toLowerCase() === name);
-    if (entry) files.push({ tag: entry.tag, when: entry.when, hashes: hashesOf(git(repoPath, ['show', `${head}:${file}`])) });
-  }
-  return { newMigrations: files.map((f) => f.tag), journalCount: tags.length, changedOld, files };
+  const entries = after ?? [];
+  const known = new Set(before.map((e) => e.tag));
+  // The whole tree: git ls-tree matches a path case-sensitively, and the folder of a PR may differ in case.
+  const atHead = entries.length ? git(repoPath, ['ls-tree', '-r', '-z', '--name-only', head]).split('\0') : [];
+  const files = entries.filter((e) => !known.has(e.tag)).map((entry) => {
+    if (!PLAIN_TAG.test(entry.tag)) throw new Error(`the journal lists '${entry.tag}', which is not a migration name`);
+    const wanted = `${DRIZZLE_REL}/${entry.tag}.sql`.toLowerCase();
+    const found = atHead.filter((f) => f.toLowerCase() === wanted);
+    if (found.length !== 1) throw new Error(`the journal lists ${entry.tag} and the head has ${found.length} files named ${entry.tag}.sql`);
+    const [file] = found;
+    return { tag: entry.tag, when: entry.when, hashes: hashesOf(git(repoPath, ['show', `${head}:${file}`])) };
+  });
+  const changedOld = changedOldMigrations({ head, repoPath, mergeBase, before, after: entries });
+  return { newMigrations: files.map((f) => f.tag), journalCount: entries.length, changedOld, files };
 }
 
 const commonDir = (dir) => {
@@ -178,10 +195,7 @@ export function repoRuleOf(repoPath, remote) {
 /** The .sql files the PR adds, changes or deletes since the merge base: [{ status, file }]. A rename is a delete and an add. */
 function changedSql({ head, repoPath, base, remote }) {
   ensureHead({ head, repoPath, remote });
-  // The remote's base when the clone has it: a local main that already holds the PR's commits would hide them.
-  const tracking = `refs/remotes/${remote}/${base}`;
-  const from = tryGit(repoPath, ['rev-parse', '--verify', '--quiet', tracking]) ? tracking : base;
-  const mergeBase = git(repoPath, ['merge-base', from, head]).trim();
+  const mergeBase = mergeBaseOf({ head, repoPath, base, remote });
   // -z: without it git quotes a non-ASCII name, and the quoted name does not end in .sql.
   const parts = git(repoPath, ['diff', '--no-renames', '--name-status', '-z', mergeBase, head]).split('\0');
   const changes = [];
