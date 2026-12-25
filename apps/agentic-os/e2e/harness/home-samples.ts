@@ -112,7 +112,7 @@ const old = (readAt: string, count: number): HomeItem[] => Array.from({ length: 
 
 const nowSections = (at: string): HomeSection[] => [
   section('lanes', ago(at, 8), '9 in progress', ['3 next', '4 blocked', '138 later'], { scope: '3 boards' }),
-  section('sessions', at, '1 waits for you', ['9 live', '1 working', '7 went quiet today'], { state: 'question', scope: 'this computer' }),
+  section('sessions', at, '1 question for you', ['9 live', '1 working', '7 went quiet today'], { state: 'question', scope: 'this computer' }),
   section('pulls', ago(at, 9), '1 ready to merge', ['1 open', '2 landed today'], { state: 'merge', scope: 'made-up-app' }),
   section('seat', at, '2 lanes wait on it', ['live, 0 unread', '3 compacts in 24 h'], { state: 'stall' }),
   section('projects', ago(at, 17 * HOUR), '4 have no end set', ['12 projects', '5 done', '2 open'], { scope: 'daily export' }),
@@ -163,8 +163,8 @@ const BUSY = list(AT_1420, '7 questions wait, 3 pull requests can go in, and 2 t
   ],
   old: old(AT_1420, 14),
 }, [
-  section('lanes', ago(AT_1420, 8), '2 wait for you', ['15 in progress', '9 next', '11 blocked', '138 later'], { state: 'question', scope: '3 boards' }),
-  section('sessions', AT_1420, '5 wait for you', ['14 live', '6 working', '2 went quiet today'], { state: 'question' }),
+  section('lanes', ago(AT_1420, 8), '2 questions for you', ['15 in progress', '9 next', '11 blocked', '138 later'], { state: 'question', scope: '3 boards' }),
+  section('sessions', AT_1420, '5 questions for you', ['14 live', '6 working', '2 went quiet today'], { state: 'question' }),
   section('pulls', ago(AT_1420, 9), '3 ready to merge, 1 failed', ['6 open', '9 landed today'], { state: 'merge', scope: 'made-up-app' }),
   section('seat', AT_1420, '2 lanes wait on it', ['live, 11 unread', '6 compacts in 24 h'], { state: 'stall' }),
   section('projects', ago(AT_1420, 14 * HOUR), '4 have no end set', ['12 projects'], { scope: 'daily export' }),

@@ -139,23 +139,23 @@ test('3 a partial read says "at least", and with nothing found it says that not 
 });
 
 test('3b a line that counts items says "at least" too, when their source was read in part or not at all', () => {
-  // Breaks when the line of a section takes the number of its items for the whole one: the sentence says "at least 1 question", and the line below it "1 waits for you".
+  // Breaks when the line of a section takes the number of its items for the whole one: the sentence says "at least 1 question", and the line below it "1 question for you".
   const ask = { sid8: 'aaaa1111', session: 'lion', project: null, text: 'Which color?', recommend: null, sinceMs: NOW, lastSignMs: NOW };
   const mark = { board: 'x', lane: 'free', title: 'Free card', ask: 'Dave picks', sinceMs: NOW, atLeast: false, holderSid8: null };
   const stuck = { kind: 'lease-ran-out' as const, subject: 'old-card', sentence: 'It stands still.', certainty: 'sure' as const, sinceMs: NOW };
   const line = (key: string, patch: Partial<HomeSources>, facts: Partial<HomeFacts> = {}) => sectionsOf(home(patch, facts))[key].line;
-  expect(line('sessions', { asks: ok([ask], PARTIAL) })).toBe('at least 1 waits for you');
-  expect(line('sessions', { asks: ok([ask]), dialogs: { ok: false, lastOkMs: null } }), 'the dialogs were not read').toBe('at least 1 waits for you');
-  expect(line('lanes', { laneAsks: ok([mark, { ...mark, lane: 'two' }], PARTIAL) })).toBe('at least 2 wait for you');
+  expect(line('sessions', { asks: ok([ask], PARTIAL) })).toBe('at least 1 question for you');
+  expect(line('sessions', { asks: ok([ask]), dialogs: { ok: false, lastOkMs: null } }), 'the dialogs were not read').toBe('at least 1 question for you');
+  expect(line('lanes', { laneAsks: ok([mark, { ...mark, lane: 'two' }], PARTIAL) })).toBe('at least 2 questions for you');
   expect(line('pulls', { pulls: ok([pull(17)], PARTIAL) })).toBe('at least 1 ready to merge');
   expect(line('lanes', { stalls: ok([stuck], PARTIAL) })).toBe('at least 1 stuck');
-  expect(line('sessions', { asks: ok([ask]) }, { sessions: ok({ live: 9, working: 5, quiet: 6 }, PARTIAL) }), 'the fact of the section').toBe('at least 1 waits for you');
+  expect(line('sessions', { asks: ok([ask]) }, { sessions: ok({ live: 9, working: 5, quiet: 6 }, PARTIAL) }), 'the fact of the section').toBe('at least 1 question for you');
   // Two sources in one line: only the number that can be too low says so.
   const failed = { kind: 'ci-failed' as const, subject: 'PR 18', sentence: 'A check failed.', certainty: 'sure' as const, sinceMs: NOW };
   expect(line('pulls', { pulls: ok([pull(17)]), stalls: ok([failed], PARTIAL) })).toBe('1 ready to merge, at least 1 failed');
   expect(line('pulls', { pulls: ok([pull(17)], PARTIAL), stalls: ok([failed]) })).toBe('at least 1 ready to merge, 1 failed');
   // Control: a whole read, and a source that gives nothing to this line.
-  expect(line('sessions', { asks: ok([ask]), laneAsks: ok([], PARTIAL) })).toBe('1 waits for you');
+  expect(line('sessions', { asks: ok([ask]), laneAsks: ok([], PARTIAL) })).toBe('1 question for you');
 });
 
 const UNREAD = { ok: false as const, lastOkMs: null };
@@ -283,6 +283,13 @@ test('9b a lane that waits only because of its reminder waits since the reminder
   expect(await startOf([[1, nothing], [5, asks]], 9), 'until one hour ago it asked something else').toEqual([REMINDER, 1, false]);
   expect(await startOf([[3, nothing]], null), 'no due time: the first note').toEqual([REMINDER, 3, false]);
   expect(await startOf([[3, asks], [300, asks]], 2), 'control: the note asks, and the reminder changes nothing').toEqual(['Dave picks the color', 300, false]);
+});
+
+test('6b the line of a section counts questions and says so, also when one session asks three', () => {
+  // Breaks when the words leave out what is counted: "Sessions: 3 wait for you" reads as three sessions.
+  const ask = (text: string) => ({ sid8: 'aaaa1111', session: 'lion', project: null, text, recommend: null, sinceMs: NOW, lastSignMs: NOW });
+  const view = home({ asks: ok(['Which color?', 'Which size?', 'Which day?'].map(ask)), typed: ok([typedRow({ id: 'pick-day', kind: 'question' })]) });
+  expect([sectionsOf(view).sessions.line, sectionsOf(view).seat.line]).toEqual(['3 questions for you', '1 question for you']);
 });
 
 test('6 the line Sessions says in plain words which sessions went quiet', () => {
