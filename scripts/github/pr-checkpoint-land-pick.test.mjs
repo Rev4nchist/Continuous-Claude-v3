@@ -488,6 +488,9 @@ test('LP27: a title that is reworded after the pick "No review, land when READY"
 
 test('LP28: the brief of the mod knows the card questions of both scripts by the first line of the card and by their labels, so it does not store the tap a second time; with one other label or another first line it does', async () => {
   const { landSpec } = await import(pathToFileURL(path.join(HERE, 'ship-ask.mjs')).href);
+  const { cardText } = await import(pathToFileURL(path.join(HERE, 'pr-card-lint.mjs')).href);
+  const none = { title: '', does: '', effect: '', surfaces: [], renames: [], critical: [], counts: { files: 0, plus: 0, minus: 0, tests: null, checks: { total: 0, green: 0 } }, readAt: NOW, notChecked: '', rollback: '', options: [] };
+  assert.equal(cardText({ ...none, pr: PR, head: HEAD, risk: { band: BAND } }).split('\n')[0], CARD_TEXT.split('\n')[0], 'control: the first line of this test is the one that the script writes');
   const t = setup({ oneTap: 'on' });
   saveCard(t);
   const review = t.ask();

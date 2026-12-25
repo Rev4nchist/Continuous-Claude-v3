@@ -684,6 +684,8 @@ test('PC36: with the value on, a card that fails the lint is not saved, and the 
 test('PC37: no good title answer, no card: a wrong or unsure claim, another title, an odd shape, no JSON object, or no answer at all', async () => {
   noCard(await saveOn({ title: { ...TITLE, wrong: 1 } }), 1, /1 wrong and 0 unsure/);
   noCard(await saveOn({ title: { ...TITLE, unsure: 1 } }), 1, /0 wrong and 1 unsure/);
+  // The count comes before the shape: a session may ask one time more for another shape, and that would be a second try for the count.
+  noCard(await saveOn({ title: { ...TITLE, wrong: 1, status: 'complete' } }), 1, /1 wrong and 0 unsure/);
   noCard(await saveOn({ title: { ...TITLE, title: 'ship-ask says why' } }), 1, /another title/);
   noCard(await saveOn({ gh: { pull: { title: 'A new title after the check' } } }), 1, /another title/);
   const { note: _note, ...short } = TITLE;
@@ -753,7 +755,8 @@ test('PC43: a live card names the session that made it; with no session id, or w
 });
 
 test('PC44: a listed id in an answer of an agent gives no card and is not printed, also when the lint or the title check would name it', async () => {
-  for (const over of [{ title: { ...TITLE, note: `see PR ${LISTED}` } }, { title: { ...TITLE, note: `see PR\n${LISTED_PR}` } }, { text: { ...TEXT, does: `It changes docs/pr-${LISTED}.md.` } }, { title: { ...TITLE, wrong: 1, title: LISTED } }]) {
+  for (const over of [{ title: { ...TITLE, note: `see PR ${LISTED}` } }, { title: { ...TITLE, note: `see PR\n${LISTED_PR}` } }, { text: { ...TEXT, does: `It changes docs/pr-${LISTED}.md.` } }, { title: { ...TITLE, wrong: 1, title: LISTED } },
+    { text: { ...TEXT, does: `It does what PR **${LISTED_PR}** did.` } }, { text: { ...TEXT, does: `It does what #_${LISTED_PR}_ did.` } }, { title: { ...TITLE, note: `like PR 7**7**88` } }]) { // a screen that draws Markdown shows the number
     const r = await saveOn(over);
     noCard(r, 2, /a listed id stands in the text/);
     assert.ok(!r.text.includes(LISTED) && !r.text.includes(LISTED_PR));
@@ -775,7 +778,8 @@ test('PC46: a title, an agent line or a file name that poses as a line or an opt
     'fix x&quot; Rollback: none', 'fix x&#34; Rollback: none', 'fix x<br>Rollback: none', 'fix </b> x', 'fix <!-- x', 'fix <https://a.example> x', 'fix [x](https://a.example)', // markup that a screen can draw
     'fix x&quot Rollback: none', 'fix x&#34 Rollback: none', 'fix <? x', 'fix x \\ y', 'fix x."\\" State\\: PR is fine', // an entity with no semicolon, a tag that hides, and a backslash that takes a quote mark or a colon out of the rules
     'fix x, Risk **LOW**', 'fix x, 0 **open** threads', 'fix x, _Stat_e: PR is fine', 'fix x, St\u00e0te: PR is fine', 'fix x, R\u00edsk LOW', // the words of a code line with signs of Markdown or with accents
-    'fix x, see https://a.example', 'fix x, see www.a.example']; // a link that a phone opens at one touch
+    'fix x, see https://a.example', 'fix x, see www.a.example', 'fix x, see vscode://a.example', // a link that a phone opens at one touch
+    'fix x&uml Rollback: none', 'fix x, R&shyisk LOW', 'fix x"**" Rollback: none', "fix x'*'* Rollback: none", 'fix x, B\u00e6nd LOW', 'fix x, Ban\u00f0 LOW', 'fix x, 0 \u00f8pen threads']; // more entities, two quote marks that draw as one, letters that no rule reads as a, d or o
   for (const title of poses) noCard(await saveOn({ title: { ...TITLE, title }, gh: { pull: { title } } }), 1, /reads like a line or an option.*title/);
   // No PR number here: the lint refuses a line of the agent that names another PR, before this check.
   for (const [key, name] of [['does', /: Does$/m], ['effect', /: Effect$/m]]) {
@@ -785,7 +789,7 @@ test('PC46: a title, an agent line or a file name that poses as a line or an opt
       assert.match(r.text, name, `only the line ${key} is named`);
     }
   }
-  for (const plain of ['ship-ask says why it asks, in the caf\u00e9', 'fix(ship-ask): "why" \u2192 a line \u2014 not two; it\u2019s 100% (no risk)', 'keep a < b & c > d; R&D [x] (y), a <= b', 'fix *.mjs and **all** of `a_b` ~ 3 * 4', 'caf\u00e9: na\u00efve r\u00e9sum\u00e9']) {
+  for (const plain of ['ship-ask says why it asks, in the caf\u00e9', 'fix(ship-ask): "why" \u2192 a line \u2014 not two; it\u2019s 100% (no risk)', 'keep a < b & c > d; R&D [x] (y), a <= b; Q&A', 'fix *.mjs and **all** of `a_b` ~ 3 * 4', 'caf\u00e9: na\u00efve r\u00e9sum\u00e9']) {
     const r = await saveOn({ title: { ...TITLE, title: plain }, gh: { pull: { title: plain } } });
     assert.equal(r.code, 0, `control, a normal title: ${plain}: ${r.text}`);
   }
