@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { register } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +9,9 @@ import { buildHome } from '../src/lib/home-items';
 import { sessionWaits, toDialogs } from '../src/lib/home-sessions';
 import type { HomeFacts, HomeRead, HomeSources, HomeTyped, HomeView, TapAnswer } from '../src/lib/home-types';
 import { parseStepFields } from '../src/lib/open-question';
+import { buildWaitingList, textHash } from '../src/lib/waiting-list';
 import { readAnswers } from '../src/server/sources/tap-log';
+import { IDS } from './listed-id-fixtures';
 
 /**
  * Card app-home-page, step 3: the corrections of the list behind the Home page (section 3 of the build contract). PURE: no server, no database.
@@ -18,6 +20,7 @@ import { readAnswers } from '../src/server/sources/tap-log';
  *   1 an answer closes a row while nobody knows if the question was asked again
  *   2 a dialog with four questions reads as one question, or a value that is no number of questions goes into the sentence
  *   3 a line of a section takes a partial read for a whole one: "none open", "nothing planned", "0 ..." or a number with no "at least"
+ *   4 the rows of the seat vanish at the start of a new day; or they come back as rows of today, stand twice, or stay after their answer
  *   6 the line Sessions says "quiet", with no word of when or of how that differs from "live"
  */
 
@@ -35,7 +38,7 @@ const FACTS: HomeFacts = {
   seat: ok({ live: true, unread: 0, compactsIn24h: 1 }), projects: ok({ total: 12, open: 2, done: 5, noEnd: 1 }), spend: ok({ weekPct: 40, resetsAtMs: NOW + DAY }), clock: ok([]),
 };
 const home = (patch: Partial<HomeSources> = {}, facts: Partial<HomeFacts> = {}, mask = plain): HomeView => buildHome({
-  nowMs: NOW, feedRepo: REPO, asks: ok([]), dialogs: ok([]), laneAsks: ok([]), typed: ok([]), finish: ok([]), pulls: ok([]), taps: ok([]), reminders: ok([]), stalls: ok([]),
+  nowMs: NOW, feedRepo: REPO, asks: ok([]), dialogs: ok([]), laneAsks: ok([]), typed: ok([]), olderTyped: null, finish: ok([]), pulls: ok([]), taps: ok([]), reminders: ok([]), stalls: ok([]),
   silent: [], facts: { ...FACTS, ...facts }, ...patch,
 }, mask);
 
@@ -142,6 +145,76 @@ test('3 a partial read says "at least", and with nothing found it says that not 
   // Control: a whole read names a zero.
   const whole = sectionsOf(home({}, { pulls: ok({ open: 0, landedToday: 0 }), clock: ok([]), lanes: ok({ boards: 1, inProgress: 0, next: 0, blocked: 0, later: 1 }) }));
   expect([whole.pulls, whole.clock, whole.lanes].map(({ line, more }) => [line, more])).toEqual([['none open', ['0 landed today']], ['nothing planned', []], ['0 in progress', ['0 next', '0 blocked', '1 later']]]);
+});
+
+const UNREAD = { ok: false as const, lastOkMs: null };
+const FACTS_DAY = { day: { date: '2026-12-25' } };
+const OLD_TAPS = [{ text: 'Pick the review', recommendation: 'Free review', id: 'review:18', kind: 'question' }, { text: 'Read the plan' }];
+
+test('4a the list of the seat from an earlier day stands apart, and the group stays not checked', () => {
+  // Breaks when notes of an earlier day are dropped, when they count as the notes of today, or when a later day or no day passes as an earlier one.
+  const groupOf = (facts: unknown, day: unknown, open_taps: unknown = OLD_TAPS) => {
+    const list = buildWaitingList({ facts, notes: { day, open_taps }, decisions: null });
+    return { ...list.groups.find(({ id }) => id === 'open-taps'), total: list.total };
+  };
+  for (const day of ['2026-12-24', '2025-12-25']) {
+    expect(groupOf(FACTS_DAY, day), day).toMatchObject({ checked: false, items: [], total: 0, older: { day, items: [
+      { id: 'review:18', title: 'Pick the review', recommended: 'Free review', kind: 'question' }, { id: `typed:${textHash('Read the plan')}`, title: 'Read the plan' },
+    ] } });
+  }
+  expect(groupOf(FACTS_DAY, '2026-12-25')).toMatchObject({ checked: true, total: 2, older: null });
+  for (const day of ['2026-12-26', undefined, null, 'yesterday', 20261224, '2026-12-24T00:00:00Z']) expect(groupOf(FACTS_DAY, day), String(day)).toMatchObject({ checked: false, older: null });
+  for (const facts of [null, {}, { day: {} }]) expect(groupOf(facts, '2026-12-24').older, 'nothing says which day it is').toBeNull();
+  expect(groupOf(FACTS_DAY, '2026-12-24', 'no list').older).toBeNull();
+});
+
+test('4b the rows of an earlier day are old marks, each with its own id, and nothing counts them', () => {
+  // Breaks when a row of yesterday is a question or a to-do of today, when the problem line says "not read yet", or when the groups read as whole.
+  const olderTyped = { day: '2026-12-24', rows: [typedRow({ id: 'todo:x', kind: 'todo', when: 'now' }), typedRow({ id: 'pick-day', text: 'Pick a day', kind: 'question', recommend: 'Friday' })] };
+  const view = home({ typed: UNREAD, olderTyped });
+  expect(view.groups.flatMap(({ items }) => items).map(({ id, kind, sentence, recommend, section }) => [id, kind, sentence, recommend, section])).toEqual([
+    ['todo:x', 'old', 'Look at it.', null, 'seat'], ['pick-day', 'old', 'Pick a day', 'Friday', 'seat'],
+  ]);
+  expect(statesOf(view)).toEqual({ question: 'part', merge: 'ok', todo: 'part', stall: 'ok', old: 'part' });
+  expect(view.problems).toEqual([{ name: 'The list of the seat', text: 'of 24 December' }]);
+  expect(view.sentence).toBe('No question found, but not everything was read.');
+  expect(home({ typed: UNREAD }).problems, 'with no older list the line stays').toEqual([{ name: 'The list of the seat', text: 'not read yet' }]);
+  // These rows are the only thing that was read: a number beside them is no secret.
+  const alone = home({ typed: UNREAD, olderTyped, asks: UNREAD, dialogs: UNREAD, laneAsks: UNREAD, finish: UNREAD }).groups[4];
+  expect([alone.state, alone.count, alone.items.length]).toEqual(['part', 2, 2]);
+});
+
+test('4c a row of an earlier day goes with its answer, and stands once beside its pull request', () => {
+  // Breaks when an answered question of yesterday comes back in the morning, or when land:17 stands as a merge and as an old mark too.
+  const rows = [typedRow({ id: 'review:18', kind: 'question' }), typedRow({ id: 'land:17', text: 'Land the chart card', recommend: 'Land it' })];
+  const answer: TapAnswer = { step: 'review', repo: REPO, pr: 18, head: HEAD, label: 'Free review', atMs: NOW - HOUR };
+  const view = home({ typed: UNREAD, olderTyped: { day: '2026-12-24', rows }, pulls: ok([pull(17), pull(18, false)]), taps: ok([answer]) });
+  expect(view.groups.flatMap(({ items }) => items).map(({ id, kind, detail, recommend }) => [id, kind, detail, recommend])).toEqual([
+    // The words of yesterday stay with their day. They are no recommendation for the pull request of today.
+    ['land:17', 'merge', 'The list of 24 December: Land the chart card (recommended: Land it)', null],
+  ]);
+  expect(placeOf(home({ typed: UNREAD, olderTyped: { day: '2026-12-24', rows }, pulls: ok([pull(18, false)]) }), 'review:18'), 'control: no answer').toBe('old');
+});
+
+/** The answer of the server, with files in an own folder. No database answers here, so the lanes and the sessions are not looked up. */
+async function serverHome(files: Record<string, unknown>): Promise<HomeView> {
+  withServerFiles();
+  return withDir((dir) => {
+    for (const name of ['state', 'names', 'dash', 'pages', 'taps']) mkdirSync(join(dir, name));
+    for (const [name, value] of Object.entries(files)) writeFileSync(join(dir, name), JSON.stringify(value));
+    return withEnv({
+      AGENTIC_OS_DATABASE_URL: 'postgresql://nobody@127.0.0.1:1/none', AGENTIC_OS_STATE_DIR: join(dir, 'state'), AGENTIC_OS_IDENTITY_DIR: join(dir, 'names'),
+      AGENTIC_OS_LANE_DASH_DIR: join(dir, 'dash'), AGENTIC_OS_PAGES_DIR: join(dir, 'pages'), AGENTIC_OS_DECISIONS_FILE: join(dir, 'taps', 'store.json'),
+    }, async () => (await import('../src/server/queries/home')).getHomeView(NOW, { ok: true, ids: IDS }));
+  });
+}
+
+test('4d the server gives the list of the seat from an earlier day', async () => {
+  // Breaks when home.ts does not hand the older rows on.
+  test.setTimeout(60_000);
+  const view = await serverHome({ 'pages/facts.json': FACTS_DAY, 'pages/today-notes.json': { day: '2026-12-24', open_taps: OLD_TAPS } });
+  expect(placeOf(view, 'review:18')).toBe('old');
+  expect(view.problems).toContainEqual({ name: 'The list of the seat', text: 'of 24 December' });
 });
 
 test('6 the line Sessions says in plain words which sessions went quiet', () => {
