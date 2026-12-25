@@ -1007,8 +1007,8 @@ describe('G4 the model writes the store', () => {
       expect(denied(bash(`cat ${file}`)), file).toBe(false);
     }
     const log = 'C:/Users/dave/.claude/logs/guard-decisions.jsonl';
-    // A copy out only reads the file; a copy onto it, and inline code that can write, are writes.
-    for (const file of [reservations, log]) expect(denied(bash(`cp ${file} /tmp/copy.json`)), file).toBe(false);
+    // A copy is judged as a write in both directions (as for the GO store): a shell reader of copy forms is too easy to fool.
+    for (const file of [reservations, log]) expect(denied(bash(`cp ${file} /tmp/copy.json`)), file).toBe(true);
     expect(denied(bash(`cp /tmp/copy.json ${log}`))).toBe(true);
     expect(denied(bash(`node -e "require('fs').createWriteStream('${log}',{flags:'a'}).end('x')"`))).toBe(true);
     expect(denied(bash(`node -e "console.log(require('fs').readFileSync('${log}','utf8'))"`))).toBe(false);
