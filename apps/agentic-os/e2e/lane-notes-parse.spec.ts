@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { maskSnapshot } from '../src/lib/snapshot-mask';
+import { holderViews, outsideLaneNotes, withoutHolder } from './lane-notes-allowed';
 import {
   NOTE_TEXT_LIMIT,
   buildLaneNotes,
@@ -197,5 +198,42 @@ test.describe('buildLaneNotes', () => {
     const views = buildLaneNotes([row({ id: 'a', owner_session_id: 's1' }), row({ id: 'b', owner_session_id: 's2' })]);
     expect(laneNotesForSession(views, 's2').map((v) => v.lane)).toEqual(['b']);
     expect(laneNotesForSession(views, 'nobody')).toEqual([]);
+  });
+});
+
+test.describe('the allowed fields of the lane notes (card checks-fail-closed)', () => {
+  const SID = '5e5e5e5e-0000-4000-8000-0123456789ab';
+  const CANARY = 'ALLOWED_CANARY_44e1';
+  const view = { lane: 'a', holder: SID, band: null, noteAt: null, parse: 'ok', waitsOn: CANARY, next: CANARY };
+
+  test('B8 the holder id and the WAITS ON and NEXT texts of a lane view are taken out, in the feed and in the detail', () => {
+    // Breaks when one of the three fields stays, so the browser specs fail on the allowed place.
+    const rest = outsideLaneNotes(JSON.stringify({ laneNotes: { status: 'ok', lanes: [view] }, detail: { laneNotes: [view] } }));
+    expect(rest).not.toContain(SID);
+    expect(rest).not.toContain(CANARY);
+  });
+
+  test('B9 the same id or text in any other field stays', () => {
+    // Breaks when the whole feed, the whole view or every field with the value is taken out.
+    const elsewhere = [
+      { stalls: [{ subject: SID, sentence: CANARY }] },
+      { laneNotes: { status: 'ok', lanes: [{ ...view, lane: `${SID} ${CANARY}` }] } },
+      { laneNotes: { status: 'ok', lanes: [view], holder: SID, waitsOn: CANARY } },
+    ];
+    for (const body of elsewhere) {
+      const rest = outsideLaneNotes(JSON.stringify(body));
+      expect(rest).toContain(SID);
+      expect(rest).toContain(CANARY);
+    }
+  });
+
+  test('B10 the page text loses only as many holder fields as the answer has', () => {
+    // Breaks when every match goes, or when the id is taken out of a field that is not holder.
+    const answer = JSON.stringify({ laneNotes: { status: 'ok', lanes: [view] } });
+    expect(holderViews(answer, SID)).toBe(1);
+    const escaped = `\\"holder\\":\\"${SID}\\"`;
+    expect(withoutHolder(escaped, SID, 1)).toBe('');
+    expect(withoutHolder(`${escaped} ${escaped}`, SID, 1)).toContain(SID);
+    expect(withoutHolder(`"owner":"${SID}"`, SID, 1)).toContain(SID);
   });
 });
