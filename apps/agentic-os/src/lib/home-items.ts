@@ -152,9 +152,12 @@ function mergeRow(pull: HomePull, typed: HomeTyped[], oldNotes: string[], { feed
   });
 }
 
+/** An automatic id: the hash of the raw text, and a number when two rows have the same text (waiting-list.ts). The seat can type no id of this form with a number. */
+const AUTO_ID = /^typed:[0-9a-f]{8}(?::\d+)?$/;
+
 /** The id that the seat typed, else the hash of the cleaned text. Every number in a typed id is asked as the number of a pull request. */
 function typedId({ id, text }: HomeTyped, make: Maker): { id: string; hidden: boolean } {
-  if (id.startsWith('typed:')) return { id: `typed:${make.hashOf(text)}`, hidden: false };
+  if (AUTO_ID.test(id)) return { id: `typed:${make.hashOf(text)}`, hidden: false };
   const shown = id.split(':').map((part) => make.write(part).replace(/\d+/g, make.numberOf)).join(':');
   return { id: shown, hidden: shown !== id };
 }
