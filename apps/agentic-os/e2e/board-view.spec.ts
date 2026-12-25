@@ -608,7 +608,14 @@ test('28 a session name is not read through a link', async () => {
   try {
     write(sid(1), { name: 'lion' });
     writeFileSync(join(dir, 'other-file.txt'), JSON.stringify({ name: 'not a session' }));
-    symlinkSync(join(dir, 'other-file.txt'), join(dir, `${sid(2)}.json`), 'file');
+    let linked = true;
+    try {
+      symlinkSync(join(dir, 'other-file.txt'), join(dir, `${sid(2)}.json`), 'file');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+      linked = false;
+    }
+    test.skip(!linked, 'Creating a symbolic link needs a privilege this account lacks (EPERM).');
     expect([read(sid(1)), read(sid(2)) ?? null]).toEqual(['lion', null]);
   } finally {
     remove();
