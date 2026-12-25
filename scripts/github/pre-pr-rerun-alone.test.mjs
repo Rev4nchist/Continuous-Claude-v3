@@ -404,7 +404,7 @@ test('CM5: the alone run of a cases file may use the whole time of the alone run
   const first = { status: 'FAIL', detail: 'exit 1: x', notes: [], output: failTap(dir, ['scripts/skills/x.cases.mjs']).stdout };
   const calls = [];
   await rerunAlone({ gate, first, root: dir, exec: (spec) => { calls.push(spec); return PASS_TAP; }, limits: { fileMs: 1_000, totalMs: 60_000 } });
-  assert.ok(calls[0].timeoutMs > 1_000, `${calls[0].timeoutMs} ms`);
+  assert.ok(calls[0].timeoutMs > 1_000 && calls[0].timeoutMs <= 60_000, `${calls[0].timeoutMs} ms`);
 });
 
 test('CM2: a row of a cases file that fails alone too stays REAL', async () => {
