@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { spawnSync } from 'child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { appendFileSync, cpSync, mkdirSync,mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 
@@ -92,12 +92,21 @@ interface Fixture {
 
 let dirs: string[] = [];
 
-/** A repo with main and refs/remotes/fork/main at one base commit (REVIEW.md with `globs`, one seed file), then branch `feature`. */
-function makeRepo(opts: { globs?: string[] | null; baseFiles?: Record<string, string>; remote?: string | null } = {}): Fixture {
-  const top = mkdtempSync(join(tmpdir(), 'cr-ak-'));
-  dirs.push(top);
-  const root = join(top, 'repo');
-  mkdirSync(root);
+type RepoOpts = { globs?: string[] | null; baseFiles?: Record<string, string>; remote?: string | null };
+
+// The start repository of each set of options is built once for this file and then copied: git programs wait for each other when many tests run at once.
+// Two repositories with the same options have the same commit ids. A test that needs two different ids commits in one of them.
+const builtRepos = new Map<string, { root: string; base: string }>();
+let builtTops: string[] = [];
+afterAll(() => {
+  for (const d of builtTops) rmSync(d, { recursive: true, force: true });
+  builtTops = [];
+  builtRepos.clear();
+});
+
+function buildRepo(opts: RepoOpts): { root: string; base: string } {
+  const root = mkdtempSync(join(tmpdir(), 'cr-built-'));
+  builtTops.push(root);
   git(root, ['init', '-q', '-b', 'main']);
   git(root, ['config', 'user.name', 'Test']);
   git(root, ['config', 'user.email', 'test@example.invalid']);
@@ -109,6 +118,23 @@ function makeRepo(opts: { globs?: string[] | null; baseFiles?: Record<string, st
   const base = commit(root, 'base');
   git(root, ['update-ref', 'refs/remotes/fork/main', base]);
   git(root, ['checkout', '-q', '-b', 'feature']);
+  return { root, base };
+}
+
+/** A repo with main and refs/remotes/fork/main at one base commit (REVIEW.md with `globs`, one seed file), then branch `feature`. */
+function makeRepo(opts: RepoOpts = {}): Fixture {
+  // null and undefined stay apart: JSON.stringify drops an undefined key and keeps a null one.
+  const key = JSON.stringify([opts.globs, opts.baseFiles, opts.remote]) + `|${opts.globs === null}|${opts.remote === null}`;
+  let built = builtRepos.get(key);
+  if (!built) {
+    built = buildRepo(opts);
+    builtRepos.set(key, built);
+  }
+  const { base } = built;
+  const top = mkdtempSync(join(tmpdir(), 'cr-ak-'));
+  dirs.push(top);
+  const root = join(top, 'repo');
+  cpSync(built.root, root, { recursive: true });
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     CCV3_CODERABBIT_GUARD_STATE: join(top, 'state.json'),
