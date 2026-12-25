@@ -332,7 +332,9 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
     ].join('\n'));
     return ['--require', file];
   };
-  const denied = (rows, hook = gate, nodeArgs = () => []) => {
+  // The two texts of the gate for a read that ran out of time. Every other deny is a deny of a rule.
+  const CLOCK = /the time of the hook ran out before its reads could run|could not verify Dave's tap \(spawnSync .* ETIMEDOUT\)/;
+  const denied = (rows, hook = gate, nodeArgs = () => [], tries = 1) => {
     fresh();
     for (const [step, value] of rows) {
       const key = step === 'ship' ? d.decisionKey({ branch: 'feat/x' }) : KEY;
@@ -341,9 +343,14 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
     }
     const payload = { session_id: '45a61c13-7739-4f3e-b80f-55c082105b49', cwd: repo, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push fork feat/x' } };
     const { CLAUDE_AGENT_ID: _agent, ...env } = process.env; // a push of a subagent is judged by another rule
-    const r = spawnSync(process.execPath, [...nodeArgs(1), hook], { cwd: repo, input: JSON.stringify(payload), encoding: 'utf8', env });
+    const r = spawnSync(process.execPath, [...nodeArgs(tries), hook], { cwd: repo, input: JSON.stringify(payload), encoding: 'utf8', env });
     assert.deepEqual([r.error, r.status], [undefined, 0], `the gate did not run: ${r.stderr}`); // a gate that stops gives no answer, and no answer reads as "allowed"
-    return /"permissionDecision":\s*"deny"/.test(r.stdout);
+    if (!/"permissionDecision":\s*"deny"/.test(r.stdout)) return false;
+    if (!CLOCK.test(r.stdout)) return true;
+    const why = /"permissionDecisionReason":\s*"((?:[^"\\]|\\.)*)"/.exec(r.stdout)?.[1] ?? r.stdout;
+    console.error(`D20: a deny of the clock, try ${tries} of 3: ${why}`);
+    assert.ok(tries < 3, `3 tries ended on the clock: ${why}`);
+    return denied(rows, hook, nodeArgs, tries + 1);
   };
   assert.throws(() => denied([['ship', tree]], path.join(repo, 'no-gate.mjs')), /the gate did not run/, 'a gate that is not there is no "allowed"');
   assert.equal(denied([['ship', tree]]), false, 'control: a ship tap for this tree opens the push');

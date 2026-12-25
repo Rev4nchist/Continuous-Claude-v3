@@ -151,6 +151,15 @@ export function tokenize(line) {
   return out;
 }
 
+/** The retry count and the test time limit of pre-pr.mjs and ccv3-checks.yml (C76). The verbose reporter is the one that names a retried test. */
+const HOOKS_VITEST_OPTIONS = ['--retry=2', '--testTimeout=30000', '--reporter=verbose'];
+
+/** The line for tests that passed only on a retry: with retries alone such a pass is silent. */
+function retryNote(res) {
+  const names = String(res.stdout ?? '').replace(/\x1b\[[0-9;]*m/g, '').split('\n').filter((l) => /^\s*✓ .*\(retry x\d+\)/.test(l)).map((l) => l.replace(/^\s*✓\s*/, '').trim());
+  return names.length ? `${names.length} test(s) passed only on a retry: ${names.join('; ').slice(0, 600)}` : '';
+}
+
 /**
  * vitest for the throwaway tree. The tree has no node_modules of its own: the hooks packages are reached through the shared store link
  * (<repo>/.claude/worktrees/node_modules), one folder above the tree. Look there and nowhere else: a vitest the PR put inside the tree
@@ -179,7 +188,7 @@ export function planChecks(changed, tree, deps = {}) {
     if (tests.length) {
       const vitest = findVitest(tree);
       if (!vitest) throw new Error(`vitest not found from ${join(tree, '.claude', 'hooks')} up to ${dirname(tree)} (the shared store link .claude/worktrees/node_modules is missing: run scripts/worktree/shared-deps.mjs --check)`);
-      checks.push({ name: 'vitest on changed hook tests', argv: [process.execPath, vitest, 'run', ...tests.map((f) => f.replace(/^\.claude\/hooks\//i, ''))], cwd: join(tree, '.claude', 'hooks') });
+      checks.push({ name: 'vitest on changed hook tests', argv: [process.execPath, vitest, 'run', ...HOOKS_VITEST_OPTIONS, ...tests.map((f) => f.replace(/^\.claude\/hooks\//i, ''))], cwd: join(tree, '.claude', 'hooks'), note: retryNote });
     }
   }
   const nodeTests = changed.filter((f) => /\.test\.mjs$/i.test(f) && present(f));
@@ -388,7 +397,7 @@ export function runOne(check, timeoutSec, runEnv = {}, testSpawn = undefined) {
   }
   try { check.cleanup?.(doubt); } catch { /* a temp folder left behind is harmless */ }
   if (verdict) return { ok: verdict.ok, timedOut: false, status: res.status, tail: verdict.tail || tail, error: '', doubt };
-  return { ok: !timedOut && res.status === 0 && !res.error, timedOut, status: res.status, tail, error: res.error && !timedOut ? res.error.message : '', doubt };
+  return { ok: !timedOut && res.status === 0 && !res.error, timedOut, status: res.status, tail, error: res.error && !timedOut ? res.error.message : '', doubt, note: check.note?.(res) ?? '' };
 }
 
 /**
@@ -465,13 +474,15 @@ export function runCombinedCheck(opts, deps = {}) {
     }
     if (!checks.length) return (result = refuse(`checks_run 0: the PR changes code and no check applies, so no check ran (code files: ${changed.filter(isCode).slice(0, 5).join(', ')}). A pass with nothing run is not a pass`, { checksRun: 0 }));
     let run = 0;
+    const notes = [];
     for (const check of checks) {
       const one = runOne(check, timeoutSec, opts.runTemp?.env ?? {}, deps.spawn);
       run += 1;
       if (one.timedOut) return (result = refuse(`check "${check.name}" timed out after ${timeoutSec} s on the merged tree of ${short(baseSha)} and ${short(headFull)}`, { checksRun: run, tempDoubt: true })); // a grandchild may still write to the run Temp
       if (!one.ok) return (result = refuse(`check failed on the merged tree of ${remote}/${base} ${short(baseSha)} and the PR head ${short(headFull)}: "${check.name}" (exit ${one.status ?? one.error}) ${one.tail}`.trim(), { checksRun: run, ...(one.doubt ? { tempDoubt: true } : {}) }));
+      if (one.note) notes.push(one.note);
     }
-    return (result = finish({ ok: true, code: 0, checksRun: run, message: `combined check: PASS (${run} check(s) on the merged tree of ${remote}/${base} ${short(baseSha)} and ${short(headFull)})` }));
+    return (result = finish({ ok: true, code: 0, checksRun: run, message: `combined check: PASS (${run} check(s) on the merged tree of ${remote}/${base} ${short(baseSha)} and ${short(headFull)})${notes.map((n) => ` [${n}]`).join('')}` }));
   } catch (err) {
     return (result = cannot(String(err.message).split('\n')[0]));
   } finally {
