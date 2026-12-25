@@ -58,6 +58,12 @@ export function gateRefusal(text) {
   return bad ? `refusing --gate "${s}": the shell character '${bad}' is not allowed (no shell runs a gate, so put arguments in plain words)` : null;
 }
 
+/** Words that only a shell can run: CI would pass them, pre-pr (no shell) cannot start them. */
+const SHELL_WORDS = new Set(['.', ':', 'source', 'cd', 'eval', 'exec', 'exit', 'export', 'read', 'return', 'set', 'shift', 'trap', 'ulimit', 'umask', 'unset', 'wait']);
+
+/** Why the command of a gate is refused, or null. */
+const shellWordRefusal = (cmd) => (SHELL_WORDS.has(cmd) ? `refusing the gate command '${cmd}': only a shell has it, so pre-pr cannot start it. Use a program` : null);
+
 /** A word that the shell, YAML and pre-pr (no shell) all read the same way. */
 const PLAIN_WORD = /^[A-Za-z0-9_@%+,./:=-]+$/;
 
@@ -67,6 +73,8 @@ function keptGateRefusal(gate) {
   if (!Array.isArray(args) || args.some((a) => typeof a !== 'string')) return 'refusing the existing review-router.config.json: the args of a gate are not a list of texts. Nothing was written.';
   const bad = [gate.id, gate.cmd, ...args].map(gateRefusal).find((r) => r !== null);
   if (bad) return `${bad.replace('refusing --gate', 'refusing a gate of the existing review-router.config.json')}. Nothing was written.`;
+  const shellWord = shellWordRefusal(gate.cmd);
+  if (shellWord) return `${shellWord}. The gate is in the existing review-router.config.json. Nothing was written.`;
   const plain = (w) => typeof w === 'string' && PLAIN_WORD.test(w);
   if (/^[\w-]+$/.test(typeof gate.id === 'string' ? gate.id : '') && plain(gate.cmd) && !gate.cmd.includes('=') && args.every(plain)) return null;
   return `refusing a gate of the existing review-router.config.json: CI would not read ${JSON.stringify([gate.id, gate.cmd, ...args])} as pre-pr does. Use plain words. Nothing was written.`;
@@ -317,7 +325,8 @@ function printOnlySteps({ root, name, key, checks }) {
 export function planInit({ root, name, gates: given = [], git = realGit, force = false }) {
   const base = path.resolve(root);
   const pnpm = pnpmOf(base);
-  const refusal = refusalFor(base, git) ?? given.map(gateRefusal).find((r) => r !== null) ?? null;
+  const refusal = refusalFor(base, git) ?? given.map(gateRefusal).find((r) => r !== null)
+    ?? given.map((text) => shellWordRefusal(gateFromText(text, 0).cmd)).find((r) => r !== null) ?? null;
   const out = { root: base, name: name ?? 'OWNER/NAME', key: '', gates: [], notes: [], refusal, writes: [], gitConfig: [], printOnly: [] };
   if (refusal) return out;
   const slug = (out.name.split('/').pop() || path.basename(base)).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');

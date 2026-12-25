@@ -121,7 +121,7 @@ const journalAt = (repoPath, ref) => {
 };
 
 /** A journal tag becomes a file name, so only the form drizzle-kit writes passes. */
-const PLAIN_TAG = /^\d{4}_\w+$/;
+const PLAIN_TAG = /^\d{4}_[\w-]+$/;
 
 /** The merge base with the remote's base when the clone has it: a local main that already holds the PR's commits would hide them. */
 function mergeBaseOf({ head, repoPath, base, remote }) {
@@ -156,6 +156,10 @@ export function readPrFacts({ head, repoPath, base = 'main', remote }) {
     throw new Error(`the journal at the head (${JOURNAL_REL}) cannot be read${added.length ? ` and the PR adds ${added.map((f) => f.split('/').pop()).join(', ')}` : ''}`);
   }
   const entries = after ?? [];
+  // drizzle runs each entry with a later `when`, so a name listed twice runs its file again.
+  const listedTags = entries.map((e) => e.tag.toLowerCase());
+  const twice = entries.find((e, i) => listedTags.indexOf(e.tag.toLowerCase()) !== i);
+  if (twice) throw new Error(`the journal lists ${twice.tag} twice`);
   const known = new Set(before.map((e) => e.tag));
   // The whole tree: git ls-tree matches a path case-sensitively, and the folder of a PR may differ in case.
   const atHead = entries.length ? git(repoPath, ['ls-tree', '-r', '-z', '--name-only', head]).split('\0') : [];
