@@ -12,9 +12,11 @@
 //   LD8 a corrupt store lands                                    (check must exit 1)
 //   LD9 the refusal text tells Dave to type a command            (no "/pathway <", no "/slot pay")
 //   LD10 bad usage exits 0                                       (exit 2)
+//   LD14 a tap on a card lands when the card is gone, changed or unreadable, or named by a short hash: a fallback to "no card" (check must exit 1)
+//   LD15 the card is searched by head, so a tap that a carry moved to a new head is refused                                      (check must exit 0)
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, beforeEach, describe, it } from 'node:test';
@@ -32,14 +34,22 @@ beforeEach(() => { storeFile = join(dir, `decisions-${n++}.json`); });
 
 const run = (args) => spawnSync('node', [script, ...args], { encoding: 'utf8', env: { ...process.env, CCV3_DECISIONS_FILE: storeFile } });
 
-/** Dave's tap, through the real store: an offer that holds the label, then the decision. */
-async function tap(pr, head, label) {
+/** Dave's tap, through the real store: an offer that holds the label, then the decision. `tree` binds it to a card. */
+async function tap(pr, head, label, tree) {
   process.env.CCV3_DECISIONS_FILE = storeFile;
   const s = await import('./lib/decisions.mjs');
   const key = s.decisionKey({ repo: REPO, pr });
   const spec = { header: 'Land', question: 'Land it?', options: [{ label }, { label: 'Some other option' }] };
-  assert.equal(s.offerWrite({ step: 'land', key, head, spec }).ok, true);
+  assert.equal(s.offerWrite({ step: 'land', key, head, spec, tree }).ok, true);
   assert.deepEqual(s.decisionRecord({ step: 'land', key, head, label }), { ok: true });
+}
+/** One saved card of PR 7 beside the store of this row. Returns its tree value and the path of its text. */
+async function card() {
+  const { cardTreeOf, writeLiveCard } = await import('./lib/live-card.mjs');
+  storeFile = join(dir, `card-${n++}`, 'decisions.json');
+  const folder = join(storeFile, '..', 'pr-cards');
+  const row = writeLiveCard({ dir: folder, pr: 7, head: HEAD, band: 'MID', hold: false, prTitle: 'x', text: 'Approve and merge PR 7 at aaaaaaa?', writer: '{}', title: '{}', by: '3917a095' });
+  return { tree: cardTreeOf(row.cardSha256), text: join(folder, `7-${row.cardSha256}.txt`) };
 }
 const check = (pr, head = HEAD) => run(['check', String(pr), '--repo', REPO, '--head', head]);
 const use = (pr, head = HEAD) => run(['use', String(pr), '--repo', REPO, '--head', head]);
@@ -130,6 +140,28 @@ describe('land-decision', () => {
   it('LD9 no refusal text tells Dave to type a command', () => {
     const r = check(7);
     assert.doesNotMatch(r.stdout + r.stderr, /\/pathway <|\/slot pay|run \/pathway/i);
+  });
+
+  it('LD14 a tap on a card lands only while that card stands unchanged under the full hash; oneTap is not "on" here, and that opens nothing', async () => {
+    const good = await card();
+    await tap(7, HEAD, 'Land now', good.tree);
+    assert.equal(check(7).status, 0, check(7).stdout);
+    const refused = (why) => { const r = check(7); assert.equal(r.status, 1, why); assert.match(r.stdout, /REFUSED: the card that Dave read|REFUSED: the tap names a card/, why); assert.match(r.stdout, /ship-ask\.mjs land --pr 7/); };
+    writeFileSync(good.text, 'Approve and merge PR 7 at aaaaaab?');
+    refused('one letter changed');
+    rmSync(good.text);
+    refused('the text is gone');
+    mkdirSync(good.text);
+    refused('the text cannot be read');
+    const other = await card();
+    await tap(7, HEAD, 'Land now', other.tree.slice(0, 17));
+    refused('the first 12 characters of the hash');
+  });
+
+  it('LD15 the card is found by its hash, so a tap that a carry moved to a new head still lands', async () => {
+    const good = await card();
+    await tap(7, OTHER, 'Land when READY (from the review pick)', good.tree);
+    assert.equal(check(7, OTHER).status, 0, check(7, OTHER).stdout);
   });
 
   it('LD10 bad usage exits 2', () => {

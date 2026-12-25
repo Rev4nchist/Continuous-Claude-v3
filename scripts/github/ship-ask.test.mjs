@@ -1210,6 +1210,132 @@ test('SA16f: the summary lookup runs a bounded number of git calls however many 
   assert.ok(mergeBases <= 8, `merge-base ran ${mergeBases} times for 9 stamped checkouts; the unrelated stamps must cost none`);
 });
 
+// ---- the PR card on the Land question: oneTap "on" (card prflow-one-tap, PR 2). How it can fail, one row each ----
+//   CQ1 the card is cut or stands beside the summary, or the offer does not name it                    -> landSpec, planOf
+//   CQ2 a Recommended option stands on a card that must hold, or the yes stands first                  -> holdsFirst
+//   CQ3 the real path shows a card with the value shadow, for another head or for another band         -> gatherLand
+//   CQ5 a review pick whose card is gone gives "no question needed", and the land step refuses it: a dead end -> pickLand
+//   CQ6 a branch that sets "on" in its own config file shows a card                                    -> the config of the checkout is read
+//   CQ4 the built hook does not record the tap on such a question, or the tap has no card              -> the text differs from the offer, or the field is lost
+const CARD_TEXT = 'Approve and merge PR 349 at ccccccc?\nTitle, by the builder: x\nDoes: It prints one line.\nRisk LOW\nCard made by session 3917a095.';
+const cardData = (over = {}) => ({ text: CARD_TEXT, tree: `card:${'a'.repeat(64)}`, row: { hold: false, band: 'LOW' }, ...over });
+const LOW_BAND = { ...BAND, band: 'LOW', score: 0, G: 0, K: 0 };
+
+test('CQ1: with a card, the question is the whole card, the State line and the last line, and the offer names the card; with none, both are as today', async () => {
+  const m = await load();
+  const data = { ...LAND, band: LOW_BAND, summary: SUM, card: cardData() };
+  const plan = m.planOf('land', data, { pr: 349 });
+  assert.equal(plan.tree, data.card.tree);
+  const [state, last, ...rest] = plan.spec.question.slice(`${CARD_TEXT}\n`.length).split('\n');
+  assert.ok(plan.spec.question.startsWith(`${CARD_TEXT}\n`));
+  assert.match(state, /^State: PR #349 is READY/);
+  assert.equal(last, NOT_READ);
+  assert.deepEqual(rest, []);
+  assert.deepEqual(plan.spec.options, m.landSpec(LAND).options, 'a card that need not hold keeps the options of today');
+  const { card: _card, ...none } = data;
+  assert.equal(m.planOf('land', none, { pr: 349 }).tree, null);
+});
+
+test('CQ2: a card that must hold puts Keep open first and recommends nothing: its own word, a high band now, an unknown band, or no word', async () => {
+  const m = await load();
+  for (const [name, over] of [['the card says hold', { card: cardData({ row: { hold: true } }) }], ['HIGH now', { band: BAND }], ['no band', { band: null }], ['no word', { card: cardData({ row: {} }) }]]) {
+    for (const ready of [true, false]) {
+      const { options } = m.landSpec({ ...LAND, ready, band: LOW_BAND, card: cardData(), ...over });
+      assert.deepEqual(options.map((o) => o.label), ['Keep open', ready ? 'Land now' : 'Land when READY', 'Return to draft'], name);
+    }
+  }
+});
+
+/** The real land path in a CCv3 test repo, with the value `oneTap` ('' reads the config as in real use): the plan, and what the script said. */
+function landPlan(repo, head, store, oneTap, over = {}) {
+  const status = { pr: 349, head, ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [], branch: 'feat/land', ...over };
+  const code = 'const [url, oneTap] = process.argv.slice(1); const m = await import(url); console.log(JSON.stringify(m.planOf("land", m.gatherLand({ pr: 349 }, process.env, { ...(oneTap === "" ? {} : { config: { oneTap } }), titleNow: () => "the title" }), { pr: 349 })));';
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code, pathToFileURL(SCRIPT).href, oneTap], { cwd: repo, encoding: 'utf8', env: { ...process.env, CCV3_DECISIONS_FILE: store, SHIP_ASK_TEST: '1', SHIP_ASK_STATUS_SCRIPT: fakeStatus(repo, status) } });
+  assert.equal(r.status, 0, r.stderr);
+  return { ...JSON.parse(r.stdout), said: r.stderr };
+}
+
+test('CQ3: the real land path shows the saved card only with the value on, for this head and this band; every other case is the question of today', async () => {
+  const { writeLiveCard } = await import(pathToFileURL(path.join(HERE, 'lib', 'live-card.mjs')).href);
+  const { repo, head, b } = bandRepo();
+  const store = path.join(temp('shipask-card-'), 'decisions.json');
+  const save = (over = {}) => writeLiveCard({ dir: path.join(path.dirname(store), 'pr-cards'), pr: 349, head, band: 'LOW', hold: false, prTitle: 'the title', text: CARD_TEXT, writer: '{}', title: '{}', by: '3917a095', ...over });
+  const today = landPlan(repo, head, store, 'shadow');
+  assert.equal(today.tree, null);
+  const row = save();
+  const on = landPlan(repo, head, store, 'on');
+  assert.equal(on.tree, `card:${row.cardSha256}`);
+  assert.ok(on.spec.question.startsWith(`${CARD_TEXT}\nState: PR #349 is READY`), on.spec.question);
+  assert.deepEqual(landPlan(repo, head, store, 'shadow'), today, 'shadow with a card on the disk');
+  const old = (plan) => { assert.equal(plan.tree, null); assert.doesNotMatch(plan.spec.question, /Approve and merge/); assert.match(plan.said, /tell Dave before the question: the card of PR #349 is not shown/); };
+  old(landPlan(repo, b, store, 'on'));
+  save({ band: 'MID', text: `${CARD_TEXT}\nx`, now: new Date(Date.now() + 60_000) });
+  old(landPlan(repo, head, store, 'on'));
+});
+
+test('CQ5: a review pick on a card needs no Land question while the card holds; when the card is gone or changed, the question comes back', async () => {
+  const d = await loadStore();
+  const { cardTreeOf, writeLiveCard } = await import(pathToFileURL(path.join(HERE, 'lib', 'live-card.mjs')).href);
+  const { repo, head } = bandRepo();
+  const store = path.join(temp('shipask-pick-'), 'decisions.json');
+  const dir = path.join(path.dirname(store), 'pr-cards');
+  const row = writeLiveCard({ dir, pr: 349, head, band: 'HIGH', hold: true, prTitle: 'the title', text: CARD_TEXT, writer: '{}', title: '{}', by: '3917a095' });
+  process.env.CCV3_DECISIONS_FILE = store;
+  const triple = { step: 'land', key: `${DEFAULT_REPO}#349`, head };
+  assert.equal(d.offerWrite({ ...triple, spec: { header: 'Land', question: 'q', options: [{ label: d.LAND_PICK_LABEL }, { label: 'Keep open' }] }, tree: cardTreeOf(row.cardSha256), cwd: repo }).ok, true);
+  assert.equal(d.decisionRecord({ ...triple, label: d.LAND_PICK_LABEL, entry: 'cli' }).ok, true);
+  for (const oneTap of ['on', 'shadow']) {
+    const plan = landPlan(repo, head, store, oneTap);
+    assert.match(plan.refuse ?? '', /No question needed/, oneTap);
+    assert.doesNotMatch(plan.said, /tell Dave before the question/, `${oneTap}: no question comes, so there is nothing to tell`); // the card says HIGH and the band is LOW
+  }
+  writeFileSync(path.join(dir, `349-${row.cardSha256}.txt`), 'another text');
+  for (const oneTap of ['on', 'shadow']) assert.match(landPlan(repo, head, store, oneTap).spec?.question ?? '', /State: PR #349 is READY/, oneTap);
+  const draft = landPlan(repo, head, store, 'on', { isDraft: true });
+  assert.match(draft.refuse ?? '', /is a draft/);
+  assert.doesNotMatch(draft.said, /tell Dave before the question/, 'a draft gets no Land question');
+});
+
+test('CQ6: the value comes from the config that is committed on main: "on" in the file of the checkout shows no card, and an old file there hides none', async () => {
+  const { writeLiveCard } = await import(pathToFileURL(path.join(HERE, 'lib', 'live-card.mjs')).href);
+  for (const [onMain, inFile] of [['shadow', 'on'], ['on', 'shadow']]) {
+    const { repo, g, cfgText } = bandRepo();
+    const config = (oneTap) => writeFileSync(path.join(repo, 'review-router.config.json'), JSON.stringify({ ...JSON.parse(cfgText), oneTap }));
+    g(repo, 'checkout', '-q', 'main');
+    config(onMain);
+    g(repo, 'add', '-f', 'review-router.config.json');
+    g(repo, 'commit', '-q', '-m', `oneTap ${onMain}`);
+    g(repo, 'update-ref', 'refs/remotes/fork/main', g(repo, 'rev-parse', 'HEAD'));
+    g(repo, 'checkout', '-q', 'feat/land');
+    g(repo, 'merge', '-q', '--no-ff', '-m', 'merge main again', 'main');
+    config(inFile);
+    const head = g(repo, 'rev-parse', 'HEAD');
+    const store = path.join(temp('shipask-main-'), 'decisions.json');
+    const row = writeLiveCard({ dir: path.join(path.dirname(store), 'pr-cards'), pr: 349, head, band: 'LOW', hold: false, prTitle: 'the title', text: CARD_TEXT, writer: '{}', title: '{}', by: '3917a095' });
+    const plan = landPlan(repo, head, store, '');
+    assert.equal(plan.tree, onMain === 'on' ? `card:${row.cardSha256}` : null, `main ${onMain}, file ${inFile}: ${plan.said}`);
+  }
+});
+
+test('CQ4: the built decision-ledger hook records the tap on a question with a card, below HIGH and at HIGH, and the tap names the card', async () => {
+  const m = await load();
+  const d = await loadStore();
+  const hook = path.join(HERE, '..', '..', '.claude', 'hooks', 'dist', 'decision-ledger.mjs');
+  for (const [name, over, label] of [['below HIGH', {}, 'Land now (Recommended)'], ['at HIGH', { band: BAND, card: cardData({ row: { hold: true } }) }, 'Land now']]) {
+    const dir = temp('shipask-hook-');
+    process.env.CCV3_DECISIONS_FILE = path.join(dir, 'decisions.json');
+    const plan = m.planOf('land', { ...LAND, band: LOW_BAND, card: cardData(), ...over }, { pr: 349 });
+    assert.equal(d.offerWrite({ step: 'land', key: plan.key, head: plan.head, spec: plan.spec, tree: plan.tree, cwd: dir }).ok, true);
+    const questions = [{ question: plan.spec.question, header: plan.spec.header, multiSelect: false, options: plan.spec.options }];
+    const payload = { session_id: '45a61c13-7739-4f3e-b80f-55c082105b49', cwd: path.join(HERE, '..', '..'), hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', tool_input: { questions }, tool_response: { questions, answers: { [plan.spec.question]: label } } };
+    const { CLAUDE_AGENT_ID: _agent, ...mine } = process.env; // the hook records no tap of a subagent
+    const env = { ...mine, CCV3_DECISION_LOG_FILE: path.join(dir, 'log.jsonl'), CCV3_DECISION_AUDIT: 'off', CLAUDE_CODE_ENTRYPOINT: 'cli' };
+    const r = spawnSync(process.execPath, [hook], { input: JSON.stringify(payload), encoding: 'utf8', env });
+    const row = d.decisionRowRead({ step: 'land', key: plan.key, head: plan.head });
+    assert.deepEqual([row?.label, row?.tree], [label, plan.tree], `${name}: ${r.stdout}${r.stderr}`);
+  }
+});
+
 const OTHER_TEXT = 'Branch: card/other\nProblem: Another PR changed something else.\nChange: A different description.\nYou will see: Other words.\nRisk: Low\n';
 
 test('SA17: a summary shows only when its stamp is for this exact head or a merge-only descendant, and for this branch; any other case is the one NO_SUMMARY line (counsel T1, T5, E1)', async () => {

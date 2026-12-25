@@ -83,13 +83,14 @@ function recommendedOf(result) {
  * The pathways of the question, at most 4. Row 0 is Keep as draft, or none when none is the recommendation: both cost $0. Then the free-slot
  * CodeRabbit row, then the paid rows (the recommendation first), then none. A paid row is never row 0. The free-slot and the paid CodeRabbit row
  * have different labels. The order depends only on the result and the clock, so a re-ask at the same time shows the same rows.
+ * With a PR card in the question (HIGH and CRITICAL) row 0 is always Keep as draft: nothing is recommended there.
  */
-function rowsOf(result, slot, repo) {
+function rowsOf(result, slot, repo, card) {
   const open = result.options.filter((o) => o.available && o.pathway !== 'wait').map((o) => o.pathway);
   const rec = recommendedOf(result);
   const crs = open.filter((p) => p !== 'none');
   const paid = crs.filter((p) => isPaid(p, slot)).sort((a, b) => Number(b === rec) - Number(a === rec));
-  const lead = rec === 'none' ? ['none'] : [];
+  const lead = rec === 'none' && !card ? ['none'] : [];
   const rows = [...new Set([...lead, 'wait', ...crs.filter((p) => !isPaid(p, slot)), ...paid, ...(open.includes('none') ? ['none'] : [])])];
   // The land row follows "No review, land on CI", at HIGH and CRITICAL only, and only while the question stays within the 4 options a store offer holds.
   // A factory app repo PR gets no land row: its land decision has its own key and the pick writes none for it (CLI run 1, finding b).
@@ -107,7 +108,7 @@ function describe(pathway, result, first, slot) {
   return `${base}${spend}${drift}`.trim() || 'No details.';
 }
 
-function questionOf(pr, result, slotLine, block = []) {
+function questionOf(pr, result, slotLine, block = [], card = false) {
   const [why] = result.why.map((w) => w.replace(/[.\s]+$/, '')).filter(Boolean);
   const files = result.size.files;
   const rec = recommendedOf(result);
@@ -115,7 +116,7 @@ function questionOf(pr, result, slotLine, block = []) {
   return [
     ...(Array.isArray(block) ? block.filter((l) => typeof l === 'string' && l) : []),
     `PR #${pr}, band ${result.auto?.band ?? 'unknown'}, ${files} ${files === 1 ? 'file' : 'files'}.`,
-    `Recommended: ${NAMES[rec]}${because ? `, because ${clip(because, 140)}` : ''}.`,
+    ...(card ? [] : [`Recommended: ${NAMES[rec]}${because ? `, because ${clip(because, 140)}` : ''}.`]),
     `CodeRabbit slot: ${slotLine}`,
   ].join('\n');
 }
@@ -124,14 +125,15 @@ function questionOf(pr, result, slotLine, block = []) {
  * The review question. { header, question, options, values }: values maps each label to its pathway and stays in the store (the print drops it).
  * The recommendation carries " (Recommended)" at its row. Row 0 is a $0 row (Keep as draft, or none when it is the recommendation). 2 to 4 options.
  * `now` is the clock in ms: the CodeRabbit slot is read at that time (slotStateOf). Tests inject it.
+ * `card`: `block` holds a PR card (lib/live-card.mjs). Then no label and no line says Recommended, because a card at HIGH or CRITICAL must not lead Dave to a yes.
  */
-export function askSpecOf(pr, result, slotLine, now = Date.now(), repo = undefined, block = []) {
+export function askSpecOf(pr, result, slotLine, now = Date.now(), repo = undefined, block = [], card = false) {
   const slot = slotStateOf(result.capacity, now);
-  const rows = rowsOf(result, slot, repo);
-  const rec = recommendedOf(result);
+  const rows = rowsOf(result, slot, repo, card);
+  const rec = card ? null : recommendedOf(result);
   const options = rows.map((p, i) => ({ label: `${labelOf(p, result, slot)}${p === rec ? RECOMMENDED : ''}`, description: describe(p, result, i === 0, slot) }));
   const values = Object.fromEntries(rows.map((p, i) => [options[i].label, p === NONE_LAND ? 'none' : p]));
-  return { header: clip(`PR #${pr}`, 12), question: questionOf(pr, result, slotLine, block), options, values };
+  return { header: clip(`PR #${pr}`, 12), question: questionOf(pr, result, slotLine, block, card), options, values };
 }
 
 const printable = ({ header, question, options }) => ({ header, question, options });
@@ -139,6 +141,8 @@ const printable = ({ header, question, options }) => ({ header, question, option
 const keyOf = (pr, repo) => store.prKeyOf(pr, repo);
 /** The pathway of a tap: the offer's value map read at the tap's label, or null. */
 const valueOf = (triple, d, tap = d.decisionRead(triple)) => d.offerRead(triple)?.spec?.values?.[tap?.label] ?? null;
+/** True when the question of the tap showed a PR card. Its labels have no " (Recommended)", so the tap is judged against labels built the same way. */
+const cardShown = (triple, d) => store.isCardTree(d.offerRead(triple)?.tree);
 
 /**
  * True when the tap was made before the PR went back to draft (`repickSince`, an ISO time: the mod's re-pick marker). No value means no marker, so
@@ -149,12 +153,13 @@ const isStale = (tap, repickSince) => repickSince !== null && repickSince !== un
 /**
  * Opens (or re-opens) the question. An open offer with no tap is a miss: count it, and stop after MAX_REASKS re-asks.
  * `note` says why Dave sees the question again (a tap that was not recorded). It leads the text for the model and is also its own field.
+ * `tree` binds the tap to the PR card of the question ("card:<sha256>"), or is null when the question shows no card.
  */
-function askAgain(pr, triple, spec, d, note = null) {
+function askAgain(pr, triple, spec, d, tree, note = null) {
   const reopened = d.offerRead(triple)?.open === true;
   const missed = reopened ? d.missBump(triple) : d.missCount(triple);
   if (missed > d.MAX_REASKS) return { state: 'stop', text: `Stop. PR #${pr} stays a draft. Nothing was recorded. Tell Dave.` };
-  const w = d.offerWrite({ ...triple, spec, tree: null, cwd: process.cwd() });
+  const w = d.offerWrite({ ...triple, spec, tree, cwd: process.cwd() });
   if (!w.ok) return { state: 'stop', text: `Stop. The question could not be saved (${w.reason}). PR #${pr} stays a draft. Nothing was recorded. Tell Dave.` };
   const again = missed > 0 ? ` No tap was recorded for the last question. This is re-ask ${missed} of ${d.MAX_REASKS}.` : '';
   const lead = note ? `${note} ` : '';
@@ -195,17 +200,19 @@ function changedNote(result, label, pathway) {
  * says why (the slot changed, or the question changed) and that the tap was not recorded; that is no miss.
  * Keep as draft records nothing, so it stays kept whatever the slot does.
  * askAnyway skips the auto-eligible short-circuit: the mod passes it (--ask-anyway) when auto-confirm failed, so Dave still gets the question.
+ * card is the PR card of the question ({ text, tree }, cardForQuestion in live-card.mjs) or null. Its text takes the place of `block` and the offer holds its tree.
  * state: none (no question: a stop or an auto-confirm), ask, record (run --confirm <pathway> --by dave; the tap records the pick),
  * kept-draft (nothing recorded), stop (the re-asks are used up).
  */
 export function ledgerStep(args) {
-  const { pr, repo, result, slotLine, askAnyway = false, now = Date.now(), repickSince = null, d = store, judged = 0, block = [] } = args;
+  const { pr, repo, result, slotLine, askAnyway = false, now = Date.now(), repickSince = null, d = store, judged = 0, block = [], card = null } = args;
   if (result.recommended === null || (result.auto?.eligible === true && askAnyway !== true) || result.options.length === 0) return { state: 'none', text: 'No question is needed.' };
   const triple = { step: 'review', key: keyOf(pr, repo), head: result.head };
-  const spec = askSpecOf(pr, result, slotLine, now, repo, block);
+  const spec = askSpecOf(pr, result, slotLine, now, repo, card ? [card.text] : block, card !== null);
+  const tree = card?.tree ?? null;
   const tapped = d.decisionRead(triple);
   const pathway = valueOf(triple, d, tapped);
-  if (pathway === null) return askAgain(pr, triple, spec, d);
+  if (pathway === null) return askAgain(pr, triple, spec, d, tree);
   // A tap that is refused is used up and the question is asked again. The use names the tap it judged (label and time): when Dave tapped again meanwhile,
   // the newer tap stays and is judged on its own (a re-ask would reopen the offer and delete it).
   const refuse = (note) => {
@@ -214,11 +221,13 @@ export function ledgerStep(args) {
       if (judged >= MAX_JUDGED) return { state: 'stop', text: `Stop. Dave's tap on PR #${pr} changed ${MAX_JUDGED} times while it was judged. PR #${pr} stays a draft. Nothing was recorded. Call pr_checkpoint {pr} again.` };
       return ledgerStep({ ...args, judged: judged + 1 });
     }
-    return askAgain(pr, triple, spec, d, note);
+    return askAgain(pr, triple, spec, d, tree, note);
   };
   if (isStale(tapped, repickSince)) return refuse(REPICK_NOTE);
   if (pathway === 'wait') return kept(pr, d, [{ ...triple, label: tapped.label, at: tapped.at }]);
-  if (spec.values[tapped.label] !== pathway) return refuse(changedNote(result, tapped.label, pathway));
+  // The labels of the question that Dave answered: a card can be saved, or go, between his tap and this call.
+  const rows = askSpecOf(pr, result, slotLine, now, repo, [], cardShown(triple, d)).values;
+  if (rows[tapped.label] !== pathway) return refuse(changedNote(result, tapped.label, pathway));
   return { state: 'record', pathway, by: 'dave', text: `Dave picked ${pathway}. Record it.` };
 }
 
@@ -229,6 +238,7 @@ export function ledgerStep(args) {
  * --by default never records. --by auto is not a tap and keeps its own rules. A tap made before `repickSince` (see ledgerStep) is refused with REPICK_NOTE.
  * With `result` (and `now`, in ms) the tapped label must also be a row of the question as it stands now, with the same pathway: a tap on a
  * free-slot row is refused once the slot is gone. Without `result` only the tap is checked. A refusal does not use the tap up (ledgerStep does).
+ * `card: true` is in the answer only when the question of the tap showed a PR card.
  */
 export function ledgerConfirmCheck({ pr, repo, head, pathway, by, result = null, now = Date.now(), repickSince = null, d = store }) {
   const no = (problem) => ({ problem, label: null, at: null });
@@ -239,9 +249,11 @@ export function ledgerConfirmCheck({ pr, repo, head, pathway, by, result = null,
   const tapped = d.decisionRead(triple);
   if (valueOf(triple, d, tapped) !== pathway) return no(`No tap of Dave's for ${pathway} on PR #${pr} at ${String(head).slice(0, 7)}. Call pr_checkpoint {pr}: it asks Dave.`);
   if (isStale(tapped, repickSince)) return no(`${REPICK_NOTE} Call pr_checkpoint {pr}: it asks Dave again.`);
-  if (result === null) return { problem: null, label: tapped.label, at: tapped.at };
-  const row = askSpecOf(pr, result, '', now, repo).values[tapped.label];
-  return row === pathway ? { problem: null, label: tapped.label, at: tapped.at } : no(`Dave's tap for ${pathway} on PR #${pr} is no longer a row of the question (the CodeRabbit slot changed). Nothing was recorded. Call pr_checkpoint {pr}: it asks Dave again.`);
+  const card = cardShown(triple, d);
+  const yes = { problem: null, label: tapped.label, at: tapped.at, ...(card ? { card } : {}) };
+  if (result === null) return yes;
+  const row = askSpecOf(pr, result, '', now, repo, [], card).values[tapped.label];
+  return row === pathway ? yes : no(`Dave's tap for ${pathway} on PR #${pr} is no longer a row of the question (the CodeRabbit slot changed). Nothing was recorded. Call pr_checkpoint {pr}: it asks Dave again.`);
 }
 
 /** The refusal text of ledgerConfirmCheck, or null. */
@@ -258,6 +270,11 @@ export const ledgerConfirmProblem = (args) => ledgerConfirmCheck(args).problem;
  */
 export function ledgerUse({ pr, repo, head, label, at, check, returnRow = false, paidRound = false, landRow = false, d = store }) {
   return d.decisionUse({ step: 'review', key: keyOf(pr, repo), head, label, at, check, returnRow, paidRound, landRow });
+}
+
+/** ledgerUse for a tap on "No review, land when READY" whose question showed a PR card: the land row keeps the card (landPickFromCard). The answer has the shape of ledgerUse. */
+export function ledgerUseCard({ pr, repo, head, label, at, check, d = store }) {
+  return d.landPickFromCard({ key: keyOf(pr, repo), head, label, at, check });
 }
 
 /**

@@ -14,14 +14,18 @@
 //   a corrupt store file crashes a read, or blocks every later write                                           -> D9
 //   a malformed offer is stored                                                                                -> D10
 //   an offer older than a week still counts                                                                    -> D11
+//   the tree of a ship tap is read as a card, or the card of a tap is lost on the way                          -> D19
+//   the push gate takes the tap on a card for a ship tap, or the other way round                               -> D20
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
 
+registerTempCleanup();
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MODULE = path.join(HERE, 'lib', 'decisions.mjs');
 const load = () => import(pathToFileURL(MODULE).href);
@@ -278,6 +282,57 @@ test('D18: decisionUse with keepOfferOnMiss and no tap returns no-decision and k
   assert.notEqual(d.offerRead(o), null, 'the offer is still on record after the tap, so the next check can fail');
   assert.deepEqual(d.decisionUse({ ...o, label, keepOfferOnMiss: true }), { ok: true });
   assert.equal(d.offerRead(o), null, 'a used tap removes its offer');
+});
+
+test('D19: decisionRowRead names the card of a tap and never the git tree of a ship tap; every other answer keeps its old shape', async () => {
+  const d = await load();
+  const card = `card:${'c'.repeat(64)}`;
+  for (const [step, tree, want] of [['land', card, card], ['review', card, card], ['land', null, undefined], ['ship', 't'.repeat(40), undefined], ['ship', 'c'.repeat(64), undefined]]) {
+    fresh();
+    assert.equal(offer(d, { step, tree }).ok, true);
+    assert.equal(d.decisionRecord({ ...triple({ step }), label: 'Keep open', entry: 'cli' }).ok, true);
+    const row = d.decisionRowRead(triple({ step }));
+    assert.equal(row.tree, want, `${step} ${tree}`);
+    assert.deepEqual(Object.keys(row), ['label', 'at', 'tapAt', 'entry', 'sessionId', ...(want ? ['tree'] : [])]);
+    assert.equal(JSON.parse(readFileSync(path.join(path.dirname(process.env.CCV3_DECISIONS_FILE), 'decision-log.jsonl'), 'utf8')).tree, tree, 'the log keeps what the tap was bound to');
+  }
+});
+
+test('D20: the built push gate takes a ship tap for the tree of the push and nothing else: a tap on a card, or a ship tap that names a card, opens no push', async () => {
+  const d = await load();
+  const repo = makeTempDir('decisions-push-');
+  const git = (...a) => { const r = spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: repo, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  git('init', '-q', '-b', 'feat/x');
+  git('remote', 'add', 'fork', 'https://github.com/Rev4nchist/Continuous-Claude-v3.git');
+  writeFileSync(path.join(repo, 'review-router.config.json'), JSON.stringify({ decisions: { enforce: true, enforcePush: true } }));
+  git('add', '.');
+  git('commit', '-q', '-m', 'one');
+  git('update-ref', 'refs/remotes/fork/main', 'HEAD'); // the gate reads the commits after main, and denies a push when it cannot
+  writeFileSync(path.join(repo, 'note.txt'), 'two\n');
+  git('add', '.');
+  git('commit', '-q', '-m', 'two');
+  const head = git('rev-parse', 'HEAD');
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  const card = `card:${'c'.repeat(64)}`;
+  const label = 'Commit and push (Recommended)';
+  const hook = path.join(HERE, '..', '..', '.claude', 'hooks', 'dist', 'decision-gate.mjs');
+  const denied = (rows) => {
+    fresh();
+    for (const [step, value] of rows) {
+      const key = step === 'ship' ? d.decisionKey({ branch: 'feat/x' }) : KEY;
+      assert.equal(d.offerWrite({ step, key, head, spec: spec([{ label }, { label: 'Keep open' }]), tree: value, cwd: repo }).ok, true);
+      assert.equal(d.decisionRecord({ step, key, head, label, entry: 'cli' }).ok, true);
+    }
+    const payload = { session_id: '45a61c13-7739-4f3e-b80f-55c082105b49', cwd: repo, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push fork feat/x' } };
+    const { CLAUDE_AGENT_ID: _agent, ...env } = process.env; // a push of a subagent is judged by another rule
+    const r = spawnSync(process.execPath, [hook], { cwd: repo, input: JSON.stringify(payload), encoding: 'utf8', env });
+    return /"permissionDecision":\s*"deny"/.test(r.stdout);
+  };
+  assert.equal(denied([['ship', tree]]), false, 'control: a ship tap for this tree opens the push');
+  assert.equal(denied([]), true, 'control: no tap');
+  assert.equal(denied([['land', card], ['review', card]]), true, 'taps on a card');
+  assert.equal(denied([['land', tree]]), true, 'a land tap that holds the tree of the push');
+  assert.equal(denied([['ship', card]]), true, 'a ship tap that names a card');
 });
 
 test('D11: an offer older than a week is dropped on the next write', async () => {

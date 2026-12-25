@@ -40,6 +40,7 @@ const FLOOR_FIXED = [
   '.claude/hooks/src/pre-pr-gate.ts',
   'scripts/coordination/v710-check.mjs', 'scripts/coordination/seat-facts.mjs', 'scripts/github/lib/stamp-keep*.mjs', 'scripts/github/stamp-keep*.mjs', 'scripts/github/lib/file-lock.mjs',
   'scripts/github/ship-ask.mjs', 'scripts/github/land-decision.mjs', 'scripts/github/pr-checkpoint.mjs', 'scripts/github/pre-pr.mjs',
+  'scripts/github/lib/live-card.mjs', // the land step reads the card of a tap with it
   'scripts/github/test-scripts.list', // read by pre-pr.mjs on import; it sets the args of the test-scripts gate (aegis 2)
 ];
 const CONTEXT_BUDGET_INPUT = /^\.claude\/(?:rules-src|templates)\/|(?:^|\/)CLAUDE\.md$/;

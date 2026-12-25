@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * pr-card.mjs -- one plain card for one PR, in SHADOW (card prflow-one-tap, part two; Dave 2026-12-17 and 2026-12-22). It asks Dave nothing, gates nothing,
- * writes nothing to GitHub and calls no model. After 20 judged cards, `report` says if the card is right often enough to replace questions.
+ * pr-card.mjs -- one plain card for one PR (card prflow-one-tap, part two; Dave 2026-12-17 and 2026-12-22). It asks Dave nothing, gates nothing, writes nothing to
+ * GitHub and calls no model. In SHADOW it logs cards: after 20 judged cards, `report` says if the card is right often enough to replace questions.
  *
  * Usage, from a checkout of main (the risk band comes from the router and the config beside this file). The prompts for the agent and the judge:
  * docs/coordination/pr-card-prompts.md.
@@ -24,9 +24,17 @@
  *                   verdicts have no doubt count, so it never passes: give each new round its own folder.
  * Exit 0 done, 1 the card failed its lint or the report is no pass, 2 an error (nothing saved), 3 the flag is off.
  *
- * The flag: oneTap in review-router.config.json. Only the word shadow turns this script on. `on` is no value yet: Dave decides it from the report.
+ * The flag: oneTap in review-router.config.json. `shadow` is the log above. `on` (Dave's own tap) makes live cards, the ones that Dave reads on his question:
+ *   node scripts/github/pr-card.mjs save <pr> --head <sha> --text <writer answer> --title <title answer>
+ *       both are the raw answer files of two read-only agents. Each answer also holds `head`, the full sha that the agent read. The prompts in
+ *       docs/coordination/pr-card-prompts.md do not ask for it yet: that text comes before the value goes to on. A session never adds it by hand.
+ *       The card is saved only when the lint passes, no line poses as a line of the question, and the title answer is good: wrong 0, unsure 0, and the title of the PR
+ *       now. The caller gives no text of its own. Exit 1 = no card, and Dave gets the old questions. A draft gets a card at HIGH and CRITICAL only, because its review
+ *       pick comes before it is ready. A PR that does not go into main gets none. judge does not run with `on`.
+ * Every other value is off. `on` counts only in the config that is committed on main: a branch that changes the value makes no live card.
  * A listed (holdout) PR gets no card. A text that holds a listed id is refused before anything is printed or saved. Tests: pr-card.test.mjs.
  */
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -35,9 +43,12 @@ import { readIdList } from '../coordination/board-mask.mjs';
 import { primaryRoot } from '../lib/resolve-deps.mjs';
 import { matchGlob } from './lib/answer-paths.mjs';
 import { countIdsIn } from './lib/holdout-ids.mjs';
+import { ODD_CHAR, titleLine, writeLiveCard } from './lib/live-card.mjs';
+import { readMainConfig } from './config-stricter.mjs';
 import { cardText, lintCard, mustHold, surfaceOf } from './pr-card-lint.mjs';
 import { DEFAULT_REPO, bandOf, changedPaths, classify, makeGh } from './review-router.mjs';
 import { REQUIRED_CHECK_RUNS, pullLabelNames } from './review-status.mjs';
+import { posesOnScreen } from './ship-ask.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..');
@@ -50,11 +61,9 @@ const MAX_PAGES = 40; // GitHub lists at most 3000 files of a PR
 const MAX_LINE = 400;
 const PLANTED = ['wrong-path', 'wrong-effect'];
 const FULL_SHA = /^[0-9a-f]{40}$/;
-/** A line break, another control character or an invisible one: it could make one line look like two, or hide a letter. */
-const ODD_CHAR = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 
-/** shadow or off. Every other value, `on` too, is off. */
-export const modeOf = (config) => (config?.oneTap === 'shadow' ? 'shadow' : 'off');
+/** shadow, on or off. Every other value is off. */
+export const modeOf = (config) => (['shadow', 'on'].includes(config?.oneTap) ? config.oneTap : 'off');
 
 const sumOf = (files, key) => files.reduce((n, f) => n + f[key], 0);
 /** countIdsIn finds a short number only after "PR" or "#", so the two longer ways to write that are made short first. */
@@ -101,10 +110,13 @@ async function readChecks(gh, repo, head) {
   return { total: runs.length + statuses.length + missing.length, green, missing };
 }
 
-function refusePull(pull) {
+const DRAFT = 'the PR is a draft: it gets no card';
+function refusePull(pull, live) {
   if (!FULL_SHA.test(String(pull?.head?.sha))) throw new Error('the head of the PR is not a full sha');
-  if (pull.draft === true) throw new Error('the PR is a draft: it gets no card');
+  if (pull.draft === true && !live) throw new Error(DRAFT);
   if (pull.state !== 'open' && pull.merged !== true) throw new Error('the PR was closed without a merge: it gets no card');
+  // A PR on another branch lists only its own files. After a change of its base to main, with the same head, it can bring more.
+  if (live && pull.base?.ref !== 'main') throw new Error('the PR does not go into main: it gets no card');
 }
 
 /** The parts of a PR that must stay the same while the pages are read. */
@@ -113,21 +125,23 @@ const criticalOf = (paths, config) => paths.filter((p) => (config.checkpoint?.cr
 
 /**
  * The facts of one PR. `gh(path)` gives the parsed answer of a GET. Throws when a fact is not certain, and when a listed id stands in one of them.
- * tests is null: GitHub holds no test counts, so none are made up.
+ * tests is null: GitHub holds no test counts, so none are made up. `live` (oneTap on): a draft at HIGH or CRITICAL gets facts too,
+ * and a PR that does not go into main gets none.
  */
-export async function gatherFacts({ pr, repo, gh, config, listedIds, now = new Date() }) {
+export async function gatherFacts({ pr, repo, gh, config, listedIds, now = new Date(), live = false }) {
   if (!Array.isArray(listedIds)) throw new Error('the listed ids are missing');
   if (listedIds.includes(String(pr))) throw new Error('this PR is on the listed set: it gets no card');
   const pullUrl = `repos/${repo}/pulls/${pr}`;
   const pull = await gh(pullUrl);
-  refusePull(pull);
+  refusePull(pull, live);
   const { files, paths } = await readFiles(gh, pullUrl, pull);
   const checks = await readChecks(gh, repo, pull.head.sha);
   if (stampOf(await gh(pullUrl)) !== stampOf(pull)) throw new Error('the PR changed while its facts were read: run it again');
   const band = bandOf(files, config, { labels: pullLabelNames(pull) });
   if (!band) throw new Error('the config gives no risk band');
+  if (pull.draft === true && !['HIGH', 'CRITICAL'].includes(band.band)) throw new Error(DRAFT);
   const facts = {
-    pr, title: String(pull.title ?? '').split(ODD_CHAR).join(' ').replace(/\s+/g, ' ').trim(), head: pull.head.sha, band: band.band,
+    pr, title: titleLine(pull.title), head: pull.head.sha, band: band.band,
     readAt: now.toISOString(), critical: criticalOf(paths, config), database: classify(paths, config).class === 'r3',
     files: files.map((f) => ({ path: f.filename, ...(f.previous_filename ? { was: f.previous_filename } : {}), additions: f.additions, deletions: f.deletions })),
     checks, tests: null,
@@ -218,8 +232,83 @@ export function saveCard({ dir, facts, text, headNow, planted = null, by = null,
 }
 
 const isCount = (n) => Number.isInteger(n) && n >= 0;
-/** What nobody checks yet. It stands in the report, so that Dave sees it before he decides on the on step. */
-const BEFORE_ON = 'Nothing checks the title on a live card. Before "on", the builder of an open PR rewords a title that says too much, before Dave sees the card. No code checks that today. A check would be one judge call on the title of each open PR.';
+
+// ---------- the live card: oneTap on ----------
+
+/**
+ * The two raw answers as { writer, title }, each without its `head`. Each answer names the commit whose diff the agent read (`head`), so an answer about an older commit is
+ * no answer for this one. Throws when a listed id stands in a value: that is judged before any part of an answer is printed.
+ */
+function liveAnswers({ writer, title, listedIds }) {
+  const answers = [writer, title].map((raw) => { const v = parseAnswer(raw); return v !== null && typeof v === 'object' && !Array.isArray(v) ? v : {}; });
+  refuseListed([writer, title, ...answers.flatMap(Object.values)].map(String).join('\n'), listedIds);
+  return answers.map(({ head, ...answer }) => ({ head, answer }));
+}
+
+/**
+ * Why the answer of the title check is not good for this PR, or null. The answer is exactly { wrong, unsure, title, note }. With no wrong claim the agent gives the
+ * title back word for word, so another title there means that the check was for another title.
+ */
+function titleProblem(answer, title) {
+  if (Object.keys(answer).length !== 4 || ![answer.wrong, answer.unsure].every(isCount) || ![answer.title, answer.note].every((v) => typeof v === 'string')) return 'the title answer must hold head, wrong and unsure, each a whole number, and title and note, each a text, and nothing else';
+  if (answer.wrong > 0 || answer.unsure > 0) return `the title check found ${answer.wrong} wrong and ${answer.unsure} unsure claims in the title`;
+  return answer.title.trim() === title ? null : 'the title check was for another title than the title of the PR now';
+}
+
+/**
+ * Text that nobody may put on Dave's question, or null. The lines of the builder and of the agent follow the rules of the builder rows on the old question, where such a row
+ * reads "text withheld". A card is refused, because it must be whole. PLAIN_TEXT lists what may stand there, because letters and signs that look like an "a", a colon or a
+ * quote mark are too many to list: "State" with one of them passes every word rule. A file name with a space, a bracket or a colon could carry a sentence. Other words that
+ * read like a line of the card are not refused: the quote marks of liveText show whose words they are. Measured on main, 2026-12-24: PLAIN_TEXT refuses 2 of the lines in
+ * three months of commit messages, not counting tabs, and PLAIN_NAME 15 of 4869 files.
+ */
+const PLAIN_TEXT = /^[\x20-\x7e\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u00ff·→…—–‘’“”≈✓]*$/;
+const PLAIN_NAME = /^[A-Za-z0-9._\-/@+]{1,120}$/;
+function posing(card) {
+  const odd = (text) => posesOnScreen(text) || !PLAIN_TEXT.test(text);
+  const lines = Object.entries({ title: card.title, Does: card.does, Effect: card.effect }).filter(([, text]) => odd(text)).map(([name]) => name);
+  const names = new Set([...card.surfaces.flatMap((s) => s.files), ...card.renames.flatMap((r) => [r.from, r.to])].filter((f) => !PLAIN_NAME.test(f)));
+  if (lines.length > 0) return `reads like a line or an option of the question, or holds an odd character: ${lines.join(', ')}`;
+  return names.size > 0 ? `file names that are not plain: ${names.size} (only letters, digits and . _ - / @ + are plain, at most 120 characters)` : null;
+}
+
+/** In quote marks, so Dave sees where a text that code did not write starts and ends. A quote mark inside, or a row of marks that looks like one, becomes one apostrophe. */
+const quoted = (text) => `"${text.replace(/["“”'‘’]{2,}|["“”]/g, "'")}"`;
+
+/**
+ * The text on Dave's question: the card with the title and the two lines of the agent in quote marks, with no Options line, because the real options stand below it, and with
+ * the session that made it.
+ */
+function liveText(card, by) {
+  const lines = cardText({ ...card, title: quoted(card.title), does: quoted(card.does), effect: quoted(card.effect) }).split('\n');
+  if (!lines.pop().startsWith('Options: ')) throw new Error('the last line of the card is not its Options line');
+  return [...lines, `Card made by session ${by}.`].join('\n');
+}
+
+/**
+ * Checks and saves one live card. `writer` and `title` are the raw bytes of the two answer files: the same bytes are read, hashed and saved, and the caller gives no word of
+ * its own. Returns { ok: true, row } or { ok: false, why }: then nothing was saved.
+ */
+export function saveLive({ dir, facts, writer, title, headNow, by, now = new Date() }) {
+  // The value stands on the card, so it must have the shape of an id: any other words there would be words of the caller.
+  if (!/^[0-9a-f]{8}$/.test(String(by))) throw new Error('a live card names the session that made it, and CLAUDE_CODE_SESSION_ID holds no session id');
+  const no = (...why) => ({ ok: false, why });
+  const [wrote, checked] = liveAnswers({ writer, title, listedIds: facts.listedIds });
+  if ([wrote, checked].some((a) => a.head !== facts.head)) return no(`an answer does not name the commit ${facts.head.slice(0, 7)} as the head that the agent read`);
+  const wrongTitle = titleProblem(checked.answer, facts.title);
+  if (wrongTitle) return no(wrongTitle);
+  const card = buildCard({ facts, text: wrote.answer });
+  const { ok, fails } = lintCard({ card, facts: { ...facts, head: headNow } });
+  if (!ok) return no(...fails.map((f) => `${f.rule}: ${f.msg}`));
+  const pose = posing(card);
+  if (pose) return no(pose);
+  const text = liveText(card, by);
+  refuseListed(text, facts.listedIds);
+  return { ok: true, row: writeLiveCard({ dir, pr: facts.pr, head: facts.head, band: facts.band, hold: mustHold(facts), prTitle: facts.title, text, writer, title, by, now }) };
+}
+
+/** What the shadow log does not check. It stands in the report, so that Dave sees it before he decides on the on step. */
+const BEFORE_ON = 'Nothing checks the title of a card in this log. With "on", save takes the answer of a title check for each PR and refuses a card whose title says too much. The builder then rewords the title.';
 /** A note that says nothing: empty, only marks, or the word none, which the prompt asks for when there is nothing to say. */
 const saysNothing = (note) => /^[^\p{L}\p{N}]*(?:none[^\p{L}\p{N}]*)?$/iu.test(note);
 
@@ -295,13 +384,13 @@ export function reportOf({ cards, verdicts }) {
 
 // ---------- command line ----------
 
-const USAGE = 'usage: pr-card.mjs facts <pr> | save <pr> --head <sha> --text <file> [--planted wrong-path|wrong-effect] | judge <card file> --verdict <file> | report  [--dir <folder>]';
+const USAGE = 'usage: pr-card.mjs facts <pr> | save <pr> --head <sha> --text <file> [--planted wrong-path|wrong-effect] (oneTap on: --title <file>, no --planted) | judge <card file> --verdict <file> | report  [--dir <folder>]';
 const isPr = (v) => /^[1-9]\d{0,8}$/.test(v);
 const isAny = (v) => v !== '';
 /** For each command: the check of its one argument (null: none), the options it needs and the options it may have. */
 const COMMANDS = {
   facts: { arg: isPr, need: {}, may: {} },
-  save: { arg: isPr, need: { head: (v) => FULL_SHA.test(v), text: isAny }, may: { planted: (v) => PLANTED.includes(v) } },
+  save: { arg: isPr, need: { head: (v) => FULL_SHA.test(v), text: isAny }, may: { planted: (v) => PLANTED.includes(v), title: isAny } },
   judge: { arg: (v) => /^[\w-]+\.txt$/.test(v), need: { verdict: isAny }, may: {} },
   report: { arg: null, need: {}, may: {} },
 };
@@ -323,11 +412,11 @@ function parseArgs([cmd, ...rest]) {
   return a;
 }
 
-/** The answer file of an agent. The parse error of JSON quotes the file, so it is not passed on. */
-function readAnswer(file) {
-  const raw = readFileSync(file, 'utf8');
-  try { return JSON.parse(raw); } catch { throw new Error('the answer file is no JSON'); }
+/** The answer of an agent. The parse error of JSON quotes the file, so it is not passed on. */
+function parseAnswer(raw) {
+  try { return JSON.parse(String(raw)); } catch { throw new Error('the answer file is no JSON'); }
 }
+const readAnswer = (file) => parseAnswer(readFileSync(file, 'utf8'));
 /** The session that saves a row: the first 8 characters of its id. */
 const sessionNow = () => (process.env.CLAUDE_CODE_SESSION_ID ?? '').slice(0, 8) || null;
 
@@ -352,23 +441,41 @@ const saveCommand = async ({ a, dir, live, out }) => {
   out(JSON.stringify(row));
   return row.lint === 'PASS' ? 0 : 1;
 };
+const saveLiveCommand = async ({ a, live, out, err }) => {
+  const [writer, title] = [a.text, a.title].map((file) => readFileSync(file));
+  const now = await live();
+  const saved = saveLive({ dir: a.dir ? path.resolve(a.dir) : undefined, facts: { ...now, head: a.head }, writer, title, headNow: now.head, by: sessionNow() });
+  if (saved.ok) out(JSON.stringify(saved.row));
+  else err(`pr-card: no card was saved, so Dave gets the old questions: ${saved.why.join(' | ')}`);
+  return saved.ok ? 0 : 1;
+};
 const RUN = { report: reportCommand, judge: judgeCommand, facts: factsCommand, save: saveCommand };
+const RUN_ON = { report: reportCommand, facts: factsCommand, save: saveLiveCommand };
 
-/** Runs one command and returns the exit code. `deps` holds fakes for the tests: gh, config, listedIds, now, out, err. */
+/** The router config committed on main, as the checkout `root` knows it. No main at all: {}. */
+const mainConfig = (root) => readMainConfig({ git: (args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true }) }).config ?? {};
+
+/** Runs one command and returns the exit code. `deps` holds fakes for the tests: gh, config, root (the checkout that holds the config), listedIds, now, out, err. */
 export async function main(argv, deps = {}) {
   const out = deps.out ?? ((line) => console.log(line));
   const err = deps.err ?? ((line) => console.error(line));
   try {
     const a = parseArgs(argv);
-    const config = deps.config ?? JSON.parse(readFileSync(path.join(REPO_ROOT, 'review-router.config.json'), 'utf8'));
-    if (a.cmd !== 'report' && modeOf(config) !== 'shadow') { err('pr-card: off (oneTap in review-router.config.json is not shadow). Nothing was read or saved.'); return 3; }
+    const root = deps.root ?? REPO_ROOT;
+    const main = deps.config ?? mainConfig(root);
+    const on = modeOf(main) === 'on';
+    const config = on ? main : deps.config ?? JSON.parse(readFileSync(path.join(root, 'review-router.config.json'), 'utf8'));
+    const mode = !on && modeOf(config) === 'on' ? 'off' : modeOf(config);
+    if (a.cmd !== 'report' && (mode === 'off' || (on && !Object.hasOwn(RUN_ON, a.cmd)))) { err('pr-card: off (oneTap in review-router.config.json is not shadow). Nothing was read or saved.'); return 3; }
+    // --title belongs to a live card and --planted to the shadow log. A live card with no title answer is refused, never saved.
+    if (a.cmd === 'save' && (on ? a.title === undefined || a.planted !== undefined : a.title !== undefined)) throw new Error(USAGE);
     const dir = a.dir ? path.resolve(a.dir) : path.join(primaryRoot(REPO_ROOT), ...SHADOW_DIR);
     const listedIds = () => deps.listedIds ?? readIdList(primaryRoot(REPO_ROOT));
     const live = () => {
       const run = deps.gh ? null : makeGh(); // the reader gets a path, so it can only GET
-      return gatherFacts({ pr: Number(a.arg), repo: DEFAULT_REPO, gh: deps.gh ?? ((url) => run(['api', url])), config, listedIds: listedIds(), now: deps.now });
+      return gatherFacts({ pr: Number(a.arg), repo: DEFAULT_REPO, gh: deps.gh ?? ((url) => run(['api', url])), config, listedIds: listedIds(), now: deps.now, live: on });
     };
-    return await RUN[a.cmd]({ a, dir, listedIds, live, out });
+    return await (on ? RUN_ON : RUN)[a.cmd]({ a, dir, listedIds, live, out, err });
   } catch (e) {
     err(`pr-card: ${String(e?.message).split('\n')[0]}`);
     return 2;
