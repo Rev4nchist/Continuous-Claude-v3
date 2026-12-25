@@ -118,7 +118,8 @@ export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, lists,
     if (list === undefined) list = readIdList(path.resolve(root || primaryRoot()));
   } catch { return { code: 1, err: 'save-notes: the listed-id list could not be read; nothing saved' }; }
   // The facts clock stamps the notes. A typed as-of is replaced, like a typed day. It is stored as epoch milliseconds, a number with no clock
-  // text, so a saved file that goes back into the build or into save-notes does not trip the typed-time check.
+  // text, so a saved file that goes back into the build does not trip the typed-time check. A saved file with a row that has an end cannot be
+  // saved again: `until` is refused as typed, and the seat types the length again, because the old length would start a second time.
   const stamped = { ...notes, open_taps: notes.open_taps.map((tap) => withEnd(tap, nowMs)), day };
   delete stamped.asof;
   const asofMs = isRecord(facts.asof) ? Date.parse(facts.asof.iso) : NaN;
