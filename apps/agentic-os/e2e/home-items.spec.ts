@@ -98,6 +98,8 @@ const section = (view: HomeView, key: HomeSectionKey) => {
 const allItems = (view: HomeView): HomeItem[] => view.groups.flatMap((g) => g.items);
 /** The group that holds an id, or "gone". */
 const placeOf = (view: HomeView, id: string): string => view.groups.find((g) => g.items.some((i) => i.id === id))?.key ?? 'gone';
+/** The sentence with its fixed spaces (U+00A0) as spaces: a check for words must not pass because of a space. */
+const sentenceOf = (view: HomeView): string => view.sentence.replace(/\u00a0/g, ' ');
 const statesOf = (view: HomeView) => Object.fromEntries(view.groups.map((g) => [g.key, g.state]));
 
 // ---------------------------------------------------------------- the lines of section 6
@@ -122,7 +124,8 @@ const EACH_FACT: [HomeSectionKey, string][] = [
 
 test('1 a source that failed makes its groups part or failed, and nothing says that nothing waits', () => {
   // Breaks when a failed read becomes an empty list, a failed group counts 0, a source that only closes items fails its group, or the time of the last read is lost.
-  expect(home(), 'control: all read, nothing waits').toMatchObject({ sentence: 'Nothing waits for you.', sources: { total: 16, ok: 16 }, problems: [] });
+  const good = home();
+  expect([sentenceOf(good), good.sources, good.problems], 'control: all read, nothing waits').toEqual(['Nothing waits for you.', { total: 16, ok: 16 }, []]);
   for (const [source, name, hit, role] of EACH_SOURCE) {
     const view = home({ [source]: failed(AT_0105) });
     expect(statesOf(view), source).toEqual({ ...ALL_OK, ...hit });
@@ -131,20 +134,21 @@ test('1 a source that failed makes its groups part or failed, and nothing says t
       expect(g.last_ok, `${source}: the last read of ${g.key}`).toBe(iso(g.state !== 'ok' && role === 'gives' ? AT_0105 : NOW));
     }
     expect([view.problems, view.sources], source).toEqual([[{ name, text: 'not read since 01:05' }], { total: 16, ok: 15 }]);
-    expect(view.sentence, source).not.toMatch(/nothing waits/i);
+    // A group that was not read has its own words. Else the sentence says that a part is missing.
+    expect(sentenceOf(view), source).toContain(Object.values(hit).includes('failed') ? 'have not been checked since 01:05' : 'No question found, but not everything was read');
   }
   for (const [fact, name] of EACH_FACT) {
     const view = home({ facts: { ...FACTS, [fact]: failed(AT_0105) } });
     expect(statesOf(view), fact).toEqual(ALL_OK);
     expect(section(view, fact), fact).toMatchObject({ state: 'not_checked', line: 'not checked since 01:05' });
     expect([view.problems, view.sources], fact).toEqual([[{ name, text: 'not read since 01:05' }], { total: 16, ok: 15 }]);
-    expect(view.sentence, fact).not.toMatch(/nothing waits/i);
+    expect(sentenceOf(view), fact).toContain('No question found, but not everything was read');
   }
 
   // A partial read is no whole read, also when it is the only source of its group.
   const partial = home({ pulls: read([], { partial: true }) });
   expect([statesOf(partial).merge, partial.problems]).toEqual(['part', [{ name: 'Pull requests', text: 'read in part' }]]);
-  expect(partial.sentence).not.toMatch(/nothing waits/i);
+  expect(sentenceOf(partial)).toContain('No question found, but not everything was read');
 
   // The last whole read of a group is the earliest one of its failed sources, and null when one of them was never read.
   expect(group(home({ asks: failed(AT_0105), dialogs: failed(WED_2331) }), 'question').last_ok).toBe(iso(WED_2331));
@@ -159,7 +163,8 @@ test('1 a source that failed makes its groups part or failed, and nothing says t
   expect(none.sections.map((s) => [s.key, s.state, s.line])).toEqual(HOME_SECTIONS.map((key) => [key, 'not_checked', 'not checked yet']));
   expect(none.problems).toEqual([...EACH_SOURCE, ...EACH_FACT].map(([, name]) => ({ name, text: 'not read yet' })));
   expect(none.sources).toEqual({ total: 16, ok: 0 });
-  expect(none.sentence).not.toMatch(/nothing waits/i);
+  expect(sentenceOf(none)).toContain('have not been checked yet');
+  expect(sentenceOf(none)).not.toMatch(/nothing waits|no question/i);
 });
 
 test('4 a ready pull request stands once, not as a stall and not as a typed row too', () => {
@@ -424,7 +429,7 @@ test('F2 a reminder that is due is a to-do for now', () => {
     id: 'remind:made-up-board/renew-pass', kind: 'todo', section: 'lanes', project: 'made-up-board', sentence: 'Reminder: Renew the pass', typed: false, certainty: 'sure', when: 'now',
     opens: { section: 'lanes', ref: 'made-up-board/renew-pass' },
   }]);
-  expect(view.sentence).toMatch(/\b1\b/);
+  expect(sentenceOf(view)).toContain('No question for you, but there is one thing to do now');
 });
 
 test('F3 each kind of stall stands in its section, and the line of the section says it', () => {
@@ -449,5 +454,5 @@ test('F4 a Finish Line entry with no decision is old, and nothing counts it as d
   expect(group(view, 'old').items).toMatchObject([{
     id: 'finish:aos-1', kind: 'old', section: 'projects', sentence: 'Start the app at logon?', typed: true, certainty: 'sure', when: null, recommend: 'Yes', answer_in: null,
   }]);
-  expect(view.sentence).toBe('Nothing waits for you.');
+  expect(sentenceOf(view)).toBe('Nothing waits for you.');
 });
