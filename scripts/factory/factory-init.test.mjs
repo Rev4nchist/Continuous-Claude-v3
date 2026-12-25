@@ -341,7 +341,7 @@ test('FI26: a kept gate that CI would read as other words than pre-pr is refused
 });
 
 test('FI27: a gate whose command only a shell has is refused: CI would pass it and pre-pr cannot start it', () => {
-  for (const bad of ['exit 0', '. ./check.sh', 'source check.sh', 'cd app', 'eval true', ': ok']) {
+  for (const bad of ['exit 0', '. ./check.sh', 'source check.sh', 'cd app', 'eval true', ': ok', 'declare npm test', 'hash', 'time npm test', 'X=1', '\\exit 0', '"exit" 0']) {
     const plan = planInit({ root: scratchRepo(), gates: ['node --test', bad] });
     assert.match(plan.refusal ?? '', /shell/, bad);
     assert.deepEqual(plan.writes, []);
