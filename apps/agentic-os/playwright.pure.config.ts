@@ -96,6 +96,8 @@ export default defineConfig({
     // card app-home-page: the item list of Home, and its sentence (the DB twin home-lane-asks-db runs in the main config)
     'home-items.spec.ts',
     'home-sentence.spec.ts',
+    // card app-home-page, step 3: the rows, the words, the ages and the addresses of the page (its browser half home-page-view runs in the main config)
+    'home-page.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,
