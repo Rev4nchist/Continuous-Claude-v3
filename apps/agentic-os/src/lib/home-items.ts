@@ -133,12 +133,15 @@ function pullAndTypedRows(sources: HomeSources, make: Maker): Row[] {
   const merges = valueOf(sources.pulls).filter((pull) => isMerge(pull, sources));
   const mergeIds = new Set(merges.map(({ pr }) => `land:${pr}`));
   const about = (rows: HomeTyped[], { pr }: HomePull): HomeTyped[] => rows.filter(({ id }) => id === `land:${pr}`);
-  const oldNote = ({ text, recommend }: HomeTyped): string =>
-    `The list of ${dayWords(olderTyped?.day ?? '')}: ${make.write(text)}${recommend === null ? '' : ` (recommended: ${make.write(recommend)})`}`;
+  const day = dayWords(olderTyped?.day ?? '');
+  const oldNote = (row: HomeTyped): string => {
+    const advice = adviceOf(row, make);
+    return `The list of ${day}: ${make.write(row.text)}${advice ? ` (${advice})` : ''}`;
+  };
   return [
     ...merges.map((pull) => mergeRow(pull, about(open, pull), about(older, pull).map(oldNote), sources, make)),
     ...open.filter(({ id }) => !mergeIds.has(id)).map((row) => typedRow(row, nowMs, make)),
-    ...older.filter(({ id }) => !mergeIds.has(id)).map((row): Row => ({ ...typedRow(row, nowMs, make), kind: 'old' })),
+    ...older.filter(({ id }) => !mergeIds.has(id)).map((row) => olderRow(row, day, make)),
   ];
 }
 
@@ -168,6 +171,18 @@ function typedRow(row: HomeTyped, nowMs: number, make: Maker): Row {
   return make.row({
     ...typedId(row, make), kind: ended ? 'old' : (row.kind ?? 'todo'), section: 'seat', source: 'typed', text: make.write(row.text), typed: true, recommend: make.orNull(row.recommend),
     when: row.when ?? (row.kind === 'question' ? null : 'later'), condition: make.orNull(row.condition),
+  });
+}
+
+/** "when: This evening, recommended: Friday", or an empty text. */
+const adviceOf = ({ condition, recommend }: HomeTyped, make: Maker): string =>
+  [...(condition === null ? [] : [`when: ${make.write(condition)}`]), ...(recommend === null ? [] : [`recommended: ${make.write(recommend)}`])].join(', ');
+
+/** A row of an earlier day is an old mark. Its condition and its recommendation were words for that day, so they stand in the detail only, behind the day. */
+function olderRow(row: HomeTyped, day: string, make: Maker): Row {
+  const advice = adviceOf(row, make);
+  return make.row({
+    ...typedId(row, make), kind: 'old', section: 'seat', source: 'typed', text: make.write(row.text), typed: true, notes: [`From the list of ${day}${advice ? `, ${advice}` : ''}`],
   });
 }
 

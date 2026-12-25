@@ -29,18 +29,21 @@ export default async function MissionControlPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  const initialSession = await fullSessionId(parseSessionId(params.session));
+  const asked = parseSessionId(params.session);
+  const found = await fullSessionId(asked);
   const initialView = parseViewName(params.view) ?? 'overview';
   const parsed = parseProjectKey(params.project);
   const initialProject = parsed.ok ? parsed.key : null;
   // The Board, the Spend tab and the Flow tab are in the first snapshot only when the page opens on them.
   const snapshot = await getMissionControlSnapshot(
-    initialSession,
+    found,
     initialView === 'board',
     initialProject ?? undefined,
     initialView === 'spend',
     initialView === 'flow',
   );
+  // The full id goes out only with the detail of that session. Without one the page keeps what the address says, and shows "not available".
+  const initialSession = snapshot.detail?.id === found ? found : asked;
 
   return (
     <MissionControl
