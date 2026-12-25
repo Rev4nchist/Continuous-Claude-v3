@@ -3,7 +3,7 @@ import type { Metadata, Viewport } from 'next';
 import { HomePage } from '@/components/home/HomePage';
 import type { HomeView } from '@/lib/home-types';
 import { LISTED_IDS_MESSAGE, ListedIdsUnavailable } from '@/lib/snapshot-mask';
-import { getHomeView } from '@/server/queries/home';
+import { readHome } from '@/server/queries/home';
 
 /**
  * The Home page (card app-home-page, step 3): what needs Dave now, and one line for each section of the app.
@@ -18,7 +18,7 @@ export const viewport: Viewport = { colorScheme: 'dark', themeColor: '#0f1419', 
 /** The only call of the list on this page. The two fixed texts are the ones of src/app/api/home/route.ts. */
 async function readList(): Promise<{ view: HomeView | null; failure: string | null }> {
   try {
-    return { view: await getHomeView(), failure: null };
+    return { view: await readHome(), failure: null };
   } catch (error) {
     if (error instanceof ListedIdsUnavailable) return { view: null, failure: LISTED_IDS_MESSAGE };
     // The class of the error only: a message can hold a query or a path.

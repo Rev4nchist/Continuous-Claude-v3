@@ -74,6 +74,17 @@ export const toDialogs = (sessions: readonly WaitingSession[], names: Names): Ho
 /** The files over the limit are the oldest ones, so they make no read partial. But what waits in them shows nowhere, and Home says how many there are. */
 export const olderFiles = ({ tooMany }: Pick<StateFileStats, 'tooMany'>): string[] => (tooMany > 0 ? [`${tooMany} older session file${tooMany === 1 ? '' : 's'}`] : []);
 
+/** Since this moment the plugin writes an open dialog into the state file (pull request 1202). A session keeps the plugin of its start, or of its last reload. */
+const DIALOGS_SINCE_MS = Date.parse('2026-12-25T16:29:00Z');
+/** No session of before that moment lives longer. Then the line about the dialogs goes, and this constant can go too. */
+const OLD_PLUGIN_MAX_MS = 7 * 24 * 60 * 60_000;
+
+/** What no source can see, in the words of the page. `stats` is null when the files were not read: the problem line says that. */
+export function notSeen(stats: Pick<StateFileStats, 'tooMany'> | null, nowMs: number): string[] {
+  const oldDialogs = nowMs < DIALOGS_SINCE_MS + OLD_PLUGIN_MAX_MS ? ['open dialogs of sessions from before 25 December, 10:29'] : [];
+  return ['Sessions of the Claude Max account', ...(stats === null ? [] : olderFiles(stats)), ...oldDialogs];
+}
+
 type Week = Extract<HomeFacts['spend'], { ok: true }>['value'];
 
 /**

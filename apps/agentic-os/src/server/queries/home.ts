@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { buildHome } from '@/lib/home-items';
 import { createReadMemory } from '@/lib/home-reads';
-import { olderFiles, sessionWaits, toAsks, toDialogs, weekOf } from '@/lib/home-sessions';
+import { notSeen, sessionWaits, toAsks, toDialogs, weekOf } from '@/lib/home-sessions';
 import { createHomeStore, type HomeStore } from '@/lib/home-store';
 import type { HomeFacts, HomeSources, HomeStall, HomeTyped, HomeView } from '@/lib/home-types';
 import { maskStringWith, prepareMask, type ListedIds } from '@/lib/listed-id-mask';
@@ -39,8 +39,6 @@ import { cdtDay } from './spend-fold';
 
 /** The one repo that the pull request feed may hold (pr-feed-parse.ts refuses any other), in lower case. */
 const FEED_REPO = 'rev4nchist/continuous-claude-v3';
-/** What no source can see. */
-const SILENT = ['Sessions of the Claude Max account'];
 const PROJECTS_MAX_BYTES = 2 * 1024 * 1024;
 
 // ---------------------------------------------------------------- one read
@@ -71,7 +69,7 @@ async function sessionReads(active: Settled<ActiveSessions>, files: Settled<Stat
   return {
     asks: readOf('asks', nowMs, waits && { value: toAsks(waits.sessions, names), partial: waits.partial }, errorOf(files)),
     dialogs: readOf('dialogs', nowMs, waits && { value: toDialogs(waits.sessions, names), partial: waits.partial }, errorOf(files)),
-    sessions, spend, silent: [...SILENT, ...(files.ok ? olderFiles(files.value.stats) : [])],
+    sessions, spend, silent: notSeen(files.ok ? files.value.stats : null, nowMs),
   };
 }
 
