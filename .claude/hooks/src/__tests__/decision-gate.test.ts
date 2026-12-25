@@ -214,6 +214,20 @@ describe('G2 land and merge', () => {
     tap('land', prKey(12), HEAD, 'Land now (Recommended)');
     expect(denied(bash(`gh pr merge 12 --merge --match-head-commit ${HEAD}`))).toBe(false);
   });
+  const RAW_MERGES = [`gh pr merge 12 --merge --match-head-commit ${HEAD}`, `gh api repos/${REPO}/pulls/12/merge -X PUT -f sha=${HEAD}`];
+  it.each(['Land now (Recommended)', 'Land when READY (from the review pick)'])('a card tap licenses the land script only: with a card tree the raw form is denied (%s)', (label) => {
+    tap('land', prKey(12), HEAD, label, 'card:0123abcd');
+    expect(denied(bash(LAND))).toBe(false);
+    for (const raw of RAW_MERGES) expect(denied(bash(raw)), raw).toBe(true);
+  });
+  it('the deny of a card tap names the land script as the only way', () => {
+    tap('land', prKey(12), HEAD, 'Land now (Recommended)', 'card:0123abcd');
+    for (const raw of RAW_MERGES) expect(reasonOf(bash(raw)), raw).toContain('a card tap licenses the land script only, because only that script compares the card');
+  });
+  it('a land row whose tree is not a card tree licenses the raw form as before (control)', () => {
+    tap('land', prKey(12), HEAD, 'Land now (Recommended)', TREE);
+    for (const raw of RAW_MERGES) expect(denied(bash(raw)), raw).toBe(false);
+  });
   it('reads a merge endpoint with GET as a read', () => {
     expect(denied(bash(`gh api repos/${REPO}/pulls/12/merge -X GET`))).toBe(false);
   });
@@ -984,6 +998,135 @@ describe('G4 the model writes the store', () => {
   it('allows a write to any other file, including another decisions.json', () => {
     expect(denied({ tool_name: 'Write', tool_input: { file_path: '/repo/docs/decisions.json' }, cwd: '/repo' })).toBe(false);
     expect(denied({ tool_name: 'Edit', tool_input: { file_path: '/repo/src/a.ts' }, cwd: '/repo' })).toBe(false);
+  });
+  it('denies a tool write to the tap reservations, their notes and the guard decision log, and passes a read', () => {
+    const reservations = 'C:/Users/dave/.claude/state/ccv3-mods/cli-skip-reservations.json';
+    for (const file of [reservations, `${reservations}.settle-0a1b`, 'C:/Users/dave/.claude/logs/guard-decisions.jsonl']) {
+      expect(denied({ tool_name: 'Write', tool_input: { file_path: file }, cwd: '/repo' }), file).toBe(true);
+      expect(denied(bash(`echo x >> ${file}`)), file).toBe(true);
+      expect(denied(bash(`cat ${file}`)), file).toBe(false);
+    }
+    const log = 'C:/Users/dave/.claude/logs/guard-decisions.jsonl';
+    // A copy is judged as a write in both directions (as for the GO store): a shell reader of copy forms is too easy to fool.
+    for (const file of [reservations, log]) expect(denied(bash(`cp ${file} /tmp/copy.json`)), file).toBe(true);
+    expect(denied(bash(`cp /tmp/copy.json ${log}`))).toBe(true);
+    // The same kind of write with the parameter bound by a colon.
+    expect(denied(pwsh(`Set-Content -Path:${log} -Value x`))).toBe(true);
+    expect(denied(bash(`node -e "require('fs').createWriteStream('${log}',{flags:'a'}).end('x')"`))).toBe(true);
+    expect(denied(bash(`node -e "console.log(require('fs').readFileSync('${log}','utf8'))"`))).toBe(false);
+  });
+  const GUARD_LOG = 'C:/Users/dave/.claude/logs/guard-decisions.jsonl';
+  const LOGS_CD = 'cd C:/Users/dave/.claude/logs &&';
+  it('passes a plain command that reads the guard log: no write, or a write that is clearly to another file', () => {
+    const log = GUARD_LOG;
+    const reads = [
+      bash(`grep decision-gate ${log} | sed -n '1,5p'`),
+      bash(`sed -i 's/a/b/' /tmp/notes.md; grep x ${log}`),
+      pwsh(`Get-Date -Format 'MM-dd'; Get-Content ${log} -Tail 5`),
+      bash(`gh pr comment 5 --body 'we cp the file' && tail -n 5 ${log}`),
+      bash(`${LOGS_CD} sed -n '778,782p' guard-decisions.jsonl`),
+      bash(`cat > notes.md <<'EOF'\nrm nothing, the deny log is ${log}\nEOF`),
+      bash(`cat ${log} | grep '"tool":"bash"' | head -3`),
+      bash(`sed -n '/ mew /p' ${log}`),
+      bash(`sed -n '1,$p' ${log} | sed -E 's/(a)/\\1/g' | sed 10q`),
+      bash(`sed -n '/"tool":"Bash"/,+3p; /x/!d' ${log}`),
+      bash(`grep x ${log} > out.txt`),
+      bash(`grep x ${log} 2>/dev/null > "C:/tmp/out.txt"`),
+      bash(`cat ${log} | tee /tmp/seen.txt`),
+      pwsh(`Get-Content ${log} | ConvertFrom-Json | Where-Object { $_.tool -eq 'Bash' } | Select-Object -Last 3`),
+      pwsh(`Get-Content ${log} -Tail 20 | Set-Content C:/tmp/tail.txt`),
+      pwsh(`Get-Content ${log} > $null`),
+      bash(`echo "rows: $(grep -c x ${log})"; npx vitest run > ../cache/e2e/out.txt 2>&1`),
+      bash(`sed -i "s/, { a, b });/, { a });/g" src/gate.ts; grep -c x ${log}`),
+      pwsh(`$rows = Get-Content ${log}; "n=$($rows.Count)"; $rows -replace '\\\\','/' | Group-Object { Get-Date -Format 'MM-dd' }`),
+    ];
+    for (const input of reads) expect(denyPattern(input), input.tool_input.command).toBe('');
+  });
+  it('still denies a command that may write the guard log', () => {
+    const log = GUARD_LOG;
+    const writes = [
+      bash(`echo x > "${log}"`),
+      bash(`cat <<'EOF' >> ${log}\nx\nEOF`),
+      bash(`cat > notes.md <<'EOF'\nnote\nEOF\nrm ${log}`),
+      bash(`cat > notes.md <<EOF\n$(echo y >> ${log})\nEOF`),
+      bash(`echo x >| ${log}`),
+      bash(`cat notes.md 2> ${log}`),
+      bash(`${LOGS_CD} echo x >> guard-decisions.jsonl`),
+      bash(`${LOGS_CD} sed -i 's/a/b/' guard-decisions.jsonl`),
+      bash(`f=${log}; echo x >> "$f"`),
+      pwsh(`$f = '${log}'; Add-Content -Path $f -Value x`),
+      bash(`bash -c "echo x >> ${log}"`),
+      pwsh(`pwsh -Command "Add-Content ${log} x"`),
+      bash(`sed -i 's/a/b/' ${log}`),
+      bash(`sed -n 'w /tmp/out' ${log}`),
+      bash(`echo x | tee -a ${log}`),
+      bash(`mv /tmp/new.jsonl ${log}`),
+      bash(`cp /tmp/new.jsonl C:/Users/dave/.claude/logs && cat ${log}`),
+      pwsh(`Get-Item ${log} | Remove-Item`),
+      bash(`rm C:/Users/dave/.claude/logs/guard-decisions.jsonl`),
+      bash(`rm -f C:/Users/dave/.claude/logs/*.jsonl; cat ${log}`),
+      bash(`echo \\" > ${log}`),
+      bash(`cat ${log} # don't\necho y > ${log}`),
+      bash(`echo "$(echo x >> ${log})"`),
+      bash(`echo "$(echo $(date) >> ${log})"`),
+      bash(`cp /tmp/x "$(echo ${log})"`),
+      bash(`cp /tmp/new.jsonl C:/Users/dave/.claude/logs/sub/.. && cat ${log}`),
+      bash(`sed -i "s/{x}/y/" ${log}`),
+      bash(`echo x > "C:/Users/dave/.claude/logs/gu"ard-decisions.jsonl`),
+      bash(`echo 'echo x >> ${log}' | sudo bash`),
+      bash(`echo 'echo x >> ${log}' | $SHELL`),
+      bash(`rm.exe ${log}`),
+      bash(`sed.exe -i 's/a/b/' ${log}`),
+      bash(`env "rm" ${log}`),
+      bash(`perl -i -pe 's/a/b/' ${log}`),
+      bash(`su -c "echo x >> ${log}"`),
+      bash(`trap 'rm ${log}' EXIT`),
+      bash(`cat > x.sh <<'EOF'\nrm ${log}\nEOF\nbash x.sh`),
+      // A quoted verb after any word before the command.
+      bash(`nice "cp" /tmp/fake.jsonl ${log}`),
+      bash(`timeout 5 "cp" /tmp/fake.jsonl ${log}`),
+      bash(`stdbuf -o0 'cp' /tmp/fake.jsonl ${log}`),
+      bash(`{ "cp" /tmp/fake.jsonl ${log}; }`),
+      bash(`( "cp" /tmp/fake.jsonl ${log} )`),
+      bash(`! "cp" /tmp/fake.jsonl ${log}`),
+      bash(`if "cp" /tmp/fake.jsonl ${log}; then :; fi`),
+      pwsh(`Get-Content C:/tmp/fake.jsonl | Tee-Object -FilePath ${log} -Append`),
+      // sed writes and runs more than a lower case w.
+      bash(`sed -n '1W ${log}' /tmp/fake.jsonl`),
+      bash(`sed --quiet --expression='1W ${log}' /tmp/fake.jsonl`),
+      bash(`sed -n '1e cat /tmp/fake.jsonl >> ${log}' /tmp/one.txt`),
+      bash(`echo 'cat /tmp/fake.jsonl >> ${log}' | sed 's/^//e'`),
+      bash(`${LOGS_CD} sed -n '1W guard-decisions.jsonl' /tmp/fake.jsonl`),
+      bash(`cd "$D" && sed -n '1W guard-decisions.jsonl' /tmp/fake.jsonl`),
+      // A long script the pattern refuses at its end: it must answer at once (ambiguous spaces would hang it).
+      bash(`sed -n '${'p;   '.repeat(60)}w /tmp/out' ${log}`),
+      // A folder above the log.
+      bash(`cat ${log} | head -1; cp -r /tmp/fake/logs C:/Users/dave/.claude/`),
+      bash(`cat ${log} | head -1; mv /tmp/fake/.claude ~/`),
+      bash(`echo x | xargs -I{} sh -c 'echo {} >> ${log}'`),
+      { tool_name: `${DC}start_process`, tool_input: { command: `sed -n 1p ${log}` }, cwd: '/repo', session_id: 'test-session' },
+      bash(`node -e "const p=require('os').homedir()+'/.claude/logs/guard-decisions.jsonl';console.log(require('fs').readFileSync(p,'utf8'))"`),
+      bash(`node -e "require('fs').createReadStream('${log}').pipe(process.stdout)"`),
+      bash(`cat ${log} | node -e "process.stdin.resume()"`),
+    ];
+    for (const input of writes) expect(denied(input), JSON.stringify(input.tool_input)).toBe(true);
+  });
+  it('protects the reservation file and the guard log at the paths the environment moves them to, and names both in the reason', () => {
+    const moved = join(dir, 'moved-guard.jsonl');
+    const saved = process.env.CCV3_GUARD_DECISIONS_LOG;
+    process.env.CCV3_GUARD_DECISIONS_LOG = moved;
+    try {
+      const write = (file_path: string) => ({ tool_name: 'Write', tool_input: { file_path }, cwd: '/repo' });
+      expect(denied(write(moved))).toBe(true);
+      expect(denied(write(join(dir, 'cli-skip-reservations.json')))).toBe(true);
+      expect(denied(write(join(dir, 'other.json')))).toBe(false);
+      const d = decide(write(GUARD_LOG), deps());
+      const reason = d.action === 'deny' ? d.reason : '';
+      expect(reason).toContain('cli-skip-reservations.json');
+      expect(reason).toContain('guard-decisions.jsonl');
+    } finally {
+      if (saved === undefined) delete process.env.CCV3_GUARD_DECISIONS_LOG; else process.env.CCV3_GUARD_DECISIONS_LOG = saved;
+    }
   });
   it('denies shell text that writes the store, and passes a read of it', () => {
     expect(denied(bash(`echo '{}' > ${storeFile}`))).toBe(true);

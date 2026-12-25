@@ -511,9 +511,16 @@ function accept(command: string, shell: ShellName): CreateEntry {
  * so decision-gate keeps its tap judgement of it and refuses every other unread create itself.
  */
 export function onePrCreate(command: string, tool: string): boolean {
+  return /^gh(?:\.exe)?[ \t]+pr[ \t]+(?:create|new)(?!\S)/.test(soleSegment(command, tool) ?? '');
+}
+
+/** True when the text is one command: an allowed `cd <dir> &&` and the override before it do not count, a substitution does. */
+export const oneCommand = (command: string, tool: string): boolean => soleSegment(command, tool) !== null;
+
+function soleSegment(command: string, tool: string): string | null {
   const text = String(command ?? '').replace(/\\\r?\n/g, ' ').trim().replace(OVERRIDE, '').replace(CD, '');
   const segs = splitSegments(text, shellOf(tool));
-  return segs.length === 1 && !segs[0].sub && !segs[0].lone && /^gh(?:\.exe)?[ \t]+pr[ \t]+(?:create|new)(?!\S)/.test(segs[0].text.trim());
+  return segs.length === 1 && !segs[0].sub && !segs[0].lone ? segs[0].text.trim() : null;
 }
 
 /** The reader. See the file header. */
