@@ -64,9 +64,9 @@ function setup({ capacity = null, labels = [], paths = FIVE, oneTap = 'shadow' }
   writeFileSync(bodyFile, BODY_TEXT);
   writeFileSync(cfgFile, JSON.stringify({ ...LIVE, oneTap, deep_enabled: false, greptile: { ...LIVE.greptile, credits_used_manual: null }, coderabbit: { ...LIVE.coderabbit, reviews_7d_manual: null, reviews_7d_manual_date: null }, checkpoint: { ...LIVE.checkpoint, autoConfirm: false, ledger: true } }));
   // `pr view` answers FAKE_GH_HEAD as the PR head; with no FAKE_GH_HEAD it fails like an unreachable GitHub.
-  // `pr view --json title` (the PR card, oneTap "on") answers the title of the saved cards.
+  // `pr view --json title` (the PR card, oneTap "on") answers the title of the saved cards, or FAKE_GH_TITLE.
   writeFileSync(fakeGh, [
-    "if (process.argv.includes('title')) { console.log(JSON.stringify({ title: 'the title' })); process.exit(0); }",
+    "if (process.argv.includes('title')) { console.log(JSON.stringify({ title: process.env.FAKE_GH_TITLE ?? 'the title' })); process.exit(0); }",
     "if (!process.env.FAKE_GH_HEAD) { console.error('network down'); process.exit(1); }",
     "console.log(JSON.stringify({ headRefOid: process.env.FAKE_GH_HEAD, isDraft: true, number: 349 }));",
     '',
@@ -299,6 +299,8 @@ test('LP17 (aegis delta L2, critic 6): the PR key is canonical for the CCv3 repo
 //   LP24 the reason for a missing card never reaches Dave                                      -> it stands in the text only, which the mod does not show
 //   LP25 a pick on a card leaves an older Land yes with another card, or takes a newer one     -> the times are not compared
 //   LP26 a branch that sets "on" in its own config file shows a card                           -> the config of the checkout is read
+//   LP27 the land starts to read the title, so a new title stops a land that Dave approved     -> the pick or the land asks GitHub for the title
+//   LP28 the brief of the mod stores the tap on a card question a second time                  -> a script changed a label, and brief.ts does not know the new one
 const CARD = await import(pathToFileURL(path.join(HERE, 'lib', 'live-card.mjs')).href);
 // The band of the five files comes from the live config, so it is read here and not written down: a card for another band is not shown.
 const BAND = JSON.parse(setup().run(['--json', '--no-ledger', '--pr', String(PR)]).stdout).auto.band;
@@ -336,17 +338,18 @@ test('LP19: the pick "No review, land when READY" on a card gives a land row wit
   assert.equal(verdict().ok, false, 'this checkout has oneTap shadow, and the card is still checked');
 });
 
-test('LP20: each row of a card question is taken with its label, also when the card is gone or a new one was saved between the tap and the second call', () => {
+test('LP20: each row of a card question is taken with its label, also when the card is gone, or a new one was saved or refused, between the tap and the second call', () => {
   const labels = setup({ oneTap: 'on' });
   saveCard(labels);
   for (const { label } of labels.ask().options) {
-    for (const change of ['none', 'gone', 'newer']) {
+    for (const change of ['none', 'gone', 'newer', 'refused']) {
       const t = setup({ oneTap: 'on' });
       const tree = saveCard(t);
       t.ask();
       assert.equal(D.offerRead(review()).tree, tree, 'control: the question shows the card');
       tap(label, 'cli');
       if (change === 'gone') rmSync(t.cards, { recursive: true });
+      if (change === 'refused') CARD.writeRefusal({ dir: t.cards, pr: PR, head: HEAD, by: '3917a095', rules: ['title'] });
       if (change === 'newer') saveCard(t, { text: `${CARD_TEXT}\nnewer`, now: new Date(Date.now() + 60_000) });
       const { state, note } = t.step();
       assert.equal(state, /^Keep as draft/.test(label) ? 'kept-draft' : 'record', `${label}, card ${change}: ${note ?? ''}`);
@@ -469,4 +472,42 @@ test('LP12: dropKey with landPick removes review, paid-round and pick land rows 
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(D.decisionRowRead(review()), null, 'the review tap is gone');
   assert.equal(D.decisionRowRead(land()), null, 'the pick land row is gone in the same update');
+});
+
+test('LP27: a title that is reworded after the pick "No review, land when READY" does not stop the land: the pick approves the code of one commit and the card that Dave read (accepted, 2026-12-24)', () => {
+  const t = setup({ oneTap: 'on' });
+  const tree = saveCard(t);
+  tap(labelOf(t.ask(), ROW), 'cli');
+  const r = t.confirm('none', { FAKE_GH_HEAD: HEAD, FAKE_GH_TITLE: 'a new title' });
+  assert.equal(r.status, 0, `${r.stdout} ${r.stderr}`);
+  assert.equal(D.decisionRowRead(land())?.tree, tree);
+  assert.equal(LAND.landVerdict({ pr: PR, repo: DEFAULT_REPO, head: HEAD }).ok, true);
+  const fresh = t.run(['--json', '--pr', String(PR)], { FAKE_GH_TITLE: 'a new title' });
+  assert.match(JSON.parse(fresh.stdout).ledger.note, /the title of the PR changed after the card was made/, 'control: the new title is there, and the next question does read it');
+});
+
+test('LP28: the brief of the mod knows the card questions of both scripts by their labels, so it does not store the tap a second time; with one other label it does', async () => {
+  const { landSpec } = await import(pathToFileURL(path.join(HERE, 'ship-ask.mjs')).href);
+  const t = setup({ oneTap: 'on' });
+  saveCard(t);
+  const review = t.ask();
+  const card = { text: CARD_TEXT, row: { hold: true } };
+  const landAsk = (ready) => landSpec({ pr: PR, head: HEAD, ready, reasons: [], card, band: { band: BAND } });
+  const asks = [review, landAsk(true), landAsk(false)];
+  for (const ask of asks) assert.ok(ask.options.every((o) => !RECOMMENDED.test(o.label)), 'control: no option has the mark that the mod looks for');
+  const other = asks.map((ask) => ({ ...ask, options: ask.options.map((o, i) => (i === 0 ? { ...o, label: 'Wait' } : o)) }));
+  // brief.ts is TypeScript, and it imports with no file ending. Node 22.13 needs a flag for the first and a resolver for the second, so a child loads it.
+  const child = [
+    "import { register } from 'node:module';",
+    "register('data:text/javascript,' + encodeURIComponent('export async function resolve(s, c, next) { try { return await next(s, c); } catch (e) { if (s.startsWith(\".\")) return next(s + \".ts\", c); throw e; } }'));",
+    'const { tapDecisions } = await import(process.argv[1]);',
+    'const stored = (q) => tapDecisions({ questions: [{ ...q, multiSelect: false }], answers: { [q.question]: q.options[1].label } });',
+    'console.log(JSON.stringify(JSON.parse(process.argv[2]).map(stored)));',
+  ].join('\n');
+  const brief = pathToFileURL(path.join(ROOT, '.claude', 'plugins', 'ccv3-mods', 'hooks', 'agentic-os', 'brief.ts')).href;
+  const r = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--input-type=module', '-e', child, brief, JSON.stringify([...asks, ...other])], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const stored = JSON.parse(r.stdout);
+  assert.deepEqual(stored.slice(0, 3), [[], [], []], 'the decision ledger has these taps already');
+  assert.deepEqual(stored.slice(3).map((rows) => rows.length), [1, 1, 1], 'a question with another label is a question of the model');
 });
