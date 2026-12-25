@@ -118,9 +118,15 @@ function itemLine(key: HomeSectionKey, items: readonly HomeItem[], limit: Limit)
   return stalls > 0 ? { state: 'stall', line: stuck } : null;
 }
 
-/** " at 16:41" behind the words about pull requests when their feed is not of now. A line with no fact gets no time. */
-const feedTime = (key: HomeSectionKey, line: string, atMs: number, nowMs: number): string =>
-  (key === 'pulls' && line !== NOT_WHOLE && nowMs - atMs > DATA_NOW_MS ? ` at ${centralTime(atMs, nowMs)}` : '');
+/**
+ * The words about pull requests with the time of their feed, when it is not of now: "1 ready to merge at 16:41, 1 failed". The time stands behind the first
+ * fact, because on the phone a long line breaks at its comma. A line with no fact gets no time.
+ */
+function withFeedTime(key: HomeSectionKey, line: string, atMs: number, nowMs: number): string {
+  if (key !== 'pulls' || line === NOT_WHOLE || nowMs - atMs <= DATA_NOW_MS) return line;
+  const [first, ...rest] = line.split(', ');
+  return [`${first} at ${centralTime(atMs, nowMs)}`, ...rest].join(', ');
+}
 
 export function homeSections(sources: HomeSources, groups: readonly HomeGroup[]): HomeSection[] {
   const { facts, feedRepo, nowMs } = sources;
@@ -136,8 +142,7 @@ export function homeSections(sources: HomeSources, groups: readonly HomeGroup[])
     const found = itemLine(key, mine, limitOf(fact.partial, sources));
     const { line, scope, more, warn } = plain;
     const base = { key, scope, at: isoOf(fact.atMs), items };
-    const shown = found?.line ?? line;
-    const words = shown + feedTime(key, shown, fact.atMs, nowMs);
+    const words = withFeedTime(key, found?.line ?? line, fact.atMs, nowMs);
     return found ? { ...base, state: found.state, line: words, more: [line, ...more] } : { ...base, line: words, state: warn ? 'stall' : 'plain', more };
   });
 }
