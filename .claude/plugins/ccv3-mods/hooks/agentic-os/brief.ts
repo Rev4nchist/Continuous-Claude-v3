@@ -724,7 +724,7 @@ const isModAsk = (q: TapQuestion): boolean => {
 /**
  * One decision text per answered question of a model AskUserQuestion result: "<header>: <pick>". [] when nothing is a Dave tap
  * (a shape the tool does not return, an idle auto-resolve, a follow-up). The header is the model's own word, never cut before
- * redact; the question text and `result.response` are never read. Order: bound, redact, clip.
+ * redact; the question text and `result.response` are never stored, and only the first line of the question is read (isModAsk). Order: bound, redact, clip.
  */
 export const tapDecisions = (result: unknown): string[] => {
   if (!isRecord(result) || result.afkTimeoutMs !== undefined || result.followUp === true) return []

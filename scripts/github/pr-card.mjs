@@ -69,8 +69,8 @@ const FULL_SHA = /^[0-9a-f]{40}$/;
 export const modeOf = (config) => (['shadow', 'on'].includes(config?.oneTap) ? config.oneTap : 'off');
 
 const sumOf = (files, key) => files.reduce((n, f) => n + f[key], 0);
-/** countIdsIn finds a short number only after "PR" or "#", so the two longer ways to write that are made short first. */
-const refuseListed = (text, listedIds) => { if (countIdsIn(text.replace(/\b(?:pull\s+request|PR\s*:)\s*#?\s*/gi, 'PR '), listedIds) > 0) throw new Error('a listed id stands in the text: nothing was printed or saved'); };
+/** countIdsIn finds a short number only after "PR" or "#", so the two longer ways to write that are made short first. The bare text counts too: "PR **12**" draws as "PR 12". */
+const refuseListed = (text, listedIds) => { if ([text, bareOf(text)].some((t) => countIdsIn(t.replace(/\b(?:pull\s+request|PR\s*:)\s*#?\s*/gi, 'PR '), listedIds) > 0)) throw new Error('a listed id stands in the text: nothing was printed or saved'); };
 
 // ---------- facts: read from GitHub, never from the builder ----------
 
@@ -252,11 +252,12 @@ function liveAnswers({ writer, title, listedIds }) {
 
 /**
  * Why the answer of the title check is not good for this PR, or null. The answer is exactly { wrong, unsure, title, note }. With no wrong claim the agent gives the
- * title back word for word, so another title there means that the check was for another title.
+ * title back word for word, so another title there means that the check was for another title. The count comes before the shape, because a session may ask for another shape,
+ * and that must not give a wrong title a second try.
  */
 function titleProblem(answer, title) {
+  if ([answer.wrong, answer.unsure].every(isCount) && answer.wrong + answer.unsure > 0) return `the title check found ${answer.wrong} wrong and ${answer.unsure} unsure claims in the title`;
   if (Object.keys(answer).length !== 4 || ![answer.wrong, answer.unsure].every(isCount) || ![answer.title, answer.note].every((v) => typeof v === 'string')) return 'the title answer must hold head, wrong and unsure, each a whole number, and title and note, each a text, and nothing else';
-  if (answer.wrong > 0 || answer.unsure > 0) return `the title check found ${answer.wrong} wrong and ${answer.unsure} unsure claims in the title`;
   return titleLine(answer.title) === title ? null : 'the title check was for another title than the title of the PR now';
 }
 
@@ -267,12 +268,13 @@ function titleProblem(answer, title) {
  * read like a line of the card are not refused: the quote marks of liveText show whose words they are. Measured on main, 2026-12-24: PLAIN_TEXT refuses 2 of the lines in
  * three months of commit messages, not counting tabs, and PLAIN_NAME 15 of 4869 files.
  * A screen can draw Markdown or HTML, and then Dave would read another text than the one that is saved. So a backslash is not plain, and MARKUP is refused: an entity (some
- * need no semicolon), a tag, "<?" (all after it is hidden), a link. "a < b & c" is no markup. The word rules also read the text without the signs of Markdown and without
- * accents (bareOf), because "Risk **LOW**" and "Stàte:" look like a line of the code. Together they refuse 5 more of the 5402 titles on main.
+ * need no semicolon), a tag, "<?" (all after it is hidden), a link, two quote marks with only Markdown signs between them. "a < b & c" and "R&D" are no markup. Letters such as
+ * "æ" are not plain: no rule reads them as an "a". The word rules also read the text without the signs of Markdown and without
+ * accents (bareOf), because "Risk **LOW**" and "Stàte:" look like a line of the code. Together they refuse 7 more of the 5402 titles on main.
  */
-const PLAIN_TEXT = /^[\x20-\x5b\x5d-\x7e\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u00ff·→…—–‘’“”≈✓]*$/;
+const PLAIN_TEXT = /^[\x20-\x5b\x5d-\x7e\u00c0-\u00c5\u00c7-\u00cf\u00d1-\u00d6\u00d9-\u00dd\u00e0-\u00e5\u00e7-\u00ef\u00f1-\u00f6\u00f9-\u00fd\u00ff·→…—–‘’“”≈✓]*$/;
 const PLAIN_NAME = /^[A-Za-z0-9._\-/@+]{1,120}$/;
-const MARKUP = /&(?:#|quot|apos|amp|nbsp|[lg]t|[a-z]\w*;)|<[a-z!/?]|\]\(|https?:\/\/|www\./i;
+const MARKUP = /&(?:#|[a-z]{2})|<[a-z!/?]|\]\(|:\/\/|www\.|["“”'‘’`][*_~]+["“”'‘’`]/i;
 const bareOf = (text) => text.normalize('NFD').replace(/[\p{M}*_~`]/gu, '').replace(/\s+/g, ' ');
 function posing(card) {
   const odd = (text) => !PLAIN_TEXT.test(text) || MARKUP.test(text) || CODE_CLAIM.test(bareOf(text)) || [text, bareOf(text)].some(posesOnScreen);
@@ -297,7 +299,8 @@ function liveText(card, by) {
 
 /**
  * The text of one live card: { text }, or { rules, why } when an answer is not good. `rules` are the names for the refusal row. Throws when an answer has an odd shape or holds
- * a listed id. The number of refused versions goes on the card after the lint: its words must not make a good card too long, because that would be one more refusal.
+ * a listed id. The number of refused versions goes on the card after the lint: its words must not take a good card over the word limit, because that would be one more
+ * refusal. They do count for MAX_CARD, and no card of the test rounds came near it.
  */
 function liveTextOf({ facts, refused, writer, title, headNow, by }) {
   const no = (rules, ...why) => ({ rules, why });

@@ -34,7 +34,8 @@ When: after the checks of the head are green, and before the question. Below HIG
    - The lint: "A card that fails its lint" says what to do.
    - A line that reads like a line or an option of the question, or holds markup: ask the writer one time for a new text. When it is the title, the builder rewords it. For a file name there is no card.
    - The card is too long: ask the writer one time for two shorter lines.
-   - An answer has another shape, names another commit or holds a listed id: call that agent one more time. Do not repair its answer.
+   - An answer has another shape or names another commit: call that agent one more time. Do not repair its answer.
+   - A listed id: there is no card. Delete the folder, as "Rules for the calls" says.
    - After the second refusal there is no card, and Dave gets the old question. Do not try a third time.
 
    An exit 2 about GitHub, or about a pull request that changed while its facts were read, is no refusal. Run the step again.
