@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 
 import { buildHome } from '../src/lib/home-items';
-import { sessionWaits, toDialogs } from '../src/lib/home-sessions';
+import { notSeen, sessionWaits, toDialogs } from '../src/lib/home-sessions';
 import type { HomeFacts, HomeRead, HomeSources, HomeTyped, HomeView, TapAnswer } from '../src/lib/home-types';
 import { parseStepFields } from '../src/lib/open-question';
 import { maskString } from '../src/lib/listed-id-mask';
@@ -23,6 +23,7 @@ import { IDS, PR, SHA } from './listed-id-fixtures';
  * Ways it can fail. The number is the point of section 3; home-items.spec.ts and home-parts.spec.ts hold the rules of step 2.
  *   1 an answer closes a row while nobody knows if the question was asked again
  *   2 a dialog with four questions reads as one question, or a value that is no number of questions goes into the sentence
+ *   2b a session that still runs the plugin of before 25 December holds an open dialog, and nothing says that Home cannot see it
  *   3 a line of a section takes a partial read for a whole one: "none open", "nothing planned", "0 ..." or a number with no "at least"
  *   4 the rows of the seat vanish at the start of a new day; or they come back as rows of today, stand twice, or stay after their answer
  *   5 a handle that looks like a listed number by chance takes a part of the name of its session away
@@ -93,6 +94,16 @@ test('2 the sentence of a dialog says how many questions it holds, from the stat
     'dialog:0000aaaa': 'A dialog with 4 questions is open in lion', 'dialog:1111aaaa': 'A dialog is open in wolf', 'dialog:2222aaaa': 'A dialog is open in hawk',
     'dialog:3333aaaa': 'A dialog is open in a session with no name',
   });
+});
+
+test('2b Home names the open dialogs that it cannot see, for as long as such sessions can live', () => {
+  // Breaks when the line is dropped (an old session writes no open dialog, so "nothing waits" would be a guess), or when it stays for ever.
+  const at = (time: string) => notSeen({ tooMany: 2 }, Date.parse(time));
+  const line = 'open dialogs of sessions from before 25 December, 10:29';
+  expect(at('2026-12-25T17:00:00Z')).toEqual(['Sessions of the Claude Max account', '2 older session files', line]);
+  expect(at('2027-01-01T16:28:59Z')).toContain(line);
+  expect(at('2027-01-01T16:29:00Z'), 'seven days later').toEqual(['Sessions of the Claude Max account', '2 older session files']);
+  expect(notSeen(null, Date.parse('2026-12-25T17:00:00Z')), 'also when no file was read').toEqual(['Sessions of the Claude Max account', line]);
 });
 
 const PARTIAL = { partial: true };
