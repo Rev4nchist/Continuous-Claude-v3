@@ -71,9 +71,9 @@ const HEAD = '0a1b2c3d'.repeat(5);
 const OTHER_HEAD = '9f8e7d6c'.repeat(5);
 
 const ask = (patch: Partial<HomeAsk> = {}): HomeAsk =>
-  ({ sid8: SID, session: `Chart builder #${SID}`, project: 'made-up-app', text: 'Which color for the chart?', recommend: 'Blue', sinceMs: NOW - HOUR, lastSignMs: NOW - HOUR, ...patch });
+  ({ sid8: SID, session: 'Chart builder', project: 'made-up-app', text: 'Which color for the chart?', recommend: 'Blue', sinceMs: NOW - HOUR, lastSignMs: NOW - HOUR, ...patch });
 const dialog = (patch: Partial<HomeDialog> = {}): HomeDialog =>
-  ({ sid8: SID, session: `Chart builder #${SID}`, project: 'made-up-app', certainty: 'sure', sinceMs: NOW - HOUR, ...patch });
+  ({ sid8: SID, session: 'Chart builder', project: 'made-up-app', certainty: 'sure', sinceMs: NOW - HOUR, ...patch });
 const laneAsk = (patch: Partial<HomeLaneAsk> = {}): HomeLaneAsk =>
   ({ board: 'made-up-board', lane: 'chart-colors', title: 'Chart colors', ask: 'Dave picks the color', sinceMs: NOW - DAY, atLeast: false, holderSid8: null, ...patch });
 const typed = (patch: Partial<HomeTyped> = {}): HomeTyped =>
@@ -296,7 +296,7 @@ test('8 a lane mark of 8 days is old, one of 6 days is a question, and another e
 test('9 the groups add up to the distinct ids, and a section lists only ids that exist', () => {
   // Breaks when a row falls out of the join, stands in two groups, or a section makes its own ids.
   const view = home({
-    asks: read([ask(), ask({ sid8: OTHER_SID, session: `Quiet one #${OTHER_SID}`, lastSignMs: NOW - 25 * HOUR })]), dialogs: read([dialog({ sid8: 'cccc3333', session: 'Third one #cccc3333' })]),
+    asks: read([ask(), ask({ sid8: OTHER_SID, session: 'Quiet one', lastSignMs: NOW - 25 * HOUR })]), dialogs: read([dialog({ sid8: 'cccc3333', session: 'Third one' })]),
     laneAsks: read([laneAsk(), laneAsk({ lane: 'chart-size', title: 'Chart size', sinceMs: NOW - 8 * DAY })]),
     typed: read([typed({ kind: 'question' }), typed({ id: 'read-plan', text: 'Read the plan' }), typed({ id: 'too-late', text: 'Pick a day', kind: 'question', untilMs: NOW - HOUR })]),
     finish: read([finish()]), pulls: read([pull(17), pull(23, { ready: false })]), reminders: read([reminder()]),
@@ -325,8 +325,8 @@ test('10 a session with three open asks gives three items', () => {
   const { items, count } = group(view, 'question');
   expect(count).toBe(3);
   expect(items.slice(0, 2)).toMatchObject([
-    { sentence: 'Which color?', recommend: 'Blue', answer_in: `Chart builder #${SID}`, project: 'made-up-app', since: iso(NOW - 3 * HOUR), opens: { section: 'sessions', ref: SID } },
-    { sentence: 'Which size?', recommend: 'Small', answer_in: `Chart builder #${SID}` },
+    { sentence: 'Which color?', recommend: 'Blue', answer_in: { name: 'Chart builder', handle: SID }, project: 'made-up-app', since: iso(NOW - 3 * HOUR), opens: { section: 'sessions', ref: SID } },
+    { sentence: 'Which size?', recommend: 'Small', answer_in: { name: 'Chart builder', handle: SID } },
   ]);
   expect(items[0].detail, 'the lane of the session stands in its oldest ask').toContain('Chart colors');
   expect(items[1].detail ?? '').not.toContain('Chart colors');
@@ -342,7 +342,7 @@ test('11 a text with a listed id comes out masked, and an id that the mask chang
   // Breaks when a text skips the mask, when the hash of an id is made from the raw text, or when two ids that become equal lose an item.
   const marks = [laneAsk({ lane: `fix-${COMMENT}`, title: `First ${WORD_ID}`, sinceMs: NOW - 2 * DAY }), laneAsk({ lane: `fix-${SHA.slice(0, 10)}`, title: 'Second' }), laneAsk({ lane: 'plain', title: 'Third', sinceMs: NOW - HOUR })];
   const view = home({
-    asks: read([ask({ text: `May PR ${PR} land?`, recommend: `Not before #${PR}`, session: `Job ${COMMENT} #${SID}` })]), laneAsks: read(marks),
+    asks: read([ask({ text: `May PR ${PR} land?`, recommend: `Not before #${PR}`, session: `Job ${COMMENT}` })]), laneAsks: read(marks),
     typed: read([typed({ id: `wait-${COMMENT}`, text: `Read ${SHA}`, condition: `after PR ${PR}` })]), silent: [`the job ${COMMENT}`],
   });
   const lanes = group(view, 'question').items.filter((i) => i.section === 'lanes');
@@ -354,7 +354,7 @@ test('11 a text with a listed id comes out masked, and an id that the mask chang
   expect(section(view, 'lanes').items).toContain('lane:made-up-board/fix-masked-id:2');
   expect(group(view, 'todo').items).toMatchObject([{ id: 'wait-masked-id', sentence: 'Read masked-id', condition: 'after PR masked-id', opens: null }]);
   const [asked] = group(view, 'question').items.filter((i) => i.section === 'sessions');
-  expect(asked).toMatchObject({ sentence: 'May PR masked-id land?', recommend: 'Not before #masked-id', answer_in: `Job masked-id #${SID}` });
+  expect(asked).toMatchObject({ sentence: 'May PR masked-id land?', recommend: 'Not before #masked-id', answer_in: { name: 'Job masked-id', handle: SID } });
   // The hash of the raw text would tell a reader that the number in it is listed.
   expect(group(home({ asks: read([ask({ text: 'May PR masked-id land?' })]) }), 'question').items[0].id).toBe(asked.id);
   expect(countListed(JSON.stringify(view), IDS_WITH_WORD), 'listed ids in the answer').toBe(0);
@@ -413,8 +413,8 @@ test('F1 a dialog flag stands alone, goes when its session has an ask, and stays
   // Breaks when the flag of a session with an ask stays (one wait, two items), or when an old ask or a guess takes it away.
   const [item] = group(home({ dialogs: read([dialog({ certainty: 'guessed', sinceMs: null })]) }), 'question').items;
   expect(item).toMatchObject({
-    id: `dialog:${SID}`, section: 'sessions', project: 'made-up-app', sentence: `A dialog is open in Chart builder #${SID}`, typed: false, certainty: 'guessed', since: null, when: null, recommend: null,
-    answer_in: `Chart builder #${SID}`, opens: { section: 'sessions', ref: SID },
+    id: `dialog:${SID}`, section: 'sessions', project: 'made-up-app', sentence: 'A dialog is open in Chart builder', typed: false, certainty: 'guessed', since: null, when: null, recommend: null,
+    answer_in: { name: 'Chart builder', handle: SID }, opens: { section: 'sessions', ref: SID },
   });
   const place = (patch: Partial<HomeSources>) => placeOf(home({ dialogs: read([dialog()]), ...patch }), `dialog:${SID}`);
   expect([place({ asks: read([ask()]) }), place({ asks: read([ask({ sid8: OTHER_SID })]) }), place({ asks: read([ask({ lastSignMs: NOW - 25 * HOUR })]) })]).toEqual(['gone', 'question', 'question']);
