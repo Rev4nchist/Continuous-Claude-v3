@@ -19,7 +19,6 @@
  *
  * Only the seeds of e2e/readers-db.spec.ts and e2e/seat-compacts-db.spec.ts live here. A spec that needs another seed waits for its
  * own card: with no seed the scratch database holds the schema and nothing else. The default specs are those two.
- * The two boards of e2e/board-readonly.spec.ts are seeded only when the command names that spec, or with AGENTIC_OS_BOARD_FIXTURE=1.
  * Run it with run_in_background: a foreground call dies at 10 minutes and would skip the finally block.
  */
 import { spawn } from 'node:child_process';
@@ -31,7 +30,6 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { COMMENT, DM_TEXT, KEY, PR, SHA } from '../../../../scripts/coordination/fixtures/leak-corpus.mjs';
 import { createCancellation } from './cancel.mjs';
 import { seedKeel } from './keel-fixture.mjs';
 
@@ -86,9 +84,6 @@ function run(command, args, options) {
 // Match explicit spec paths only. Fleet regression runs may opt into the same live roster.
 const keel = process.env.AGENTIC_OS_KEEL_FIXTURE === '1' ||
   passthrough.some(arg => /(?:^|[\\/])keel(?:-recovery)?\.spec\.ts(?::\d+){0,2}$/.test(arg));
-// The same rule for the two boards of the /board page: several home reads count the lanes of every board, so no other run sees these rows.
-const boardPage = process.env.AGENTIC_OS_BOARD_FIXTURE === '1' ||
-  passthrough.some(arg => /(?:^|[\\/])board-readonly\.spec\.ts(?::\d+){0,2}$/.test(arg));
 
 // --- the seed of e2e/readers-db.spec.ts: ids are fixed names, so the spec env can name them -------------------------
 const OWNER_SID = randomUUID(); // the full owner id: the spec asserts it never reaches the snapshot
@@ -213,114 +208,6 @@ async function seedInbox(client, nowMs) {
   await client.query(`INSERT INTO agentic_os.lane_watermark (session_id, last_event_id) VALUES ($1, $2), ($3, $4)`, [OWNER_SID, first, `${OWNER_SID}@`, second]);
   return { count: 3, unread: 1, cursor: first, sentinel: second, senderA, startsWith: `Coord hooks #${senderA.slice(0, 8)} sent the seat a message,` };
 }
-
-// --- the seed of e2e/board-readonly.spec.ts (card board-mcp-p2-app-read-only) ---
-/**
- * Two boards with keys of their own, so no count of the board continuous-claude changes. No row has remind_state 'scheduled' (the home clock reads
- * those of every board), and no session row is written (the Fleet reads those). A lane id is unique over all boards, so there is no re-program lane
- * here: this board has no seat. lane has a trigger that refuses an UPDATE on another board, so each row is written by one INSERT.
- *
- * Every listed id below is made up (scripts/coordination/fixtures/leak-corpus.mjs) and stands in the fixture list that fixtureFiles writes.
- */
-const BR_BOARD = 'br-scratch-board';
-const BR_OTHER_BOARD = 'br-other-board';
-const BR_OTHER_CANARY = 'BR_OTHER_BOARD_CANARY_4b7d';
-const BR_OWNER_SID = randomUUID(); // the full id must never stand in an answer: a session is a label
-const BR_MERGED_SHA = 'fedcba98'.repeat(5);
-const BR = {
-  held: 'br-progress-held', now: 'br-progress-now', orderOne: 'br-order-one', orderTwo: 'br-order-two', plain: 'br-next-plain', leakTitle: 'br-leak-title',
-  waitMarker: 'br-wait-marker', waitNeeds: 'br-wait-needs', deps: 'br-with-deps', lapsed: 'br-lapsed', leakReason: 'br-leak-reason',
-  depOpen: 'br-dep-open', deferred: 'br-deferred', remindAcked: 'br-remind-acked', remindNeeds: 'br-remind-needs-dave', remindLater: 'br-remind-later',
-  depMet: 'br-dep-met', doneOld: 'br-done-old', leakIdOne: `br-leak-${COMMENT}`, leakIdTwo: `br-leak-${SHA.slice(0, 10)}`, other: 'br-other-card',
-};
-// The column rule cuts a reason at 200 characters. This one has the comment id across that place: a mask after the cut leaves the first seven digits.
-const BR_CUT_REASON = `${'reason-'.repeat(28).slice(0, 191)} ${COMMENT} and more words after the cut`;
-const HOUR_MIN = 60;
-const DAY_MIN = 24 * HOUR_MIN;
-/** One row per lane. leaseMin: an owner with a lease of that many minutes. dueMin: minutes from now. ageMin: minutes since updated_at. */
-const BR_LANES = [
-  // In progress: an active lane with a holder, and a ready lane that the run order names as `now`.
-  { id: BR.held, state: 'active', band: 'P1', leaseMin: 80, title: 'Held work in progress', note: 'GOAL: x', scope: 'GOAL: a held lane. OWNS: apps/scratch/one.ts. NEVER: apps/scratch/two.ts' },
-  { id: BR.now, state: 'ready', band: 'P2', title: 'Named as now by the run order' },
-  // Next: the run order puts a P2 before a P0, and the P0 is active with a holder. A page that sorts by band or by state shows another order.
-  { id: BR.orderOne, state: 'ready', band: 'P2', title: 'First in the run order' },
-  { id: BR.orderTwo, state: 'active', band: 'P0', leaseMin: 80, title: 'Second in the run order, held by a session' },
-  { id: BR.plain, state: 'ready', band: 'P0', title: 'Ready and not in the run order' },
-  { id: BR.leakTitle, state: 'review', band: 'P1', title: `Follow PR ${PR} and comment ${COMMENT}`, note: `head ${SHA} pushed, finding ${KEY} open`, scope: `GOAL: read https://github.com/o/r/pull/${PR}/files and #${PR}`, rationale: `after #${PR}`, doneWhen: `the finding ${KEY} is closed` },
-  // Waiting on Dave: the two marker words of a note.
-  { id: BR.waitMarker, state: 'active', band: 'P1', leaseMin: 80, title: 'Waits on a choice', note: 'WAITS ON: Dave picks the color. NEXT: build it' },
-  { id: BR.waitNeeds, state: 'ready', band: null, title: 'Needs a yes', note: 'Needs Dave: a yes for the label' },
-  // Blocked: one met and one open dependency, a lapsed lease with no live session (its state is still active), and a long reason with a planted id.
-  { id: BR.deps, state: 'blocked', band: 'P1', title: 'Waits on another card' },
-  { id: BR.lapsed, state: 'active', band: 'P2', leaseMin: -30, title: 'Active with a lapsed lease' },
-  { id: BR.leakReason, state: 'blocked', band: 'P2', title: 'Blocked with a long reason' },
-  // Later. The acked reminder is finished, so it is a normal lane. The two planted lane ids give the same text after the mask.
-  { id: BR.depOpen, state: 'backlog', band: 'P2', title: 'The open dependency' },
-  { id: BR.deferred, state: 'blocked', band: 'P2', title: 'Put aside on purpose', note: 'deferred: after the summer' },
-  { id: BR.remindAcked, state: 'backlog', band: null, title: 'A finished reminder', dueMin: -HOUR_MIN, remind: 'acked' },
-  { id: BR.leakIdOne, state: 'backlog', band: null, title: 'A planted comment id in the lane id' },
-  { id: BR.leakIdTwo, state: 'backlog', band: null, title: 'A planted sha in the lane id' },
-  // Scheduled: a reminder that needs Dave, and a card with a future time and no reminder state.
-  { id: BR.remindNeeds, state: 'ready', band: 'P1', title: 'Renew the scratch token', dueMin: -30, remind: 'needs_dave' },
-  { id: BR.remindLater, state: 'ready', band: 'P2', title: 'Starts tomorrow', dueMin: 26 * HOUR_MIN },
-  // Done: one inside the 7 days of the strip, one outside. Both count in the total.
-  { id: BR.depMet, state: 'done', band: 'P1', title: 'The met dependency', ageMin: DAY_MIN },
-  { id: BR.doneOld, state: 'done', band: 'P2', title: 'Done nine days ago', ageMin: 9 * DAY_MIN },
-  { id: BR.other, board: BR_OTHER_BOARD, state: 'ready', band: 'P1', title: `A card of the other board ${BR_OTHER_CANARY}`, note: BR_OTHER_CANARY },
-];
-/** The events, oldest first: ids go up with time. `to` marks a direct message: neither its text nor its row may reach the page. */
-const BR_EVENTS = [
-  { lane: BR.doneOld, kind: 'done', ago: 9 * DAY_MIN, body: 'done', detail: { merged: BR_MERGED_SHA } },
-  { lane: BR.depMet, kind: 'done', ago: DAY_MIN, body: 'done', detail: { merged: BR_MERGED_SHA } },
-  { lane: BR.held, kind: 'claimed', ago: 90, body: null },
-  { lane: BR.leakReason, kind: 'state_changed', ago: 85, body: 'blocked', detail: { state: 'blocked', reason: BR_CUT_REASON } },
-  { lane: BR.deps, kind: 'state_changed', ago: 84, body: 'blocked', detail: { state: 'blocked', reason: 'waits for another card' } },
-  { lane: null, kind: 'order', ago: 60, body: 'run order set', detail: { now: [BR.now], order: [BR.orderOne, BR.orderTwo], reason: 'the short one first' } },
-  { lane: BR.leakTitle, kind: 'note', ago: 50, body: `landed in #${PR}, finding ${KEY}, head ${SHA.slice(0, 10)}` },
-  { lane: null, kind: 'note', ago: 40, body: 'a message to the whole board' },
-  { lane: BR.other, board: BR_OTHER_BOARD, kind: 'note', ago: 20, body: BR_OTHER_CANARY },
-  { lane: BR.held, kind: 'note', ago: 10, body: DM_TEXT, to: randomUUID() },
-];
-
-async function insertBoardLane(client, l) {
-  await client.query(
-    `INSERT INTO agentic_os.lane (id, project_key, title, track, state, band, priority, note, scope, rationale, done_when, due_at, remind_state,
-                                  owner_session_id, claimed_at, lease_expires_at, fence, updated_at)
-     VALUES ($1, $2, $3, 'harness', $4, $5::text, 50, $6::text, $7::text, $8::text, $9::text, now() + ($10::int * interval '1 minute'), $11::text,
-             $12::text, CASE WHEN $12::text IS NULL THEN NULL ELSE now() END, now() + ($13::int * interval '1 minute'),
-             CASE WHEN $12::text IS NULL THEN 0 ELSE 1 END, now() - ($14::int * interval '1 minute'))`,
-    [l.id, l.board ?? BR_BOARD, l.title, l.state, l.band, l.note ?? null, l.scope ?? null, l.rationale ?? null, l.doneWhen ?? null, l.dueMin ?? null,
-      l.remind ?? null, l.leaseMin === undefined ? null : BR_OWNER_SID, l.leaseMin ?? null, l.ageMin ?? 5],
-  );
-}
-
-async function seedBoard(client) {
-  await client.query('BEGIN');
-  try {
-    for (const lane of BR_LANES) await insertBoardLane(client, lane);
-    for (const dep of [BR.depMet, BR.depOpen]) {
-      await client.query('INSERT INTO agentic_os.lane_dep (lane_id, depends_on, project_key) VALUES ($1, $2, $3)', [BR.deps, dep, BR_BOARD]);
-    }
-    for (const e of BR_EVENTS) {
-      await client.query(
-        `INSERT INTO agentic_os.lane_event (lane_id, kind, session_id, to_session_id, body, detail, project_key, occurred_at)
-         VALUES ($1::text, $2, $3, $4::text, $5::text, $6::jsonb, $7, now() - ($8::int * interval '1 minute'))`,
-        [e.lane, e.kind, BR_OWNER_SID, e.to ?? null, e.body, JSON.stringify(e.detail ?? {}), e.board ?? BR_BOARD, e.ago],
-      );
-    }
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {});
-    throw error;
-  }
-}
-
-/** What the spec must know about the seed. The spec takes every expected list from the real board-read.mjs, not from here. */
-const boardEnv = () => ({
-  E2E_BR_BOARD: BR_BOARD, E2E_BR_OTHER_BOARD: BR_OTHER_BOARD, E2E_BR_OTHER_CARD: BR.other, E2E_BR_OTHER_CANARY: BR_OTHER_CANARY,
-  E2E_BR_OWNER_SID: BR_OWNER_SID, E2E_BR_DEPS_CARD: BR.deps, E2E_BR_DEP_MET: BR.depMet, E2E_BR_DEP_OPEN: BR.depOpen, E2E_BR_PLAIN_CARD: BR.plain,
-  E2E_BR_LEAK_TITLE_CARD: BR.leakTitle, E2E_BR_LEAK_ID_CARD: BR.leakIdOne, E2E_BR_REMIND_NEEDS: BR.remindNeeds, E2E_BR_REMIND_ACKED: BR.remindAcked,
-});
 
 function fixtureFiles(nowMs, inbox, dir = join(tmpdir(), `agentic-os-rd-${randomUUID().slice(0, 8)}`)) {
   mkdirSync(dir, { recursive: true });
@@ -447,14 +334,9 @@ async function main() {
     const files = fixtureFiles(nowMs, inbox, keelDir);
     const keelEnv = keel ? await seedKeel(client, scratch.assertScratchUrl(url), OWNER_SID, keelDir, nowMs) : {};
     if (keel) out('KEEL scratch schema checked. Seeded six active builders, Seat, quiet and ended controls.');
-    if (boardPage) {
-      await seedBoard(client);
-      out(`board page: seeded ${BR_BOARD} and ${BR_OTHER_BOARD}`);
-    }
     const env = {
       ...process.env,
       ...keelEnv,
-      ...(boardPage ? boardEnv() : {}),
       AGENTIC_OS_DATABASE_URL: url, AGENTIC_OS_INDEXER_DATABASE_URL: '', NEXT_TELEMETRY_DISABLED: '1',
       AGENTIC_OS_DECISIONS_FILE: files.decisionsFile, E2E_RD_DECISIONS_FILE: files.decisionsFile, AGENTIC_OS_TASKS_FILE: files.tasksFile,
       E2E_RD_OWNER_SID: OWNER_SID, AGENTIC_OS_LISTED_ID_ROOT: files.listRoot,
