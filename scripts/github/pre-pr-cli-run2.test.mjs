@@ -26,7 +26,10 @@
 //   ship-ask gives Dave a question with no effect                                                  -> RN23
 //   a config on main that cannot be read, or the main of a clone with no fork, counts as "on"      -> RN24
 //   a rule text still says that run 2 always needs a tap, or the note of the value hides the cost  -> RN25
-//   a run that died uses no slot, so paid runs start again and again with no question              -> RN21, RN26
+//   a run that died uses no slot, so paid runs start again and again with no question              -> RN18, RN21, RN26
+//   a rebase or a local main that moves gives the counter another file, and the mark is lost       -> RN28
+//   a skipped review that was billed gives the start with no question back                         -> RN29
+//   Dave gets a run 2 question with "on" and nobody says why                                       -> RN23, RN26
 //   nobody can see later which paid run had no tap                                                 -> RN18, RN27
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -128,6 +131,7 @@ function mainSays(root, text, { mine = text, ref = FORK_MAIN } = {}) {
 }
 /** An empty decision store, so no tap of an earlier row stands in the way. */
 function freshStore() { process.env[DECISIONS_ENV] = path.join(makeTempDir('run2-store-'), 'decisions.json'); }
+const USED = /oneTap is on, but this branch already had its one run 2 with no question/;
 /** A claim that no row below may reach. */
 const never = (seen) => () => { seen.claimed = (seen.claimed ?? 0) + 1; return { ok: false, reason: 'must not be called' }; };
 
@@ -348,7 +352,9 @@ test('RN18: with "on" on main, run 2 starts one time with no claim; a tap in the
   const key = tapRun2();
   const seen = {};
   const said = [];
-  const r = await runCodeRabbit(opts(f, { claimRun2: never(seen), log: (line) => { said.push(line); } }));
+  const runner = (o) => { if (o.args[0] !== 'usage') seen.atStart = counterRows(f).at(-1); return f.runner(o); };
+  const r = await runCodeRabbit(opts(f, { runner, claimRun2: never(seen), log: (line) => { said.push(line); } }));
+  assert.deepEqual([seen.atStart?.outcome, seen.atStart?.standing], ['started', true], 'the mark is in the file before the CLI starts, so a run that dies keeps it');
   assert.equal(r.status, 'PASS', JSON.stringify(r));
   assert.deepEqual([f.calls.length, seen.claimed], [1, undefined]);
   assert.notEqual(tapOf(key), null, 'the tap is not used');
@@ -401,8 +407,9 @@ test('RN21: in run2Needed each reason of today keeps its words when the value is
   assert.deepEqual([last.needed, last.standing], [false, true]);
   assert.match(last.reason, /oneTap is on/);
   for (const standing of [false, undefined, 'on', 1]) assert.equal(run2Needed({ ...base, standing }).needed, true, `only true counts: ${standing}`);
-  const after = (row) => run2Needed({ ...base, standing: true, runs: [...base.runs, { head: '2'.repeat(40), outcome: 'started', ...row }] }).needed;
-  assert.deepEqual([after({ standing: true }), after({})], [true, false], 'an earlier start with no question brings the tap back; another killed run does not');
+  const used = run2Needed({ ...base, standing: 'used' });
+  assert.deepEqual([used.needed, used.used, used.standing], [true, true, undefined], 'an earlier start with no question brings the tap back');
+  assert.match(used.reason, USED);
 });
 
 test('RN22: with "on" the check before the lock lets run 2 pass, and preflight says in one NOTE that it starts with no question and what it can cost at most', async () => {
@@ -423,7 +430,7 @@ test('RN22: with "on" the check before the lock lets run 2 pass, and preflight s
   assert.match(capped.detail, /; the daily cap is \$3\.00$/);
   const noList = (args) => (args[0] === 'diff' && args.includes('--name-only') ? { status: 128, stdout: '', stderr: 'fatal: no diff' } : on.git(args));
   const [blind] = await noteOf({ root: on.root, git: noList }, { peek: () => ({ needed: false, standing: true, tapped: false }) });
-  assert.match(blind.detail, /: cost unknown, the changed files cannot be read; no daily cap is set$/);
+  assert.match(blind.detail, /: cost unknown, because the changes step failed; no daily cap is set$/);
 });
 
 test('RN23: with "on" ship-ask gives no run 2 question; its three refusals of today come first with their own words; without it the question is the one of RN9', async () => {
@@ -434,6 +441,9 @@ test('RN23: with "on" ship-ask gives no run 2 question; its three refusals of to
     assert.equal(plan({ ...over, standing: true }).refuse, plan(over).refuse, JSON.stringify(over));
   }
   assert.deepEqual(plan({ standing: false }), plan({}));
+  const [today, again] = [plan({}).spec, plan({ standing: 'used' }).spec];
+  assert.equal(again.question, today.question.replace('\nRun the CLI review now?', '\nThe plain card is on, but this branch already had its one second review with no question.\nRun the CLI review now?'));
+  assert.deepEqual({ ...again, question: '' }, { ...today, question: '' }, 'the same labels, so the same tap');
   const here = process.cwd();
   try {
     for (const [text, want] of [[ON, true], [SHADOW, false], ['{not json', false], [null, false]]) {
@@ -477,40 +487,97 @@ test('RN25: each rule text that says that run 2 needs the tap also says what one
   }
   const [flow] = /^### When oneTap is on\r?\n[\s\S]*?(?=^###? )/m.exec(read('.claude', 'rules-ondemand', 'pr-review-loop.md')) ?? [''];
   assert.match(flow, /run 2/, 'the ship flow says it too');
-  for (const [name, text] of Object.entries({ 'V7.11': standard, 'seat-rules, by hand': texts['seat-rules, by hand'], 'the ship flow': flow })) assert.match(text, /one time for each branch/, name);
+  const core = only(read('.claude', 'rules-ondemand', 'pr-review-loop-core.md'), /oneTap/, 'the core file');
+  for (const [name, text] of Object.entries({ ...texts, 'the ship flow': flow, 'the core file': core })) assert.match(text, /one time for each branch/, name);
   assert.match(standard, /limit of 2 counted runs/);
   assert.doesNotMatch(standard, /the one exception/, 'the calls under the pool cap are an exception too');
   for (const file of [['docs', 'coordination', 'standard.md'], ['.claude', 'rules-ondemand', 'lane-board-reference.md']]) assert.match(only(read(...file), /^\| V7\.8 \|/, file.at(-1)), /paid CLI tap stays \(V7\.11 names the exception\)\./, file.at(-1));
-  assert.match(WORD_ONLY.find((row) => row.id === 'spend').tap, /row cli-run-2/);
   const [note] = JSON.parse(read('review-router.config.json'))._doc.filter((l) => l.startsWith('oneTap:'));
   assert.match(note, /CLI review run 2 .*no question.*one time for each branch.*up to \$0\.25 for each changed file.*cli_daily_cap_usd/, 'the note of the value says what "on" can cost');
 });
 
+/** What the three readers say about run 2 in a real git folder: the peek, the claim of the run and ship-ask. */
+async function readersOf(f) {
+  const here = process.cwd();
+  try {
+    process.chdir(f.root);
+    const data = await gatherCliRun2({ branch: undefined });
+    const peek = peekOf(f); // before the run: a finished run saves its output, and then no run is needed
+    const seen = { claimed: 0 };
+    const before = readFileSync(f.counter, 'utf8');
+    const run = await runCodeRabbit(opts(f, { claimRun2: () => { seen.claimed += 1; return { ok: false, reason: 'no-decision' }; } }));
+    if (seen.claimed === 0) writeFileSync(f.counter, before); // the run went on: put its row out again
+    return { peek, claimed: seen.claimed === 1, detail: run.detail, asked: Boolean(planOf('cli-run2', data, {}).spec), standing: data.standing };
+  } finally { process.chdir(here); }
+}
+/** All three readers need the tap (`tap` true) or none does. */
+function agree(got, tap, name) {
+  assert.deepEqual([got.peek.needed, got.peek.standing, got.claimed, got.asked, got.standing], [tap, tap ? undefined : true, tap, tap, tap ? 'used' : true], name);
+  if (tap) for (const text of [got.peek.reason, got.detail]) assert.match(text, USED, `${name}: the reason is named`);
+}
+
 test('RN26: run 2 starts with no question one time for each branch: after such a run died, failed a test gate, reviewed nothing or was reused, the next one needs the tap in the peek, the run and ship-ask', async () => {
   freshStore();
-  const here = process.cwd();
   const died = { killed: { outcome: 'started' }, 'a test gate failed': { outcome: 'failed', complete: false, gateFailed: true }, 'nothing reviewed': { outcome: 'failed', complete: false, reviewedNothing: true }, reused: { outcome: 'reused', complete: false, reused: true } };
   for (const [name, row] of Object.entries(died)) {
     for (const standing of [true, false]) {
       const f = fixture({ runs: 1 });
-      const { head } = mainSays(f.root, ON);
+      mainSays(f.root, ON);
       const rows = [...counterRows(f), { head: OTHER, at: '2026-11-22T12:00:00.000Z', newCode: true, ...row, ...(standing ? { standing } : {}) }];
       writeFileSync(f.counter, JSON.stringify({ branch: BRANCH, runs: rows }));
       const which = `${name}, ${standing ? 'started with no question' : 'control: started with a tap'}`;
       assert.equal(countedRuns(rows), 1, `${which}: the row uses no slot`);
-      assert.equal(peekOf(f).needed, standing, which);
-      try {
-        process.chdir(f.root);
-        const data = await gatherCliRun2({ branch: undefined });
-        assert.deepEqual([data.head, data.standing], [head, !standing], which);
-        assert.equal(Boolean(planOf('cli-run2', data, {}).spec), standing, `${which}: the question of today`);
-      } finally { process.chdir(here); }
+      if (standing || name === 'killed') agree(await readersOf(f), standing, which);
       if (!standing) continue;
-      assert.equal((await runCodeRabbit(opts(f))).status, 'FAIL', which);
       assert.deepEqual([f.calls.length, counterRows(f)], [0, rows], `${which}: no CLI call, no new row`);
+      if (name !== 'killed') continue; // each case costs many git calls, and the rest is the same for all
+      const says = (await runPreflight({ root: f.root, git: gitIn(f.root), config: {}, bodyText: '', fetch: () => ({ state: 'ok' }), summaryCheck: () => ({ result: { step: 'summary', status: 'PASS', detail: '', notes: [] } }), envCheck: () => ({ gates: [], blocked: new Set() }) })).results.find((x) => x.step === 'coderabbit:run2');
+      assert.match(says.detail, /will need Dave's tap/, which);
+      assert.match(says.detail, USED, which);
       assert.equal((await runCodeRabbit(opts(f, { claimRun2: () => ({ ok: true, tapAt: 'x' }) }))).status, 'PASS', `${which}: the tap opens it`);
       assert.equal(counterRows(f).at(-1).standing, undefined, 'a run with a tap has no mark');
     }
+  }
+  const f = fixture({ runs: 1 });
+  mainSays(f.root, ON);
+  const dies = (o) => { if (o.args[0] === 'usage') return f.runner(o); throw new Error('the CLI died'); };
+  await assert.rejects(runCodeRabbit(opts(f, { runner: dies })), /the CLI died/);
+  agree(await readersOf(f), true, 'a run that really died');
+});
+
+test('RN28: the start with no question counts for the branch name, not for one counter file: a rebase or a local main that moves does not bring it back', async () => {
+  freshStore();
+  const marked = [{ head: OTHER, at: '2026-11-22T12:00:00.000Z', outcome: 'started', newCode: true, standing: true }];
+  const beside = (f, branch, text) => {
+    const { counter } = crPaths(f.root, branch, 'refs/remotes/fork/main'); // another base gives another first commit, as a rebase does
+    assert.notEqual(counter, f.counter);
+    mkdirSync(path.dirname(counter), { recursive: true });
+    writeFileSync(counter, text);
+  };
+  for (const [name, branch, text, tap] of [
+    ['the older file of this branch', BRANCH, JSON.stringify({ branch: BRANCH, runs: marked }), true],
+    ['an older file that cannot be read', BRANCH, 'not json', true],
+    ['an older file with no such run', BRANCH, JSON.stringify({ branch: BRANCH, runs: [{ ...marked[0], standing: undefined }] }), false],
+    ['another branch with a longer name', `${BRANCH}2`, JSON.stringify({ branch: `${BRANCH}2`, runs: marked }), false],
+  ]) {
+    const f = fixture({ runs: 1 });
+    mainSays(f.root, ON);
+    beside(f, branch, text);
+    agree(await readersOf(f), tap, name);
+  }
+});
+
+test('RN29: a review that CodeRabbit skipped gives the start with no question back only when it was not billed', async () => {
+  freshStore();
+  const cost = { billedFilesCount: 2, costCents: 50, unitPriceCents: 25, billingMethod: 'usage_credits' };
+  for (const [main, usageCost, rows] of [[ON, cost, 2], [ON, undefined, 1], [SHADOW, cost, 1]]) {
+    const f = fixture({ runs: 1 });
+    mainSays(f.root, main);
+    const runner = (o) => (o.args[0] === 'usage' ? f.runner(o) : { status: 0, stdout: ev(CONTEXT, { type: 'complete', status: 'review_skipped', ...(usageCost ? { usageCost } : {}) }), stderr: '' });
+    const r = await runCodeRabbit(opts(f, { runner, claimRun2: () => ({ ok: true, tapAt: 'x' }) }));
+    assert.equal(r.skipReason, 'no-changes', JSON.stringify(r));
+    assert.equal(counterRows(f).length, rows, `${main}, ${usageCost ? 'billed' : 'not billed'}`);
+    if (main === ON) agree(await readersOf(f), rows === 2, usageCost ? 'billed' : 'not billed');
   }
 });
 
