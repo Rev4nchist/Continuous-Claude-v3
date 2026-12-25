@@ -209,6 +209,38 @@ describe('wait-ci: errors and flags', () => {
   });
 });
 
+// Card faster-test-runs: a draft is never READY, so a draft with green checks ran into the time limit and woke nobody.
+describe('wait-ci: a green draft', () => {
+  it('C13: a draft whose checks all passed ends with exit 3 and its own line', async () => {
+    const dir = newCase([`1\t${JSON.stringify({ headShort: 'd1a2b3c', ready: false, isDraft: true, reasons: ['PR is a draft (no bot review on drafts)', 'mergeable_state is "draft"'] })}`]);
+    const r = await run(dir, ['9', '--timeout', '1']);
+    assert.equal(r.code, 3, r.err);
+    assert.equal(r.out.trim(), 'wait-ci: PR 9 DRAFT with green checks at d1a2b3c (a draft is never READY)');
+  });
+
+  it('C14: a draft ends only when no check is missing, open or skipped (the reasons come from the real review-status)', async () => {
+    const { classify } = await import(pathToFileURL(WAIT_CI).href);
+    const { evaluate, REQUIRED_CHECK_RUNS } = await import(pathToFileURL(path.join(HERE, 'review-status.mjs')).href);
+    const sha = 'a'.repeat(40);
+    const pull = { number: 9, state: 'open', draft: true, merged: false, head: { sha, ref: 'card/x' }, base: { ref: 'main' }, labels: [], body: '', user: { login: 'someone' } };
+    const green = REQUIRED_CHECK_RUNS.map((name, i) => ({ id: i + 1, name, status: 'completed', conclusion: 'success', app: { slug: 'github-actions' } }));
+    const kind = (checkRuns, statuses = [], extra = {}) => {
+      const json = evaluate({ pull: { ...pull, ...extra }, combined: { statuses }, checkRuns, threads: [] });
+      return classify({ code: 1, json }).kind;
+    };
+    const first = (patch) => [{ ...green[0], ...patch }, ...green.slice(1)];
+    assert.equal(kind(green), 'draft');
+    assert.equal(kind([]), 'wait', 'no check is listed yet');
+    assert.equal(kind(green.slice(1)), 'wait', 'one required check is missing');
+    assert.equal(kind(first({ status: 'in_progress', conclusion: null })), 'wait', 'one check still runs');
+    assert.equal(kind(first({ conclusion: 'skipped' })), 'wait', 'a required check ended skipped');
+    assert.equal(kind(first({ conclusion: 'failure' })), 'failed', 'a failed check is still a failure');
+    assert.equal(kind(green, [{ context: 'other', state: 'pending' }]), 'wait', 'a pending commit status');
+    assert.equal(kind(green, [], { base: { ref: 'dev' } }), 'wait', 'the checks do not run for another base');
+    assert.equal(kind(green, [], { draft: false }), 'wait', 'a PR that is not a draft waits for READY');
+  });
+});
+
 describe('wait-ci: the pure core', () => {
   it('C10: classify maps one child answer to ready, failed, wait or error', async () => {
     const { classify } = await import(pathToFileURL(WAIT_CI).href);
