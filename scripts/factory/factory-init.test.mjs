@@ -308,6 +308,30 @@ test('FI12 (finding 5): a --gate argument with a shell character is refused, fai
   assert.equal(cli(['--repo', scratchRepo(), '--gate', 'node --test --test-name-pattern=ok']).status, 0);
 });
 
+// ---- Card checks-fail-closed: a kept config goes into the CI file, so it takes the same refusal as --gate ----
+
+const keptGate = (gate) => {
+  const dir = scratchRepo();
+  fs.writeFileSync(path.join(dir, 'review-router.config.json'), JSON.stringify({ pre_pr: { summary_mode: 'fail', app_gates: [{ id: 'critical', cmd: 'node', args: ['--test'], timeoutMs: 60000, ...gate }] } }));
+  return dir;
+};
+
+test('FI24: a kept gate with a shell character in an argument is refused and no CI file is written', () => {
+  const dir = keptGate({ args: ['--test', 'a;b'] });
+  const r = cli(['--repo', dir, '--apply']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.ok((r.stdout + r.stderr).includes("';'"), 'the refused character is named');
+  assert.equal(fs.existsSync(path.join(dir, '.github')), false, 'nothing is written');
+});
+
+test('FI25: a kept gate with a newline in its id is refused, and so are args that are not a list of texts', () => {
+  for (const gate of [{ id: 'x\n        run: echo pwn' }, { args: 'a b' }, { args: [1] }]) {
+    const plan = planInit({ root: keptGate(gate), name: 'rev4nchist/x' });
+    assert.notEqual(plan.refusal, null, JSON.stringify(gate));
+    assert.deepEqual(plan.writes, []);
+  }
+});
+
 // ---- Card factory-init-pnpm ----
 // Ways it can fail: a pnpm app gets the npm install; the runner has no pnpm; the version floats; a version text reaches the `run:` line unchecked;
 // an npm app with a stray pnpm lockfile changes; a damaged field gives npm in silence; a pnpm gate gets a runner with no pnpm.

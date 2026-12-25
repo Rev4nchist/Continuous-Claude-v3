@@ -20,6 +20,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -69,7 +70,10 @@ describe('the script against a git repo and a scratch database', () => {
   const git = (...args) => execFileSync('git', ['-C', st.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args],
     { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const put = (rel, text) => { const f = path.join(st.repo, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
-  const journal = (n) => JSON.stringify({ version: '7', dialect: 'postgresql', entries: Array.from({ length: n }, (_, i) => ({ idx: i, tag: i === 4 ? '0004_per_project_lanes' : `000${i}_m` })) });
+  const journal = (n) => JSON.stringify({ version: '7', dialect: 'postgresql', entries: Array.from({ length: n }, (_, i) => ({ idx: i, tag: i === 4 ? '0004_per_project_lanes' : `000${i}_m`, when: 100 + i })) });
+  const sha = (text) => createHash('sha256').update(text).digest('hex');
+  // The rows drizzle writes: the sha256 of the file text as it was on disk at apply time, and the journal `when`.
+  const SQL = ['-- m0\n', '-- m1\n', '-- m2\n', '-- m3\n', '-- 0004\n', '-- 0005\n'];
   const gate = (head, env = {}, extra = []) => {
     const e = { ...process.env, CONTINUOUS_CLAUDE_DB_URL: st.url, DATABASE_URL: st.url, OPC_POSTGRES_URL: st.url, ...env };
     for (const k of ['CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'OPC_POSTGRES_URL']) assertScratchUrl(e[k]);
@@ -78,7 +82,7 @@ describe('the script against a git repo and a scratch database', () => {
   };
   const rows = async (n) => {
     await st.db.query('DELETE FROM agentic_os.__migrations');
-    for (let i = 0; i < n; i++) await st.db.query('INSERT INTO agentic_os.__migrations (hash, created_at) VALUES ($1,$2)', [`h${i}`, i]);
+    for (let i = 0; i < n; i++) await st.db.query('INSERT INTO agentic_os.__migrations (hash, created_at) VALUES ($1,$2)', [sha(SQL[i]), 100 + i]);
   };
   const unreachable = 'postgresql://claude:x@127.0.0.1:1/lanes_pr1_unreachable';
   const heads = {};
@@ -140,6 +144,17 @@ describe('the script against a git repo and a scratch database', () => {
     git('add', '-A');
     git('commit', '-q', '--no-verify', '-m', 'rename 0000 to 0004');
     heads.rename = git('rev-parse', 'HEAD');
+    // A PR that changes an old migration, and one that deletes an old migration.
+    const oneChange = (name, change) => {
+      git('switch', '-q', 'main');
+      git('switch', '-q', '-c', name);
+      change();
+      git('add', '-A');
+      git('commit', '-q', '--no-verify', '-m', name);
+      return git('rev-parse', 'HEAD');
+    };
+    heads.editedOld = oneChange('pr-edit-old', () => put('apps/agentic-os/drizzle/0001_m.sql', '-- changed\n'));
+    heads.deletedOld = oneChange('pr-delete-old', () => fs.rmSync(path.join(st.repo, 'apps/agentic-os/drizzle/0001_m.sql')));
   });
 
   after(async () => {
@@ -163,6 +178,34 @@ describe('the script against a git repo and a scratch database', () => {
     const r = gate(heads.mig);
     assert.equal(r.code, 0, r.all);
     assert.match(r.out, /0004_per_project_lanes is applied/);
+  });
+
+  it('refuses when the row count matches but the PR migration is not among the applied rows', async () => {
+    await rows(4);
+    await st.db.query('INSERT INTO agentic_os.__migrations (hash, created_at) VALUES ($1,$2)', [sha('-- another migration\n'), 104]);
+    const r = gate(heads.mig);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /not applied: 0004_per_project_lanes/);
+  });
+
+  it('passes a migration that was applied with Windows line endings', async () => {
+    await rows(4);
+    await st.db.query('INSERT INTO agentic_os.__migrations (hash, created_at) VALUES ($1,$2)', [sha('-- 0004\r\n'), 104]);
+    const r = gate(heads.mig);
+    assert.equal(r.code, 0, r.all);
+  });
+
+  it('refuses a PR that changes a migration that exists, with no question to the database', () => {
+    const r = gate(heads.editedOld, { CONTINUOUS_CLAUDE_DB_URL: unreachable, DATABASE_URL: unreachable, OPC_POSTGRES_URL: unreachable });
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /changes or deletes a migration/);
+    assert.match(r.out, /0001_m\.sql/);
+  });
+
+  it('refuses a PR that deletes a migration that exists', () => {
+    const r = gate(heads.deletedOld, { CONTINUOUS_CLAUDE_DB_URL: unreachable, DATABASE_URL: unreachable, OPC_POSTGRES_URL: unreachable });
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /changes or deletes a migration/);
   });
 
   it('refuses a PR that adds a migration when the database is unreachable', () => {
