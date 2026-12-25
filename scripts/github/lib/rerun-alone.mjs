@@ -11,7 +11,7 @@ import path from 'node:path';
 
 export const RERUN_MAX_FILES = 3;
 const MIN = 60_000;
-/** One alone run gets at most fileMs; all alone runs of one gate get at most totalMs. A file past a cap is REAL. */
+/** One alone run gets at most fileMs (a cases file: totalMs); all alone runs of one gate get at most totalMs. A file past a cap is REAL. */
 export const RERUN_LIMITS = { fileMs: 5 * MIN, totalMs: 10 * MIN };
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const NOT_OK = /^\s*not ok \d+ - (.*?)\s*$/;
@@ -165,7 +165,8 @@ export async function rerunAlone({ gate, first, root, exec, log = () => {}, limi
     // shard must fail here too. A name filter would skip that earlier row and read the failure as a FLAKE.
     const shards = shardsOf(file);
     const args = [...flags, ...(shards.length ? shards : [file]).map(fromCwd)];
-    const r = await exec({ id: gate.id, cmd: gate.cmd, args, cwd, timeoutMs: Math.min(gate.timeoutMs ?? limits.fileMs, limits.fileMs, left), root });
+    const cap = shards.length ? limits.totalMs : limits.fileMs; // whole shards take longer than one test file (331 s for one of pre-pr, under load)
+    const r = await exec({ id: gate.id, cmd: gate.cmd, args, cwd, timeoutMs: Math.min(gate.timeoutMs ?? cap, cap, left), root });
     (passedAlone(r, found.names.get(file)) ? flaky : broken).push(name);
     output += `\n---------- alone: ${name} ----------\n${textOf(r)}`;
   }
