@@ -1,8 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { DECISIONS_MAX_BYTES, decisionsOpenCount, parseDecisionsStore } from '../src/lib/decisions-parse';
-import * as readerSources from '../src/lib/reader-sources';
-import { buildReaderSources, bytesRead, READER_IDS, readerSource, settleReader, stateFilesPartial, type ReaderOutcome } from '../src/lib/reader-sources';
+import { buildReaderSources, bytesRead, READER_IDS, readerSource, recentSkips, settleReader, stateFilesPartial, type ReaderOutcome, type SkippedFile } from '../src/lib/reader-sources';
 
 /**
  * Pure checks of the source rows of the readers (card agentic-os-readers, reader 6).
@@ -103,9 +102,9 @@ test.describe('rows that must not say ok when they are not (CodeRabbit CLI run 1
   test('R12 the age of a skipped file is the time of its last write, and a file of just 24 hours is old', () => {
     // Breaks when the limit is off by one, when a time in the future reads as old, or when two reasons are mixed up.
     const HOUR = 60 * MIN;
-    const { recentSkips } = readerSources as { recentSkips?: (skipped: { why: string; mtimeMs: number }[], nowMs: number) => unknown };
-    const skipped = [['tooMany', 30], ['tooMany', 3], ['oversize', 24], ['unreadable', 23.99], ['oversize', -1]].map(([why, hours]) => ({ why: String(why), mtimeMs: NOW - Number(hours) * HOUR }));
-    expect(recentSkips?.(skipped, NOW)).toEqual({ unreadable: 1, oversize: 1, tooMany: 1 });
+    const aged = (why: SkippedFile['why'], hours: number): SkippedFile => ({ why, mtimeMs: NOW - hours * HOUR });
+    const skipped = [aged('tooMany', 30), aged('tooMany', 3), aged('oversize', 24), aged('unreadable', 23.99), aged('oversize', -1)];
+    expect(recentSkips(skipped, NOW)).toEqual({ unreadable: 1, oversize: 1, tooMany: 1 });
   });
 
   test('R10 the size of a read is the bigger of the disk size and the bytes read, so a file that grew after lstat is too large', () => {
