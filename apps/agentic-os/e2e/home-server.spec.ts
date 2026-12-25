@@ -111,6 +111,6 @@ test('8 the first 8 characters of a session id open that session, and never one 
     '../../aa': '../../aa', 'aaaa1111-0000': 'aaaa1111-0000',
   });
   expect(opened.none).toBeNull();
-  // With no database there is no detail to show: then the page does not learn the full id either (it would stand in the HTML of an ended session).
-  expect(opened.page).toMatchObject({ initialSession: 'aaaa1111', initialView: 'sessions', initial: { detail: null } });
+  // The database does not answer here. The page keeps the full id all the same, or no later poll could find the session: the API takes only full ids.
+  expect(opened.page).toMatchObject({ initialSession: one, initialView: 'sessions', initial: { detail: null } });
 });

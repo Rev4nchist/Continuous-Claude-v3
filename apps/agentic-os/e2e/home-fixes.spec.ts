@@ -149,6 +149,10 @@ test('3b a line that counts items says "at least" too, when their source was rea
   expect(line('pulls', { pulls: ok([pull(17)], PARTIAL) })).toBe('at least 1 ready to merge');
   expect(line('lanes', { stalls: ok([stuck], PARTIAL) })).toBe('at least 1 stuck');
   expect(line('sessions', { asks: ok([ask]) }, { sessions: ok({ live: 9, working: 5, quiet: 6 }, PARTIAL) }), 'the fact of the section').toBe('at least 1 waits for you');
+  // Two sources in one line: only the number that can be too low says so.
+  const failed = { kind: 'ci-failed' as const, subject: 'PR 18', sentence: 'A check failed.', certainty: 'sure' as const, sinceMs: NOW };
+  expect(line('pulls', { pulls: ok([pull(17)]), stalls: ok([failed], PARTIAL) })).toBe('1 ready to merge, at least 1 failed');
+  expect(line('pulls', { pulls: ok([pull(17)], PARTIAL), stalls: ok([failed]) })).toBe('at least 1 ready to merge, 1 failed');
   // Control: a whole read, and a source that gives nothing to this line.
   expect(line('sessions', { asks: ok([ask]), laneAsks: ok([], PARTIAL) })).toBe('1 waits for you');
 });

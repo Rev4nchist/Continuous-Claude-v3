@@ -135,6 +135,8 @@ test('13 a lane mark names the place where Dave answers it, also when it is old'
   const words = 'In the session that holds this lane. When none holds it: in the session of the seat. This page only reads.';
   expect(place(item('lane:board/card', 'question', { section: 'lanes' }))).toBe(words);
   expect(place(item('lane:board/card', 'old', { section: 'lanes' }))).toBe(words);
+  // The seat can type an id that starts with "lane:". Then the seat asks, and no lane.
+  expect(place(item('lane:chart-card', 'question', { section: 'seat' }))).toBe('In the session of the seat. This page only reads.');
   expect(place(item('stall:start-no-end:card', 'stall', { section: 'lanes' })), 'a stall is no question').toBeUndefined();
   expect(place(item('q-1', 'question', { section: 'seat' }))).toBe('In the session of the seat. This page only reads.');
 });

@@ -278,6 +278,26 @@ test('8e Close and Escape work when the item of the address comes back while ano
   }
 });
 
+test('8f an item opened from the step of a gone one takes that step, so Back never stands still', async ({ page }) => {
+  // Breaks when the page adds a step behind an address whose item is gone: then the history holds two equal steps, and one Back does nothing.
+  const withoutLand = withGroups(SAMPLES.now, [group('merge', [])], { sentence: 'One question waits here, and no more.' });
+  const given = await openHome(page, SAMPLES.now);
+  await itemRow(page, LAND.id).tap();
+  await expectOpen(page, LAND);
+  await page.getByTestId('home-item-close').tap();
+  await expectClosed(page);
+  given.view = withoutLand;
+  await expect(say(page)).toHaveText(withoutLand.sentence, { timeout: 15_000 });
+  await page.goForward();
+  await expect(page.getByTestId('home-item-gone')).toHaveText(GONE);
+  const steps = await page.evaluate(() => window.history.length);
+  await page.getByTestId('home-question').tap();
+  await expectOpen(page, QUESTION);
+  expect(await page.evaluate(() => window.history.length), 'no new step').toBe(steps);
+  await page.goBack();
+  await expectClosed(page);
+});
+
 // ---------------------------------------------------------------- 9
 
 /** The new row comes first, so every other row gets another place. */
