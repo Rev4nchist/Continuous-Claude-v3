@@ -64,15 +64,17 @@ const toAsks = (rows: SessionAsks[]): HomeAsk[] => rows.flatMap(({ shortId, sess
 
 type Fleet = Awaited<ReturnType<typeof getFleetSessions>>;
 
+/** The asks and the line Sessions both come from the join of the database and the state files: without the files "0 working" is no fact. */
 function sessionReads(active: Settled<ActiveSessions>, files: Settled<StateFiles>, fleet: Settled<Fleet>, nowMs: number) {
-  const usable = active.ok && files.ok && fleet.ok && !files.value.stats.dirUnreadable;
-  const partial = !usable || stateFilesPartial(files.value.stats) !== null || !fleet.value.quietAsksRead || active.value.truncated;
-  const asks = readOf<HomeAsk[]>('asks', nowMs, usable ? { value: toAsks(fleet.value.sessionAsks), partial } : null);
-  const sessions: HomeFacts['sessions'] = readOf('sessions', nowMs, active.ok && fleet.ok ? {
-    value: { live: active.value.sessions.length, working: fleet.value.cards.filter(({ chip }) => chip === 'working').length, quiet: fleet.value.join.quiet },
-    partial: active.value.truncated || !fleet.value.quietAsksRead,
-  } : null);
-  return { asks, sessions, spend: spendRead(active, files, nowMs) };
+  if (!active.ok || !files.ok || !fleet.ok) return { asks: readOf<HomeAsk[]>('asks', nowMs, null), sessions: readOf<never>('sessions', nowMs, null), spend: spendRead(active, files, nowMs) };
+  const { sessionAsks, cards, join: { quiet }, quietAsksRead } = fleet.value;
+  const partial = stateFilesPartial(files.value.stats) !== null || !quietAsksRead || active.value.truncated;
+  const working = cards.filter(({ chip }) => chip === 'working').length;
+  return {
+    asks: readOf('asks', nowMs, { value: toAsks(sessionAsks), partial }),
+    sessions: readOf('sessions', nowMs, { value: { live: active.value.sessions.length, working, quiet }, partial }),
+    spend: spendRead(active, files, nowMs),
+  };
 }
 
 /** The week of the live session file that was used last, the reading of the Spend tile. No reading is "not checked", never 0. */
@@ -200,7 +202,11 @@ const laneReads = (lanes: Settled<LaneState>, nowMs: number): Pick<HomeSources, 
 });
 
 async function readHomeSources(nowMs: number): Promise<HomeSources> {
-  const files = settle(readStateFiles(nowMs));
+  // A folder that cannot be read gives no file and no error (state-files.ts), so it becomes a failed read here: "no question" is no fact then.
+  const files = settle(readStateFiles(nowMs).then((read) => {
+    if (read.stats.dirUnreadable) throw new Error('the folder of the session files was not read');
+    return read;
+  }));
   const active = settle(getActiveSessions());
   const fleet = settle(Promise.all([active, files]).then(([a, f]) => {
     if (!a.ok || !f.ok) throw new Error('the sessions were not read');
