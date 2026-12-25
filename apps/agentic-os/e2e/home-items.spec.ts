@@ -109,7 +109,7 @@ type GroupSource = 'asks' | 'dialogs' | 'laneAsks' | 'typed' | 'finish' | 'pulls
 /** Each source, its name in `problems`, the groups that miss it, and whether it gives items to them or only closes them. */
 const EACH_SOURCE: [GroupSource, string, Partial<Record<HomeGroupKey, 'part' | 'failed'>>, 'gives' | 'closes'][] = [
   ['asks', 'Open questions', { question: 'part', old: 'part' }, 'gives'],
-  ['dialogs', 'Dialog flags', { question: 'part' }, 'gives'],
+  ['dialogs', 'Dialog flags', { question: 'part', old: 'part' }, 'gives'],
   ['laneAsks', 'Lane marks', { question: 'part', old: 'part' }, 'gives'],
   ['typed', 'The list of the seat', { question: 'part', todo: 'part', old: 'part' }, 'gives'],
   ['finish', 'Finish Line', { old: 'part' }, 'gives'],

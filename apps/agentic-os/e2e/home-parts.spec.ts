@@ -281,6 +281,9 @@ test('16 a green pull request that he has answered and that still stands open is
   expect(itemsOf(view).map(({ id, section, opens }) => [id, section, opens?.ref])).toEqual([['land:18', 'pulls', '18'], ['stall:pr-green:PR 17', 'pulls', '17']]);
   expect(view.sections.find(({ key }) => key === 'pulls')?.line).toBe('1 ready to merge, 1 stuck');
   expect(itemsOf(buildHome(sources({ pulls: { ok: false, lastOkMs: null }, taps: ok([tap()]), stalls: ok([green(17)]) }), plain)), 'an unread feed holds nothing').toEqual([]);
+  // The feed is up to 15 minutes old: a land that worked after its last read still stands open in it.
+  const landing = buildHome(sources({ pulls: ok([pull(17)], { atMs: NOW - 10 * MIN }), taps: ok([tap({ atMs: NOW - 5 * MIN })]), stalls: ok([green(17)]) }), plain);
+  expect(itemsOf(landing), 'an answer that is newer than the feed proves no stuck land').toEqual([]);
 });
 
 test('17 a time more than 6 days away has its date', () => {
