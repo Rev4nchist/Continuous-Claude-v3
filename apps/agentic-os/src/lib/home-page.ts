@@ -116,12 +116,12 @@ export function indexLines(groups: readonly HomeGroup[]): IndexLine[] {
 
 // ---------------------------------------------------------------- what was not read
 
-/** "Not read: Lane marks, Reminders (not read since 16:31), The list of the seat (of 24 December)". Null: everything was read. */
+/** "Not fully read: Lane marks, Reminders (not read since 16:31), The list of the seat (of 24 December)". Null: everything was read. */
 export function problemsText(problems: HomeView['problems']): string | null {
   // A set of names: "Pull requests" is the name of a source of items and of a section.
   const byText = new Map<string, Set<string>>();
   for (const { name, text } of problems) byText.set(text, (byText.get(text) ?? new Set<string>()).add(name));
-  return byText.size === 0 ? null : `Not read: ${[...byText].map(([text, names]) => `${[...names].join(', ')} (${text})`).join(', ')}`;
+  return byText.size === 0 ? null : `Not fully read: ${[...byText].map(([text, names]) => `${[...names].join(', ')} (${text})`).join(', ')}`;
 }
 
 /** True when a question can wait that the page does not show: nobody read the questions, or a part of them was read and it held none. */

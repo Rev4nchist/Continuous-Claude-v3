@@ -59,6 +59,7 @@ export function SmallFold({ id, name, children }: { id: string; name: string; ch
     <>
       <button type="button" className={s.go} aria-expanded={open} aria-controls={id} data-testid="home-toggle" onClick={() => setOpen(!open)}>
         {name}
+        <Turn />
       </button>
       <div id={id} hidden={!open}>
         {open && children}

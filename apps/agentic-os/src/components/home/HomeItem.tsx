@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 
 import { ageText, groupTitle, itemAddress, itemFacts, itemLinkText } from '@/lib/home-page';
 import type { HomeItem as Item } from '@/lib/home-types';
+import { cn } from '@/lib/utils';
 
 import s from './Home.module.css';
 import { Asks, Gone } from './HomeVoice';
@@ -92,6 +93,8 @@ function usePane(id: string, sheet: boolean, onClose: () => void) {
 
 function Pane({ item, gone, readAt, sheet, onClose }: ItemProps & { sheet: boolean }) {
   const { pane, title } = usePane(item.id, sheet, onClose);
+  // The server cut the sentence, and the whole text stands right below it: two rows of the title are enough.
+  const cut = item.sentence.endsWith('\u2026') && item.detail !== null;
   return (
     <dialog
       ref={pane}
@@ -108,7 +111,7 @@ function Pane({ item, gone, readAt, sheet, onClose }: ItemProps & { sheet: boole
           <button type="button" className={s.shut} data-testid="home-item-close" onClick={onClose}>Close</button>
         </div>
         {gone && <Gone />}
-        <h2 ref={title} id="home-item-title" tabIndex={-1} data-testid="home-item-title">
+        <h2 ref={title} id="home-item-title" className={cn(cut && s.cut)} tabIndex={-1} data-testid="home-item-title">
           {item.sentence}
         </h2>
         <Details item={item} readAt={readAt} />
