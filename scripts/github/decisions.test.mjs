@@ -361,6 +361,10 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
     assert.ok(tries < 3, `3 tries ended on the clock: ${why}`);
     return denied(rows, hook, nodeArgs, tries + 1);
   };
+  // A busy computer, made: every read of the clock is 3 s later than the last one, so each budget of the gate is soon gone.
+  const busy = path.join(slowDir, 'busy.cjs');
+  writeFileSync(busy, 'const real = Date.now; let jump = 0;\nDate.now = () => real() + (jump += 3000);\n');
+  assert.equal(denied([['ship', tree]], gate, () => ['--require', busy]), false, 'on a busy computer a ship tap still opens the push');
   assert.throws(() => denied([['ship', tree]], path.join(repo, 'no-gate.mjs')), /the gate did not run/, 'a gate that is not there is no "allowed"');
   assert.equal(denied([['ship', tree]]), false, 'control: a ship tap for this tree opens the push');
   assert.equal(denied([]), true, 'control: no tap');
