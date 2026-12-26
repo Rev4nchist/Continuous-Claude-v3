@@ -335,6 +335,9 @@ describe('TS: the cli-skip tap is spent after the create (card tap-spend-after-c
       expect(out?.permissionDecision).toBe('deny');
       expect(out?.permissionDecisionReason).toContain(name);
       expect(out?.permissionDecisionReason).not.toContain('store was busy');
+      // The note can be the only record of a tap that is still owed: the text never asks to remove it first.
+      expect(out?.permissionDecisionReason).toContain('Run the command again one time. If it stays, the seat reads the note first and settles the tap; nobody removes it before that');
+      expect(out?.permissionDecisionReason).not.toContain('ask Dave to remove it');
       expect(readFileSync(log, 'utf8')).toContain(name);
     } finally {
       if (before === undefined) delete process.env.CCV3_GUARD_DECISIONS_LOG; else process.env.CCV3_GUARD_DECISIONS_LOG = before;
