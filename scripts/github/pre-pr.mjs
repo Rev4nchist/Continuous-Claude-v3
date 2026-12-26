@@ -598,7 +598,7 @@ export const SURFACES = [
     // scripts/**/*-probe.mjs: probe-scratch-guard.test.mjs (T2, T3) scans every probe under scripts/, not only coordination.
     globs: ['scripts/coordination/**', 'scripts/**/*-probe.mjs', '.claude/scripts/lane.mjs', 'docker/init-schema.sql', 'apps/agentic-os/drizzle/**'],
     gates: [
-      // 25 min: it took 214-346 s on 12-09 to 12-23, then passed 10 min on 12-25 with no red row. It waits on v710-check.test.mjs, row after row.
+      // 25 min: it took 214-346 s on 12-09 to 12-23, then passed 10 min on 12-25 with one stopwatch row red (HB9). It waits on v710-check.test.mjs, row after row.
       { id: 'coordination-tests', cmd: 'node', args: ['--test', ...COORDINATION_TESTS.map(coordTest)], cwd: '.', timeoutMs: 25 * MIN },
       // Step 2b. Their own gate ids: test CO1 compares the coordination-* gates with the plain file names of CI job coordination-db.
       { id: 'drill-tests', cmd: 'node', args: ['--test', ...COORD_DRILL_TESTS], cwd: '.', timeoutMs: 5 * MIN },
