@@ -3848,8 +3848,8 @@ var rawWordsOf = (call, pwsh) => pairedWords(call, pwsh) ?? call.split(/\s+/);
 var GH_VALUE_OPTION_RE = /^(?:-i*[fFHqtp]|--(?:field|raw-field|header|jq|template|preview|hostname|input|cache))$/;
 var METHOD_WORD_RE = {
   gh: /^(?:-i*X|--method=?)(.*)$/,
-  // curl: -X (also in a bundle such as -sX) is case sensitive, -x is a curl proxy.
-  curl: /^(?:-[A-Za-z]*X|--request=?|--method=?)(.*)$/,
+  // curl: -X (also in a bundle such as -sX) is case sensitive, -x is a curl proxy. A long option is the whole word.
+  curl: /^(?:-[A-Za-z]*X|--(?:request|method)(?:=|$))(.*)$/,
   ps: /^-me(?:t(?:h(?:o(?:d)?)?)?)?(?::(.*))?$/i
 };
 function methodsOf(kind, words) {
@@ -4157,8 +4157,10 @@ function mergeCallOf(call) {
     if (!endpoint) return null;
     const lits = args.map((a) => a.lit);
     const methods = methodsOf("gh", lits.map((l) => l ?? ""));
-    if (methods.length > 0 && methods.every((v) => /^GET$/i.test(v))) return null;
-    if (methods.length === 0 && args.every((a) => a.lit !== null || a === endpoint) && !lits.some((l) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(l ?? ""))) return null;
+    const allLiteral = args.every((a) => a.lit !== null || a === endpoint);
+    const plainGet = lits.some((l, i) => (l === "-X" || l === "--method") && /^GET$/i.test(lits[i + 1] ?? "")) || lits.some((l) => /^(?:-XGET|--method=GET)$/i.test(l ?? ""));
+    if (methods.length > 0 && methods.every((v) => /^GET$/i.test(v)) && (allLiteral || plainGet)) return null;
+    if (methods.length === 0 && allLiteral && !lits.some((l) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(l ?? ""))) return null;
     const pr = API_MERGE_PATH.exec(endpoint.lit ?? endpoint.raw)[1];
     if (endpoint.lit === null || args.some((a) => a.lit === null && a !== endpoint)) return { pr, ...UNREAD_HEAD, api: true, cwdBefore: at2, text };
     return { pr, ...apiHeadOfWords(lits.map((l) => l)), api: true, cwdBefore: at2, text };

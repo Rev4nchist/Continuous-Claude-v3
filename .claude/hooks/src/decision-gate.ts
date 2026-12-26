@@ -1099,8 +1099,8 @@ const rawWordsOf = (call: string, pwsh: boolean): string[] => pairedWords(call, 
 const GH_VALUE_OPTION_RE = /^(?:-i*[fFHqtp]|--(?:field|raw-field|header|jq|template|preview|hostname|input|cache))$/;
 const METHOD_WORD_RE = {
   gh: /^(?:-i*X|--method=?)(.*)$/,
-  // curl: -X (also in a bundle such as -sX) is case sensitive, -x is a curl proxy.
-  curl: /^(?:-[A-Za-z]*X|--request=?|--method=?)(.*)$/,
+  // curl: -X (also in a bundle such as -sX) is case sensitive, -x is a curl proxy. A long option is the whole word.
+  curl: /^(?:-[A-Za-z]*X|--(?:request|method)(?:=|$))(.*)$/,
   ps: /^-me(?:t(?:h(?:o(?:d)?)?)?)?(?::(.*))?$/i,
 };
 
@@ -1446,9 +1446,12 @@ function mergeCallOf(call: Call): AstMerge | null {
     if (!endpoint) return null;
     const lits = args.map((a) => a.lit);
     const methods = methodsOf('gh', lits.map((l) => l ?? ''));
-    if (methods.length > 0 && methods.every((v) => /^GET$/i.test(v))) return null;
+    const allLiteral = args.every((a) => a.lit !== null || a === endpoint);
+    // A word that is not one literal can hold a later method. Beside such a word, only the plain GET forms count as a read.
+    const plainGet = lits.some((l, i) => (l === '-X' || l === '--method') && /^GET$/i.test(lits[i + 1] ?? '')) || lits.some((l) => /^(?:-XGET|--method=GET)$/i.test(l ?? ''));
+    if (methods.length > 0 && methods.every((v) => /^GET$/i.test(v)) && (allLiteral || plainGet)) return null;
     // With no method and no field gh sends a GET, which only asks whether the PR is merged. A word that is not one literal could be either.
-    if (methods.length === 0 && args.every((a) => a.lit !== null || a === endpoint) && !lits.some((l) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(l ?? ''))) return null;
+    if (methods.length === 0 && allLiteral && !lits.some((l) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(l ?? ''))) return null;
     const pr = API_MERGE_PATH.exec(endpoint.lit ?? endpoint.raw)![1];
     if (endpoint.lit === null || args.some((a) => a.lit === null && a !== endpoint)) return { pr, ...UNREAD_HEAD, api: true, cwdBefore: at, text };
     return { pr, ...apiHeadOfWords(lits.map((l) => l as string)), api: true, cwdBefore: at, text };
