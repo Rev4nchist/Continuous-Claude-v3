@@ -91099,6 +91099,15 @@
       "reason": "Malicious code in tg-cyber-token-get (PyPI) (GHSA-rxgr-jgf7-rfvp)",
       "date": "2026-12-24",
       "advisory": "https://github.com/advisories/GHSA-rxgr-jgf7-rfvp"
+    },
+    "swiftfetch": {
+      "blocked_versions": [
+        "2.34.2",
+        "2.34.3"
+      ],
+      "reason": "Malicious code in swiftfetch (PyPI) (GHSA-wxf5-8phr-vj53)",
+      "date": "2026-12-25",
+      "advisory": "https://github.com/advisories/GHSA-wxf5-8phr-vj53"
     }
   },
   "npm": {
@@ -120818,6 +120827,24 @@
       "reason": "Malicious code in ip-simple-helper (npm) (GHSA-g8f9-chgx-mx2h)",
       "date": "2026-12-24",
       "advisory": "https://github.com/advisories/GHSA-g8f9-chgx-mx2h"
+    },
+    "oh-my-gigabytes-win32-x64": {
+      "blocked_versions": [
+        "0.4.1"
+      ],
+      "reason": "Malware in oh-my-gigabytes-win32-x64 (GHSA-4jfx-7h3v-m2v4)",
+      "date": "2026-12-26",
+      "advisory": "https://github.com/advisories/GHSA-4jfx-7h3v-m2v4"
+    },
+    "awan-baileys": {
+      "blocked_versions": [
+        "1.0.0",
+        "1.0.2",
+        "1.0.3"
+      ],
+      "reason": "Malicious code in awan-baileys (npm) (GHSA-jp4g-3w4m-px43)",
+      "date": "2026-12-25",
+      "advisory": "https://github.com/advisories/GHSA-jp4g-3w4m-px43"
     }
   }
 }
