@@ -2,7 +2,7 @@
  * The types of Home (card app-home-page, step 2): what waits for Dave now, and one line for each section of the app.
  * Types and fixed lists only: no server code, no function. The builder of the list is home-items.ts, the sentence is home-sentence.ts.
  *
- * Two halves. HomeView is the answer of GET /api/home: names with an underscore, times as ISO text in UTC, no full session id, no path, no head sha.
+ * Two halves. HomeView, with `masked_since` beside it (HomeAnswer), is the answer of GET /api/home: names with an underscore, times as ISO text in UTC, no full session id, no path, no head sha.
  * HomeSources is what the server read, before the join: times as epoch milliseconds, and heads and numbers in the clear. It never leaves the server.
  */
 
@@ -10,6 +10,8 @@ export const HOME_GROUPS = ['question', 'merge', 'todo', 'stall', 'old'] as cons
 export const HOME_SECTIONS = ['lanes', 'sessions', 'pulls', 'seat', 'projects', 'spend', 'clock'] as const;
 export type HomeGroupKey = (typeof HOME_GROUPS)[number];
 export type HomeSectionKey = (typeof HOME_SECTIONS)[number];
+/** Data that is older than this is not "now": the line that shows it says its time. Another program writes the feed of the pull requests every 15 minutes. */
+export const DATA_NOW_MS = 5 * 60_000;
 
 // ---------------------------------------------------------------- the answer
 
@@ -33,8 +35,8 @@ export type HomeItem = {
   detail: string | null;
   /** What the session or the seat recommends. Null: it gave none, and nobody writes one for it. */
   recommend: string | null;
-  /** The session where Dave answers, as "name #1234abcd". */
-  answer_in: string | null;
+  /** The session where Dave answers. Two fields: the mask can take a handle for a listed number, and then the name must stay whole. */
+  answer_in: { name: string | null; handle: string } | null;
   when: 'now' | 'later' | null;
   condition: string | null;
   source: string;
@@ -48,7 +50,10 @@ export type HomeGroup = {
   key: HomeGroupKey;
   /** ok: all its sources were read whole. part: something is missing. failed: no source that gives items was read. */
   state: 'ok' | 'part' | 'failed';
-  /** The last time when all sources that give items to this group were read. Null: not since the server started. */
+  /**
+   * The time of the data: the oldest one of the sources that give items to this group. When a source failed, its last good read. Null: not since the
+   * server started.
+   */
   last_ok: string | null;
   /** The number of `items`, and null when the state is failed. Never 0 for "not known". */
   count: number | null;
@@ -80,6 +85,12 @@ export type HomeView = {
   silent: string[];
 };
 
+/**
+ * The answer that leaves the server. `masked_since`: since when the present list of protected ids is in use. A new time tells the page that a text which it
+ * kept has passed an older mask only. It is a time and nothing else: it says nothing about the list.
+ */
+export type HomeAnswer = HomeView & { masked_since: string };
+
 // ---------------------------------------------------------------- the sources
 
 /** One read. `partial`: it was read, but something is missing, so its rows are "at least" and an empty list proves nothing. */
@@ -88,7 +99,8 @@ export type HomeRead<T> = { ok: true; value: T; atMs: number; partial: boolean }
 /** An open ask of a session (the brief of its state file). One row for each open ask, not one for each session. */
 export type HomeAsk = {
   sid8: string;
-  session: string;
+  /** The name of the session, without its handle. Null: it has none. */
+  session: string | null;
   project: string | null;
   text: string;
   recommend: string | null;
@@ -97,8 +109,8 @@ export type HomeAsk = {
   lastSignMs: number;
 };
 
-/** The flag "a dialog is open", which holds no text. */
-export type HomeDialog = { sid8: string; session: string; project: string | null; certainty: 'sure' | 'guessed'; sinceMs: number | null };
+/** The flag "a dialog is open", which holds no text. `questions`: how many questions the dialog holds, 1 to 4. Null: not known. */
+export type HomeDialog = { sid8: string; session: string | null; project: string | null; certainty: 'sure' | 'guessed'; sinceMs: number | null; questions: number | null };
 
 /** A lane in the column Waiting on Dave, on any board. */
 export type HomeLaneAsk = {
@@ -170,6 +182,8 @@ export type HomeSources = {
   dialogs: HomeRead<HomeDialog[]>;
   laneAsks: HomeRead<HomeLaneAsk[]>;
   typed: HomeRead<HomeTyped[]>;
+  /** The rows of the seat from an earlier day ("2026-12-24"), when there are none of today. `typed` is a failed read then, and these rows are old marks. */
+  olderTyped: { day: string; rows: HomeTyped[] } | null;
   finish: HomeRead<HomeFinish[]>;
   pulls: HomeRead<HomePull[]>;
   taps: HomeRead<TapAnswer[]>;
