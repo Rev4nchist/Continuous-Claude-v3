@@ -1354,15 +1354,26 @@ function writeNote(file, note) {
   writeFileSync3(tmp, JSON.stringify(note), { mode: 384 });
   renameSync2(tmp, path3);
 }
+var BadNote = class extends Error {
+  constructor(note) {
+    super("unreadable settle note");
+    this.note = note;
+  }
+  note;
+};
 function applyNotes(file, rows) {
   const dir = dirname3(file);
   const found = readdirSync2(dir).filter((n) => n.startsWith(notePrefix(file)) && !n.endsWith(".tmp")).map((n) => join5(dir, n));
   for (const path3 of found) {
-    const note = JSON.parse(readFileSync4(path3, "utf8"));
-    const row = rows[note.toolUseId];
-    if (!row) continue;
-    if (note.outcome === "drop") delete rows[note.toolUseId];
-    else rows[note.toolUseId] = { ...row, owed: true };
+    try {
+      const note = JSON.parse(readFileSync4(path3, "utf8"));
+      const row = rows[note.toolUseId];
+      if (!row) continue;
+      if (note.outcome === "drop") delete rows[note.toolUseId];
+      else rows[note.toolUseId] = { ...row, owed: true };
+    } catch {
+      throw new BadNote(path3);
+    }
   }
   return found;
 }
@@ -1397,8 +1408,8 @@ function decisionReserve(a) {
       return { ok: true };
     });
     return out.ok === true ? { ok: true } : { ok: false, reason: out.reason ?? "lock" };
-  } catch {
-    return { ok: false, reason: "store" };
+  } catch (err) {
+    return err instanceof BadNote ? { ok: false, reason: "note", note: err.note } : { ok: false, reason: "store" };
   }
 }
 function decisionSettle(a) {
@@ -2763,9 +2774,9 @@ The stamp comes from: ${RUN}`;
       const after = reserve !== void 0 && spendAfterCreate(deps);
       const used = after ? toolUseId ? reserve({ ...tap, toolUseId, now: deps.now(), voidIf: deps.guardDenied }) : { ok: false, reason: "no-tool-use-id" } : deps.decisionUse?.(tap);
       if (used?.ok !== true) {
-        const reason = used?.reason;
-        logGuardDecision(HOOK, input, "deny", reason === "reserved" ? "cli-skip-reserved" : "cli-skip-not-used", { command });
-        const why = reason === "reserved" ? "another create holds Dave's cli-skip tap for this branch and head. Wait for it to end, or run this command again after 10 minutes. The tap is not used up and needs no new question" : "Dave's cli-skip decision for this branch and head could not be used up (the decision store was busy or the decision is gone). Run the command again. If it keeps failing, ask Dave with node scripts/github/ship-ask.mjs cli-skip --branch <branch> --json";
+        const { reason, note } = used ?? {};
+        logGuardDecision(HOOK, input, "deny", reason === "reserved" ? "cli-skip-reserved" : note ? `cli-skip-bad-note ${note}` : "cli-skip-not-used", { command });
+        const why = reason === "reserved" ? "another create holds Dave's cli-skip tap for this branch and head. Wait for it to end, or run this command again after 10 minutes. The tap is not used up and needs no new question" : note ? `a damaged settle note blocks Dave's cli-skip tap: ${note}. Running the command again does not help. Sessions cannot change this file, so ask Dave to remove it, then run the command again` : "Dave's cli-skip decision for this branch and head could not be used up (the decision store was busy or the decision is gone). Run the command again. If it keeps failing, ask Dave with node scripts/github/ship-ask.mjs cli-skip --branch <branch> --json";
         return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `BLOCKED (pre-pr-gate): ${why}.` } });
       }
     }

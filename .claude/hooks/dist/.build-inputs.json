@@ -16,7 +16,7 @@
     "coordination-release.ts": "67367601f55b6df348588447f3a55fc6f76c94bb70e990318a55c0175c89e609",
     "ctx-cycle-guard.ts": "14944c1c378cb495633648f3638ba3b16a9cce8e791b3f0bbdb6be522891a3c4",
     "dc-config-guard.ts": "20486ff691a6ba7340eedecd464b8b367dd3157d9f1ce9f2c52d49091b69ec0a",
-    "decision-gate.ts": "90d2a247cd0fc98c8646b15a25b22c0ca84bbf04a85fa4be374cdbabba5d8cea",
+    "decision-gate.ts": "a2a1adf9029d58a89a1c557ae97391acf4bbe094a5f3b01b3f0da75793498ab6",
     "decision-ledger.ts": "88b626713c5476c7c0c4a0af1a3c6a9a80b5ec356150a6c7159a49cdfe756d5c",
     "destructive-command-guard.ts": "d50dc17a3bf97e1bf2c8de5cb16c8314446df4a46f032d47842060255aa17f0c",
     "epistemic-reminder.ts": "8f17424db2cfebe548bcca4400512f2565947f2b090fab337495de0ffb4aa311",
@@ -74,7 +74,7 @@
     "pre-compact-extract.ts": "9fab98493b62f439d622285a6ecdb1b37ba69279b2183a063d71c75016f1bee1",
     "pre-compact-lane-note.ts": "ddf03acf9e14381ed283c686e7e479273318ba6240eadc0a7d3ea6191a242574",
     "pre-plan-memory.ts": "70ef045af4710a7fdc2e23d507b3a61f1c97cbc46b8f475b59c70706a48f6e4a",
-    "pre-pr-gate.ts": "1af3a6fe1910c41a050bf8556e4dbbbd5403c8b4e6b664d4f58aa819061ea6d2",
+    "pre-pr-gate.ts": "9fe887a5af55968553135f7fac12f8d31be4cb1febfcad61c0ea94018deb29f7",
     "pre-tool-knowledge.ts": "a350de11ca8b57fbc01a9bd5f9f5bcc7d7e3f92406deddb8b5288d51949cbded",
     "prompt-submit.ts": "f394447978a1cb1ca607d517a932c37af7690c30149b14c9003587a06f988a0d",
     "release-claim.ts": "72838b212ea4078c62c7a968f6be55af0763024b45e465dd0bd39d3e5b62d5ab",
@@ -105,7 +105,7 @@
     "shared/claim-release.ts": "5efb586eef5c1583275b63cdac6550e71a471055840fc0aad1af9c9f46c1821e",
     "shared/claim-target.ts": "a77dc08a1695fca36d68d1e783b0dba41d71122f45772c76f6ff7ed58719bf03",
     "shared/claim-warned.ts": "c2117474d3e6aa57c92a93503ffc063fbbf7e6d4a2f81dc3aa8eb07bbecafcf9",
-    "shared/cli-skip-reserve.ts": "62e9bcad4e00313e9e46044d5bdaf3ed7341586cd9ab5ad8f597e2e7d7f0d16e",
+    "shared/cli-skip-reserve.ts": "13d34ac6c7269b0391190c41ef4eff883c0f9777984a3ce0043f15755d328209",
     "shared/composition-gate.ts": "ffe44e711aa8b82e8fdc2815b5229e7b7bcaad86f5bd3359d62ad82dc765dd68",
     "shared/config-stricter.ts": "4feef58c3eca9e233f8311f66d5d3045daf58a96e4bf4dbbe12ad40a16f0068c",
     "shared/context-bus.ts": "17333af58766a867e8312b68098706203ed81f17fceff616f62dd5a85dfcdde8",
@@ -196,7 +196,7 @@
     "shared/spec-context.ts": "ac776eb62afb95abe765f209d872cf9bb0e83e760ed18431ccca2faa9165605f",
     "shared/standing-open.ts": "65b5672296ecea01378f17d65133a21fdf14c92e0c0d73d6df580352d353b85d",
     "shared/subagent-write.ts": "c3e2961980d3aefb78011085360b055db389de8833d3c52e5d38746afc3259b3",
-    "shared/tap-scope.ts": "3796dfbee98250099a73b04ad7166bf6abda1e499b8ee3ea9197e08bde0e8fb1",
+    "shared/tap-scope.ts": "c845f072054cde520a7a10f5e42f69273e6c4a73d9548a3ea8f088f608472ec0",
     "shared/task-detector.ts": "0670520cfd1e4006084e6a6bb168974323bed7b2c40c2276bdc57905a4f0aa2f",
     "shared/test-run-state.ts": "ce51e59f0f10c3bfeb6131a9097583235e72a7e2a089a5d74ef5bd6ab3ca18ee",
     "shared/tool-error.ts": "3daf913cb119171a75575cbe0f6cfca0c635d6e0bb773cfdca4b0873f48fdc5b",
@@ -249,7 +249,7 @@
       "sha256": "b7869a350ff4a4d6cd588cc6da98f1429c09e6521c5ded9b1c51181892cf15ef"
     },
     "scripts/github/lib/repo-identity.mjs": {
-      "sha256": "e0d573f05d6fe3dc403fe179f398fbef97c4c8273d2c58644c64e2a15357feb3"
+      "sha256": "2f2c344bdf4a1dffc7a44fecb8b7ff8e84419c1171d1a488632529b000588112"
     },
     "scripts/github/lib/stamp-keep-git.mjs": {
       "sha256": "1159d80e75cdb1aa09d92e22f8dfaabf8c1596946dbbff98539432956b151ace"

@@ -56,16 +56,25 @@ function writeNote(file: string, note: Note): void {
   renameSync(tmp, path);
 }
 
-/** Applies the notes to the rows and returns the note files read. A note that cannot be read is a throw (fail closed). */
+/** A note that cannot be read or applied. It carries the file, so the refusal can name it. */
+class BadNote extends Error {
+  constructor(readonly note: string) { super('unreadable settle note'); }
+}
+
+/** Applies the notes to the rows and returns the note files read. A note that cannot be read is a BadNote (fail closed). */
 function applyNotes(file: string, rows: Rows): string[] {
   const dir = dirname(file);
   const found = readdirSync(dir).filter((n) => n.startsWith(notePrefix(file)) && !n.endsWith('.tmp')).map((n) => join(dir, n));
   for (const path of found) {
-    const note = JSON.parse(readFileSync(path, 'utf8')) as Note;
-    const row = rows[note.toolUseId];
-    if (!row) continue;
-    if (note.outcome === 'drop') delete rows[note.toolUseId];
-    else rows[note.toolUseId] = { ...row, owed: true };
+    try {
+      const note = JSON.parse(readFileSync(path, 'utf8')) as Note;
+      const row = rows[note.toolUseId];
+      if (!row) continue;
+      if (note.outcome === 'drop') delete rows[note.toolUseId];
+      else rows[note.toolUseId] = { ...row, owed: true };
+    } catch {
+      throw new BadNote(path);
+    }
   }
   return found;
 }
@@ -75,7 +84,7 @@ export interface ReserveArgs { step: Step; key: string; head: string; label?: st
 const useTap = (r: Row): boolean => decisionUse({ step: r.step, key: r.key, head: r.head, ...(r.label ? { label: r.label } : {}) }).ok === true;
 
 /** Reserves the tap for this call. Refused while a live reservation for the same tap exists, unless it is void or ten minutes old. */
-export function decisionReserve(a: ReserveArgs): { ok: boolean; reason?: string } {
+export function decisionReserve(a: ReserveArgs): { ok: boolean; reason?: string; note?: string } {
   const file = reservePath(a.env);
   try {
     const out = withLock(file, { lockWaitMs: LOCK_WAIT_MS }, () => {
@@ -105,8 +114,9 @@ export function decisionReserve(a: ReserveArgs): { ok: boolean; reason?: string 
       return { ok: true };
     }) as { ok: boolean; reason?: string };
     return out.ok === true ? { ok: true } : { ok: false, reason: out.reason ?? 'lock' };
-  } catch {
-    return { ok: false, reason: 'store' };
+  } catch (err) {
+    // A bad note blocks every later reserve until someone removes it, so the caller gets its path.
+    return err instanceof BadNote ? { ok: false, reason: 'note', note: err.note } : { ok: false, reason: 'store' };
   }
 }
 

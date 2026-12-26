@@ -35,7 +35,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DECISIONS_ENV, decisionKey, decisionsPath, offerWrite } from './lib/decisions.mjs';
-import { fetchKey, ghRemote, needsGithubField, normPath, oneLine, openPrKey, pushKey, remoteNames, repoSlug, stripCredentials } from './lib/repo-identity.mjs';
+import { fetchKey, ghRemote, localRegistryPath, mergeRegistry, needsGithubField, normPath, oneLine, openPrKey, pushKey, remoteNames, repoSlug, stripCredentials } from './lib/repo-identity.mjs';
 
 const CCV3_SLUG = 'rev4nchist/continuous-claude-v3';
 const RECOMMENDED = ' (Recommended)';
@@ -131,14 +131,22 @@ function rootsOf(git) {
   return [top, common && path.basename(common) === '.git' ? path.dirname(common) : null].filter(Boolean);
 }
 
-function registryEntries(env) {
-  const file = env.LANE_REGISTRY_PATH || path.join(env.USERPROFILE || env.HOME || os.homedir(), '.claude', 'project-registry.json');
+/** The entries of one registry file. A missing or broken file gives []: this script writes offers only, the decision gate is the judge. */
+function entriesOf(file) {
   let projects;
   try { projects = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')).projects; } catch { return []; }
   if (!Array.isArray(projects)) return [];
   return projects.filter((e) => e && typeof e === 'object' && typeof e.path === 'string' && isAbs(e.path))
-    .map((e) => ({ key: typeof e.key === 'string' && e.key ? e.key : slugOfName(e.name), github: typeof e.github === 'string' ? e.github : null, raw: e.path, root: normPath(e.path) }))
+    .map((e) => ({ key: typeof e.key === 'string' && e.key ? e.key : slugOfName(e.name), status: typeof e.status === 'string' ? e.status : 'active', github: typeof e.github === 'string' ? e.github : null, raw: e.path, root: normPath(e.path) }))
     .filter((e) => e.key);
+}
+
+/** The tracked registry and the local file of app boards, as the decision gate reads them (lib/repo-identity.mjs). */
+function registryEntries(env) {
+  const claude = path.join(env.USERPROFILE || env.HOME || os.homedir(), '.claude');
+  const tracked = env.LANE_REGISTRY_PATH || path.join(claude, 'project-registry.json');
+  const local = localRegistryPath({ env, fallback: path.join(claude, 'state', 'project-registry.local.json') });
+  return mergeRegistry(entriesOf(tracked), local ? entriesOf(local) : []);
 }
 
 /**

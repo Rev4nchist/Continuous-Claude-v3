@@ -254,6 +254,7 @@ import { CALL_START, GLOBAL_OPT, PATH_PREFIX, VAL, gitCallRe, isGitToken, isSafe
 import { boundedForMask, guardLogPath, logGuardDecision, logGuardError, maskSecrets } from './shared/guard-log.js';
 import { reservePath } from './shared/cli-skip-reserve.js';
 import { blankInertQuotes, docAppendReadable, isDocAppend, isTextOnlyCommand } from './shared/inert-quotes.js';
+import { blankDocHeredocBody } from './shared/doc-heredoc.js';
 import { maskQuoted, quotedSpans } from './shared/mask-quotes.js';
 import { routerFlag } from './shared/router-config.js';
 import { isOpenPrLabel } from './shared/open-pr-label.js';
@@ -1001,6 +1002,10 @@ interface Shape {
   kind: 'create' | 'land' | 'merge' | 'ready' | 'store' | 'push'; pr: string | null; sha?: string | null; push?: PushShape;
   /** Round 3 C2, a merge only: the head cannot be read as gh reads it (two values, a non-literal, an unknown flag, an unpaired quote). */
   shaBad?: true;
+  /** A merge by REST or GraphQL (card guard-older-gaps): judged by judgeRawMerge, which gives CCv3 no tap path. */
+  raw?: RawMerge;
+  /** A merge by `gh api`, as the older readers find it: CCv3 has no tap path for it either. */
+  api?: true;
   /** A ready only: the command holds another `gh pr ready` call beside an open one, so the PR number cannot be tied to one call. */
   many?: true;
   /** Create, land and merge: where the shape runs. */
@@ -1058,7 +1063,132 @@ function landShapesOf(seg: string, textOnly = false, rawSeg = seg, tail = rawSeg
   if (cli) out.push({ kind: 'merge', pr: lastArg(cli[1], /(?:^|\s)(?:["']?)(\d+)(?=\s|["']|$)/) ?? lastArg(cli[1], /\/pull\/(\d+)/), ...(rawCli ? cliMergeHead(rawCli[1], pwsh) : UNREAD_HEAD) });
   const api = MERGE_API_RE.exec(seg);
   const rawApi = MERGE_API_RE.exec(rawSeg) ? opens(TAIL_API_RE.exec(tail)) : null;
-  if (api && !GET_RE.test(api[0])) out.push({ kind: 'merge', pr: api[1], ...(rawApi ? apiMergeHead(rawApi[0], pwsh) : UNREAD_HEAD) });
+  // `api` marks a merge by gh api: CCv3 has no tap path for it, whatever words stand before gh (judgeLand).
+  if (api && !GET_RE.test(api[0]) && !(rawApi && !rawWrites('gh', rawApi[0], pwsh))) out.push({ kind: 'merge', pr: api[1], api: true, ...(rawApi ? apiMergeHead(rawApi[0], pwsh) : UNREAD_HEAD) });
+  return out;
+}
+
+// ---------- card guard-older-gaps, Part 1 (Seat rulings of 12-25): the raw merge family ----------
+
+/** What a raw merge says about itself: the endpoint, and the repository its URL names ('folder': gh fills it from the folder; null: not in plain text). */
+interface RawMerge { endpoint: 'gql' | 'pull' | 'merges'; repo: string | null }
+
+// The client must open its command, after NAME=value settings (quoted or $(...) too), a `$var =`, a call operator, an opening bracket or a
+// word that runs its next word: the same words in an echo, an rg or a commit message stay text. A quoted program path may hold spaces.
+const CLIENTS = 'gh|curl|irm|iwr|invoke-restmethod|invoke-webrequest';
+const BEFORE_CLIENT = String.raw`(?:(?:[A-Za-z_]\w*=(?:"[^"\n]*"|'[^'\n]*'|\$\([^()\n]*\)|[^\s;&|"'()\x60]*)\s+)|(?:\$[\w:]+\s*=\s*)|(?:\$?\(\s*)|(?:[&!{]\s*)|(?:(?:time|command|nohup|exec|sudo|env|winpty|nice|timeout)(?:\s+-[\w=-]+)*(?:\s+\d+(?:\.\d+)?[smhd]?)?\s+))*`;
+const RAW_CLIENT_RE = new RegExp(String.raw`^\s*${BEFORE_CLIENT}(?:["'](?:[^"'\n]*[\\/])?(${CLIENTS})(?:\.exe)?["']|(?:[^\s"';|&]*[\\/])?(${CLIENTS})(?:\.exe)?)(?=\s)`, 'i');
+const GQL_MERGE_RE = /\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch|enqueuePullRequest)\b/;
+/** The words of a merge endpoint anywhere in a text: the loose test of the fast path (namesGateWord). The reader below is strict. */
+const REST_MERGE_RE = /\brepos\/\S*?\/(?:pulls\/[^\s/]+\/merge|merges)(?![\w-])/i;
+// An address is a WORD that starts with it, so a quoted body or message that only holds one is not read. gh takes a path; another client
+// needs the GitHub host, or a variable in its place.
+const API_HOST = String.raw`(?:(?:https?:\/\/)?api\.github\.com\/|\$\{?[\w:]+\}?\/)`;
+const REST_URL_RE = new RegExp(String.raw`^(${API_HOST}|\/)?repos\/(.+?)\/(?:pulls\/([^/?#]+)\/merge|merges)\/?(?:[?#].*)?$`, 'i');
+const GQL_URL_RE = new RegExp(String.raw`^(?:${API_HOST}|\/)?graphql$`, 'i');
+// A base or a head as a field word (base=main, -fsha=...), a JSON member or a hashtable entry.
+const BASE_RE = /(?:^(?:-[fF]|--(?:raw-)?field=)?|[{;,\s])["']?base["']?\s*[:=]\s*["']?([^\s"',;}]+)/g;
+const BODY_SHA_RE = /(?:^(?:-[fF]|--(?:raw-)?field=)?|[{;,\s])["']?sha["']?\s*[:=]\s*["']?([0-9a-f]{40})\b/gi;
+const DATA_FLAG_RE = { gh: /^(?:-[fF]|--field|--raw-field|--input)/, curl: /^(?:-[A-Za-z]*[dFT]|--data|--form|--upload-file|--json)/, ps: /^-(?:bo(?:d(?:y)?)?|infile|form)(?::|$)/i };
+const unescapeQuotes = (t: string): string => t.replace(/\\(["'])/g, '$1');
+// The words as the client gets them. A quote with no partner cannot be paired: the text is split on spaces then, so more is read, never less.
+const rawWordsOf = (call: string, pwsh: boolean): string[] => pairedWords(call, pwsh) ?? call.split(/\s+/);
+
+/** True when the call can change something: a method other than GET or HEAD, or, with no method, a field, a body or an upload. */
+function rawWrites(client: string, call: string, pwsh = false): boolean {
+  const words = rawWordsOf(call, pwsh);
+  const kind = client === 'gh' ? 'gh' : client === 'curl' ? 'curl' : 'ps';
+  // gh and curl: -X (also in a bundle such as -sX) is case sensitive, -x is a curl proxy.
+  const method = kind === 'ps' ? /^-me(?:t(?:h(?:o(?:d)?)?)?)?(?::(.*))?$/i : /^(?:-[A-Za-z]*X|--request=?|--method=?)(.*)$/;
+  for (let i = 0; i < words.length; i++) {
+    const m = method.exec(words[i]!);
+    if (m) return !/^(?:GET|HEAD)$/i.test(m[1] || words[i + 1] || '');
+  }
+  // gh: a word that is a variable may hold the method or a field, so the call is not read as a GET.
+  if (kind === 'gh' && words.some((w) => /^[$`]/.test(w))) return true;
+  return words.some((w) => DATA_FLAG_RE[kind].test(w));
+}
+
+/** True when the branch a .../merges call writes into is main or master, or cannot be read: only another branch named in plain text is not. */
+function intoMain(args: string[]): boolean {
+  const bases = new Set(args.flatMap((w) => [...unescapeQuotes(w).matchAll(BASE_RE)].map((m) => m[1]!)));
+  const [base = ''] = bases;
+  // A body file: gh --input, -InFile, or a curl data flag whose value starts with @. A PowerShell @{...} is a value, not a file.
+  const data = /^(?:-[A-Za-z]*d|--data(?:-[a-z]+)?|--json)(?=[=@]|$)/;
+  const fromFile = args.some((w, i) => /^(?:--input|-infile)(?:[=:]|$)/i.test(w) || (data.test(w) && (w.replace(data, '').replace(/^=/, '') || (args[i + 1] ?? '')).startsWith('@')));
+  return fromFile || bases.size !== 1 || !/^[\w./-]+$/.test(base) || /^(?:refs\/heads\/)?(?:main|master)$/i.test(base);
+}
+
+/** The head a curl or Invoke-RestMethod body pins: one sha, none, or unread when it holds two. */
+function bodyHead(args: string[]): MergeHead {
+  const shas = new Set(args.flatMap((w) => [...unescapeQuotes(w).matchAll(BODY_SHA_RE)].map((m) => m[1]!.toLowerCase())));
+  return shas.size > 1 ? UNREAD_HEAD : { sha: [...shas][0] ?? null };
+}
+
+// An address built from a variable: "$API/pulls/12/merge" still ends like a merge, and a lone $u is followed to what the command puts in it.
+const VAR_MERGE_END_RE = /\/(?:pulls\/[^\s/]+\/merge|merges)\/?(?:[?#].*)?$/i;
+const VAR_WORD_RE = /^\$\{?(?:env:)?([A-Za-z_]\w*)\}?$/i;
+function hiddenAddress(word: string, whole: string): boolean {
+  if (word.includes('$') && VAR_MERGE_END_RE.test(word)) return true;
+  const name = VAR_WORD_RE.exec(word)?.[1];
+  if (!name) return false;
+  const set = new RegExp(String.raw`(?:^|[;&|\n({])\s*(?:export\s+|\$(?:env:)?)?${name}\s*=\s*["']?([^\s"';|&]+)`, 'gi');
+  return [...whole.matchAll(set)].some((m) => REST_MERGE_RE.test(m[1]!) || (m[1]!.includes('$') && VAR_MERGE_END_RE.test(m[1]!)) || (GQL_URL_RE.test(m[1]!) && GQL_MERGE_RE.test(whole)));
+}
+
+/** The raw merge of ONE command (quotes and the line breaks inside them kept), or null. `whole` is the text the command stands in. */
+function rawMergeShape(own: string, pwsh: boolean, whole: string): Shape | null {
+  const opening = RAW_CLIENT_RE.exec(own);
+  const client = (opening?.[1] ?? opening?.[2])?.toLowerCase();
+  if (opening === null || client === undefined) return null;
+  // The words after the client only: a path in a setting before it cannot pass for the client.
+  const args = rawWordsOf(own.slice(opening[0].length), pwsh).filter(Boolean);
+  // gh reaches these endpoints by `gh api` only, so the body of a comment or an issue is not read.
+  if (client === 'gh' && args.find((w) => !w.startsWith('-')) !== 'api') return null;
+  const addresses = args.map((w) => w.replace(/^(?:--url=|-uri:)/i, ''));
+  if (addresses.some((w) => GQL_URL_RE.test(w)) && GQL_MERGE_RE.test(own)) return { kind: 'merge', pr: null, raw: { endpoint: 'gql', repo: null } };
+  const url = addresses.map((w) => REST_URL_RE.exec(w)).find((m) => m !== null && (client === 'gh' || (m[1]?.length ?? 0) > 1));
+  if (!url) return addresses.some((w) => hiddenAddress(w, whole)) && rawWrites(client, own, pwsh) ? { kind: 'merge', pr: null, raw: { endpoint: 'pull', repo: null } } : null;
+  if (!rawWrites(client, own, pwsh)) return null;
+  const named = url[2]!;
+  const repo = client === 'gh' && named === '{owner}/{repo}' ? 'folder' : /^[\w.-]+\/[\w.-]+$/.test(named) ? named : null;
+  const number = url[3];
+  if (number === undefined) return intoMain(args) ? { kind: 'merge', pr: null, raw: { endpoint: 'merges', repo } } : null;
+  const head = client === 'gh' ? apiMergeHead(own, pwsh) : bodyHead(args);
+  return { kind: 'merge', pr: /^\d+$/.test(number) ? number : null, ...head, raw: { endpoint: 'pull', repo } };
+}
+// A literal body that goes into a document file is text: a PowerShell @'...'@ of Set-Content, Add-Content or Out-File, and a quoted bash
+// heredoc of cat, each into a .md, .txt or .log file. Its apostrophes would open a quote for the raw reader, so its lines are blanked for it.
+// The here-string must belong to that command (no ; or | and no quoted word between), and the heredoc must end the whole command, as
+// doc-heredoc.ts requires. A <<- heredoc ends at a tab-indented delimiter too, so it is not read here at all.
+const PS_DOC_BODY_RE = /(\b(?:Set-Content|Add-Content|Out-File)\b[^\n;|'"]*?\.(?:md|txt|log)\b[^\n;|'"]*@'[ \t]*\r?\n)([\s\S]*?)(?=\r?\n'@)/gi;
+const SH_DOC_BODY_RE = /((?:^|[;&|\n])[ \t]*cat[ \t]+>>?[ \t]*[\w./\\:~-]+\.(?:md|txt|log)[ \t]*<<[ \t]*'([A-Za-z_]\w*)'[ \t]*\r?\n)([\s\S]*?)(?=\r?\n\2\s*$)/g;
+const blankBodyLines = (body: string): string => body.replace(/[^\r\n]/g, ' ');
+// Each shell gets its own form: the other form is not a body there, and blanking it would hide a command.
+function blankDocBodies(text: string, pwsh: boolean): string {
+  if (pwsh) return text.replace(PS_DOC_BODY_RE, (_all, head: string, body: string) => head + blankBodyLines(body));
+  return text.replace(SH_DOC_BODY_RE, (_all, head: string, _delim: string, body: string) => head + blankBodyLines(body));
+}
+/** The text with each comment outside quotes blanked: # at a word start to the line end, and in PowerShell a <# #> block. */
+function blankComments(text: string, pwsh: boolean): string {
+  const esc = pwsh ? '`' : '\\';
+  let quote = '';
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    const block = pwsh && quote === '' && ch === '<' && text[i + 1] === '#';
+    if (block || (quote === '' && ch === '#' && (i === 0 || /[\s;&|(]/.test(text[i - 1]!)))) {
+      const close = block ? text.indexOf('#>', i + 2) : text.indexOf('\n', i);
+      const end = close < 0 ? text.length : close + (block ? 2 : 0);
+      out += blankBodyLines(text.slice(i, end));
+      i = end - 1;
+      continue;
+    }
+    out += ch;
+    if (ch === esc && quote !== "'") out += text[++i] ?? '';
+    else if (quote === '' && (ch === '"' || ch === "'")) quote = ch;
+    else if (ch === quote) quote = '';
+  }
   return out;
 }
 const TAIL_CLI_RE = /\bgh\s+pr\s+merge\b([\s\S]*)$/i;
@@ -1276,7 +1406,7 @@ function apiHeadOfWords(words: string[]): MergeHead {
 // ---------- PR B step 2: the merge calls of the parser (card coord-guard-shell-parser, note 63) ----------
 
 /** One merge the parser found: `gh pr merge` or `gh api .../pulls/<n>/merge`, its PR and its head read from the call's own words. */
-export interface AstMerge { pr: string | null; sha: string | null; shaBad?: true; cwdBefore: (string | null)[]; text: string }
+export interface AstMerge { pr: string | null; sha: string | null; shaBad?: true; api?: true; cwdBefore: (string | null)[]; text: string }
 const API_MERGE_PATH = /\/pulls\/(\d+)\/merge\b/i;
 
 /** The calls of a parse that run gh with `pr merge` or `api` as its first two words. A flag before the subcommand is no match: ghFlagFirstDenies still reads it from the raw text. */
@@ -1298,9 +1428,11 @@ function mergeCallOf(call: Call): AstMerge | null {
     if (!endpoint) return null;
     const lits = args.map((a) => a.lit);
     if (lits.some((l, i) => (l === '-X' || l === '--method') && /^GET$/i.test(lits[i + 1] ?? '')) || lits.some((l) => /^(?:-XGET|--method=GET)$/i.test(l ?? ''))) return null;
+    // With no method and no field gh sends a GET, which only asks whether the PR is merged. A word that is not one literal could be either.
+    if (args.every((a) => a.lit !== null || a === endpoint) && !lits.some((l) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(l ?? ''))) return null;
     const pr = API_MERGE_PATH.exec(endpoint.lit ?? endpoint.raw)![1];
-    if (endpoint.lit === null || args.some((a) => a.lit === null && a !== endpoint)) return { pr, ...UNREAD_HEAD, cwdBefore: at, text };
-    return { pr, ...apiHeadOfWords(lits.map((l) => l as string)), cwdBefore: at, text };
+    if (endpoint.lit === null || args.some((a) => a.lit === null && a !== endpoint)) return { pr, ...UNREAD_HEAD, api: true, cwdBefore: at, text };
+    return { pr, ...apiHeadOfWords(lits.map((l) => l as string)), api: true, cwdBefore: at, text };
   }
   return null;
 }
@@ -1345,7 +1477,8 @@ function withAstMerges(shapes: Shape[], parsed: Deps['parsed'], pwsh: boolean): 
   const out: Shape[] = [];
   const seen = new Set<string>();
   const push = (s: Shape): void => {
-    const id = `${s.kind}|${s.pr}|${s.sha}${s.shaBad ? '!' : ''}|${s.at ? whereId(s.at) : ''}|${s.ftext ?? s.text ?? ''}${s.prior ? priorId(s.prior) : ''}`;
+    // Card guard-older-gaps: a raw merge shape and the plain shape of one gh api call are two checks, so the raw mark is part of the id.
+    const id = `${s.kind}|${s.raw?.endpoint ?? ''}|${s.pr}|${s.sha}${s.shaBad ? '!' : ''}|${s.at ? whereId(s.at) : ''}|${s.ftext ?? s.text ?? ''}${s.prior ? priorId(s.prior) : ''}`;
     if (!seen.has(id)) { seen.add(id); out.push(s); }
   };
   // Finding C (CodeRabbit CLI run 2): a parsed call that names another repo (-R foreign/repo) inside a quoted payload is judged by its own words.
@@ -1362,13 +1495,15 @@ function withAstMerges(shapes: Shape[], parsed: Deps['parsed'], pwsh: boolean): 
     if (!h) { push(s); continue; }
     const { shaBad: _drop, ...rest } = s;
     const o = own(s);
-    push({ ...rest, sha: h.sha, ...(h.shaBad ? { shaBad: true as const } : {}), ...(o ? { ftext: o.text, fmtext: maskQuoted(o.text, pwsh ? 'PowerShell' : 'Bash') } : {}) });
+    // A gh api merge of this PR anywhere in the command keeps its mark on the shape that stands for the PR (card guard-older-gaps).
+    const api = found.some((m) => m.pr === s.pr && m.api);
+    push({ ...rest, ...(api ? { api: true as const } : {}), sha: h.sha, ...(h.shaBad ? { shaBad: true as const } : {}), ...(o ? { ftext: o.text, fmtext: maskQuoted(o.text, pwsh ? 'PowerShell' : 'Bash') } : {}) });
   }
   for (const m of found) {
     if (shapes.some((s) => s.kind === 'merge' && s.pr === m.pr)) continue;
     const cds = m.cwdBefore.filter((c): c is string => c !== null);
     const masked = maskQuoted(m.text, pwsh ? 'PowerShell' : 'Bash');
-    push({ kind: 'merge', pr: m.pr, sha: m.sha, ...(m.shaBad ? { shaBad: true as const } : {}), at: { cds, unknown: m.cwdBefore.includes(null), loose: cds.length > 0 || m.cwdBefore.includes(null) }, text: m.text, mtext: masked, ftext: m.text, fmtext: masked, prior: NO_PRIOR, pwsh });
+    push({ kind: 'merge', pr: m.pr, sha: m.sha, ...(m.shaBad ? { shaBad: true as const } : {}), ...(m.api ? { api: true as const } : {}), at:{ cds, unknown: m.cwdBefore.includes(null), loose: cds.length > 0 || m.cwdBefore.includes(null) }, text: m.text, mtext: masked, ftext: m.text, fmtext: masked, prior: NO_PRIOR, pwsh });
   }
   return out;
 }
@@ -1540,7 +1675,7 @@ function astItemsOf(parsed: Deps['parsed'], raw: string, exempt: boolean, text: 
     for (const m of mergeWords.slice(foundMerges.length)) extra.push({ sq: squashed(m[0]), shape: { kind: 'merge', pr: lastArg(m[0], /(?:^|\s)["']?(\d+)(?=\s|["']|$)/), ...UNREAD_HEAD } });
   }
   const api = MERGE_API_RE.exec(text);
-  if (api && !GET_RE.test(api[0]) && !foundMerges.some((m) => m.pr === api[1])) extra.push({ sq: squashed(api[0]), shape: { kind: 'merge', pr: api[1], ...UNREAD_HEAD } });
+  if (api && !GET_RE.test(api[0]) && rawWrites('gh', rawTail(text.slice(api.index))) && !foundMerges.some((m) => m.pr === api[1])) extra.push({ sq: squashed(api[0]), shape: { kind: 'merge', pr: api[1], ...UNREAD_HEAD } });
   const createWords = [...text.matchAll(/\bgh\s+pr\s+(?:create|new)\b[^|;&\n]*/gi)];
   for (const c of createWords.slice(foundCreates.length)) extra.push({ sq: squashed(c[0]), create: true, read: BAD('a wrapper program, a split word or a payload runs gh, so its head and base cannot be read') });
   return [...merges, ...creates, ...lands, ...extra].filter((i) => i.sq !== '');
@@ -2603,6 +2738,23 @@ function shapesOf(raw: string, tool?: string, parsed?: Deps['parsed'], astOnly =
       for (const own of owns) for (const at of wheres) add({ kind: 'create', pr: null, at, ...own, prior, tail, pwsh: pwshTool, ...(held?.read ? { read: held.read } : {}) }, `create|${whereId(at)}|${own.text}${fullId(own)}${priorId(prior)}|${tail}`);
     }
   }
+  // Card guard-older-gaps: the raw merge family reads the text with its quoted strings KEPT (a curl body carries the query, the base and the head), and
+  // only where a client opens a command outside a quote. A body written into a document file stays text (blankDocBodies).
+  const kept = tool === 'Bash' ? blankDocBodies(blankDocHeredocBody(raw), false) : tool === 'PowerShell' ? blankDocBodies(raw, true) : raw;
+  const joined = [joinContinuations(kept, 'bash'), joinContinuations(kept, 'pwsh')];
+  // Also with the comments blanked: an apostrophe in a comment line must not hide the command after it. Both readings are judged.
+  for (const view of new Set([...joined, ...joined.map((v) => blankComments(v, pwshTool))])) {
+    const reads = (['Bash', 'PowerShell'] as const).map((reader) => { const masked = maskQuoted(view, reader); return { masked, pos: cdPositions(masked, view) }; });
+    for (const { from } of cmdSegments(view)) {
+      const found = quoteOpenAt(view, from, pwshTool) ? null : rawMergeShape(rawTail(view.slice(from)), pwshTool, view);
+      if (!found) continue;
+      const prior = priorOf(view, reads.map((r) => r.masked), from);
+      for (const { masked } of reads) {
+        const own = ownCommand(view, masked, from);
+        for (const at of distinctWheres(reads.map((r) => whereAt(r.pos, from)))) add({ ...found, at, ...own, prior }, `raw|${found.raw!.endpoint}|${whereId(at)}|${own.text}`);
+      }
+    }
+  }
   // astOnly: a merge or land item that no single segment holds (a word split over lines: `gh pr` + newline + `merge`) is judged in the cwd and in every folder of the cds.
   if (astOnly) {
     const loose = astItems.filter((i) => i.create !== true && i.shape && !heldItems.has(i));
@@ -3594,8 +3746,31 @@ function landRepoOf(text: string, deps: Deps, dir: string): { repo?: string } | 
   return { repo };
 }
 
+const RAW_CCV3_WHY = (pr: string | null): string => `a merge by REST or GraphQL has no tap path in CCv3: it skips the READY check, the CI wait and the combined check. Run the land script: pwsh -File scripts/github/land-pr.ps1 -Pr ${pr ?? '<n>'}. Dave's tap comes first (node scripts/github/ship-ask.mjs land --pr ${pr ?? '<n>'} --json).`;
+const RAW_NO_REPO_WHY = 'this merge names its repository by a node id or a variable, not in plain text, so this gate cannot tell which repository it merges. Run the land script with its repository (land-pr.ps1 -Pr <n> -Repo <owner/name>), or, for an app repository, the plain merge with the pinned head after Dave\'s tap: gh api -X PUT repos/<owner>/<name>/pulls/<n>/merge -f sha=<head>.';
+const RAW_APP_BRANCH_WHY = 'a branch merge into main has no pull request, so no tap of Dave can stand for it. Open a pull request, then merge it with its tap: gh api -X PUT repos/<owner>/<name>/pulls/<n>/merge -f sha=<head>.';
+
+/**
+ * A raw merge (card guard-older-gaps, Seat rulings of 12-25). CCv3 has no tap path. An app repo keeps the tapped merge with a pinned head, because
+ * most app repos have no land contract. A form that does not name its repo in plain text is denied everywhere. The URL names the repo, as -R does for gh.
+ */
+function judgeRawMerge(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo): Decision {
+  const raw = shape.raw!;
+  if (raw.repo === null) return deny('merge-raw', RAW_NO_REPO_WHY);
+  const named = raw.repo === 'folder' ? cmd.repo : raw.repo;
+  const ccv3Named = named !== null && named.toLowerCase() === CCV3_REPO.toLowerCase();
+  const repo = ccv3Named ? CCV3_REPO : named;
+  const target: CmdRepo = { ...cmd, repo, foreign: repo !== null && repo !== CCV3_REPO, named: ccv3Named ? CCV3_REPO : cmd.named };
+  const route = routeOf(deps, dir, target);
+  if (route === 'foreign') return deny('repo-foreign', goThereWhy(target.repo!));
+  if (route === 'ccv3') return deny('merge-raw', RAW_CCV3_WHY(shape.pr));
+  if (raw.endpoint === 'pull') return judgeAppMerge(shape, deps, dir, target);
+  return homeRead(inApp(deps, () => coveredCall(deps, dir, () => deny('merge-raw', RAW_APP_BRANCH_WHY))));
+}
+
 /** Land or merge: a land decision for the PR whose label allows it (and whose head is the sha= of its own segment, when the segment has one). */
 function judgeLand(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, landText = ''): Decision {
+  if (shape.raw) return judgeRawMerge(shape, deps, dir, cmd);
   // land-pr.ps1 is CCv3 only. A merge command is gated in a CCv3 checkout, when it names CCv3, or in a covered folder (judgeAppMerge).
   const route = shape.kind === 'merge' ? routeOf(deps, dir, cmd) : 'ccv3';
   if (route === 'app') return judgeAppMerge(shape, deps, dir, cmd);
@@ -3616,7 +3791,9 @@ function judgeLand(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, landText
   if (shape.kind === 'merge' && allowing.some((r) => r.tree?.startsWith('card:'))) {
     return deny('land', `PR #${shape.pr}: a card tap licenses the land script only, because only that script compares the card. Run land-pr.ps1 -Pr ${shape.pr}.`);
   }
-  return allowing.length > 0 ? ALLOW : deny('land', landWhy(shape.pr, 'repo' in target ? target.repo : undefined));
+  if (allowing.length === 0) return deny('land', landWhy(shape.pr, 'repo' in target ? target.repo : undefined));
+  // CCv3 has no tap path for a merge by gh api, also for a call that only the parser reads (bash -c '...'). Every older deny keeps its text.
+  return shape.api ? deny('merge-raw', RAW_CCV3_WHY(shape.pr)) : ALLOW;
 }
 
 /** Create in a folder outside CCv3: when covered, "Open draft PR" for (key repo, branch, head). Unlike CCv3, a create from main needs a tap too. */
@@ -4788,7 +4965,7 @@ const gatedWord = (t: string): boolean => PROGRAM_WORDS.test(t) || VERB_WORDS.te
 export function namesGateWord(text: string): boolean {
   return gatedWord(text) || CAP_FLAG_RE.test(text) || isPrOpenText(text) || STORE_FN_RE.test(text) || CODE_SIGNAL_RE.test(text) ||
     CHECKPOINT_RUN_RE.test(text) || LOOP_RE.test(text) || WRITE_VERB_RE.test(text) || WRITE_SIGNAL_RE.test(text) || STORE_NAME_RE.test(text) ||
-    isReadyShape(text) || fileFedGraphql(text) || PAID_MENTION_RE.test(text);
+    isReadyShape(text) || fileFedGraphql(text) || PAID_MENTION_RE.test(text) || GQL_MERGE_RE.test(text) || REST_MERGE_RE.test(text);
 }
 /** True when the raw hook input is one simple read-only command that no word predicate of the gate reacts to. main() answers {} at once for it. */
 export const skipsGateWorker = (raw: string): boolean => skipsWorker(raw, namesGateWord);
@@ -5194,8 +5371,8 @@ export function makeGit(opts: GitOptions = {}): Deps['git'] {
 }
 
 /**
- * The Deps of the hook. The registry comes from LANE_REGISTRY_PATH, else <home>/.claude/project-registry.json (tap-scope.ts), read once
- * and only when needed. `start`: the hook start (default now). App-folder git (appGit) stops HOOK_BUDGET_MS after it; the CCv3 path
+ * The Deps of the hook. The registry comes from LANE_REGISTRY_PATH, else <home>/.claude/project-registry.json, with the local file of app
+ * boards (tap-scope.ts), read once and only when needed. `start`: the hook start (default now). App-folder git (appGit) stops HOOK_BUDGET_MS after it; the CCv3 path
  * (git) has no total deadline, as in base main 7a0e2f34 (fix round 3, item 4). `now`, `spawn` and `exists` are test seams of makeGit.
  */
 export function realDeps(opts: { start?: number } & Pick<GitOptions, 'now' | 'spawn' | 'exists'> = {}): Deps {

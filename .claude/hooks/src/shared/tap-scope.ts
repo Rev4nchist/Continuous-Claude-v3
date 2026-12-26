@@ -6,7 +6,9 @@
  * "tapGate": "off", never falls through to another entry. The continuous-claude entry and any CCv3 checkout are never covered here:
  * the old CCv3 code judges CCv3.
  *
- * This file reads the RAW registry JSON itself (path argument, else LANE_REGISTRY_PATH, else <home>/.claude/project-registry.json).
+ * This file reads the RAW registry JSON itself (path argument, else LANE_REGISTRY_PATH, else <home>/.claude/project-registry.json), and
+ * then the local file of app boards (<home>/.claude/state/project-registry.local.json, or LANE_REGISTRY_LOCAL), by the rules of
+ * lane-board.ts (lib/repo-identity.mjs localRegistryPath and mergeRegistry).
  * It does not use the board key or resolveBoard of lane-board.ts (seat answer S2). Seat review 1, item 4: a file that does not parse is
  * read once more before it counts as 'corrupt' (the gate then denies a push, create or merge outside CCv3); 'missing' stays an allow.
  * LIMIT (seat answer S2): any session can edit the registry or its mirror. Coverage guards against a slip, not against a session
@@ -40,7 +42,7 @@ export interface TapScopeDeps {
   realpath?: (p: string) => string;
   homedir?: () => string;
 }
-export interface ReadRegistryOptions { path?: string; env?: NodeJS.ProcessEnv; deps?: TapScopeDeps }
+export interface ReadRegistryOptions { path?: string; localPath?: string; env?: NodeJS.ProcessEnv; deps?: TapScopeDeps }
 
 export type CoverageReason = 'ccv3' | 'no-entry' | 'inactive' | 'off' | 'ccv3-root' | 'registry-missing' | 'registry-corrupt' | 'covered';
 export interface Coverage { covered: boolean; entryKey: string | null; reason: CoverageReason; github?: string | null }
@@ -74,13 +76,26 @@ function realNorm(p: string, realpath: (p: string) => string): string {
   }
 }
 
+const homeOf = (opts: ReadRegistryOptions): string => {
+  const env = opts.env ?? process.env;
+  return env.USERPROFILE || env.HOME || (opts.deps?.homedir ?? os.homedir)();
+};
+
 function registryFile(opts: ReadRegistryOptions): string {
   const env = opts.env ?? process.env;
   if (opts.path) return opts.path;
   if (env.LANE_REGISTRY_PATH) return env.LANE_REGISTRY_PATH;
-  const home = env.USERPROFILE || env.HOME || (opts.deps?.homedir ?? os.homedir)();
-  return path.join(home, '.claude', 'project-registry.json');
+  return path.join(homeOf(opts), '.claude', 'project-registry.json');
 }
+
+/** The local file of app boards, or '' when there is none to read (lib/repo-identity.mjs localRegistryPath). */
+const localFile = (opts: ReadRegistryOptions): string =>
+  identity.localRegistryPath({
+    env: opts.env ?? process.env,
+    localPath: opts.localPath,
+    registryPath: opts.path,
+    fallback: path.join(homeOf(opts), '.claude', 'state', 'project-registry.local.json'),
+  });
 
 const slugify = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 
@@ -102,11 +117,29 @@ function entryOf(item: unknown): TapEntry | null {
  * a push, create or merge outside CCv3 on 'corrupt', so one torn read must not block. `envPath` marks a file named by LANE_REGISTRY_PATH.
  */
 export function readRegistry(opts: ReadRegistryOptions = {}): Registry {
-  const file = registryFile(opts);
   const named = !opts.path && Boolean((opts.env ?? process.env).LANE_REGISTRY_PATH);
-  const first = readOnce(file, opts);
-  const r = first.state === 'corrupt' ? readOnce(file, opts) : first;
+  const tracked = readSettled(registryFile(opts), opts);
+  const local = localFile(opts);
+  const r = local ? withLocal(tracked, readSettled(local, opts)) : tracked;
   return named ? { ...r, envPath: true } : r;
+}
+
+/** One read, and a corrupt answer once more (seat review 1, item 4). */
+function readSettled(file: string, opts: ReadRegistryOptions): Registry {
+  const first = readOnce(file, opts);
+  return first.state === 'corrupt' ? readOnce(file, opts) : first;
+}
+
+/**
+ * The tracked registry with the app boards of the local file. A corrupt file of either kind is corrupt, and names itself (fail closed). A
+ * missing local file changes nothing. With no tracked file the local entries still count.
+ */
+function withLocal(tracked: Registry, local: Registry): Registry {
+  if (tracked.state === 'corrupt' || local.state === 'missing') return tracked;
+  if (local.state === 'corrupt') return local;
+  if (tracked.state === 'missing' && local.entries.length === 0) return tracked;
+  const entries: TapEntry[] = identity.mergeRegistry(tracked.entries, local.entries);
+  return { state: 'ok', entries, file: tracked.file };
 }
 
 function readOnce(file: string, opts: ReadRegistryOptions): Registry {

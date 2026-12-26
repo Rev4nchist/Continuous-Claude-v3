@@ -2527,6 +2527,17 @@ function openPrKey({ repo, branch, base = null } = {}) {
   return typeof base === "string" && base !== "" ? `${key}:${base}` : key;
 }
 var UNSAFE_CHARS = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}]/gu;
+function localRegistryPath({ env, localPath, registryPath, fallback }) {
+  if (localPath) return localPath;
+  if (env.LANE_REGISTRY_LOCAL) return env.LANE_REGISTRY_LOCAL;
+  return registryPath || env.LANE_REGISTRY_PATH ? "" : fallback;
+}
+function mergeRegistry(tracked, local) {
+  const localKeys = new Set(local.map((e) => e.key));
+  const kept = tracked.filter((e) => !(localKeys.has(e.key) && String(e.status ?? "").toLowerCase() === "inactive"));
+  const seen = new Set(kept.map((e) => e.key));
+  return [...kept, ...local.filter((e) => !seen.has(e.key))];
+}
 function oneLine2(text, max) {
   if (!Number.isInteger(max) || max < 1) throw new RangeError(`oneLine: max must be a whole number above 0, got ${max}`);
   const plain = String(text ?? "").normalize("NFKC").replace(UNSAFE_CHARS, " ").replace(/\s+/gu, " ").trim();
@@ -2551,13 +2562,22 @@ function realNorm(p, realpath) {
     return normPath2(p);
   }
 }
+var homeOf = (opts) => {
+  const env = opts.env ?? process.env;
+  return env.USERPROFILE || env.HOME || (opts.deps?.homedir ?? os3.homedir)();
+};
 function registryFile(opts) {
   const env = opts.env ?? process.env;
   if (opts.path) return opts.path;
   if (env.LANE_REGISTRY_PATH) return env.LANE_REGISTRY_PATH;
-  const home = env.USERPROFILE || env.HOME || (opts.deps?.homedir ?? os3.homedir)();
-  return path4.join(home, ".claude", "project-registry.json");
+  return path4.join(homeOf(opts), ".claude", "project-registry.json");
 }
+var localFile = (opts) => localRegistryPath({
+  env: opts.env ?? process.env,
+  localPath: opts.localPath,
+  registryPath: opts.path,
+  fallback: path4.join(homeOf(opts), ".claude", "state", "project-registry.local.json")
+});
 var slugify = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 function entryOf(item) {
   if (!item || typeof item !== "object" || Array.isArray(item)) return null;
@@ -2570,11 +2590,22 @@ function entryOf(item) {
   return { key, root, status, tapGate: typeof e.tapGate === "string" ? e.tapGate : null, github: typeof e.github === "string" ? e.github : null };
 }
 function readRegistry(opts = {}) {
-  const file = registryFile(opts);
   const named = !opts.path && Boolean((opts.env ?? process.env).LANE_REGISTRY_PATH);
-  const first = readOnce(file, opts);
-  const r = first.state === "corrupt" ? readOnce(file, opts) : first;
+  const tracked = readSettled(registryFile(opts), opts);
+  const local = localFile(opts);
+  const r = local ? withLocal(tracked, readSettled(local, opts)) : tracked;
   return named ? { ...r, envPath: true } : r;
+}
+function readSettled(file, opts) {
+  const first = readOnce(file, opts);
+  return first.state === "corrupt" ? readOnce(file, opts) : first;
+}
+function withLocal(tracked, local) {
+  if (tracked.state === "corrupt" || local.state === "missing") return tracked;
+  if (local.state === "corrupt") return local;
+  if (tracked.state === "missing" && local.entries.length === 0) return tracked;
+  const entries = mergeRegistry(tracked.entries, local.entries);
+  return { state: "ok", entries, file: tracked.file };
 }
 function readOnce(file, opts) {
   let text;
@@ -3798,7 +3829,97 @@ function landShapesOf(seg, textOnly = false, rawSeg = seg, tail = rawSeg, pwsh =
   if (cli) out3.push({ kind: "merge", pr: lastArg(cli[1], /(?:^|\s)(?:["']?)(\d+)(?=\s|["']|$)/) ?? lastArg(cli[1], /\/pull\/(\d+)/), ...rawCli ? cliMergeHead(rawCli[1], pwsh) : UNREAD_HEAD });
   const api = MERGE_API_RE.exec(seg);
   const rawApi = MERGE_API_RE.exec(rawSeg) ? opens(TAIL_API_RE.exec(tail)) : null;
-  if (api && !GET_RE.test(api[0])) out3.push({ kind: "merge", pr: api[1], ...rawApi ? apiMergeHead(rawApi[0], pwsh) : UNREAD_HEAD });
+  if (api && !GET_RE.test(api[0]) && !(rawApi && !rawWrites("gh", rawApi[0], pwsh))) out3.push({ kind: "merge", pr: api[1], api: true, ...rawApi ? apiMergeHead(rawApi[0], pwsh) : UNREAD_HEAD });
+  return out3;
+}
+var CLIENTS = "gh|curl|irm|iwr|invoke-restmethod|invoke-webrequest";
+var BEFORE_CLIENT = String.raw`(?:(?:[A-Za-z_]\w*=(?:"[^"\n]*"|'[^'\n]*'|\$\([^()\n]*\)|[^\s;&|"'()\x60]*)\s+)|(?:\$[\w:]+\s*=\s*)|(?:\$?\(\s*)|(?:[&!{]\s*)|(?:(?:time|command|nohup|exec|sudo|env|winpty|nice|timeout)(?:\s+-[\w=-]+)*(?:\s+\d+(?:\.\d+)?[smhd]?)?\s+))*`;
+var RAW_CLIENT_RE = new RegExp(String.raw`^\s*${BEFORE_CLIENT}(?:["'](?:[^"'\n]*[\\/])?(${CLIENTS})(?:\.exe)?["']|(?:[^\s"';|&]*[\\/])?(${CLIENTS})(?:\.exe)?)(?=\s)`, "i");
+var GQL_MERGE_RE = /\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch|enqueuePullRequest)\b/;
+var REST_MERGE_RE = /\brepos\/\S*?\/(?:pulls\/[^\s/]+\/merge|merges)(?![\w-])/i;
+var API_HOST = String.raw`(?:(?:https?:\/\/)?api\.github\.com\/|\$\{?[\w:]+\}?\/)`;
+var REST_URL_RE = new RegExp(String.raw`^(${API_HOST}|\/)?repos\/(.+?)\/(?:pulls\/([^/?#]+)\/merge|merges)\/?(?:[?#].*)?$`, "i");
+var GQL_URL_RE = new RegExp(String.raw`^(?:${API_HOST}|\/)?graphql$`, "i");
+var BASE_RE = /(?:^(?:-[fF]|--(?:raw-)?field=)?|[{;,\s])["']?base["']?\s*[:=]\s*["']?([^\s"',;}]+)/g;
+var BODY_SHA_RE = /(?:^(?:-[fF]|--(?:raw-)?field=)?|[{;,\s])["']?sha["']?\s*[:=]\s*["']?([0-9a-f]{40})\b/gi;
+var DATA_FLAG_RE2 = { gh: /^(?:-[fF]|--field|--raw-field|--input)/, curl: /^(?:-[A-Za-z]*[dFT]|--data|--form|--upload-file|--json)/, ps: /^-(?:bo(?:d(?:y)?)?|infile|form)(?::|$)/i };
+var unescapeQuotes = (t) => t.replace(/\\(["'])/g, "$1");
+var rawWordsOf = (call, pwsh) => pairedWords(call, pwsh) ?? call.split(/\s+/);
+function rawWrites(client, call, pwsh = false) {
+  const words = rawWordsOf(call, pwsh);
+  const kind = client === "gh" ? "gh" : client === "curl" ? "curl" : "ps";
+  const method = kind === "ps" ? /^-me(?:t(?:h(?:o(?:d)?)?)?)?(?::(.*))?$/i : /^(?:-[A-Za-z]*X|--request=?|--method=?)(.*)$/;
+  for (let i = 0; i < words.length; i++) {
+    const m = method.exec(words[i]);
+    if (m) return !/^(?:GET|HEAD)$/i.test(m[1] || words[i + 1] || "");
+  }
+  if (kind === "gh" && words.some((w) => /^[$`]/.test(w))) return true;
+  return words.some((w) => DATA_FLAG_RE2[kind].test(w));
+}
+function intoMain(args) {
+  const bases = new Set(args.flatMap((w) => [...unescapeQuotes(w).matchAll(BASE_RE)].map((m) => m[1])));
+  const [base = ""] = bases;
+  const data = /^(?:-[A-Za-z]*d|--data(?:-[a-z]+)?|--json)(?=[=@]|$)/;
+  const fromFile = args.some((w, i) => /^(?:--input|-infile)(?:[=:]|$)/i.test(w) || data.test(w) && (w.replace(data, "").replace(/^=/, "") || (args[i + 1] ?? "")).startsWith("@"));
+  return fromFile || bases.size !== 1 || !/^[\w./-]+$/.test(base) || /^(?:refs\/heads\/)?(?:main|master)$/i.test(base);
+}
+function bodyHead(args) {
+  const shas = new Set(args.flatMap((w) => [...unescapeQuotes(w).matchAll(BODY_SHA_RE)].map((m) => m[1].toLowerCase())));
+  return shas.size > 1 ? UNREAD_HEAD : { sha: [...shas][0] ?? null };
+}
+var VAR_MERGE_END_RE = /\/(?:pulls\/[^\s/]+\/merge|merges)\/?(?:[?#].*)?$/i;
+var VAR_WORD_RE = /^\$\{?(?:env:)?([A-Za-z_]\w*)\}?$/i;
+function hiddenAddress(word, whole) {
+  if (word.includes("$") && VAR_MERGE_END_RE.test(word)) return true;
+  const name = VAR_WORD_RE.exec(word)?.[1];
+  if (!name) return false;
+  const set = new RegExp(String.raw`(?:^|[;&|\n({])\s*(?:export\s+|\$(?:env:)?)?${name}\s*=\s*["']?([^\s"';|&]+)`, "gi");
+  return [...whole.matchAll(set)].some((m) => REST_MERGE_RE.test(m[1]) || m[1].includes("$") && VAR_MERGE_END_RE.test(m[1]) || GQL_URL_RE.test(m[1]) && GQL_MERGE_RE.test(whole));
+}
+function rawMergeShape(own, pwsh, whole) {
+  const opening = RAW_CLIENT_RE.exec(own);
+  const client = (opening?.[1] ?? opening?.[2])?.toLowerCase();
+  if (opening === null || client === void 0) return null;
+  const args = rawWordsOf(own.slice(opening[0].length), pwsh).filter(Boolean);
+  if (client === "gh" && args.find((w) => !w.startsWith("-")) !== "api") return null;
+  const addresses = args.map((w) => w.replace(/^(?:--url=|-uri:)/i, ""));
+  if (addresses.some((w) => GQL_URL_RE.test(w)) && GQL_MERGE_RE.test(own)) return { kind: "merge", pr: null, raw: { endpoint: "gql", repo: null } };
+  const url = addresses.map((w) => REST_URL_RE.exec(w)).find((m) => m !== null && (client === "gh" || (m[1]?.length ?? 0) > 1));
+  if (!url) return addresses.some((w) => hiddenAddress(w, whole)) && rawWrites(client, own, pwsh) ? { kind: "merge", pr: null, raw: { endpoint: "pull", repo: null } } : null;
+  if (!rawWrites(client, own, pwsh)) return null;
+  const named = url[2];
+  const repo = client === "gh" && named === "{owner}/{repo}" ? "folder" : /^[\w.-]+\/[\w.-]+$/.test(named) ? named : null;
+  const number = url[3];
+  if (number === void 0) return intoMain(args) ? { kind: "merge", pr: null, raw: { endpoint: "merges", repo } } : null;
+  const head = client === "gh" ? apiMergeHead(own, pwsh) : bodyHead(args);
+  return { kind: "merge", pr: /^\d+$/.test(number) ? number : null, ...head, raw: { endpoint: "pull", repo } };
+}
+var PS_DOC_BODY_RE = /(\b(?:Set-Content|Add-Content|Out-File)\b[^\n;|'"]*?\.(?:md|txt|log)\b[^\n;|'"]*@'[ \t]*\r?\n)([\s\S]*?)(?=\r?\n'@)/gi;
+var SH_DOC_BODY_RE = /((?:^|[;&|\n])[ \t]*cat[ \t]+>>?[ \t]*[\w./\\:~-]+\.(?:md|txt|log)[ \t]*<<[ \t]*'([A-Za-z_]\w*)'[ \t]*\r?\n)([\s\S]*?)(?=\r?\n\2\s*$)/g;
+var blankBodyLines = (body) => body.replace(/[^\r\n]/g, " ");
+function blankDocBodies(text, pwsh) {
+  if (pwsh) return text.replace(PS_DOC_BODY_RE, (_all, head, body) => head + blankBodyLines(body));
+  return text.replace(SH_DOC_BODY_RE, (_all, head, _delim, body) => head + blankBodyLines(body));
+}
+function blankComments(text, pwsh) {
+  const esc = pwsh ? "`" : "\\";
+  let quote = "";
+  let out3 = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const block = pwsh && quote === "" && ch === "<" && text[i + 1] === "#";
+    if (block || quote === "" && ch === "#" && (i === 0 || /[\s;&|(]/.test(text[i - 1]))) {
+      const close = block ? text.indexOf("#>", i + 2) : text.indexOf("\n", i);
+      const end = close < 0 ? text.length : close + (block ? 2 : 0);
+      out3 += blankBodyLines(text.slice(i, end));
+      i = end - 1;
+      continue;
+    }
+    out3 += ch;
+    if (ch === esc && quote !== "'") out3 += text[++i] ?? "";
+    else if (quote === "" && (ch === '"' || ch === "'")) quote = ch;
+    else if (ch === quote) quote = "";
+  }
   return out3;
 }
 var TAIL_CLI_RE = /\bgh\s+pr\s+merge\b([\s\S]*)$/i;
@@ -4020,9 +4141,10 @@ function mergeCallOf(call) {
     if (!endpoint) return null;
     const lits = args.map((a) => a.lit);
     if (lits.some((l, i) => (l === "-X" || l === "--method") && /^GET$/i.test(lits[i + 1] ?? "")) || lits.some((l) => /^(?:-XGET|--method=GET)$/i.test(l ?? ""))) return null;
+    if (args.every((a) => a.lit !== null || a === endpoint) && !lits.some((l) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(l ?? ""))) return null;
     const pr = API_MERGE_PATH.exec(endpoint.lit ?? endpoint.raw)[1];
-    if (endpoint.lit === null || args.some((a) => a.lit === null && a !== endpoint)) return { pr, ...UNREAD_HEAD, cwdBefore: at2, text };
-    return { pr, ...apiHeadOfWords(lits.map((l) => l)), cwdBefore: at2, text };
+    if (endpoint.lit === null || args.some((a) => a.lit === null && a !== endpoint)) return { pr, ...UNREAD_HEAD, api: true, cwdBefore: at2, text };
+    return { pr, ...apiHeadOfWords(lits.map((l) => l)), api: true, cwdBefore: at2, text };
   }
   return null;
 }
@@ -4061,7 +4183,7 @@ function withAstMerges(shapes, parsed, pwsh) {
   const out3 = [];
   const seen = /* @__PURE__ */ new Set();
   const push = (s) => {
-    const id = `${s.kind}|${s.pr}|${s.sha}${s.shaBad ? "!" : ""}|${s.at ? whereId(s.at) : ""}|${s.ftext ?? s.text ?? ""}${s.prior ? priorId(s.prior) : ""}`;
+    const id = `${s.kind}|${s.raw?.endpoint ?? ""}|${s.pr}|${s.sha}${s.shaBad ? "!" : ""}|${s.at ? whereId(s.at) : ""}|${s.ftext ?? s.text ?? ""}${s.prior ? priorId(s.prior) : ""}`;
     if (!seen.has(id)) {
       seen.add(id);
       out3.push(s);
@@ -4084,13 +4206,14 @@ function withAstMerges(shapes, parsed, pwsh) {
     }
     const { shaBad: _drop, ...rest } = s;
     const o = own(s);
-    push({ ...rest, sha: h.sha, ...h.shaBad ? { shaBad: true } : {}, ...o ? { ftext: o.text, fmtext: maskQuoted(o.text, pwsh ? "PowerShell" : "Bash") } : {} });
+    const api = found.some((m) => m.pr === s.pr && m.api);
+    push({ ...rest, ...api ? { api: true } : {}, sha: h.sha, ...h.shaBad ? { shaBad: true } : {}, ...o ? { ftext: o.text, fmtext: maskQuoted(o.text, pwsh ? "PowerShell" : "Bash") } : {} });
   }
   for (const m of found) {
     if (shapes.some((s) => s.kind === "merge" && s.pr === m.pr)) continue;
     const cds = m.cwdBefore.filter((c) => c !== null);
     const masked = maskQuoted(m.text, pwsh ? "PowerShell" : "Bash");
-    push({ kind: "merge", pr: m.pr, sha: m.sha, ...m.shaBad ? { shaBad: true } : {}, at: { cds, unknown: m.cwdBefore.includes(null), loose: cds.length > 0 || m.cwdBefore.includes(null) }, text: m.text, mtext: masked, ftext: m.text, fmtext: masked, prior: NO_PRIOR, pwsh });
+    push({ kind: "merge", pr: m.pr, sha: m.sha, ...m.shaBad ? { shaBad: true } : {}, ...m.api ? { api: true } : {}, at: { cds, unknown: m.cwdBefore.includes(null), loose: cds.length > 0 || m.cwdBefore.includes(null) }, text: m.text, mtext: masked, ftext: m.text, fmtext: masked, prior: NO_PRIOR, pwsh });
   }
   return out3;
 }
@@ -4230,7 +4353,7 @@ function astItemsOf(parsed, raw, exempt, text) {
     for (const m of mergeWords.slice(foundMerges.length)) extra.push({ sq: squashed(m[0]), shape: { kind: "merge", pr: lastArg(m[0], /(?:^|\s)["']?(\d+)(?=\s|["']|$)/), ...UNREAD_HEAD } });
   }
   const api = MERGE_API_RE.exec(text);
-  if (api && !GET_RE.test(api[0]) && !foundMerges.some((m) => m.pr === api[1])) extra.push({ sq: squashed(api[0]), shape: { kind: "merge", pr: api[1], ...UNREAD_HEAD } });
+  if (api && !GET_RE.test(api[0]) && rawWrites("gh", rawTail(text.slice(api.index))) && !foundMerges.some((m) => m.pr === api[1])) extra.push({ sq: squashed(api[0]), shape: { kind: "merge", pr: api[1], ...UNREAD_HEAD } });
   const createWords = [...text.matchAll(/\bgh\s+pr\s+(?:create|new)\b[^|;&\n]*/gi)];
   for (const c of createWords.slice(foundCreates.length)) extra.push({ sq: squashed(c[0]), create: true, read: BAD("a wrapper program, a split word or a payload runs gh, so its head and base cannot be read") });
   return [...merges, ...creates, ...lands, ...extra].filter((i) => i.sq !== "");
@@ -4990,6 +5113,23 @@ function shapesOf(raw, tool, parsed, astOnly = false) {
       for (const own of owns) for (const at2 of wheres) add({ kind: "create", pr: null, at: at2, ...own, prior, tail, pwsh: pwshTool, ...held?.read ? { read: held.read } : {} }, `create|${whereId(at2)}|${own.text}${fullId(own)}${priorId(prior)}|${tail}`);
     }
   }
+  const kept = tool === "Bash" ? blankDocBodies(blankDocHeredocBody(raw), false) : tool === "PowerShell" ? blankDocBodies(raw, true) : raw;
+  const joined = [joinContinuations(kept, "bash"), joinContinuations(kept, "pwsh")];
+  for (const view of /* @__PURE__ */ new Set([...joined, ...joined.map((v) => blankComments(v, pwshTool))])) {
+    const reads = ["Bash", "PowerShell"].map((reader) => {
+      const masked = maskQuoted(view, reader);
+      return { masked, pos: cdPositions(masked, view) };
+    });
+    for (const { from } of cmdSegments(view)) {
+      const found = quoteOpenAt(view, from, pwshTool) ? null : rawMergeShape(rawTail(view.slice(from)), pwshTool, view);
+      if (!found) continue;
+      const prior = priorOf(view, reads.map((r) => r.masked), from);
+      for (const { masked } of reads) {
+        const own = ownCommand(view, masked, from);
+        for (const at2 of distinctWheres(reads.map((r) => whereAt(r.pos, from)))) add({ ...found, at: at2, ...own, prior }, `raw|${found.raw.endpoint}|${whereId(at2)}|${own.text}`);
+      }
+    }
+  }
   if (astOnly) {
     const loose = astItems.filter((i) => i.create !== true && i.shape && !heldItems.has(i));
     if (loose.length > 0) {
@@ -5666,7 +5806,24 @@ function landRepoOf(text, deps, dir) {
   }
   return { repo };
 }
+var RAW_CCV3_WHY = (pr) => `a merge by REST or GraphQL has no tap path in CCv3: it skips the READY check, the CI wait and the combined check. Run the land script: pwsh -File scripts/github/land-pr.ps1 -Pr ${pr ?? "<n>"}. Dave's tap comes first (node scripts/github/ship-ask.mjs land --pr ${pr ?? "<n>"} --json).`;
+var RAW_NO_REPO_WHY = "this merge names its repository by a node id or a variable, not in plain text, so this gate cannot tell which repository it merges. Run the land script with its repository (land-pr.ps1 -Pr <n> -Repo <owner/name>), or, for an app repository, the plain merge with the pinned head after Dave's tap: gh api -X PUT repos/<owner>/<name>/pulls/<n>/merge -f sha=<head>.";
+var RAW_APP_BRANCH_WHY = "a branch merge into main has no pull request, so no tap of Dave can stand for it. Open a pull request, then merge it with its tap: gh api -X PUT repos/<owner>/<name>/pulls/<n>/merge -f sha=<head>.";
+function judgeRawMerge(shape, deps, dir, cmd) {
+  const raw = shape.raw;
+  if (raw.repo === null) return deny("merge-raw", RAW_NO_REPO_WHY);
+  const named = raw.repo === "folder" ? cmd.repo : raw.repo;
+  const ccv3Named = named !== null && named.toLowerCase() === CCV3_REPO.toLowerCase();
+  const repo = ccv3Named ? CCV3_REPO : named;
+  const target = { ...cmd, repo, foreign: repo !== null && repo !== CCV3_REPO, named: ccv3Named ? CCV3_REPO : cmd.named };
+  const route = routeOf(deps, dir, target);
+  if (route === "foreign") return deny("repo-foreign", goThereWhy(target.repo));
+  if (route === "ccv3") return deny("merge-raw", RAW_CCV3_WHY(shape.pr));
+  if (raw.endpoint === "pull") return judgeAppMerge(shape, deps, dir, target);
+  return homeRead(inApp(deps, () => coveredCall(deps, dir, () => deny("merge-raw", RAW_APP_BRANCH_WHY))));
+}
 function judgeLand(shape, deps, dir, cmd, landText = "") {
+  if (shape.raw) return judgeRawMerge(shape, deps, dir, cmd);
   const route = shape.kind === "merge" ? routeOf(deps, dir, cmd) : "ccv3";
   if (route === "app") return judgeAppMerge(shape, deps, dir, cmd);
   if (route === "foreign") return deny("repo-foreign", goThereWhy(cmd.repo));
@@ -5681,7 +5838,8 @@ function judgeLand(shape, deps, dir, cmd, landText = "") {
   if (shape.kind === "merge" && allowing.some((r) => r.tree?.startsWith("card:"))) {
     return deny("land", `PR #${shape.pr}: a card tap licenses the land script only, because only that script compares the card. Run land-pr.ps1 -Pr ${shape.pr}.`);
   }
-  return allowing.length > 0 ? ALLOW : deny("land", landWhy(shape.pr, "repo" in target ? target.repo : void 0));
+  if (allowing.length === 0) return deny("land", landWhy(shape.pr, "repo" in target ? target.repo : void 0));
+  return shape.api ? deny("merge-raw", RAW_CCV3_WHY(shape.pr)) : ALLOW;
 }
 function judgeAppCreate(text, pwsh, deps, dir, cmd, read) {
   return homeRead(inApp(deps, () => appCreate(text, pwsh, deps, dir, cmd, read)));
@@ -6456,7 +6614,7 @@ var TOO_BIG = { pipes: 1500, depth: 100, pwshWords: 20, chars: 3e4 };
 var BIG_PWSH_RE = /\b(?:pwsh|powershell)\b/gi;
 var gatedWord = (t) => PROGRAM_WORDS.test(t) || VERB_WORDS.test(t) || USE_TAP_RE.test(t) || STORE_CODE_RE.test(t) || STORE_FN_RE.test(t) || STORE_TEXT_RE.test(norm(t));
 function namesGateWord(text) {
-  return gatedWord(text) || CAP_FLAG_RE.test(text) || isPrOpenText(text) || STORE_FN_RE.test(text) || CODE_SIGNAL_RE.test(text) || CHECKPOINT_RUN_RE.test(text) || LOOP_RE.test(text) || WRITE_VERB_RE.test(text) || WRITE_SIGNAL_RE.test(text) || STORE_NAME_RE.test(text) || isReadyShape(text) || fileFedGraphql(text) || PAID_MENTION_RE.test(text);
+  return gatedWord(text) || CAP_FLAG_RE.test(text) || isPrOpenText(text) || STORE_FN_RE.test(text) || CODE_SIGNAL_RE.test(text) || CHECKPOINT_RUN_RE.test(text) || LOOP_RE.test(text) || WRITE_VERB_RE.test(text) || WRITE_SIGNAL_RE.test(text) || STORE_NAME_RE.test(text) || isReadyShape(text) || fileFedGraphql(text) || PAID_MENTION_RE.test(text) || GQL_MERGE_RE.test(text) || REST_MERGE_RE.test(text);
 }
 var skipsGateWorker = (raw) => skipsWorker(raw, namesGateWord);
 function tooBigReason(input) {
