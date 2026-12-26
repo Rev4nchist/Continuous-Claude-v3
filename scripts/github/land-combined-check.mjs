@@ -155,15 +155,20 @@ export function tokenize(line) {
 }
 
 // An import statement or an awaited import(), at the start of its line. The words in a line comment or a one-line string do not count.
-const SCRATCH_DB_IMPORT = /^(?:import\b[^'"\n]*|[\w\s,]*\}\s*from\s*|\s*(?:(?:const|let|var)\b[^'"\n=]*=\s*)?await\s+import\s*\(\s*)['"](?:[^'"\n]*\/)?scratch-db\.mjs['"]/m;
+const SCRATCH_DB_IMPORT = /^(?:import\b[^'"\n]*|[\w$ \t,]*\}\s*from\s*|\s*(?:(?:const|let|var)\b[^'"\n=]*=\s*)?await\s+import\s*\(\s*)['"](?:[^'"\n]*\/)?scratch-db\.mjs['"]/m;
 // scratch-db.mjs uses the server of the address only. A test that connects with the address as given finds no database.
 const NO_LIVE_DB = 'no_live_database';
-/** The environment of a test with a scratch database, or null when the address of this process names another machine. PGHOST and PGPORT stay dead: psql without an address reaches nothing. */
+/** The environment of a test with a scratch database, or null when the address of this process cannot be read or names another machine. PGHOST and PGPORT stay dead: psql without an address reaches nothing. */
 function serverOnlyEnv() {
-  const url = new URL(scratchUrlFor(NO_LIVE_DB));
-  // pg reads these query keys over the path, so they could put the live name back.
-  for (const key of [...url.searchParams.keys()]) if (/^(db|dbname|database)$/i.test(key)) url.searchParams.delete(key);
-  try { assertLocalHost(url.toString()); } catch { return null; }
+  let url;
+  try {
+    url = new URL(scratchUrlFor(NO_LIVE_DB));
+    // pg reads these query keys over the path, so they could put the live name back.
+    for (const key of [...url.searchParams.keys()]) if (/^(db|dbname|database)$/i.test(key)) url.searchParams.delete(key);
+    // pg takes a missing port from PGPORT, which is dead here.
+    if (!url.port) url.port = '5432';
+    assertLocalHost(url.toString());
+  } catch { return null; }
   return { ...OPC_ENV, ...Object.fromEntries(Object.keys(OPC_ENV).filter((k) => k.endsWith('_URL')).map((k) => [k, url.toString()])), PGDATABASE: NO_LIVE_DB };
 }
 
@@ -176,7 +181,13 @@ function nodeTestJudge(files, needsDb) {
     const out = `${res.stdout ?? ''}${res.stderr ?? ''}`;
     // node prints a Windows path with one or two backslashes. The whole path from the tree root is matched, not the base name.
     const marked = out.split('\n').filter((l) => /location:|^\s*not ok /.test(l)).join('\n').replace(/\\+/g, '/');
-    const named = files.filter((f) => marked.includes(f));
+    // The longest path first, and its text is taken out: scripts/x.test.mjs sits inside .claude/scripts/x.test.mjs.
+    let rest = marked;
+    const named = [...files].sort((a, b) => b.length - a.length).filter((f) => {
+      const found = rest.includes(f);
+      rest = rest.split(f).join('');
+      return found;
+    });
     const what = needsDb && NO_DATABASE.test(out) ? 'needs a database (the database of this machine refused or did not answer)' : 'failed or cancelled tests in';
     const counts = out.trim().split('\n').filter((l) => /^# (pass|fail|cancelled) /.test(l.trim())).join(' | ');
     return { ok: false, tail: `${what}: ${(named.length ? named : files).join(', ')}${counts ? ` | ${counts}` : ''}`.slice(0, 600) };
