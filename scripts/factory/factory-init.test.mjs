@@ -308,6 +308,60 @@ test('FI12 (finding 5): a --gate argument with a shell character is refused, fai
   assert.equal(cli(['--repo', scratchRepo(), '--gate', 'node --test --test-name-pattern=ok']).status, 0);
 });
 
+// ---- Card checks-fail-closed: a kept config goes into the CI file, so it takes the same refusal as --gate ----
+
+const keptGate = (gate) => {
+  const dir = scratchRepo();
+  fs.writeFileSync(path.join(dir, 'review-router.config.json'), JSON.stringify({ pre_pr: { summary_mode: 'fail', app_gates: [{ id: 'critical', cmd: 'node', args: ['--test'], timeoutMs: 60000, ...gate }] } }));
+  return dir;
+};
+
+test('FI24: a kept gate with a shell character in an argument is refused and no CI file is written', () => {
+  const dir = keptGate({ args: ['--test', 'a;b'] });
+  const r = cli(['--repo', dir, '--apply']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.ok((r.stdout + r.stderr).includes("';'"), 'the refused character is named');
+  assert.equal(fs.existsSync(path.join(dir, '.github')), false, 'nothing is written');
+});
+
+test('FI25: a kept gate with a newline in its id is refused, and so are args that are not a list of texts', () => {
+  for (const gate of [{ id: 'x\n        run: echo pwn' }, { args: 'a b' }, { args: [1] }]) {
+    const plan = planInit({ root: keptGate(gate), name: 'rev4nchist/x' });
+    assert.notEqual(plan.refusal, null, JSON.stringify(gate));
+    assert.deepEqual(plan.writes, []);
+  }
+});
+
+test('FI26: a kept gate that CI would read as other words than pre-pr is refused', () => {
+  const odd = [{ args: ['--test', '#', 'x.test.js'] }, { cmd: 'NODE_OPTIONS=--require=./x.cjs' }, { args: ['-e', 'process.exit(1) '] },
+    { args: ["'a'"] }, { args: ['*.test.js'] }, { args: ['--test\u2028    permissions: write-all'] }, { id: { x: 1 } }];
+  for (const gate of odd) assert.notEqual(planInit({ root: keptGate(gate), name: 'rev4nchist/x' }).refusal, null, JSON.stringify(gate));
+  const plain = planInit({ root: keptGate({ id: 'type-check', args: ['--test', '--test-reporter=tap', 'critical/a_b.test.mjs'] }), name: 'rev4nchist/x' });
+  assert.equal(plain.refusal, null);
+});
+
+test('FI27: a gate whose command only a shell has is refused: CI would pass it and pre-pr cannot start it', () => {
+  for (const bad of ['exit 0', '. ./check.sh', 'source check.sh', 'cd app', 'eval true', ': ok', 'declare npm test', 'hash', 'time npm test', 'X=1', '\\exit 0', '"exit" 0']) {
+    const plan = planInit({ root: scratchRepo(), gates: ['node --test', bad] });
+    assert.match(plan.refusal ?? '', /shell/, bad);
+    assert.deepEqual(plan.writes, []);
+    const [cmd, ...args] = bad.split(' ');
+    assert.match(planInit({ root: keptGate({ cmd, args }), name: 'rev4nchist/x' }).refusal ?? '', /shell/, `kept: ${bad}`);
+  }
+  assert.equal(planInit({ root: scratchRepo(), gates: ['node --test source .'] }).refusal, null, 'the same words as arguments pass');
+});
+
+test('FI28: a --gate text or test script that CI reads as other words than pre-pr does not reach the CI file as written', () => {
+  for (const bad of ['node -e "process.exit(1)"', 'node --test test/*.test.mjs', 'node x.js # note']) {
+    const plan = planInit({ root: scratchRepo(), gates: [bad] });
+    assert.match(plan.refusal ?? '', /plain words/, bad);
+    assert.deepEqual(plan.writes, []);
+    const fromScript = planInit({ root: scratchRepo({ scripts: { test: bad } }), name: 'rev4nchist/x' });
+    assert.equal(fromScript.refusal, null, bad);
+    assert.deepEqual(fromScript.gates.map((g) => [g.cmd, ...g.args]), [['npm', 'test']], bad);
+  }
+});
+
 // ---- Card factory-init-pnpm ----
 // Ways it can fail: a pnpm app gets the npm install; the runner has no pnpm; the version floats; a version text reaches the `run:` line unchecked;
 // an npm app with a stray pnpm lockfile changes; a damaged field gives npm in silence; a pnpm gate gets a runner with no pnpm.

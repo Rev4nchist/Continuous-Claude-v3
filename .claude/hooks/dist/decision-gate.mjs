@@ -1395,7 +1395,7 @@ function digitHit(s, id) {
 }
 function tokenHit(low, id) {
   const want = id.toLowerCase();
-  const word = /[0-9a-f:]/;
+  const word = /[0-9a-f]/;
   let from = 0;
   for (; ; ) {
     const at2 = low.indexOf(want, from);

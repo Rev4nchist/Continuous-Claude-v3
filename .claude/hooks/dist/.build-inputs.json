@@ -246,7 +246,7 @@
       "sha256": "919e371d4b10bbfff7904a1e84933ccc02b34379a2072f827e297fffc5c30927"
     },
     "scripts/github/lib/holdout-ids.mjs": {
-      "sha256": "a8f80cb8f5c71450a533ccdaee9789d9789385f259d38705ef2a36c1df8f7fef"
+      "sha256": "b7869a350ff4a4d6cd588cc6da98f1429c09e6521c5ded9b1c51181892cf15ef"
     },
     "scripts/github/lib/repo-identity.mjs": {
       "sha256": "e0d573f05d6fe3dc403fe179f398fbef97c4c8273d2c58644c64e2a15357feb3"

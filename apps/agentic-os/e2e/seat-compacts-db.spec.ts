@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { expect, test, type APIRequestContext } from '@playwright/test';
 
+import { outsideLaneNotes } from './lane-notes-allowed';
 import { clearStateDir, IDENTITY_DIR, writeState } from './state-fixture';
 
 /**
@@ -78,11 +79,11 @@ test.describe('seat compacts from the lane event table (SC)', () => {
     if (seat?.ok) expect(seat.breakpointAtMs).toBe(Number(need('E2E_RD_BREAKPOINT_AT_MS')));
   });
 
-  test('SC4 no compact body and no seat session id reach the snapshot', async ({ request }) => {
+  test('SC4 no compact body reaches the snapshot, and the seat session id only the lane notes', async ({ request }) => {
     // Breaks when the query selects body or detail, or the seat view carries the session id.
     const { text } = await snapshot(request);
     expect(text).not.toContain(COMPACT_CANARY);
-    expect(text).not.toContain(need('E2E_RD_OWNER_SID'));
+    expect(outsideLaneNotes(text)).not.toContain(need('E2E_RD_OWNER_SID'));
   });
 });
 

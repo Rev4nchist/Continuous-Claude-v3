@@ -6,6 +6,7 @@
 // Row: pr, headRef, head, draft, labels (at most 20, 50 ASCII characters each), band (from bandOf), ready, ci (fixed codes),
 // lastTap, status. Never in the file: a title, a body, a reasons text, a Greptile summary, a login, a url or a path.
 // Rows are built from an allowlist of fields, never by spreading a response.
+// A pull request from another repo (or a deleted one) is not our branch: its headRef is fork:<pr> and ready is never true.
 //
 // lastTap is a pending or unused tap: the newest row in the decisions store for the PR (or its branch, for the ship and open-pr
 // steps). A used tap is deleted from the store (decisionUse), so lastTap is null for a PR that was already acted on.
@@ -157,7 +158,9 @@ function pickItem(raw) {
   const sha = raw?.head?.sha;
   if (!Number.isInteger(raw?.number) || typeof sha !== 'string' || !/^[0-9a-f]{40}$/i.test(sha)) return null;
   const labelNames = (Array.isArray(raw.labels) ? raw.labels : []).map((l) => l?.name).filter((n) => typeof n === 'string');
-  return { number: raw.number, headRef: asText(raw.head.ref), head: sha.toLowerCase(), draft: raw.draft === true, labelNames, updated: Date.parse(raw.updated_at) || 0 };
+  // The branch name of another repo is its author's text. Git allows no ':' in a branch name, so fork:<pr> names none of ours.
+  const fork = asText(raw.head.repo?.full_name).toLowerCase() !== REPO.toLowerCase();
+  return { number: raw.number, fork, headRef: fork ? `fork:${raw.number}` : asText(raw.head.ref), head: sha.toLowerCase(), draft: raw.draft === true, labelNames, updated: Date.parse(raw.updated_at) || 0 };
 }
 
 async function listOpen(ctx) {
@@ -217,7 +220,8 @@ function bandFor(files, config, labels) {
 async function checkPr(ctx, item, taps, config) {
   const files = await filesOf(ctx, item.number);
   const base = { ...listRow(item, 'ok'), band: bandFor(files, config, item.labelNames), lastTap: tapOf(taps, item) };
-  return { ...base, ...verdict(item, await statusOf(ctx, item.number)) };
+  const row = { ...base, ...verdict(item, await statusOf(ctx, item.number)) };
+  return item.fork ? { ...row, ready: false } : row;
 }
 
 /** Newest updated_at first, the PR number breaks a tie. */

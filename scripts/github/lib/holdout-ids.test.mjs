@@ -163,3 +163,13 @@ test('GD6: tie to the real gold files and to lint-ids: every gold sha and every 
   files.forEach(walkKeys);
   assert.equal(shaKeys, 0, 'a gold row uses a sha as an object key: goldIdsOf must read keys too');
 });
+
+test('HS7: a colon beside a text id or a key does not hide it', () => {
+  // Breaks when: a colon counts as part of the word around a text id or a key.
+  const word = ['IC_kwmade'];
+  assert.equal(countIdsIn('see:IC_kwmade now', word), 1);
+  assert.equal(countIdsIn('IC_kwmade: open', word), 1);
+  assert.equal(countIdsIn('ref:7:4242:9000000123 open', ['4242:9000000123']), 1);
+  // A hex character beside it still makes it part of a longer word.
+  assert.equal(countIdsIn('fIC_kwmade and IC_kwmadea', word), 0);
+});
