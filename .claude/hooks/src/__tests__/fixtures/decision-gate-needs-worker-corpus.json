@@ -27,6 +27,7 @@
   "decision-gate-push-blocks.test.ts",
   "decision-gate-push-cd-target-cmd.test.ts",
   "decision-gate-push-cmd-quotes.test.ts",
+  "decision-gate-raw-merge.test.ts",
   "decision-gate-round3.test.ts",
   "decision-gate-standing-open-pr.test.ts",
   "decision-gate-store-cwd-path.test.ts",
@@ -1696,7 +1697,19 @@
   "{ cd /repo && gh pr create --draft --head feat/x --title t --body-file b.md; }",
   "{ cd /repo && gh pr merge 12 --merge --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; }",
   "{ cd /repo && git push fork feat/x; }",
-  "{ git commit -F m.txt; git push fork HEAD:feat/x; } & git reset --hard other"
+  "{ git commit -F m.txt; git push fork HEAD:feat/x; } & git reset --hard other",
+  "gh api graphql -f query='mutation { mergePullRequest(input:{pullRequestId:\"PR_x\"}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input:{pullRequestId:\"PR_x\"}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation { mergeBranch(input:{repositoryId:\"R_x\",base:\"main\",head:\"feat/x\"}) { clientMutationId } }'",
+  "curl -s -X POST https://api.github.com/graphql -d '{\"query\":\"mutation { mergePullRequest(input:{pullRequestId:\\\"PR_x\\\"}) { clientMutationId } }\"}'",
+  "curl -s -X POST https://api.github.com/graphql -d '{\"query\":\"mutation { enablePullRequestAutoMerge(input:{pullRequestId:\\\"PR_x\\\"}) { clientMutationId } }\"}'",
+  "curl -s -X POST https://api.github.com/graphql -d '{\"query\":\"mutation { mergeBranch(input:{repositoryId:\\\"R_x\\\",base:\\\"main\\\",head:\\\"feat/x\\\"}) { clientMutationId } }\"}'",
+  "curl -s -X PUT https://api.github.com/repos/Rev4nchist/Continuous-Claude-v3/pulls/12/merge -H \"Authorization: bearer $T\" -d '{\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}'",
+  "gh api repos/Rev4nchist/Continuous-Claude-v3/merges -f base=main -f head=feat/x",
+  "curl -s -X POST https://api.github.com/repos/Rev4nchist/Continuous-Claude-v3/merges -d '{\"base\":\"main\",\"head\":\"feat/x\"}'",
+  "gh api repos/Rev4nchist/Continuous-Claude-v3/merges -f base=$B -f head=feat/x",
+  "gh api repos/Rev4nchist/Continuous-Claude-v3/merges --input body.json",
+  "curl -s -X POST https://api.github.com/repos/Rev4nchist/Continuous-Claude-v3/merges -d @body.json"
  ],
  "powershell": [
   "\"C:\\Program Files\\Git\\bin\\git.exe\" push fork feat/x",
@@ -2287,6 +2300,15 @@
   "ssh host \"pwsh -File scripts/github/land-pr.ps1 -Pr 12\"",
   "sudo git push fork feat/x",
   "time git push fork feat/x",
-  "xargs -a l.txt pwsh -File scripts/github/land-pr.ps1"
+  "xargs -a l.txt pwsh -File scripts/github/land-pr.ps1",
+  "gh api graphql -f query='mutation { mergePullRequest(input:{pullRequestId:\"PR_x\"}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input:{pullRequestId:\"PR_x\"}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation { mergeBranch(input:{repositoryId:\"R_x\",base:\"main\",head:\"feat/x\"}) { clientMutationId } }'",
+  "Invoke-RestMethod -Method Post -Uri https://api.github.com/graphql -Body '{\"query\":\"mutation { mergePullRequest(input:{pullRequestId:\\\"PR_x\\\"}) { clientMutationId } }\"}'",
+  "Invoke-RestMethod -Method Post -Uri https://api.github.com/graphql -Body '{\"query\":\"mutation { enablePullRequestAutoMerge(input:{pullRequestId:\\\"PR_x\\\"}) { clientMutationId } }\"}'",
+  "Invoke-RestMethod -Method Post -Uri https://api.github.com/graphql -Body '{\"query\":\"mutation { mergeBranch(input:{repositoryId:\\\"R_x\\\",base:\\\"main\\\",head:\\\"feat/x\\\"}) { clientMutationId } }\"}'",
+  "Invoke-RestMethod -Method Put -Uri https://api.github.com/repos/Rev4nchist/Continuous-Claude-v3/pulls/12/merge -Headers @{Authorization=\"bearer $env:T\"} -Body '{\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}'",
+  "gh api repos/Rev4nchist/Continuous-Claude-v3/pulls/12/merge -X PUT -f sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "Invoke-RestMethod -Method Post -Uri https://api.github.com/repos/Rev4nchist/Continuous-Claude-v3/merges -Body '{\"base\":\"main\",\"head\":\"feat/x\"}'"
  ]
 }

@@ -114,6 +114,30 @@ test('AA1: push with a staged file writes step ship, the lowercased repo and the
   assert.equal(spec.options.length, 2);
 });
 
+// Card guard-older-gaps: app boards live in the local registry file. Change that breaks it: registryEntry reads only the tracked file, or one
+// of the rules of shared/lane-board.ts is dropped (tracked wins, an inactive tracked entry is a tombstone, no local file beside a named one).
+test('AA29: an app registered only in the local registry file is found, by the rules of the lane board', async () => {
+  const { registryEntry } = await load();
+  const w = world();
+  const dir = repo(w, 'app', { remotes: { origin: ACME } });
+  const tracked = `${w.home}/.claude/project-registry.json`;
+  const local = `${w.home}/.claude/state/project-registry.local.json`;
+  mkdirSync(`${w.home}/.claude/state`, { recursive: true });
+  const put = (file, projects) => writeFileSync(file, JSON.stringify({ projects }));
+  const env = { HOME: w.home, USERPROFILE: w.home };
+  put(tracked, []);
+  put(local, [{ key: 'app', path: dir, github: 'Acme/App' }]);
+  assert.deepEqual(registryEntry(dir, env), { key: 'app', github: 'Acme/App' });
+  put(tracked, [{ key: 'app', path: `${w.root}/elsewhere` }]);
+  assert.equal(registryEntry(dir, env), null, 'the tracked entry wins a double key');
+  put(tracked, [{ key: 'app', path: `${w.root}/elsewhere`, status: 'inactive' }]);
+  assert.equal(registryEntry(dir, env)?.key, 'app', 'an inactive tracked entry is a tombstone');
+  assert.equal(registryEntry(dir, { ...env, LANE_REGISTRY_PATH: tracked }), null, 'a named tracked file has no local file');
+  assert.equal(registryEntry(dir, { ...env, LANE_REGISTRY_PATH: tracked, LANE_REGISTRY_LOCAL: local })?.key, 'app');
+  writeFileSync(local, '{');
+  assert.equal(registryEntry(dir, env), null);
+});
+
 test('AA2: push with nothing staged and a commit not on the remote writes Push only (Recommended) bound to the HEAD tree', () => {
   const w = world();
   const dir = repo(w, 'app', { remotes: { origin: ACME } });

@@ -12,7 +12,9 @@
  * The rows run with decisions.spendAfterCreate true in the home copy of the config (S13: false and absent; S21: the folder copy alone turns nothing on).
  */
 import { createHash } from 'node:crypto';
-import { resolve } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as gate from '../pre-pr-gate.js';
 import { handle, type Deps } from '../pre-pr-gate.js';
@@ -318,5 +320,25 @@ describe('TS: the cli-skip tap is spent after the create (card tap-spend-after-c
     handlePost(post('other', { exit_code: 0, stdout: '' }), st);
     expect(st.s.spent).toBe(0);
     expect(st.s.reserved?.toolUseId).toBe('t1');
+  });
+
+  it('S24: a settle note that cannot be read: the deny names the note file and the guard log holds its name', () => {
+    // Breaks when: the gate says the store was busy, so Dave is asked again and again while one file blocks every create.
+    const name = `cli-skip-reservations.json.settle-${'f'.repeat(32)}`;
+    const dir = mkdtempSync(join(tmpdir(), 'bad-note-'));
+    const log = join(dir, 'guard.jsonl');
+    const before = process.env.CCV3_GUARD_DECISIONS_LOG;
+    process.env.CCV3_GUARD_DECISIONS_LOG = log;
+    try {
+      const d = { ...deps(store()), decisionReserve: () => ({ ok: false, reason: 'note', note: resolve('/work/state', name) }) } as unknown as Deps;
+      const out = JSON.parse(handle(pre('t1'), d) || '{}').hookSpecificOutput;
+      expect(out?.permissionDecision).toBe('deny');
+      expect(out?.permissionDecisionReason).toContain(name);
+      expect(out?.permissionDecisionReason).not.toContain('store was busy');
+      expect(readFileSync(log, 'utf8')).toContain(name);
+    } finally {
+      if (before === undefined) delete process.env.CCV3_GUARD_DECISIONS_LOG; else process.env.CCV3_GUARD_DECISIONS_LOG = before;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

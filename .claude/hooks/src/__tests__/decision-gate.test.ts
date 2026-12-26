@@ -195,7 +195,8 @@ describe('G2 land and merge', () => {
   });
   it('a raw merge passes only with the tapped head in the text (sha= or --match-head-commit)', () => {
     tap('land', prKey(12), HEAD, 'Land now (Recommended)');
-    expect(denied(bash(`gh api repos/${REPO}/pulls/12/merge -X PUT -f sha=${HEAD}`))).toBe(false);
+    // Card guard-older-gaps: a REST merge of CCv3 has no tap path, so the tap licenses gh pr merge only.
+    expect(denied(bash(`gh api repos/${REPO}/pulls/12/merge -X PUT -f sha=${HEAD}`))).toBe(true);
     expect(denied(bash(`gh pr merge 12 --merge --match-head-commit ${HEAD}`))).toBe(false);
     expect(denied(bash(`gh api repos/${REPO}/pulls/12/merge -X PUT -f sha=${OTHER}`))).toBe(true);
     expect(denied(bash(`gh pr merge 12 --merge --match-head-commit ${OTHER}`))).toBe(true);
@@ -226,7 +227,9 @@ describe('G2 land and merge', () => {
   });
   it('a land row whose tree is not a card tree licenses the raw form as before (control)', () => {
     tap('land', prKey(12), HEAD, 'Land now (Recommended)', TREE);
-    for (const raw of RAW_MERGES) expect(denied(bash(raw)), raw).toBe(false);
+    expect(denied(bash(RAW_MERGES[0]!)), RAW_MERGES[0]).toBe(false);
+    // Card guard-older-gaps: the REST form of a CCv3 merge is refused whatever the tap says.
+    expect(denyPattern(bash(RAW_MERGES[1]!)), RAW_MERGES[1]).toBe('merge-raw');
   });
   it('reads a merge endpoint with GET as a read', () => {
     expect(denied(bash(`gh api repos/${REPO}/pulls/12/merge -X GET`))).toBe(false);
@@ -1548,7 +1551,9 @@ describe('G11 every land and merge shape of a command is judged', () => {
   it('allows both when each PR has its tap', () => {
     tap('land', prKey(43), HEAD, 'Land now (Recommended)');
     tap('land', prKey(44), HEAD, 'Land now (Recommended)');
-    expect(denied(bash(`${M43} && ${A44}`))).toBe(false);
+    expect(denied(bash(`${M43} && gh pr merge 44 --squash --match-head-commit ${HEAD}`))).toBe(false);
+    // Card guard-older-gaps: beside an allowed gh pr merge, a REST merge of CCv3 still has no tap path.
+    expect(denyPattern(bash(`${M43} && ${A44}`))).toBe('merge-raw');
   });
   it('splits on ; | and newlines too, and in PowerShell', () => {
     tap('land', prKey(43), HEAD, 'Land now (Recommended)');
@@ -1834,7 +1839,8 @@ describe('T17 a merge and a land are judged in every folder on the cd path befor
     land12();
     expect(denied(bash(`cd /repo && true || cd ${O}; ${M}`), W)).toBe(false);
     expect(denied(bash(`${M}; cd ${O}`), W)).toBe(false);
-    expect(denied(bash(`${REST}; cd ${O}`), W)).toBe(false);
+    // Card guard-older-gaps: the REST form of a CCv3 merge has no tap path, also when the tap covers the folder.
+    expect(denyPattern(bash(`${REST}; cd ${O}`), W)).toBe('merge-raw');
   });
   // The squashed gh pr "merge" is found only in the quote-less reading. \" escapes in bash, not in PowerShell, so each mask hides a different cd.
   it('denies a squashed merge when the real PowerShell cd into CCv3 is hidden from the bash mask', () => {

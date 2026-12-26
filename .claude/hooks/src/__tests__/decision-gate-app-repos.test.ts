@@ -2670,3 +2670,46 @@ describe('H2 an action that names CCv3 is denied from a folder whose own config 
     expect(judged(command, '/work/stray', home).action).toBe('deny');
   });
 });
+
+// Card guard-older-gaps, Part 1 (Seat rulings of 12-25): in an app repo the tapped merge with a pinned head stays. The other forms are read too.
+describe('RM: a raw merge in a covered app folder', () => {
+  const PULL = 'https://api.github.com/repos/acme/app-x/pulls/7/merge';
+  const CURL = `curl -s -X PUT ${PULL} -H "Authorization: bearer $T" -d '{"sha":"${HEAD}"}'`;
+  const IRM = `Invoke-RestMethod -Method Put -Uri ${PULL} -Headers @{Authorization="bearer $env:T"} -Body '{"sha":"${HEAD}"}'`;
+  const REST = `gh api -X PUT repos/acme/app-x/pulls/7/merge -f sha=${HEAD}`;
+
+  it('A1 control: a tapped app merge in a REST form with the pinned head passes', () => {
+    // Breaks when: the app repo loses its tap path, and a repo with no land contract has no way to merge.
+    mergeX();
+    expect(passes(bash(REST))).toBe(true);
+    expect(passes(bash(CURL))).toBe(true);
+    expect(passes(pwsh(IRM))).toBe(true);
+  });
+
+  it('A2: the same forms with no tap are denied', () => {
+    // Breaks when: only gh is read, so curl or Invoke-RestMethod merges an app PR with no tap.
+    expect(denyOf(bash(REST))?.pattern).toBe('land');
+    expect(denyOf(bash(CURL))?.pattern).toBe('land');
+    expect(denyOf(pwsh(IRM))?.pattern).toBe('land');
+  });
+
+  it('A3: a GraphQL merge names no repo, so it is denied also after a tap, and the reason names both routes', () => {
+    // Breaks when: a form that names a node id is judged by the folder's tap.
+    mergeX();
+    const reason = denyOf(bash(`gh api graphql -f query='mutation { mergePullRequest(input:{pullRequestId:"PR_x"}) { clientMutationId } }'`))?.reason ?? '';
+    expect(reason).toContain('-Repo');
+    expect(reason).toContain('sha=');
+  });
+
+  it('A4: a branch merge into main has no PR, so no tap can stand for it', () => {
+    // Breaks when: the .../merges endpoint is not read in app folders.
+    mergeX();
+    expect(passes(bash('gh api repos/acme/app-x/merges -f base=main -f head=feat'))).toBe(false);
+    expect(passes(bash(`curl -s -X POST https://api.github.com/repos/acme/app-x/merges -d '{"base":"main","head":"feat"}'`))).toBe(false);
+  });
+
+  it('A5 control: a branch merge of main into a card branch passes', () => {
+    // Breaks when: every .../merges call is denied, whatever its base.
+    expect(passes(bash('gh api repos/acme/app-x/merges -f base=feat -f head=main'))).toBe(true);
+  });
+});

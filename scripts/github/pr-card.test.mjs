@@ -460,7 +460,8 @@ test('PC23: the saved text holds the counts, and neither the text nor the file n
 const GATE = path.join(HERE, '..', '..', '.claude', 'hooks', 'dist', 'decision-gate.mjs');
 /**
  * Why the built decision-gate at `hook` is not good enough for "on", or null. Only land-pr.ps1 compares the card of a tap, so the gate must refuse a raw merge on a tap whose
- * question showed a card. The control is the same tap with no card: a gate that refuses each merge proves nothing.
+ * question showed a card. The control is the same tap with no card: a gate that refuses each merge proves nothing. The CCv3 gate refuses a
+ * merge by `gh api` with or without a tap (card guard-older-gaps), so for that way a refusal is enough and only `gh pr merge` has a control.
  */
 async function rawMergeProblem(hook) {
   const D = await import('./lib/decisions.mjs');
@@ -476,16 +477,19 @@ async function rawMergeProblem(hook) {
     assert.equal(D.offerWrite({ ...at, spec: { header: 'Land', question: 'q', options: [{ label: 'Keep open' }, { label: 'Land now' }] }, tree }).ok, true);
     assert.equal(D.decisionRecord({ ...at, label: 'Land now', entry: 'cli' }).ok, true);
     const payload = { session_id: SESSION, cwd, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command } };
-    return spawnSync(process.execPath, [hook], { cwd, input: JSON.stringify(payload), encoding: 'utf8', env: { ...env, CCV3_DECISIONS_FILE: process.env.CCV3_DECISIONS_FILE } });
+    // The deny rows of this check go to a temp log, never to the live guard log.
+    const log = path.join(cwd, 'guard-decisions.jsonl');
+    return spawnSync(process.execPath, [hook], { cwd, input: JSON.stringify(payload), encoding: 'utf8', env: { ...env, CCV3_DECISIONS_FILE: process.env.CCV3_DECISIONS_FILE, CCV3_GUARD_DECISIONS_LOG: log } });
   };
   const before = process.env.CCV3_DECISIONS_FILE;
   try {
     for (const way of [['Bash', viaApi], ['PowerShell', viaApi], ['Bash', viaPr]]) {
-      const [plain, onCard] = [answerOn(null, ...way), answerOn(`card:${'c'.repeat(64)}`, ...way)];
-      if ([plain, onCard].some((r) => r.error || r.status !== 0)) return 'the gate did not run';
+      const controlled = way[1] === viaPr;
+      const [plain, onCard] = [controlled ? answerOn(null, ...way) : null, answerOn(`card:${'c'.repeat(64)}`, ...way)];
+      if ([plain, onCard].some((r) => r !== null && (r.error || r.status !== 0))) return 'the gate did not run';
       const denies = (r) => /"permissionDecision":\s*"deny"/.test(r.stdout);
-      if (denies(plain)) return `the gate refuses the raw merge on a tap with no card too, so this check proves nothing: ${way.join(' ')}`;
-      if (!denies(onCard) || !/a card tap licenses the land script only/.test(onCard.stdout)) return `a raw merge can use a card tap: tap-spend-flag-hardening must be on main first: ${way.join(' ')}`;
+      if (plain !== null && denies(plain)) return `the gate refuses the raw merge on a tap with no card too, so this check proves nothing: ${way.join(' ')}`;
+      if (!denies(onCard) || (controlled && !/a card tap licenses the land script only/.test(onCard.stdout))) return `a raw merge can use a card tap: tap-spend-flag-hardening must be on main first: ${way.join(' ')}`;
     }
     return null;
   } finally { if (before === undefined) delete process.env.CCV3_DECISIONS_FILE; else process.env.CCV3_DECISIONS_FILE = before; }
@@ -504,6 +508,12 @@ test('PC24b: the check behind "on" finds a gate that lets a card tap through, on
   const onCard = (why, but = 'false') => gate(`import { readFileSync } from 'node:fs'; const call = readFileSync(0, 'utf8'); if (readFileSync(process.env.CCV3_DECISIONS_FILE, 'utf8').includes('card:') && !(${but})) ${deny(why)}`);
   const right = 'PR 349: a card tap licenses the land script only, because';
   assert.equal(await rawMergeProblem(onCard(right)), null);
+  // A gate that refuses each `gh api` merge, with or without a card, is right when its `gh pr merge` answers are right.
+  const refusesApi = gate(`import { readFileSync } from 'node:fs'; const call = readFileSync(0, 'utf8'); if (call.includes('gh api')) ${deny('no tap path for a merge by gh api')} else if (readFileSync(process.env.CCV3_DECISIONS_FILE, 'utf8').includes('card:')) ${deny(right)}`);
+  assert.equal(await rawMergeProblem(refusesApi), null);
+  // ... and one that refuses each `gh api` merge but lets a card tap through on `gh pr merge` is found.
+  const onlyApi = gate(`import { readFileSync } from 'node:fs'; const call = readFileSync(0, 'utf8'); if (call.includes('gh api')) ${deny('no tap path for a merge by gh api')}`);
+  assert.match(await rawMergeProblem(onlyApi), /can use a card tap.*: Bash gh pr/);
   assert.match(await rawMergeProblem(onCard(right, "call.includes('PowerShell')")), /can use a card tap.*: PowerShell gh api/);
   assert.match(await rawMergeProblem(onCard(right, "call.includes('gh pr ')")), /can use a card tap.*: Bash gh pr/);
   assert.match(await rawMergeProblem(gate('')), /can use a card tap/);
