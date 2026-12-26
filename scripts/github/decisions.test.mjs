@@ -350,7 +350,7 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
     }
     const payload = { session_id: '45a61c13-7739-4f3e-b80f-55c082105b49', cwd: repo, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push fork feat/x' } };
     const { CLAUDE_AGENT_ID: _agent, CCV3_GUARD_DECISIONS_LOG: _log, ...base } = process.env; // a push of a subagent is judged by another rule
-    const env = { ...base, HOME: home, USERPROFILE: home };
+    const env = { ...base, HOME: home, USERPROFILE: home, CCV3_GUARD_DECISIONS_LOG: ownLog };
     const r = spawnSync(process.execPath, [...nodeArgs(tries), hook], { cwd: repo, input: JSON.stringify(payload), encoding: 'utf8', env });
     assert.deepEqual([r.error, r.status], [undefined, 0], `the gate did not run: ${r.stderr}`); // a gate that stops gives no answer, and no answer reads as "allowed"
     if (!/"permissionDecision":\s*"deny"/.test(r.stdout)) return false;
