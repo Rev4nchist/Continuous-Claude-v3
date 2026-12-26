@@ -319,6 +319,7 @@ describe('RM: the method of a call', () => {
     `${MERGE} -t '{{.}}' -XGET`,
     `${MERGE} --jq .merged`,
     `${MERGE} -H "Accept: application/json"`,
+    `${MERGE} -i`,
     `curl -X GET --request-target /x https://api.github.com/repos/${REPO}/pulls/12/merge`,
   ])('V2 control: a real read with an option value stays allowed: %s', (command) => {
     // Breaks when: an option and its value count as a write, or another curl option counts as --request.
@@ -338,8 +339,11 @@ describe('RM: the method of a call', () => {
     'gh api -iX GET $API/pulls/12/merge',
     'gh api -iX GET repos/$R/pulls/12/merge',
     'gh api repos/$R/pulls/12/merge',
+    `${MERGE} -t '-XGET' -iX GET $v`,
+    `${MERGE} -H '-XGET' -iXGET $v`,
   ])('V6: with the parser, a word that is not a literal keeps the call a write: %s', async (command) => {
-    // Breaks when: a variable, also inside the endpoint, can add a later method and the call still reads as a GET.
+    // Breaks when: a variable, also inside the endpoint, can add a later method and the call still reads as a GET,
+    // or a read method that is only an option value counts as a plain GET form.
     expect(await parsed(bash(command))).not.toBe('allow');
     expect(await parsed(pwsh(command))).not.toBe('allow');
   });
@@ -352,10 +356,17 @@ describe('RM: the method of a call', () => {
     `${MERGE} -XGET -H "x: $h"`,
     `${MERGE} --method=GET --jq "$q"`,
     'gh api -X GET repos/$R/pulls/12/merge',
+    `${MERGE} -t '-XPUT' -X GET --jq "$q"`,
   ])('V7 control: with the parser, a real GET stays allowed: %s', async (command) => {
     // Breaks when: the rule for V6 refuses a literal read, or a read with a variable that main passes.
     expect(await parsed(bash(command))).toBe('allow');
     expect(await parsed(pwsh(command))).toBe('allow');
+  });
+
+  it.each([`-if sha=${HEAD}`, `-iF sha=${HEAD}`])('V9: a field flag in one word with -i makes the call a write: %s', async (field) => {
+    // Breaks when: the field test of the raw reader or of the parser read misses a flag that stands after -i.
+    expect(verdict(bash(`${MERGE} ${field}`))).toBe('deny');
+    expect(await parsed(bash(`c=gh; $c api repos/${REPO}/pulls/12/merge ${field}`))).not.toBe('allow');
   });
 
   it('V8: each parser rule has its own row', async () => {
