@@ -1070,8 +1070,8 @@ function landShapesOf(seg: string, textOnly = false, rawSeg = seg, tail = rawSeg
 
 // ---------- card guard-older-gaps, Part 1 (Seat rulings of 12-25): the raw merge family ----------
 
-/** What a raw merge says about itself: the endpoint, and the repository its URL names ('folder': gh fills it from the folder; null: not in plain text). */
-interface RawMerge { endpoint: 'gql' | 'pull' | 'merges'; repo: string | null }
+/** What a raw merge says about itself: the endpoint, and the repository its URL names ('folder': gh fills it from the folder; null: not in plain text). `gh`: a gh api call, which the parser reads too. */
+interface RawMerge { endpoint: 'gql' | 'pull' | 'merges'; repo: string | null; gh?: true }
 
 // The client must open its command, after NAME=value settings (quoted or $(...) too), a `$var =`, a call operator, an opening bracket or a
 // word that runs its next word: the same words in an echo, an rg or a commit message stay text. A quoted program path may hold spaces.
@@ -1155,7 +1155,7 @@ function rawMergeShape(own: string, pwsh: boolean, whole: string): Shape | null 
   const number = url[3];
   if (number === undefined) return intoMain(args) ? { kind: 'merge', pr: null, raw: { endpoint: 'merges', repo } } : null;
   const head = client === 'gh' ? apiMergeHead(own, pwsh) : bodyHead(args);
-  return { kind: 'merge', pr: /^\d+$/.test(number) ? number : null, ...head, raw: { endpoint: 'pull', repo } };
+  return { kind: 'merge', pr: /^\d+$/.test(number) ? number : null, ...head, raw: { endpoint: 'pull', repo, ...(client === 'gh' ? { gh: true as const } : {}) } };
 }
 // A literal body that goes into a document file is text: a PowerShell @'...'@ of Set-Content, Add-Content or Out-File, and a quoted bash
 // heredoc of cat, each into a .md, .txt or .log file. Its apostrophes would open a quote for the raw reader, so its lines are blanked for it.
@@ -1463,7 +1463,8 @@ function namesOtherRepo(m: AstMerge, pwsh: boolean): boolean {
  *   - a merge the parser found and the hand reader did not (a call inside a quoted payload, behind a form the cutter misses) becomes a shape in
  *     the cwd and in every cd before it (loose), so it is judged where it may run: the parser's cd list over-reports (CD, chdir), which only widens it;
  *   - a shape the parser did not find is kept as it is (fail closed). A parse with errors changes nothing: rule F1 comes with a later step.
- *   - a raw shape (card guard-older-gaps) is kept as it is and stands for no parsed call: the parser reads gh calls only.
+ *   - a raw shape (card guard-older-gaps) stands for no parsed call, so a parsed merge is never dropped for it. The parser reads gh calls only:
+ *     a raw shape of another client keeps its own head, and a raw gh api shape takes the parser's head as a plain one does.
  */
 function withAstMerges(shapes: Shape[], parsed: Deps['parsed'], pwsh: boolean): Shape[] {
   if (!parsed || Object.values(parsed.byDialect).some((r) => r === undefined || r.errors.length > 0)) return shapes;
@@ -1492,7 +1493,7 @@ function withAstMerges(shapes: Shape[], parsed: Deps['parsed'], pwsh: boolean): 
   };
   for (const s of shapes) {
     if (s.kind !== 'merge') { out.push(s); continue; }
-    const h = s.raw ? null : heads(s.pr);
+    const h = s.raw && !s.raw.gh ? null : heads(s.pr);
     if (!h) { push(s); continue; }
     const { shaBad: _drop, ...rest } = s;
     const o = own(s);

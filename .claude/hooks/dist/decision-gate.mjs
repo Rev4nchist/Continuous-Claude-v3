@@ -3892,7 +3892,7 @@ function rawMergeShape(own, pwsh, whole) {
   const number = url[3];
   if (number === void 0) return intoMain(args) ? { kind: "merge", pr: null, raw: { endpoint: "merges", repo } } : null;
   const head = client === "gh" ? apiMergeHead(own, pwsh) : bodyHead(args);
-  return { kind: "merge", pr: /^\d+$/.test(number) ? number : null, ...head, raw: { endpoint: "pull", repo } };
+  return { kind: "merge", pr: /^\d+$/.test(number) ? number : null, ...head, raw: { endpoint: "pull", repo, ...client === "gh" ? { gh: true } : {} } };
 }
 var PS_DOC_BODY_RE = /(\b(?:Set-Content|Add-Content|Out-File)\b[^\n;|'"]*?\.(?:md|txt|log)\b[^\n;|'"]*@'[ \t]*\r?\n)([\s\S]*?)(?=\r?\n'@)/gi;
 var SH_DOC_BODY_RE = /((?:^|[;&|\n])[ \t]*cat[ \t]+>>?[ \t]*[\w./\\:~-]+\.(?:md|txt|log)[ \t]*<<[ \t]*'([A-Za-z_]\w*)'[ \t]*\r?\n)([\s\S]*?)(?=\r?\n\2\s*$)/g;
@@ -4199,7 +4199,7 @@ function withAstMerges(shapes, parsed, pwsh) {
       out3.push(s);
       continue;
     }
-    const h = s.raw ? null : heads(s.pr);
+    const h = s.raw && !s.raw.gh ? null : heads(s.pr);
     if (!h) {
       push(s);
       continue;
