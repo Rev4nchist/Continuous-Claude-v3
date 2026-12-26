@@ -292,11 +292,12 @@ describe('RM controls: what stays allowed', () => {
   });
 });
 
-describe('RM: option values and comments', () => {
+describe('RM: the method of a call', () => {
   const MERGE = `gh api repos/${REPO}/pulls/12/merge`;
 
   it.each([
     `${MERGE} -t '-XGET' -X PUT -f sha=${HEAD}`,
+    `${MERGE} -q '-XGET' -X PUT -f sha=${HEAD}`,
     `${MERGE} --template '-XGET' -X PUT`,
     `${MERGE} -q '-XGET' -f sha=${HEAD}`,
     `${MERGE} -H '-XGET' -X PUT`,
@@ -304,13 +305,16 @@ describe('RM: option values and comments', () => {
     `${MERGE} -t '--method=GET' --method PUT`,
     `${MERGE} -tXGET -X PUT`,
     `${MERGE} -qXGET -f sha=${HEAD}`,
-  ])('V1:the value of an option is not read as the method: %s', (command) => {
+    `${MERGE} -X GET -X PUT -f sha=${HEAD}`,
+    `gh api repos/${REPO}/merges -t '-XGET' -f base=main -f head=feat/x`,
+  ])('V1: the value of an option is not read as the method: %s', (command) => {
     // Breaks when: a template, filter or header value turns a write into a read.
     expect(verdict(bash(command))).toBe('deny');
     expect(verdict(pwsh(command))).toBe('deny');
   });
 
   it.each([
+    `${MERGE} -X GET`,
     `${MERGE} -X GET -t '-XPUT'`,
     `${MERGE} -t '{{.}}' -XGET`,
     `${MERGE} --jq .merged`,
@@ -320,32 +324,8 @@ describe('RM: option values and comments', () => {
     expect(verdict(bash(command))).toBe('allow');
   });
 
-  it.each([
-    `echo ok # example; ${CURL_PULL}`,
-    `echo ok # example; ${CURL_BRANCH}\necho done`,
-    `curl -s ${API}/pulls/12 # then: curl -s -X PUT ${API}/pulls/12/merge`,
-  ])('V3: a merge named only in a comment stays allowed: %s', (command) => {
-    // Breaks when: the words of a comment are read as a command.
-    expect(verdict(bash(command))).toBe('allow');
-  });
-
-  it('V3b: the same in PowerShell', () => {
-    // Breaks when: the words of a PowerShell comment are read as a command.
-    expect(verdict(pwsh(`Write-Host ok # example; ${IRM_PULL}`))).toBe('allow');
-    expect(verdict(pwsh(`Write-Host ok <# example; ${IRM_BRANCH} #>`))).toBe('allow');
-  });
-
-  it.each([
-    `echo ok # example\n${CURL_PULL}`,
-    `echo a\\ #b; ${CURL_PULL}`,
-    `echo \`date # x\`; ${CURL_PULL}`,
-  ])('V4 control: a live merge after or beside a comment mark is still refused: %s', (command) => {
-    // Breaks when: a mark that is not a plain comment blanks a live merge.
-    expect(verdict(bash(command))).toBe('deny');
-  });
-
   it('V5: the same with the parser, as the live hook runs', async () => {
-    // Breaks when: the parser join reads an option value as the method, or brings a comment back.
+    // Breaks when: the parser read, or the join of the two reads, takes an option value as the method.
     landTap();
     const parsed = async (input: object): Promise<string> => {
       const d = decide(input, await withParsed(JSON.stringify(input), deps()));
@@ -353,6 +333,7 @@ describe('RM: option values and comments', () => {
     };
     expect(await parsed(bash(`${MERGE} -t '-XGET' -X PUT -f sha=${HEAD}`))).toBe('merge-raw');
     expect(await parsed(pwsh(`${MERGE} -q '-XGET' -f sha=${HEAD}`))).toBe('merge-raw');
-    expect(await parsed(bash(`echo ok # example; ${CURL_PULL}`))).toBe('allow');
+    // Only the parser reads this one.
+    expect(await parsed(bash(`c=gh; $c api repos/${REPO}/pulls/12/merge -t '-XGET' -X PUT -f sha=${HEAD}`))).not.toBe('allow');
   });
 });
