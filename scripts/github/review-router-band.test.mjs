@@ -857,6 +857,7 @@ test('B74: the Semgrep rule pack, its runner and baselines, and the repo-shape r
 //   a workflow, a ratchet baseline or a scheduled-task file is on no list              -> B81
 //   the new globs catch a neighbour file                                               -> B82
 //   the raise changes a CRITICAL result                                                -> B83
+//   the reader of the config on main forces no band                                    -> B85
 
 test('B80: every tracked non-test file of TRUST_BOUNDARY.tap alone is HIGH or CRITICAL, and a forced one is named', () => {
   const tracked = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
@@ -912,8 +913,8 @@ test('B83: a tap file beside a CRITICAL path stays CRITICAL', () => {
 });
 
 // card prflow-tap-list-land-helpers (Dave 2026-12-22): these two helpers decide whether a land goes on and syncs, so a review:none pick on one must meet Dave's tap
-test('B85: the combined check and the main CI gate of the land step force HIGH', () => {
-  for (const p of ['scripts/github/land-combined-check.mjs', 'scripts/github/land-main-ci.mjs']) {
+test('B85: the combined check, the main CI gate of the land step and the reader of the config on main force HIGH', () => {
+  for (const p of ['scripts/github/land-combined-check.mjs', 'scripts/github/land-main-ci.mjs', 'scripts/github/config-stricter.mjs']) {
     assert.ok(existsSync(path.join(ROOT, p)), `${p} is gone: a renamed helper leaves a dead tap entry`);
     const b = bandOf([p], LIVE);
     assert.equal(b.band, 'HIGH', p);

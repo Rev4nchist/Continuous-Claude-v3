@@ -41,6 +41,7 @@ const FLOOR_FIXED = [
   'scripts/coordination/v710-check.mjs', 'scripts/coordination/seat-facts.mjs', 'scripts/github/lib/stamp-keep*.mjs', 'scripts/github/stamp-keep*.mjs', 'scripts/github/lib/file-lock.mjs',
   'scripts/github/ship-ask.mjs', 'scripts/github/land-decision.mjs', 'scripts/github/pr-checkpoint.mjs', 'scripts/github/pre-pr.mjs',
   'scripts/github/lib/live-card.mjs', // the land step reads the card of a tap with it
+  'scripts/github/config-stricter.mjs', 'scripts/github/lib/cli-run2.mjs', // they say what the config on main allows, and when a paid run 2 needs no tap
   'scripts/github/test-scripts.list', // read by pre-pr.mjs on import; it sets the args of the test-scripts gate (aegis 2)
 ];
 const CONTEXT_BUDGET_INPUT = /^\.claude\/(?:rules-src|templates)\/|(?:^|\/)CLAUDE\.md$/;
