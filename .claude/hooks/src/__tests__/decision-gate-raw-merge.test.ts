@@ -319,18 +319,49 @@ describe('RM: the method of a call', () => {
     `${MERGE} -t '{{.}}' -XGET`,
     `${MERGE} --jq .merged`,
     `${MERGE} -H "Accept: application/json"`,
+    `curl -X GET --request-target /x https://api.github.com/repos/${REPO}/pulls/12/merge`,
   ])('V2 control: a real read with an option value stays allowed: %s', (command) => {
-    // Breaks when: an option and its value count as a write.
+    // Breaks when: an option and its value count as a write, or another curl option counts as --request.
     expect(verdict(bash(command))).toBe('allow');
+    expect(verdict(pwsh(command))).toBe('allow');
+  });
+
+  const parsed = async (input: object): Promise<string> => {
+    const d = decide(input, await withParsed(JSON.stringify(input), deps()));
+    return d.action === 'deny' ? d.pattern : 'allow';
+  };
+
+  it('V6: with the parser, a GET beside a word that is not a literal stays a write', async () => {
+    // Breaks when: a method form that names GET passes a call whose variable can hold a later method.
+    for (const command of [`${MERGE} -iX GET $v`, `v="-X PUT -f sha=${HEAD}"; ${MERGE} -iX GET $v`, `${MERGE} -iXGET $v`]) {
+      expect(await parsed(bash(command)), command).not.toBe('allow');
+    }
+    expect(await parsed(pwsh(`${MERGE} -iX GET $v`))).not.toBe('allow');
+  });
+
+  it.each([
+    `${MERGE} -X GET`,
+    `${MERGE} -iX GET`,
+    `${MERGE} -X GET --jq "$q"`,
+    `${MERGE} --method GET -H "Authorization: token $T"`,
+    `${MERGE} -XGET -H "x: $h"`,
+    `${MERGE} --method=GET --jq "$q"`,
+  ])('V7 control: with the parser, a real GET stays allowed: %s', async (command) => {
+    // Breaks when: the rule for V6 refuses a literal read, or a read with a variable that main passes.
+    expect(await parsed(bash(command))).toBe('allow');
+    expect(await parsed(pwsh(command))).toBe('allow');
+  });
+
+  it('V8: each parser rule has its own row', async () => {
+    // Breaks when: the parser read takes the first method only, or reads -iXPUT as no method.
+    const gh = `c=gh; $c api repos/${REPO}/pulls/12/merge`;
+    expect(await parsed(bash(`${gh} -X GET -X PUT -f sha=${HEAD}`))).not.toBe('allow');
+    expect(await parsed(bash(`${gh} -iXPUT`))).not.toBe('allow');
   });
 
   it('V5: the same with the parser, as the live hook runs', async () => {
     // Breaks when: the parser read, or the join of the two reads, takes an option value as the method.
     landTap();
-    const parsed = async (input: object): Promise<string> => {
-      const d = decide(input, await withParsed(JSON.stringify(input), deps()));
-      return d.action === 'deny' ? d.pattern : 'allow';
-    };
     expect(await parsed(bash(`${MERGE} -t '-XGET' -X PUT -f sha=${HEAD}`))).toBe('merge-raw');
     expect(await parsed(pwsh(`${MERGE} -q '-XGET' -f sha=${HEAD}`))).toBe('merge-raw');
     // Only the parser reads this one.
