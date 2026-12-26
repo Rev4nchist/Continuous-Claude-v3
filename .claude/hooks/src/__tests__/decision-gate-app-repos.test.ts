@@ -2712,4 +2712,53 @@ describe('RM: a raw merge in a covered app folder', () => {
     // Breaks when: every .../merges call is denied, whatever its base.
     expect(passes(bash('gh api repos/acme/app-x/merges -f base=feat -f head=main'))).toBe(true);
   });
+
+  /** The verdict with the parse the built hook makes; the pattern of a deny. */
+  const parsed = async (input: object): Promise<string> => {
+    const d = decide(input, await withParsed(JSON.stringify(input), deps()));
+    return d.action === 'deny' ? d.pattern : 'allow';
+  };
+
+  it('A6: the tap of one app PR does not license a merge in another app repo that only the parser reads', async () => {
+    // Breaks when: the parser join skips a parsed merge because a raw shape holds the same PR number.
+    mergeX();
+    const tail = `pr merge 7 --squash --match-head-commit ${HEAD}`;
+    expect(await parsed(bash(`${CURL}; c=gh; cd /work/app-y && $c ${tail}`))).toBe('land');
+    expect(await parsed(pwsh(`${IRM}; cd /work/app-y; g\`h pr mer\`ge 7 --squash --match-head-commit ${HEAD}`))).toBe('land');
+  });
+
+  it('A7: a raw merge keeps the head that its own request sends', async () => {
+    // Breaks when: the head of another call with the same PR number replaces the head of the raw request.
+    mergeX();
+    const other = `curl -s -X PUT ${PULL} -d '{"sha":"${HEAD2}"}'`;
+    expect(await parsed(bash(`gh pr merge 7 --squash --match-head-commit ${HEAD}; ${other}`))).toBe('land');
+  });
+
+  const STRAY = 'https://api.github.com/repos/acme/stray';
+  const STRAY_PULL = `curl -s -X PUT ${STRAY}/pulls/7/merge -d '{"sha":"${HEAD}"}'`;
+  const STRAY_BRANCH = `curl -s -X POST ${STRAY}/merges -d '{"base":"main","head":"feat"}'`;
+  const IN_APP_Y = 'c=gh; cd /work/app-y && $c pr merge';
+
+  it('A8 control: a raw merge alone passes in a folder with no app entry', async () => {
+    // Breaks when: the gate starts to judge a folder that no app entry covers.
+    expect(await parsed(bash(STRAY_PULL, '/work/stray'))).toBe('allow');
+    expect(await parsed(bash(STRAY_BRANCH, '/work/stray'))).toBe('allow');
+  });
+
+  it.each([
+    ['another head', `${STRAY_PULL}; ${IN_APP_Y} 7 --squash --match-head-commit ${HEAD2}`],
+    ['no head', `${STRAY_PULL}; ${IN_APP_Y} 7 --squash`],
+    ['no PR number', `${STRAY_BRANCH}; ${IN_APP_Y} --squash`],
+  ])('A8: a raw merge allowed there does not hide a parsed merge in a covered app (%s)', async (_case, command) => {
+    // Breaks when: a raw shape stands for a parsed call with the same PR number, or with none.
+    expect(await parsed(bash(command, '/work/stray'))).not.toBe('allow');
+  });
+
+  it('A9: a tapped and pinned app merge whose address holds capitals passes', async () => {
+    // Breaks when: the repo of the address is compared as typed, so the tapped merge is denied as repo-differs.
+    mergeX('acme/mixed-case');
+    const path = 'repos/Acme/Mixed-Case/pulls/7/merge';
+    expect(await parsed(bash(`gh api -X PUT ${path} -f sha=${HEAD}`, '/work/mixed'))).toBe('allow');
+    expect(await parsed(bash(`curl -s -X PUT https://api.github.com/${path} -d '{"sha":"${HEAD}"}'`, '/work/mixed'))).toBe('allow');
+  });
 });
