@@ -382,7 +382,11 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
   // A busy computer, made: every read of the clock is 3 s later than the last one, so each budget of the gate is soon gone.
   const busy = path.join(slowDir, 'busy.cjs');
   writeFileSync(busy, 'const real = Date.now; let jump = 0;\nDate.now = () => real() + (jump += 3000);\n');
-  assert.equal(denied([['ship', tree]], gate, () => ['--require', busy]), false, 'on a busy computer a ship tap still opens the push');
+  assert.equal(denied([['ship', tree]], gate, () => ['--require', busy]), false, 'the calm preload replaces a fast clock, so a busy computer decides no rule row');
+  // A gate whose worker breaks answers {} and logs one row. That answer is no "allowed" of a rule.
+  const crash = path.join(slowDir, 'crash.cjs');
+  writeFileSync(crash, "if (!require('node:worker_threads').isMainThread) throw new Error('made crash of the worker');\n");
+  assert.throws(() => denied([['ship', tree]], gate, () => ['--require', crash]), /the gate broke/, 'a gate that crashes is no "allowed"');
   assert.throws(() => denied([['ship', tree]], path.join(repo, 'no-gate.mjs')), /the gate did not run/, 'a gate that is not there is no "allowed"');
   assert.equal(denied([['ship', tree]]), false, 'control: a ship tap for this tree opens the push');
   assert.equal(denied([]), true, 'control: no tap');
