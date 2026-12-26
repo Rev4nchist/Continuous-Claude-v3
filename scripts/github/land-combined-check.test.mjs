@@ -996,3 +996,115 @@ test('C79: the retry line holds the test name with no colour code, no line end a
   assert.match(out.message, /passed only on a retry: .*flaky one/);
   assert.doesNotMatch(out.message, /[\x00-\x1f\x7f]|steady one/);
 });
+
+// Card faster-test-runs: a changed test that makes a scratch database got CI's dead address, died in its before step, and node said "fail 0, cancelled 36".
+const DEAD = 'postgresql://127.0.0.1:1/none';
+const dbStub = (body) => `import '../coordination/scratch-db.mjs';\nimport { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('db', () => { ${body} });\n`;
+const nodeRuns = (files) => {
+  const tree = treeWith({ 'scripts/coordination/scratch-db.mjs': 'export const stub = 1;\n', ...files });
+  const checks = defaultChecks(Object.keys(files), tree, { which: STUB_WHICH }).filter((c) => /node --test/.test(c.name));
+  return checks.map((c) => ({ ...c, ...helper.runOne(c, 60, { NODE_TEST_CONTEXT: undefined }), name: c.name, argv: c.argv }));
+};
+
+// The server part comes from the address of the process that plans the checks: a known one here, so a wrong host or port cannot pass.
+const withMachineUrl = (url, fn) => {
+  const had = process.env.CONTINUOUS_CLAUDE_DB_URL;
+  process.env.CONTINUOUS_CLAUDE_DB_URL = url;
+  try { return fn(); } finally { if (had === undefined) delete process.env.CONTINUOUS_CLAUDE_DB_URL; else process.env.CONTINUOUS_CLAUDE_DB_URL = had; }
+};
+const LOCAL_URL = 'postgresql://u@127.0.0.1:6543/x';
+
+test('C80: a changed test that imports scratch-db gets the database address of this machine, and every other test keeps the dead one', () => {
+  const runs = withMachineUrl(LOCAL_URL, () => nodeRuns({
+    'scripts/x/db.test.mjs': dbStub(`assert.notEqual(process.env.CONTINUOUS_CLAUDE_DB_URL, '${DEAD}');`),
+    'scripts/x/plain.test.mjs': `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('plain', () => assert.equal(process.env.CONTINUOUS_CLAUDE_DB_URL, '${DEAD}'));\n`,
+  }));
+  assert.deepEqual(runs.map((r) => [r.argv.filter((a) => a.endsWith('.test.mjs')).join(), r.ok]), [['scripts/x/plain.test.mjs', true], ['scripts/x/db.test.mjs', true]], JSON.stringify(runs.map((r) => r.tail)));
+});
+
+const URL_KEYS = ['OPC_POSTGRES_URL', 'CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'POSTGRES_URL', 'AGENTIC_OS_DATABASE_URL', 'AGENTICA_POSTGRES_URL'];
+
+test('C83: the address of a test with a database names the server of this machine and a database that does not exist, never the live one', () => {
+  const body = `for (const k of ${JSON.stringify(URL_KEYS)}) { const u = new URL(process.env[k]); assert.equal(u.host + u.pathname + u.search, "127.0.0.1:6543/no_live_database", k); } assert.equal(process.env.PGDATABASE + " " + process.env.PGHOST + " " + process.env.PGPORT + " " + process.env.HF_HUB_OFFLINE, "no_live_database 127.0.0.1 1 1");`;
+  const [run] = withMachineUrl('postgresql://u@127.0.0.1:6543/continuous_claude?dbname=continuous_claude', () => nodeRuns({ 'scripts/x/db.test.mjs': dbStub(body) }));
+  assert.equal(run.ok, true, run.tail);
+});
+
+test('C84: a test that only names the import in a comment or a string keeps the dead address', () => {
+  const [run] = nodeRuns({ 'scripts/x/text.test.mjs': `// import '../coordination/scratch-db.mjs';\nimport { test } from 'node:test';\nimport assert from 'node:assert/strict';\nconst sample = "import '../coordination/scratch-db.mjs';";\ntest('text', () => assert.equal(process.env.CONTINUOUS_CLAUDE_DB_URL, '${DEAD}', sample));\n` });
+  assert.equal(run.name, 'node --test on changed tests');
+  assert.equal(run.ok, true, run.tail);
+});
+
+// The stated limit: only a direct import is seen. Through a helper the test keeps the dead address, and the refusal must still name it.
+test('C85: a test that reaches scratch-db through a helper gets the dead address, and the refusal names the test file', () => {
+  const tree = treeWith({
+    'scripts/coordination/scratch-db.mjs': 'export const stub = 1;\n',
+    'scripts/x/helper.mjs': `import '../coordination/scratch-db.mjs';\nexport const connect = () => { if (process.env.CONTINUOUS_CLAUDE_DB_URL === '${DEAD}') throw new Error('connect ECONNREFUSED 127.0.0.1:1'); };\n`,
+    'scripts/x/ok.test.mjs': "import { test } from 'node:test';\ntest('ok', () => {});\n",
+    'scripts/x/via.test.mjs': "import { describe, it, before } from 'node:test';\nimport { connect } from './helper.mjs';\ndescribe('s', () => { before(() => connect()); it('a', () => {}); });\n",
+  });
+  const [check] = defaultChecks(['scripts/x/ok.test.mjs', 'scripts/x/via.test.mjs'], tree, { which: STUB_WHICH }).filter((c) => /node --test/.test(c.name));
+  const run = helper.runOne(check, 60, { NODE_TEST_CONTEXT: undefined });
+  assert.equal(check.name, 'node --test on changed tests');
+  assert.equal(run.ok, false);
+  assert.match(run.tail, /scripts\/x\/via\.test\.mjs/);
+  assert.doesNotMatch(run.tail, /ok\.test\.mjs/);
+});
+
+test('C81: when the database does not answer, the refusal names the file and says that it needs a database', () => {
+  const [run] = withMachineUrl(LOCAL_URL, () => nodeRuns({ 'scripts/x/db.test.mjs': dbStub(`throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' });`) }));
+  assert.equal(run.ok, false);
+  assert.match(run.tail, /needs a database.*scripts\/x\/db\.test\.mjs/);
+});
+
+test('C82: cancelled tests are named by their file, not only counted', () => {
+  const [run] = nodeRuns({
+    'scripts/x/plain.test.mjs': "import { describe, it, before } from 'node:test';\ndescribe('s', () => { before(() => { throw new Error('boom'); }); it('a', () => {}); });\n",
+    'scripts/y/plain.test.mjs': "import { test } from 'node:test';\ntest('fine', () => {});\n",
+  });
+  assert.equal(run.ok, false);
+  assert.match(run.tail, /scripts\/x\/plain\.test\.mjs/);
+  assert.doesNotMatch(run.tail, /scripts\/y\//);
+});
+
+test('C86: each form of a real import counts, and a file that only ends like scratch-db does not', () => {
+  const groups = (line) => {
+    const tree = treeWith({ 'scripts/x/form.test.mjs': `${line}\n` });
+    return withMachineUrl(LOCAL_URL, () => defaultChecks(['scripts/x/form.test.mjs'], tree, { which: STUB_WHICH })).filter((c) => /node --test/.test(c.name)).map((c) => c.name);
+  };
+  const withDb = ['node --test on changed tests with a database'];
+  for (const line of [
+    "import {\n  assertScratchUrl,\n} from '../coordination/scratch-db.mjs';",
+    "import {\n  assertScratchUrl } from '../coordination/scratch-db.mjs';",
+    "const m = await import('../coordination/scratch-db.mjs');",
+    "var m = await import('./scratch-db.mjs');",
+  ]) assert.deepEqual(groups(line), withDb, line);
+  assert.deepEqual(groups("import '../x/fake-scratch-db.mjs';"), ['node --test on changed tests']);
+});
+
+test('C87: an address on another machine is not given to a test', () => {
+  const [run] = withMachineUrl('postgresql://u@db.example.test:5432/x', () => nodeRuns({ 'scripts/x/db.test.mjs': dbStub(`assert.equal(process.env.CONTINUOUS_CLAUDE_DB_URL, '${DEAD}');`) }));
+  assert.equal(run.name, 'node --test on changed tests');
+  assert.equal(run.ok, true, run.tail);
+});
+
+test('C88: an address with no port names port 5432, because PGPORT stays dead and pg would take it from there', () => {
+  const [run] = withMachineUrl('postgresql://u@127.0.0.1/continuous_claude', () => nodeRuns({ 'scripts/x/db.test.mjs': dbStub("assert.equal(new URL(process.env.CONTINUOUS_CLAUDE_DB_URL).port, '5432');") }));
+  assert.equal(run.ok, true, run.tail);
+});
+
+test('C89: an address that cannot be read is not given out, and it does not stop the plan', () => {
+  const [run] = withMachineUrl('not a url', () => nodeRuns({ 'scripts/x/db.test.mjs': dbStub(`assert.equal(process.env.CONTINUOUS_CLAUDE_DB_URL, '${DEAD}');`) }));
+  assert.equal(run.name, 'node --test on changed tests');
+  assert.equal(run.ok, true, run.tail);
+});
+
+test('C90: a file whose path ends like a failed file is not named with it', () => {
+  const [run] = nodeRuns({
+    'scripts/x/a.test.mjs': "import { test } from 'node:test';\ntest('fine', () => {});\n",
+    '.claude/scripts/x/a.test.mjs': "import { test } from 'node:test';\ntest('broken', () => { throw new Error('boom'); });\n",
+  });
+  assert.equal(run.ok, false);
+  assert.match(run.tail, /: \.claude\/scripts\/x\/a\.test\.mjs( \||$)/);
+});
