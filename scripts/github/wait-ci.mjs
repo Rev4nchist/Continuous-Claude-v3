@@ -12,6 +12,7 @@
  *   exit 0   READY. One line on stdout: `wait-ci: PR <n> READY at <head7>`.
  *   exit 1   a check ended failed (failure, cancelled, timed_out, action_required, startup_failure, stale). One line on stdout names it.
  *            A pending or queued check, an open thread, a proof problem and a new head are not failures: the wait goes on.
+ *   exit 3   the PR is a draft and its checks passed. One line on stdout. A draft is never READY, so more waiting brings nothing.
  *   exit 75  no READY in the time limit. One line on stderr.
  *   exit 2   a usage error (before any read), or the read broke 3 times in a row (the error text is on stderr).
  * It prints no body, takes no lock and writes nothing.
@@ -34,6 +35,10 @@ const USAGE = 'usage: wait-ci.mjs <pr> [--timeout N] [--repo owner/name] (N is a
 
 /** A check that ended in one of these states is a failure. A check that is queued or in progress is not. */
 const FAILED_CHECK = /^check "(.+)" is completed\/(failure|cancelled|timed_out|action_required|startup_failure|stale)$/;
+
+/** The starts of the review-status reasons (evaluate() in review-status.mjs) that say CI is not green yet: a check or status, a missing or
+ *  skipped required job, no CI at all. A new CI reason there needs its start here. */
+const CI_OPEN = /^(check "|status "|required checks |base branch |no app contract |CodeRabbit status ")/;
 
 const testEnvOn = (env) => env.WAIT_CI_ALLOW_ENV === '1';
 
@@ -78,18 +83,21 @@ export function parseArgs(argv) {
 }
 
 /**
- * Maps one answer of review-status to a kind: ready, failed, wait or error. Pure.
+ * Maps one answer of review-status to a kind: ready, failed, draft, wait or error. Pure.
  * Exit 0 counts as READY only with `ready: true` in the JSON. A silent exit 0, an unknown exit code or a bad JSON is an error, never "wait".
+ * `draft` is a draft with no reason that leaves CI open: a draft is never READY, so the wait ends there.
  */
 export function classify({ code, json, stderr = '' }) {
   const text = String(stderr || '').trim().split('\n')[0] || `review-status exit ${code}`;
   if (code === 0) return json && json.ready === true ? { kind: 'ready', head: json.headShort } : { kind: 'error', text: `review-status exit 0 without ready: true (${text})` };
   if (code === 1 && json && typeof json === 'object' && json.ready !== true) {
-    for (const reason of Array.isArray(json.reasons) ? json.reasons : []) {
-      const m = FAILED_CHECK.exec(String(reason));
+    const reasons = Array.isArray(json.reasons) ? json.reasons.map(String) : null;
+    for (const reason of reasons ?? []) {
+      const m = FAILED_CHECK.exec(reason);
       if (m) return { kind: 'failed', head: json.headShort, check: m[1] };
     }
-    return { kind: 'wait', head: json.headShort };
+    const green = json.isDraft === true && reasons !== null && !reasons.some((r) => CI_OPEN.test(r));
+    return { kind: green ? 'draft' : 'wait', head: json.headShort };
   }
   return { kind: 'error', text };
 }
@@ -131,6 +139,7 @@ export async function waitForReady({ pr, timeoutS, poll, sleep, now, step, say =
       if (k.head && lastHead && k.head !== lastHead) say(`wait-ci: new head ${k.head}; an earlier READY is void`);
       if (k.head) lastHead = k.head;
       if (k.kind === 'ready') return { exit: 0, out: `wait-ci: PR ${pr} READY at ${k.head}`, err: '' };
+      if (k.kind === 'draft') return { exit: 3, out: `wait-ci: PR ${pr} DRAFT with green checks at ${k.head} (a draft is never READY)`, err: '' };
       if (k.kind === 'failed') return { exit: 1, out: `wait-ci: PR ${pr} FAILED check "${k.check}" at ${k.head}`, err: '' };
     }
     const left = timeoutS * 1000 - (now() - start);

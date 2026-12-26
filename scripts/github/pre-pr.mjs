@@ -598,8 +598,8 @@ export const SURFACES = [
     // scripts/**/*-probe.mjs: probe-scratch-guard.test.mjs (T2, T3) scans every probe under scripts/, not only coordination.
     globs: ['scripts/coordination/**', 'scripts/**/*-probe.mjs', '.claude/scripts/lane.mjs', 'docker/init-schema.sql', 'apps/agentic-os/drizzle/**'],
     gates: [
-      // 10 min: alone at load 34-42 it took 321 s on clean main and 346.5 s on a card (gate-timing-2026-12-09.log), against the old 5 min.
-      { id: 'coordination-tests', cmd: 'node', args: ['--test', ...COORDINATION_TESTS.map(coordTest)], cwd: '.', timeoutMs: 10 * MIN },
+      // 25 min: it took 214-346 s on 12-09 to 12-23, then passed 10 min on 12-25 with one stopwatch row red (HB9). It waits on v710-check.test.mjs, row after row.
+      { id: 'coordination-tests', cmd: 'node', args: ['--test', ...COORDINATION_TESTS.map(coordTest)], cwd: '.', timeoutMs: 25 * MIN },
       // Step 2b. Their own gate ids: test CO1 compares the coordination-* gates with the plain file names of CI job coordination-db.
       { id: 'drill-tests', cmd: 'node', args: ['--test', ...COORD_DRILL_TESTS], cwd: '.', timeoutMs: 5 * MIN },
       { id: 'dash-export-db-test', cmd: 'node', args: ['--test', 'scripts/coordination/export-dash-data.db.test.mjs'], cwd: '.', timeoutMs: 5 * MIN },
@@ -1312,9 +1312,25 @@ function locationPath(raw, root) {
  * not failures of their own.
  */
 export function failingTestsOf(output, root) {
+  return failedRows(output, root).map((r) => r.name).filter((n, i, all) => all.indexOf(n) === i);
+}
+
+/** The first lines of the `error:` entry of a TAP block, or ''. */
+function errorOf(block) {
+  const at = block.findIndex((l) => /^\s*error:/.test(l));
+  if (at < 0) return '';
+  const first = block[at].replace(/^\s*error:\s*/, '');
+  if (!/^\|-?$/.test(first)) return first;
+  const indent = block[at].search(/\S/);
+  const end = block.findIndex((l, i) => i > at && l.trim() !== '' && l.search(/\S/) <= indent);
+  return block.slice(at + 1, end === -1 ? undefined : end).map((l) => l.trim()).filter(Boolean).slice(0, 5).join(' / ');
+}
+
+/** Each failed row of an output: its name, as failingTestsOf gives it, and the start of its error text ('' for vitest). */
+function failedRows(output, root) {
   const lines = String(output ?? '').split(/\r?\n/);
-  const names = [];
-  const add = (name) => { if (!names.includes(name)) names.push(name); };
+  const rows = [];
+  const add = (name, error = '') => { rows.push({ name, error }); };
   lines.forEach((line, i) => {
     const v = VITEST_FAIL.exec(line);
     if (v) return add(`${v[2]} (${v[1]})`);
@@ -1326,9 +1342,9 @@ export function failingTestsOf(output, root) {
     const block = lines.slice(i + 1, end === -1 ? undefined : end);
     if (block.some((l) => /failureType:\s*'subtestsFailed'/.test(l))) return undefined;
     const loc = block.map((l) => TAP_LOCATION.exec(l)).find(Boolean);
-    return add(loc ? `${t[1]} (${locationPath(loc[1], root)}:${loc[2]})` : t[1]);
+    return add(loc ? `${t[1]} (${locationPath(loc[1], root)}:${loc[2]})` : t[1], errorOf(block));
   });
-  return names;
+  return rows;
 }
 
 /** The notes of a FAIL gate: the failing tests (or the line that says none was found), then the last 12 output lines. */
@@ -1336,7 +1352,9 @@ export function failNotes(clean, root) {
   const names = failingTestsOf(clean, root);
   const more = names.length > FAILING_NAMES_CAP ? [`... ${names.length - FAILING_NAMES_CAP} more failing tests`] : [];
   const head = names.length === 0 ? ['no failing test line found', ...lastTestFileNote(clean, root)] : [...names.slice(0, FAILING_NAMES_CAP).map((n) => `failing: ${n}`), ...more];
-  return [...head, ...clean.split(/\r?\n/).filter(Boolean).slice(-12)];
+  // The run log keeps only the two ends of a long output, so the error text of a failed row stands here too.
+  const errors = failedRows(clean, root).filter((r) => r.error).slice(0, 3).map((r) => `error: ${r.name}: ${r.error}`.slice(0, 500));
+  return [...head, ...errors, ...clean.split(/\r?\n/).filter(Boolean).slice(-12)];
 }
 
 /** Card pre-pr-merge-main: a gate FAIL with no "not ok" line (the "1 of 1574" flake) still names the last test file its output mentions, if any. */
