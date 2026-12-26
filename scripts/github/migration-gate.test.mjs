@@ -20,6 +20,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -69,7 +70,10 @@ describe('the script against a git repo and a scratch database', () => {
   const git = (...args) => execFileSync('git', ['-C', st.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args],
     { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const put = (rel, text) => { const f = path.join(st.repo, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
-  const journal = (n) => JSON.stringify({ version: '7', dialect: 'postgresql', entries: Array.from({ length: n }, (_, i) => ({ idx: i, tag: i === 4 ? '0004_per_project_lanes' : `000${i}_m` })) });
+  const journal = (n) => JSON.stringify({ version: '7', dialect: 'postgresql', entries: Array.from({ length: n }, (_, i) => ({ idx: i, tag: i === 4 ? '0004_per_project_lanes' : `000${i}_m`, when: 100 + i })) });
+  const sha = (text) => createHash('sha256').update(text).digest('hex');
+  // The rows drizzle writes: the sha256 of the file text as it was on disk at apply time, and the journal `when`.
+  const SQL = ['-- m0\n', '-- m1\n', '-- m2\n', '-- m3\n', '-- 0004\n', '-- 0005\n'];
   const gate = (head, env = {}, extra = []) => {
     const e = { ...process.env, CONTINUOUS_CLAUDE_DB_URL: st.url, DATABASE_URL: st.url, OPC_POSTGRES_URL: st.url, ...env };
     for (const k of ['CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'OPC_POSTGRES_URL']) assertScratchUrl(e[k]);
@@ -78,7 +82,7 @@ describe('the script against a git repo and a scratch database', () => {
   };
   const rows = async (n) => {
     await st.db.query('DELETE FROM agentic_os.__migrations');
-    for (let i = 0; i < n; i++) await st.db.query('INSERT INTO agentic_os.__migrations (hash, created_at) VALUES ($1,$2)', [`h${i}`, i]);
+    for (let i = 0; i < n; i++) await st.db.query('INSERT INTO agentic_os.__migrations (hash, created_at) VALUES ($1,$2)', [sha(SQL[i]), 100 + i]);
   };
   const unreachable = 'postgresql://claude:x@127.0.0.1:1/lanes_pr1_unreachable';
   const heads = {};
@@ -101,6 +105,7 @@ describe('the script against a git repo and a scratch database', () => {
     git('config', `url.${st.repo.replaceAll('\\', '/')}.insteadOf`, CCV3_URL);
     for (let i = 0; i < 4; i++) put(`apps/agentic-os/drizzle/000${i}_m.sql`, `-- m${i}\n`);
     put('apps/agentic-os/drizzle/meta/_journal.json', journal(4));
+    put('apps/agentic-os/drizzle/0001_down.sql', '-- undo 1\n');
     put('README.md', 'x\n');
     git('add', '-A');
     git('commit', '-q', '--no-verify', '-m', 'main');
@@ -140,6 +145,49 @@ describe('the script against a git repo and a scratch database', () => {
     git('add', '-A');
     git('commit', '-q', '--no-verify', '-m', 'rename 0000 to 0004');
     heads.rename = git('rev-parse', 'HEAD');
+    // A PR that changes an old migration, and one that deletes an old migration.
+    const oneChange = (name, change) => {
+      git('switch', '-q', 'main');
+      git('switch', '-q', '-c', name);
+      change();
+      git('add', '-A');
+      git('commit', '-q', '--no-verify', '-m', name);
+      return git('rev-parse', 'HEAD');
+    };
+    heads.editedOld = oneChange('pr-edit-old', () => put('apps/agentic-os/drizzle/0001_m.sql', '-- changed\n'));
+    heads.deletedOld = oneChange('pr-delete-old', () => fs.rmSync(path.join(st.repo, 'apps/agentic-os/drizzle/0001_m.sql')));
+    // Journal edits: drizzle runs what the journal lists, so a PR can change what runs with no new .sql file.
+    const journalOf = (change) => () => {
+      const doc = JSON.parse(journal(4));
+      change(doc.entries);
+      put('apps/agentic-os/drizzle/meta/_journal.json', JSON.stringify(doc));
+    };
+    heads.listsDown = oneChange('pr-lists-down', journalOf((e) => e.push({ idx: 4, tag: '0001_down', when: 104 })));
+    heads.movedWhen = oneChange('pr-moved-when', journalOf((e) => { e[1].when = 900; }));
+    heads.droppedEntry = oneChange('pr-dropped-entry', journalOf((e) => e.splice(1, 1)));
+    heads.badTag = oneChange('pr-bad-tag', journalOf((e) => e.push({ idx: 4, tag: '../x', when: 104 })));
+    heads.listedTwice = oneChange('pr-listed-twice', journalOf((e) => e.push({ idx: 4, tag: '0001_m', when: 900 })));
+    heads.mixed = oneChange('pr-mixed-endings', () => {
+      put('.gitattributes', '*.sql -text\n');
+      put('apps/agentic-os/drizzle/0004_per_project_lanes.sql', '-- 0004\r\n-- more\n');
+      put('apps/agentic-os/drizzle/meta/_journal.json', journal(5));
+    });
+    // Built with no checkout: a Windows folder cannot hold 0001_m.sql and 0001_M.sql at once.
+    git('switch', '-q', 'main');
+    const blob = git('rev-parse', 'main:apps/agentic-os/drizzle/0002_m.sql');
+    git('update-index', '--add', '--cacheinfo', `100644,${blob},apps/agentic-os/drizzle/0001_M.sql`);
+    heads.otherCase = git('commit-tree', git('write-tree'), '-p', 'main', '-m', 'the same name in another case');
+    git('reset', '-q');
+    heads.hyphen = oneChange('pr-hyphen', () => {
+      put('apps/agentic-os/drizzle/0004_add-col.sql', '-- 0004\n');
+      journalOf((e) => e.push({ idx: 4, tag: '0004_add-col', when: 104 }))();
+    });
+    heads.editedDown = oneChange('pr-edit-down',() => put('apps/agentic-os/drizzle/0001_down.sql', '-- undo 1, again\n'));
+    heads.two = oneChange('pr-two', () => {
+      put('apps/agentic-os/drizzle/0004_per_project_lanes.sql', '-- 0004\n');
+      put('apps/agentic-os/drizzle/0005_m.sql', '-- 0005\n');
+      put('apps/agentic-os/drizzle/meta/_journal.json', journal(6));
+    });
   });
 
   after(async () => {
@@ -163,6 +211,119 @@ describe('the script against a git repo and a scratch database', () => {
     const r = gate(heads.mig);
     assert.equal(r.code, 0, r.all);
     assert.match(r.out, /0004_per_project_lanes is applied/);
+  });
+
+  it('refuses when the row count matches but the PR migration is not among the applied rows', async () => {
+    await rows(4);
+    await st.db.query('INSERT INTO agentic_os.__migrations (hash, created_at) VALUES ($1,$2)', [sha('-- another migration\n'), 104]);
+    const r = gate(heads.mig);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /not applied: 0004_per_project_lanes/);
+  });
+
+  it('passes a migration that was applied with Windows line endings', async () => {
+    await rows(4);
+    await st.db.query('INSERT INTO agentic_os.__migrations (hash, created_at) VALUES ($1,$2)', [sha('-- 0004\r\n'), 104]);
+    const r = gate(heads.mig);
+    assert.equal(r.code, 0, r.all);
+  });
+
+  it('refuses a PR that changes a migration that exists, with no question to the database', () => {
+    const r = gate(heads.editedOld, { CONTINUOUS_CLAUDE_DB_URL: unreachable, DATABASE_URL: unreachable, OPC_POSTGRES_URL: unreachable });
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /changes or deletes a migration/);
+    assert.match(r.out, /0001_m\.sql/);
+  });
+
+  it('refuses a PR that deletes a migration that exists', () => {
+    const r = gate(heads.deletedOld, { CONTINUOUS_CLAUDE_DB_URL: unreachable, DATABASE_URL: unreachable, OPC_POSTGRES_URL: unreachable });
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /changes or deletes a migration/);
+  });
+
+  const down = () => ({ CONTINUOUS_CLAUDE_DB_URL: unreachable, DATABASE_URL: unreachable, OPC_POSTGRES_URL: unreachable });
+
+  it('a journal that newly lists a file already on main asks for that file in the database', () => {
+    const r = gate(heads.listsDown, down());
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /cannot verify migrations; refusing/);
+    assert.match(r.out, /0001_down/);
+  });
+
+  it('refuses a PR that moves the time of an old journal entry, or drops one', () => {
+    for (const head of [heads.movedWhen, heads.droppedEntry]) {
+      const r = gate(head, down());
+      assert.equal(r.code, 1, r.all);
+      assert.match(r.out, /changes or deletes a migration/);
+      assert.match(r.out, /0001_m/);
+    }
+  });
+
+  it('refuses a journal tag that is not a plain migration name', () => {
+    const r = gate(heads.badTag, down());
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /refusing/);
+  });
+
+  it('refuses a journal that lists an old migration a second time, because drizzle would run it again', () => {
+    const r = gate(heads.listedTwice, down());
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /0001_m twice/);
+  });
+
+  it('takes a migration name with a hyphen, as drizzle-kit writes it', () => {
+    const r = gate(heads.hyphen, down());
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /cannot verify migrations; refusing\. The PR adds 0004_add-col/);
+  });
+
+  it('passes an applied migration whose file holds both kinds of line ending', async () => {
+    await rows(4);
+    await st.db.query('INSERT INTO agentic_os.__migrations (hash, created_at) VALUES ($1,$2)', [sha('-- 0004\r\n-- more\n'), 104]);
+    const r = gate(heads.mixed);
+    assert.equal(r.code, 0, r.all);
+  });
+
+  it('refuses a new file that differs from a listed migration only in the case of its name', () => {
+    const r = gate(heads.otherCase, down());
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /changes or deletes a migration/);
+    assert.match(r.out, /0001_M\.sql/);
+  });
+
+  it('a changed down file that no journal lists passes with no database', () => {
+    const r = gate(heads.editedDown, down());
+    assert.equal(r.code, 0, r.all);
+  });
+
+  it('refuses when one of two new migrations is not applied', async () => {
+    await rows(5);
+    await st.db.query('INSERT INTO agentic_os.__migrations (hash, created_at) VALUES ($1,$2)', [sha('-- other\n'), 105]);
+    const r = gate(heads.two);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /not applied: 0005_m\./);
+  });
+
+  it('refuses a row with the right text and another journal time', async () => {
+    await rows(4);
+    await st.db.query('INSERT INTO agentic_os.__migrations (hash, created_at) VALUES ($1,$2)', [sha('-- 0004\n'), 999]);
+    const r = gate(heads.mig);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /not applied/);
+  });
+
+  it('reads the remote base, so a local main that already holds the PR hides nothing', () => {
+    const before = git('rev-parse', 'main');
+    git('update-ref', 'refs/remotes/fork/main', before);
+    git('update-ref', 'refs/heads/main', heads.editedOld);
+    try {
+      const r = gate(heads.editedOld, down());
+      assert.equal(r.code, 1, r.all);
+      assert.match(r.out, /changes or deletes a migration/);
+    } finally {
+      git('update-ref', 'refs/heads/main', before);
+      git('update-ref', '-d', 'refs/remotes/fork/main');
+    }
   });
 
   it('refuses a PR that adds a migration when the database is unreachable', () => {
@@ -200,10 +361,11 @@ describe('the script against a git repo and a scratch database', () => {
     assert.match(r.out, /journal/);
   });
 
-  it('a migration that git reports as a rename still counts as added (an unreachable database refuses it)', () => {
+  it('a migration that git reports as a rename counts as added, and the delete of the old file is refused', () => {
+    assert.deepEqual(MG.readPrFacts({ head: heads.rename, repoPath: st.repo }).newMigrations, ['0004_per_project_lanes']);
     const r = gate(heads.rename, { CONTINUOUS_CLAUDE_DB_URL: unreachable, DATABASE_URL: unreachable, OPC_POSTGRES_URL: unreachable });
     assert.equal(r.code, 1, r.all);
-    assert.match(r.out, /cannot verify migrations; refusing/);
+    assert.match(r.out, /changes or deletes a migration/);
   });
 
   it('refuses a head that is not in the repo', () => {

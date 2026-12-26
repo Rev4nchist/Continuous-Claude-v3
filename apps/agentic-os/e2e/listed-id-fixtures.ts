@@ -33,6 +33,9 @@ export const TEXTS: { label: string; text: string; masks: boolean }[] = [
   { label: 'upper case sha', text: `head ${SHA.toUpperCase()} pushed`, masks: true },
   { label: 'sha inside a hex run over 40', text: `blob ${SHA}ffff end`, masks: true },
   { label: 'word id, upper case', text: `see ${WORD_ID.toUpperCase()} now`, masks: true },
+  { label: 'word id after a colon', text: `see:${WORD_ID} now`, masks: true },
+  { label: 'word id before a colon', text: `${WORD_ID}: open`, masks: true },
+  { label: 'key after a number and a colon', text: `ref:7:${KEY} open`, masks: true },
   { label: 'word id with the Kelvin sign', text: `see IC_Kwmade now`, masks: true },
   { label: 'fullwidth digits after #', text: `landed in #${[...PR].map((d) => String.fromCharCode(d.charCodeAt(0) + 0xfee0)).join('')} today`, masks: true },
   { label: 'zero-width mark inside the number', text: `see PR ${PR.slice(0, 2)}​${PR.slice(2)} now`, masks: true },
@@ -51,8 +54,8 @@ export const TEXTS: { label: string; text: string; masks: boolean }[] = [
   { label: 'empty text', text: '', masks: false },
 ];
 
-export type TreeKind = 'good' | 'absent' | 'bad-json' | 'no-config' | 'empty' | 'excluded-all' | 'gold-missing' | 'gold-broken' | 'gold-wrong-shape';
-export const TREE_KINDS: TreeKind[] = ['good', 'absent', 'bad-json', 'no-config', 'empty', 'excluded-all', 'gold-missing', 'gold-broken', 'gold-wrong-shape'];
+export type TreeKind = 'good' | 'absent' | 'bad-json' | 'no-config' | 'empty' | 'excluded-all' | 'no-findings' | 'renamed-id' | 'gold-missing' | 'gold-broken' | 'gold-wrong-shape';
+export const TREE_KINDS: TreeKind[] = ['good', 'absent', 'bad-json', 'no-config', 'empty', 'excluded-all', 'no-findings', 'renamed-id', 'gold-missing', 'gold-broken', 'gold-wrong-shape'];
 
 const goldRows = [{ target: { pr: GOLD_PR }, head: GOLD_SHA }];
 
@@ -64,7 +67,9 @@ export function makeTree(kind: TreeKind, rel: { dataset: string; config: string;
   const files = new Map<string, string>();
   const dirs = new Map<string, string[]>();
   const at = (r: string) => `${root}/${r}`;
-  const dataset = kind === 'empty' ? { prs: [], findings: [] } : DS;
+  const renamed = { prs: DS.prs, findings: [{ pr: Number(PR), commentId: Number(COMMENT), round: SHA }] };
+  const shapes: Partial<Record<TreeKind, unknown>> = { empty: { prs: [], findings: [] }, 'no-findings': { prs: DS.prs, findings: [] }, 'renamed-id': renamed };
+  const dataset = shapes[kind] ?? DS;
   const config = kind === 'excluded-all' ? { holdoutExclude: [Number(PR)] } : {};
   if (kind !== 'absent') files.set(at(rel.dataset), kind === 'bad-json' ? '{ not json' : JSON.stringify(dataset));
   if (kind !== 'absent' && kind !== 'no-config') files.set(at(rel.config), JSON.stringify(config));

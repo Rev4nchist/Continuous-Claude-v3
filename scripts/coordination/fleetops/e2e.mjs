@@ -59,7 +59,7 @@ function renderFixture(dir) {
   const root = join(tmpdir(), `fleetops-e2e-root-${process.pid}`);
   mkdirSync(join(root, '.claudedocs'), { recursive: true });
   mkdirSync(join(root, 'scripts', 'eval', 'review-eval'), { recursive: true });
-  writeFileSync(join(root, '.claudedocs', '2026-11-01-pr-review-dataset.json'), JSON.stringify({ prs: [{ pr: 4242 }], findings: [{ pr: 4242, round: 'abc1234def' }] }));
+  writeFileSync(join(root, '.claudedocs', '2026-11-01-pr-review-dataset.json'), JSON.stringify({ prs: [{ pr: 4242 }], findings: [{ pr: 4242, comment_id: 9000000123, round: 'abc1234def' }] }));
   writeFileSync(join(root, 'scripts', 'eval', 'review-eval', 'config.json'), '{}');
   try {
     const r = spawnSync(process.execPath, [join(COORD, 'fleetops-html.mjs'), join(COORD, 'fixtures', 'fleetops-mini'), '--out', dir, '--ids-root', root], { encoding: 'utf8' });

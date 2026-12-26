@@ -3,7 +3,7 @@
  *
  * A COPY, like src/server/sources/redact.ts: scripts/coordination/board-mask.mjs and scripts/github/lib/holdout-ids.mjs sit outside
  * apps/agentic-os, so Next and tsc cannot import them. What is copied: the matcher (countIdsIn), the id list rules (holdoutIdsOf, goldIdsOf,
- * checkGoldShape), the mask (maskListed) and its field rule (maskString: maskText, every view of the text). The copy has no id in it. The list is
+ * checkGoldShape, checkHoldoutShape), the mask (maskListed) and its field rule (maskString: maskText, every view of the text). The copy has no id in it. The list is
  * read at run time (src/server/sources/listed-ids.ts) from the same files as readIdList.
  *
  * DRIFT: e2e/listed-id-drift.spec.ts imports both originals, read only, and fails when this copy and they differ in a file name, the token,
@@ -84,6 +84,25 @@ export function checkGoldShape(files: any): string[] {
   return ids;
 }
 
+/** The shape check of the holdout input (holdout-ids.mjs): throws one fixed text, never a value. */
+export function checkHoldoutShape(ds: any, cfg: any): void {
+  const bad = (): never => {
+    throw new Error('the holdout dataset or its config has the wrong shape');
+  };
+  const posInt = (v: unknown): boolean => Number.isInteger(v) && (v as number) > 0;
+  const isRow = (v: any): boolean => v !== null && typeof v === 'object' && posInt(v.pr);
+  if (ds === null || typeof ds !== 'object' || Array.isArray(ds)) bad();
+  if (!Array.isArray(ds.prs) || ds.prs.length === 0 || !Array.isArray(ds.findings) || ds.findings.length === 0) bad();
+  if (!ds.prs.every(isRow) || !ds.findings.every(isRow)) bad();
+  const absent = (v: unknown): boolean => v === undefined || v === null;
+  const text = (v: unknown): boolean => typeof v === 'string' && v !== '';
+  if (!ds.findings.every((f: any) => absent(f.comment_id) || posInt(f.comment_id) || text(f.comment_id))) bad();
+  if (!ds.findings.every((f: any) => absent(f.round) || typeof f.round === 'string' || Number.isInteger(f.round))) bad();
+  if (!ds.findings.some((f: any) => posInt(f.comment_id) || (typeof f.comment_id === 'string' && /^\d+$/.test(f.comment_id)))) bad();
+  if (cfg !== null && cfg !== undefined && (typeof cfg !== 'object' || Array.isArray(cfg))) bad();
+  for (const k of ['reserve', 'holdoutExclude']) if (cfg?.[k] !== undefined && !Array.isArray(cfg[k])) bad();
+}
+
 // ---------- the matcher (holdout-ids.mjs countIdsIn) ----------
 
 const CONTEXT = /(?:#|\bPR\s*#?|\bpull\/|\bpulls\/|\bissues\/|\bpr-)\s*$/i;
@@ -109,7 +128,7 @@ function digitHit(s: string, id: string): boolean {
 
 function tokenHit(low: string, id: string): boolean {
   const want = id.toLowerCase();
-  const word = /[0-9a-f:]/;
+  const word = /[0-9a-f]/; // no colon: "see:<id>" and "<id>:" hold the id
   let from = 0;
   for (;;) {
     const at = low.indexOf(want, from);
@@ -146,7 +165,6 @@ export function countListed(text: unknown, ids: string[]): number {
 
 const HEX_RUN = /(?<![0-9a-f])[0-9a-f]{7,}(?![0-9a-f])/gi;
 const DIGIT_RUN = /\d+/g;
-const KEY_RUN = /\d+:\d+/g;
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function shaHit(run: string, shas: string[]): boolean {
@@ -170,26 +188,24 @@ function replaceWhere(text: string, re: RegExp, listed: (m: string, at: number, 
 const readerView = (s: string): string => s.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/g, ' ');
 
 /**
- * The mask for one list, prepared once (the id groups and the word regexps), so a whole snapshot costs one set-up. Four passes, longest form
- * first: the digit keys <pr>:<id>; every other id that is not digits and not a sha (longest first, any letter case); the shas (the whole hex
- * run); the digit ids, only where the matcher accepts the run in its place. Exactly as wide as countListed.
+ * The mask for one list, prepared once (the id groups and the word regexps), so a whole snapshot costs one set-up. Three passes, longest form
+ * first: every id that is not digits and not a sha, a <pr>:<id> key too (longest first, any letter case); the shas (the whole hex run); the
+ * digit ids, only where the matcher accepts the run in its place. Exactly as wide as countListed.
  */
 export function prepareMask(ids: string[]): (text: string) => Masked {
   const list = Array.isArray(ids) ? ids : [];
   const shas = list.filter(isSha).map((s) => s.toLowerCase());
-  const keys = new Set(list.filter((id) => /^\d+:\d+$/.test(id)));
   const digits = new Set(list.filter((id) => /^\d+$/.test(id)));
   const wordRes = list
-    .filter((id) => typeof id === 'string' && id !== '' && !isSha(id) && !/^\d+$/.test(id) && !/^\d+:\d+$/.test(id))
+    .filter((id) => typeof id === 'string' && id !== '' && !isSha(id) && !/^\d+$/.test(id))
     .sort((a, b) => b.length - a.length)
     // 'u' too: the matcher lowercases with toLowerCase, which folds the Kelvin sign to k; /i alone does not.
-    .map((w) => new RegExp(`(?<![0-9a-f:])${escapeRe(w)}(?![0-9a-f:])`, 'giu'));
+    .map((w) => new RegExp(`(?<![0-9a-f])${escapeRe(w)}(?![0-9a-f])`, 'giu'));
   return (text: string): Masked => {
     const src = String(text ?? '');
     if (src === '' || list.length === 0) return { text: src, masked: 0 };
     let total = 0;
-    let out = replaceWhere(src, KEY_RUN, (m) => keys.has(m));
-    total += out.n;
+    let out = { text: src, n: 0 };
     for (const re of wordRes) {
       re.lastIndex = 0;
       out = replaceWhere(out.text, re, () => true);
@@ -302,13 +318,22 @@ export function loadListedIds(root: string, read: (path: string) => string, list
   } catch (err) {
     return { ok: false, reason: (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'absent' : 'bad' };
   }
+  let ds: unknown;
+  let cfg: unknown;
   let ids: string[];
   try {
-    ids = holdoutIdsOf(JSON.parse(datasetText), JSON.parse(read(`${base}/${EVAL_CONFIG_REL}`)));
+    ds = JSON.parse(datasetText);
+    cfg = JSON.parse(read(`${base}/${EVAL_CONFIG_REL}`));
+    ids = holdoutIdsOf(ds, cfg);
   } catch {
     return { ok: false, reason: 'bad' };
   }
-  if (!Array.isArray(ids) || ids.length === 0) return { ok: false, reason: 'empty' };
+  if (!Array.isArray(ids) || ids.length === 0) return { ok: false, reason: 'empty' }; // before the shape check: an empty list stays "empty"
+  try {
+    checkHoldoutShape(ds, cfg);
+  } catch {
+    return { ok: false, reason: 'bad' };
+  }
   try {
     return { ok: true, ids: [...new Set([...ids, ...readGoldIds(base, read, list)])] };
   } catch {
