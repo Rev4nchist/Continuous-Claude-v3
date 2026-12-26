@@ -3845,14 +3845,30 @@ var BODY_SHA_RE = /(?:^(?:-[fF]|--(?:raw-)?field=)?|[{;,\s])["']?sha["']?\s*[:=]
 var DATA_FLAG_RE2 = { gh: /^(?:-[fF]|--field|--raw-field|--input)/, curl: /^(?:-[A-Za-z]*[dFT]|--data|--form|--upload-file|--json)/, ps: /^-(?:bo(?:d(?:y)?)?|infile|form)(?::|$)/i };
 var unescapeQuotes = (t) => t.replace(/\\(["'])/g, "$1");
 var rawWordsOf = (call, pwsh) => pairedWords(call, pwsh) ?? call.split(/\s+/);
+var GH_VALUE_OPTION_RE = /^(?:-i*[fFHqtp]|--(?:field|raw-field|header|jq|template|preview|hostname|input|cache))$/;
+var METHOD_WORD_RE = {
+  gh: /^(?:-i*X|--method=?)(.*)$/,
+  // curl: -X (also in a bundle such as -sX) is case sensitive, -x is a curl proxy.
+  curl: /^(?:-[A-Za-z]*X|--request=?|--method=?)(.*)$/,
+  ps: /^-me(?:t(?:h(?:o(?:d)?)?)?)?(?::(.*))?$/i
+};
+function methodsOf(kind, words) {
+  const out3 = [];
+  for (let i = 0; i < words.length; i++) {
+    if (kind === "gh" && GH_VALUE_OPTION_RE.test(words[i])) {
+      i++;
+      continue;
+    }
+    const m = METHOD_WORD_RE[kind].exec(words[i]);
+    if (m) out3.push(m[1] || words[++i] || "");
+  }
+  return out3;
+}
 function rawWrites(client, call, pwsh = false) {
   const words = rawWordsOf(call, pwsh);
   const kind = client === "gh" ? "gh" : client === "curl" ? "curl" : "ps";
-  const method = kind === "ps" ? /^-me(?:t(?:h(?:o(?:d)?)?)?)?(?::(.*))?$/i : /^(?:-[A-Za-z]*X|--request=?|--method=?)(.*)$/;
-  for (let i = 0; i < words.length; i++) {
-    const m = method.exec(words[i]);
-    if (m) return !/^(?:GET|HEAD)$/i.test(m[1] || words[i + 1] || "");
-  }
+  const methods = methodsOf(kind, words);
+  if (methods.length > 0) return methods.some((v) => !/^(?:GET|HEAD)$/i.test(v));
   if (kind === "gh" && words.some((w) => /^[$`]/.test(w))) return true;
   return words.some((w) => DATA_FLAG_RE2[kind].test(w));
 }
@@ -4140,8 +4156,9 @@ function mergeCallOf(call) {
     const endpoint = args.find((a) => API_MERGE_PATH.test(a.lit ?? a.raw));
     if (!endpoint) return null;
     const lits = args.map((a) => a.lit);
-    if (lits.some((l, i) => (l === "-X" || l === "--method") && /^GET$/i.test(lits[i + 1] ?? "")) || lits.some((l) => /^(?:-XGET|--method=GET)$/i.test(l ?? ""))) return null;
-    if (args.every((a) => a.lit !== null || a === endpoint) && !lits.some((l) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(l ?? ""))) return null;
+    const methods = methodsOf("gh", lits.map((l) => l ?? ""));
+    if (methods.length > 0 && methods.every((v) => /^GET$/i.test(v))) return null;
+    if (methods.length === 0 && args.every((a) => a.lit !== null || a === endpoint) && !lits.some((l) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(l ?? ""))) return null;
     const pr = API_MERGE_PATH.exec(endpoint.lit ?? endpoint.raw)[1];
     if (endpoint.lit === null || args.some((a) => a.lit === null && a !== endpoint)) return { pr, ...UNREAD_HEAD, api: true, cwdBefore: at2, text };
     return { pr, ...apiHeadOfWords(lits.map((l) => l)), api: true, cwdBefore: at2, text };

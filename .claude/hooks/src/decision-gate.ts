@@ -1094,16 +1094,34 @@ const unescapeQuotes = (t: string): string => t.replace(/\\(["'])/g, '$1');
 // The words as the client gets them. A quote with no partner cannot be paired: the text is split on spaces then, so more is read, never less.
 const rawWordsOf = (call: string, pwsh: boolean): string[] => pairedWords(call, pwsh) ?? call.split(/\s+/);
 
+// gh api options that take the next word as their value: that word is no method (-t '-XGET' is a template). Only -i can
+// stand before another letter in a gh bundle, so -tXGET is a template too.
+const GH_VALUE_OPTION_RE = /^(?:-i*[fFHqtp]|--(?:field|raw-field|header|jq|template|preview|hostname|input|cache))$/;
+const METHOD_WORD_RE = {
+  gh: /^(?:-i*X|--method=?)(.*)$/,
+  // curl: -X (also in a bundle such as -sX) is case sensitive, -x is a curl proxy.
+  curl: /^(?:-[A-Za-z]*X|--request=?|--method=?)(.*)$/,
+  ps: /^-me(?:t(?:h(?:o(?:d)?)?)?)?(?::(.*))?$/i,
+};
+
+/** The methods a call names. The value of a gh option is skipped: -t '-XGET' is a template. */
+function methodsOf(kind: 'gh' | 'curl' | 'ps', words: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    if (kind === 'gh' && GH_VALUE_OPTION_RE.test(words[i]!)) { i++; continue; }
+    const m = METHOD_WORD_RE[kind].exec(words[i]!);
+    if (m) out.push(m[1] || words[++i] || '');
+  }
+  return out;
+}
+
 /** True when the call can change something: a method other than GET or HEAD, or, with no method, a field, a body or an upload. */
 function rawWrites(client: string, call: string, pwsh = false): boolean {
   const words = rawWordsOf(call, pwsh);
   const kind = client === 'gh' ? 'gh' : client === 'curl' ? 'curl' : 'ps';
-  // gh and curl: -X (also in a bundle such as -sX) is case sensitive, -x is a curl proxy.
-  const method = kind === 'ps' ? /^-me(?:t(?:h(?:o(?:d)?)?)?)?(?::(.*))?$/i : /^(?:-[A-Za-z]*X|--request=?|--method=?)(.*)$/;
-  for (let i = 0; i < words.length; i++) {
-    const m = method.exec(words[i]!);
-    if (m) return !/^(?:GET|HEAD)$/i.test(m[1] || words[i + 1] || '');
-  }
+  // A read only when every method it names is GET or HEAD: with two kinds it is not clear which one the client sends.
+  const methods = methodsOf(kind, words);
+  if (methods.length > 0) return methods.some((v) => !/^(?:GET|HEAD)$/i.test(v));
   // gh: a word that is a variable may hold the method or a field, so the call is not read as a GET.
   if (kind === 'gh' && words.some((w) => /^[$`]/.test(w))) return true;
   return words.some((w) => DATA_FLAG_RE[kind].test(w));
@@ -1427,9 +1445,10 @@ function mergeCallOf(call: Call): AstMerge | null {
     const endpoint = args.find((a) => API_MERGE_PATH.test(a.lit ?? a.raw));
     if (!endpoint) return null;
     const lits = args.map((a) => a.lit);
-    if (lits.some((l, i) => (l === '-X' || l === '--method') && /^GET$/i.test(lits[i + 1] ?? '')) || lits.some((l) => /^(?:-XGET|--method=GET)$/i.test(l ?? ''))) return null;
+    const methods = methodsOf('gh', lits.map((l) => l ?? ''));
+    if (methods.length > 0 && methods.every((v) => /^GET$/i.test(v))) return null;
     // With no method and no field gh sends a GET, which only asks whether the PR is merged. A word that is not one literal could be either.
-    if (args.every((a) => a.lit !== null || a === endpoint) && !lits.some((l) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(l ?? ''))) return null;
+    if (methods.length === 0 && args.every((a) => a.lit !== null || a === endpoint) && !lits.some((l) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(l ?? ''))) return null;
     const pr = API_MERGE_PATH.exec(endpoint.lit ?? endpoint.raw)![1];
     if (endpoint.lit === null || args.some((a) => a.lit === null && a !== endpoint)) return { pr, ...UNREAD_HEAD, api: true, cwdBefore: at, text };
     return { pr, ...apiHeadOfWords(lits.map((l) => l as string)), api: true, cwdBefore: at, text };
