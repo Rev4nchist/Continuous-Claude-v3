@@ -103,13 +103,14 @@ async function readStore(path: string): Promise<string | null> {
 
 /**
  * The answers that still count: the end of the log, without each answer whose question stands open again in the store. It throws when the log was not read.
- * `partial`: the store was not read, so nobody knows if a question was asked again. The log comes first: an offer that opens between the two reads counts.
+ * `partial`: the store was not read, so nobody knows if a question was asked again. Then no answer counts, because each one could close a question that
+ * waits. The log comes first: an offer that opens between the two reads counts.
  */
 export async function readAnswers({ log, store }: { log: string; store: string } = tapPaths()): Promise<{ rows: TapAnswer[]; partial: boolean }> {
   const answers = await readTapLog(log);
   const text = await readStore(store);
   const offers = text === null ? null : openOffers(text);
-  return { rows: answers.filter((answer) => !askedAgain(answer, offers ?? [])), partial: offers === null };
+  return offers === null ? { rows: [], partial: true } : { rows: answers.filter((answer) => !askedAgain(answer, offers)), partial: false };
 }
 
 /**

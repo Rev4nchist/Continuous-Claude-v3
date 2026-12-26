@@ -18,14 +18,19 @@ const LONG_RUN = 60;
 const waits = (goal) => `GOAL: ${goal} ${CANARY}. WAITS ON: ${ASK} NEXT: build it`;
 const nothing = `GOAL: draw it ${CANARY}. WAITS ON: nothing NEXT: ask for the color`;
 
-/** [lane, board, state, note events as [age in ms, text], newest first]. The note of the lane is the newest one. */
+/** [lane, board, state, note events as [age in ms, text], newest first, how long ago its reminder was due]. The note of the lane is the newest one. */
 const LANES = [
   ['home-old-mark', BOARD, 'active', [[2 * DAY, waits('a new legend')], [5 * DAY, waits('the axis')], [8 * DAY, waits('the chart')], [9 * DAY, nothing], [20 * DAY, waits('the first try')]]],
   ['home-young-mark', BOARD, 'active', [[HOUR, waits('a new legend')], [6 * DAY, waits('the chart')], [9 * DAY, nothing]]],
   ['home-long-run', BOARD, 'ready', Array.from({ length: LONG_RUN }, (_, i) => [(i + 1) * HOUR, waits(`step ${i}`)])],
   ['home-other-board', OTHER_BOARD, 'active', [[3 * HOUR, waits('the chart')]]],
   ['home-done', BOARD, 'done', [[4 * HOUR, waits('the chart')]]],
+  // Held, and its note asks nothing: it waits only because of its reminder, since the due time.
+  ['home-reminder', BOARD, 'active', [[9 * DAY, nothing]], 2 * HOUR],
 ];
+
+/** The done lanes that this seed puts on the main board: run-scratch.mjs adds them to the number that the Work page must show. */
+export const HOME_DONE = LANES.filter(([, board, state]) => board === BOARD && state === 'done').length;
 
 async function insertEvent(client, { lane, board, sid, to = null, body, atMs }) {
   await client.query(
@@ -35,12 +40,13 @@ async function insertEvent(client, { lane, board, sid, to = null, body, atMs }) 
   );
 }
 
-async function insertLane(client, { id, board, state, note, owner }) {
+async function insertLane(client, { id, board, state, note, owner, dueMs }) {
   await client.query(
-    `INSERT INTO agentic_os.lane (id, title, track, state, priority, owner_session_id, claimed_at, lease_expires_at, fence, note, project_key)
+    `INSERT INTO agentic_os.lane (id, title, track, state, priority, owner_session_id, claimed_at, lease_expires_at, fence, note, project_key, due_at, remind_state)
      VALUES ($1, $2, 'harness', $3, 50, $4::text, CASE WHEN $4::text IS NULL THEN NULL ELSE now() END,
-             CASE WHEN $4::text IS NULL THEN NULL ELSE now() + interval '1 hour' END, CASE WHEN $4::text IS NULL THEN 0 ELSE 1 END, $5, $6)`,
-    [id, `Title of ${id}`, state, owner, note, board],
+             CASE WHEN $4::text IS NULL THEN NULL ELSE now() + interval '1 hour' END, CASE WHEN $4::text IS NULL THEN 0 ELSE 1 END, $5, $6,
+             to_timestamp($7::double precision / 1000), CASE WHEN $7::double precision IS NULL THEN NULL ELSE 'needs_dave' END)`,
+    [id, `Title of ${id}`, state, owner, note, board, dueMs],
   );
 }
 
@@ -52,8 +58,8 @@ export async function seedHomeLanes(client, name, nowMs) {
   const owner = randomUUID();
   await client.query('BEGIN');
   try {
-    for (const [id, board, state, notes] of LANES) {
-      await insertLane(client, { id, board, state, note: notes[0][1], owner: id === 'home-young-mark' ? owner : null });
+    for (const [id, board, state, notes, due = null] of LANES) {
+      await insertLane(client, { id, board, state, note: notes[0][1], owner: id === 'home-young-mark' ? owner : null, dueMs: due === null ? null : base - due });
       for (const [age, body] of [...notes].reverse()) await insertEvent(client, { lane: id, board, sid: owner, body, atMs: base - age });
     }
     // A direct message about the lane has the kind note too (an override writes one). It is no note of the lane, so it ends no run.
@@ -72,6 +78,7 @@ export async function seedHomeLanes(client, name, nowMs) {
       longRun: { id: `lane:${BOARD}/home-long-run`, since: since(WINDOW * HOUR) },
       otherBoard: { id: `lane:${OTHER_BOARD}/home-other-board`, since: since(3 * HOUR), project: OTHER_BOARD },
       done: { id: `lane:${BOARD}/home-done` },
+      reminder: { id: `lane:${BOARD}/home-reminder`, since: since(2 * HOUR) },
     }),
   };
 }
