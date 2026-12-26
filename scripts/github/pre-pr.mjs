@@ -2536,7 +2536,7 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     const moved = headMoved(headGit, { head });
     if (moved) { giveBack(); return moved; }
     // Two runs of one branch can hold two locks (crPaths: another first commit gives other files). Each writes its mark first and counts the marks after that, so at most one of
-    // them goes on with no tap. When both see two marks, both stop.
+    // them goes on with no tap. When both see two marks, both stop. This holds for two runs 2: a run with a new, empty counter is a run 1, has no mark, and is not seen here.
     if (run2.standing && standingRowsOf({ counter: counterFile, branch }) !== 1) {
       giveBack();
       return result('coderabbit', 'FAIL', 'CLI review run 2 was refused: another run of this branch started at the same time, or a run counter cannot be read. Wait for the end of that run, then run pre-pr again. No CLI review was started');
