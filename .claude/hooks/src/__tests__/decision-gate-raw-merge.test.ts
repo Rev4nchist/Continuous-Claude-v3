@@ -331,12 +331,17 @@ describe('RM: the method of a call', () => {
     return d.action === 'deny' ? d.pattern : 'allow';
   };
 
-  it('V6: with the parser, a GET beside a word that is not a literal stays a write', async () => {
-    // Breaks when: a method form that names GET passes a call whose variable can hold a later method.
-    for (const command of [`${MERGE} -iX GET $v`, `v="-X PUT -f sha=${HEAD}"; ${MERGE} -iX GET $v`, `${MERGE} -iXGET $v`]) {
-      expect(await parsed(bash(command)), command).not.toBe('allow');
-    }
-    expect(await parsed(pwsh(`${MERGE} -iX GET $v`))).not.toBe('allow');
+  it.each([
+    `${MERGE} -iX GET $v`,
+    `v="-X PUT -f sha=${HEAD}"; ${MERGE} -iX GET $v`,
+    `${MERGE} -iXGET $v`,
+    'gh api -iX GET $API/pulls/12/merge',
+    'gh api -iX GET repos/$R/pulls/12/merge',
+    'gh api repos/$R/pulls/12/merge',
+  ])('V6: with the parser, a word that is not a literal keeps the call a write: %s', async (command) => {
+    // Breaks when: a variable, also inside the endpoint, can add a later method and the call still reads as a GET.
+    expect(await parsed(bash(command))).not.toBe('allow');
+    expect(await parsed(pwsh(command))).not.toBe('allow');
   });
 
   it.each([
@@ -346,6 +351,7 @@ describe('RM: the method of a call', () => {
     `${MERGE} --method GET -H "Authorization: token $T"`,
     `${MERGE} -XGET -H "x: $h"`,
     `${MERGE} --method=GET --jq "$q"`,
+    'gh api -X GET repos/$R/pulls/12/merge',
   ])('V7 control: with the parser, a real GET stays allowed: %s', async (command) => {
     // Breaks when: the rule for V6 refuses a literal read, or a read with a variable that main passes.
     expect(await parsed(bash(command))).toBe('allow');
