@@ -369,8 +369,11 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
     const { CLAUDE_AGENT_ID: _agent, CCV3_GUARD_DECISIONS_LOG: _log, ...base } = process.env; // a push of a subagent is judged by another rule
     const env = { ...base, HOME: home, USERPROFILE: home, CCV3_GUARD_DECISIONS_LOG: ownLog, D20_NOW: String(Date.now()) };
     // `calm` loads last, so it also holds over a busy or slow stand-in. The limit of 2 minutes here is only for a gate that hangs.
+    const before = logRows(ownLog).length;
     const r = spawnSync(process.execPath, [...nodeArgs(tries), '--require', calm, hook], { cwd: repo, input: JSON.stringify(payload), encoding: 'utf8', env, timeout: 120000 });
     assert.deepEqual([r.error, r.status], [undefined, 0], `the gate did not run: ${r.stderr}`); // a gate that stops gives no answer, and no answer reads as "allowed"
+    const broke = logRows(ownLog).slice(before).find((row) => /^gate-(worker|deadline):/.test(row.message ?? ''));
+    assert.equal(broke, undefined, `the gate broke: ${broke?.message}`); // it answers {} or a clock deny, and {} reads as "allowed"
     if (!/"permissionDecision":\s*"deny"/.test(r.stdout)) return false;
     if (!CLOCK.test(r.stdout)) return true;
     const why = /"permissionDecisionReason":\s*"((?:[^"\\]|\\.)*)"/.exec(r.stdout)?.[1] ?? r.stdout;
