@@ -16,10 +16,11 @@
 //   an offer older than a week still counts                                                                    -> D11
 //   the tree of a ship tap is read as a card, or the card of a tap is lost on the way                          -> D19
 //   the push gate takes the tap on a card for a ship tap, or the other way round                               -> D20
+//   the built gate of D20 writes its deny and crash rows into the guard log of the user                        -> D20
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -335,6 +336,11 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
   // The texts of the gate for a time limit: a read, the whole hook, or the start of a git call. Every other deny is a deny of a rule.
   const CLOCK = /the time of the hook ran out before its reads could run|did not finish inside its time limit of|passed before git .* could run|(could not verify Dave's tap|the push check could not run) \(spawnSync .* ETIMEDOUT\)/;
   const clocks = []; // the reason of each deny of the clock that a try ended on
+  // The gate runs with a scratch home, so the guard log it would use by default is a file of this test and never the one of the user.
+  const home = makeTempDir('decisions-home-');
+  const userLog = path.join(home, '.claude', 'logs', 'guard-decisions.jsonl');
+  const ownLog = path.join(makeTempDir('decisions-log-'), 'gate-rows.jsonl');
+  const logRows = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
   const denied = (rows, hook = gate, nodeArgs = () => [], tries = 1) => {
     fresh();
     for (const [step, value] of rows) {
@@ -343,7 +349,8 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
       assert.equal(d.decisionRecord({ step, key, head, label, entry: 'cli' }).ok, true);
     }
     const payload = { session_id: '45a61c13-7739-4f3e-b80f-55c082105b49', cwd: repo, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push fork feat/x' } };
-    const { CLAUDE_AGENT_ID: _agent, ...env } = process.env; // a push of a subagent is judged by another rule
+    const { CLAUDE_AGENT_ID: _agent, CCV3_GUARD_DECISIONS_LOG: _log, ...base } = process.env; // a push of a subagent is judged by another rule
+    const env = { ...base, HOME: home, USERPROFILE: home };
     const r = spawnSync(process.execPath, [...nodeArgs(tries), hook], { cwd: repo, input: JSON.stringify(payload), encoding: 'utf8', env });
     assert.deepEqual([r.error, r.status], [undefined, 0], `the gate did not run: ${r.stderr}`); // a gate that stops gives no answer, and no answer reads as "allowed"
     if (!/"permissionDecision":\s*"deny"/.test(r.stdout)) return false;
@@ -382,6 +389,11 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
     assert.equal(denied([], fake), false, `a deny of the clock is tried again: ${text}`);
     assert.equal(clocks.length, 1, `the stand-in gate denied the first try: ${text}`); // no deny at all also reads as false
   }
+  // Every run of the built gate is over. Its rows are in the named file, and the log of its home stays empty.
+  assert.deepEqual(logRows(userLog), [], 'the gate wrote to the guard log of its home, the live log of a user');
+  const own = logRows(ownLog);
+  assert.ok(own.some((row) => row.decision === 'deny') && own.some((row) => row.kind === 'error'), 'the named log holds the deny rows and the crash rows of this run');
+  assert.deepEqual(own.filter((row) => row.source === 'live'), [], 'no row of a test reads as live');
 });
 
 test('D11: an offer older than a week is dropped on the next write', async () => {
