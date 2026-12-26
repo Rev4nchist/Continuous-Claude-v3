@@ -1082,7 +1082,8 @@ export function handle(raw: string, deps: Deps): string {
         const why = reason === 'reserved'
           ? 'another create holds Dave\'s cli-skip tap for this branch and head. Wait for it to end, or run this command again after 10 minutes. The tap is not used up and needs no new question'
           : note
-            ? `a damaged settle note blocks Dave's cli-skip tap: ${note}. Running the command again does not help. Sessions cannot change this file, so ask Dave to remove it, then run the command again`
+            // The note can be the only record of a tap that is still owed, so nobody removes it before the seat has read it.
+            ? `a settle note that cannot be read blocks Dave's cli-skip tap: ${note}. Run the command again one time. If it stays, the seat reads the note first and settles the tap; nobody removes it before that`
             : 'Dave\'s cli-skip decision for this branch and head could not be used up (the decision store was busy or the decision is gone). Run the command again. If it keeps failing, ask Dave with node scripts/github/ship-ask.mjs cli-skip --branch <branch> --json';
         return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `BLOCKED (pre-pr-gate): ${why}.` } });
       }
