@@ -22,6 +22,8 @@ Two read-only agents work on a card. One writes two lines of it. One checks the 
 
 This section is only for `oneTap` "on". The session of the builder makes the card, and it adds no word of its own. No judge reads a live card. The seat checks the first 10 against the diff.
 
+When the seat sends the word NO CARD, make no card. Then the old Land and review questions come back. Run 2 of the CLI review still starts with no question, until the pull request that sets the value back is on main.
+
 When: after the checks of the head are green, and before the question. Below HIGH that is the Land question. At HIGH and CRITICAL it is the review question, so the pull request can still be a draft.
 
 1. Do step 1 and step 2 of "The steps". A draft at HIGH or CRITICAL gets facts too.
