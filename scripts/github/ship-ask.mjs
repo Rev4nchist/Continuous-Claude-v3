@@ -38,7 +38,7 @@ import { CLI_RUN2_KEEP_LABEL, CLI_RUN2_LABEL, run2Key } from './lib/cli-run2.mjs
 import { DECISIONS_ENV, LAND_PICK_LABEL, decisionKey, decisionRowRead, decisionsPath, offerWrite } from './lib/decisions.mjs';
 import { cardForQuestion, cardTapProblem } from './lib/live-card.mjs';
 import { bandOf, makeGh } from './review-router.mjs';
-import { CR_CENTS_PER_FILE, CR_RUN_LIMIT, carriesNewCode, crPaths, makeGit, runUsesSlot } from './pre-pr.mjs';
+import { CR_CENTS_PER_FILE, CR_RUN_LIMIT, carriesNewCode, crPaths, makeGit, runUsesSlot, standingFor } from './pre-pr.mjs';
 import { SUMMARY_REL, changeOf, hashOf, summaryFieldsOf } from './lib/pr-summary.mjs';
 import { canonRepo, repoOfFolder } from './lib/repo-of-folder.mjs';
 import { checkGo, readRows } from '../coordination/seat-facts.mjs';
@@ -173,7 +173,8 @@ export function cliSkipSpec(d) {
 export { CLI_RUN2_KEEP_LABEL, CLI_RUN2_LABEL };
 
 /**
- * cli-run2: Dave decides that pre-pr may start a real CLI review run 2 on a branch that has no PR yet. data: { branch, head, lastReviewed, files (a number or null) }.
+ * cli-run2: Dave decides that pre-pr may start a real CLI review run 2 on a branch that has no PR yet. data: { branch, head, lastReviewed, files (a number or null), standing }.
+ * With `standing` 'used' one more line says why he gets the question although oneTap is on.
  * The question is built only when pre-pr would start a run (planOf checks that). The cost is the unfiltered file count x the per-file price, as in cap-override.
  */
 export function cliRun2Spec(d) {
@@ -182,6 +183,7 @@ export function cliRun2Spec(d) {
   const lines = [
     `CLI review run 2 of ${CR_RUN_LIMIT} for ${clip(d.branch, 60)} at ${String(d.head).slice(0, 7)}: new code since ${String(d.lastReviewed).slice(0, 7)}, the last reviewed head.`,
     `pre-pr starts a real CLI run and uses the last counted run on this branch. Cost: ${cost}.`,
+    ...(d.standing === 'used' ? ['The plain card is on, but this branch already had its one second review with no question, or its record cannot be read.'] : []),
     'Run the CLI review now?',
   ];
   return { header: 'CLI run 2', question: lines.join('\n'), options: [
@@ -848,17 +850,19 @@ export async function gatherCliSkip({ branch }) {
 }
 
 /**
- * { branch, head, missing, lastReviewed, counted, newCode, files } for cli-run2, read the way pre-pr.mjs reads them (reviewUnderLock): the run counter of the
+ * { branch, head, missing, lastReviewed, counted, newCode, files, standing } for cli-run2, read the way pre-pr.mjs reads them (reviewUnderLock): the run counter of the
  * branch, the head the CLI last reviewed to the end, and carriesNewCode (the same call) against the config pre-pr uses. A config that cannot be read, or a git
  * failure, gives newCode true: the safe side is to ask. `files` is the changed file count against the base, null when the diff cannot be read.
+ * `standing` is the answer of standingFor in pre-pr.mjs: true when run 2 starts with no tap (oneTap is "on" on main), 'used' when this branch had that start before.
  */
 export async function gatherCliRun2({ branch }) {
   const t = branchTarget(branch, process.cwd());
   const root = topOf();
+  const { counter } = crPaths(root, t.name);
   let runs = [];
   try {
-    const counter = JSON.parse(readFileSync(crPaths(root, t.name).counter, 'utf8'));
-    runs = Array.isArray(counter?.runs) ? counter.runs : [];
+    const doc = JSON.parse(readFileSync(counter, 'utf8'));
+    runs = Array.isArray(doc?.runs) ? doc.runs : [];
   } catch { /* no counter: no finished run */ }
   const lastReviewed = [...runs].reverse().find((r) => r?.complete === true)?.head ?? null;
   const git = makeGit(root);
@@ -867,7 +871,7 @@ export async function gatherCliRun2({ branch }) {
   const newCode = carriesNewCode(git, 'main', lastReviewed, t.head, config);
   const base = ['refs/remotes/fork/main', 'refs/heads/main'].find((ref) => gitOk(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root));
   const { files } = capFactsOf({ readTotal: () => 0, readNames: () => (base && t.head ? gitText(['diff', '--no-renames', '--name-only', `${base}...${t.head}`], root) : null) });
-  return { branch: t.name, head: t.head, missing: t.missing === true, lastReviewed, counted: countedRuns(runs), newCode, files };
+  return { branch: t.name, head: t.head, missing: t.missing === true, lastReviewed, counted: countedRuns(runs), newCode, files, standing: standingFor({ counter, branch: t.name, git }) };
 }
 
 /**
@@ -987,6 +991,7 @@ export function planOf(step, data, args) {
     if (!data.lastReviewed) return { refuse: 'No question needed: pre-pr runs CLI run 1 by default, with no question. Ask only before a run 2: a head with new code after a finished CLI run.' };
     if (data.newCode !== true) return { refuse: `No question needed: pre-pr reuses the saved CLI output for ${String(data.lastReviewed).slice(0, 7)} (no new code since), so no run starts and nothing is spent.` };
     if ((Number(data.counted) || 0) >= CR_RUN_LIMIT) return { refuse: `No question: ${CR_RUN_LIMIT} of ${CR_RUN_LIMIT} CLI runs are spent on ${data.branch}. A run 3 needs the cap-override step: ship-ask cap-override --branch ${data.branch}.` };
+    if (data.standing === true) return { refuse: 'No question needed: oneTap is on in the router config on main, so pre-pr starts CLI run 2 one time with no tap. The run limit stays, and so does a daily cap when one is set. Start pre-pr.' };
     return { spec: cliRun2Spec(data), key: run2Key({ branch: data.branch }), head: data.head, tree: null };
   }
   if (step === 'cap-override') {

@@ -220,9 +220,11 @@ test('R31: the step t3-brief is asked by t3-brief-ask, and the real doc holds it
   assert.ok(readFileSync(REAL_DOC, 'utf8').split('\n').some((l) => l.startsWith('| t3-brief | code | t3-brief-ask |')), 'the doc has no t3-brief row');
 });
 
-test('R30: the spend row keeps the three paid steps and names the one no-tap exception, in the code and in the real doc', () => {
+test('R30: the spend row keeps the three paid steps and names the two no-tap exceptions, in the code and in the real doc', () => {
   const row = readFileSync(REAL_DOC, 'utf8').split(/\r?\n/).find((l) => l.startsWith('| spend |')) ?? '';
-  for (const text of ['CodeRabbit CLI', 'paid review', 'headless run', 'scripts/lib/api-credits.mjs', 'no per-call tap']) {
+  const code = WORD_ONLY.find((r) => r.id === 'spend').tap;
+  for (const text of ['CodeRabbit CLI', 'paid review', 'headless run', 'CLI run 2 only in the case that row cli-run-2 names', 'scripts/lib/api-credits.mjs', 'no per-call tap']) {
     assert.ok(row.includes(text), `the spend row lost: ${text}`);
+    assert.ok(code.includes(text), `the code lost: ${text}`);
   }
 });
