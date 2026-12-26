@@ -1089,7 +1089,7 @@ const GQL_URL_RE = new RegExp(String.raw`^(?:${API_HOST}|\/)?graphql$`, 'i');
 // A base or a head as a field word (base=main, -fsha=...), a JSON member or a hashtable entry.
 const BASE_RE = /(?:^(?:-[fF]|--(?:raw-)?field=)?|[{;,\s])["']?base["']?\s*[:=]\s*["']?([^\s"',;}]+)/g;
 const BODY_SHA_RE = /(?:^(?:-[fF]|--(?:raw-)?field=)?|[{;,\s])["']?sha["']?\s*[:=]\s*["']?([0-9a-f]{40})\b/gi;
-const DATA_FLAG_RE = { gh: /^(?:-[fF]|--field|--raw-field|--input)/, curl: /^(?:-[A-Za-z]*[dFT]|--data|--form|--upload-file|--json)/, ps: /^-(?:bo(?:d(?:y)?)?|infile|form)(?::|$)/i };
+const DATA_FLAG_RE = { gh: /^(?:-i*[fF]|--field|--raw-field|--input)/,curl: /^(?:-[A-Za-z]*[dFT]|--data|--form|--upload-file|--json)/, ps: /^-(?:bo(?:d(?:y)?)?|infile|form)(?::|$)/i };
 const unescapeQuotes = (t: string): string => t.replace(/\\(["'])/g, '$1');
 // The words as the client gets them. A quote with no partner cannot be paired: the text is split on spaces then, so more is read, never less.
 const rawWordsOf = (call: string, pwsh: boolean): string[] => pairedWords(call, pwsh) ?? call.split(/\s+/);
@@ -1447,11 +1447,13 @@ function mergeCallOf(call: Call): AstMerge | null {
     const lits = args.map((a) => a.lit);
     const methods = methodsOf('gh', lits.map((l) => l ?? ''));
     const allLiteral = args.every((a) => a.lit !== null);
-    // A word that is not one literal, the endpoint too, can hold a later method. Beside such a word, only the plain GET forms count as a read.
-    const plainGet = lits.some((l, i) => (l === '-X' || l === '--method') && /^GET$/i.test(lits[i + 1] ?? '')) || lits.some((l) => /^(?:-XGET|--method=GET)$/i.test(l ?? ''));
+    // A word that is not one literal, the endpoint too, can hold a later method. Beside such a word, only the plain GET forms count
+    // as a read. The value of an option is no form: in -t '-XGET' it is a template.
+    const own = lits.filter((_, i) => !GH_VALUE_OPTION_RE.test(lits[i - 1] ?? ''));
+    const plainGet = own.some((l, i) => (l === '-X' || l === '--method') && /^GET$/i.test(own[i + 1] ?? '')) || own.some((l) => /^(?:-XGET|--method=GET)$/i.test(l ?? ''));
     if (methods.length > 0 && methods.every((v) => /^GET$/i.test(v)) && (allLiteral || plainGet)) return null;
     // With no method and no field gh sends a GET, which only asks whether the PR is merged. A word that is not one literal could be either.
-    if (methods.length === 0 && allLiteral && !lits.some((l) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(l ?? ''))) return null;
+    if (methods.length === 0 && allLiteral && !lits.some((l) => /^(?:-X|--method)/.test(l ?? '') || DATA_FLAG_RE.gh.test(l ?? ''))) return null;
     const pr = API_MERGE_PATH.exec(endpoint.lit ?? endpoint.raw)![1];
     if (endpoint.lit === null || args.some((a) => a.lit === null && a !== endpoint)) return { pr, ...UNREAD_HEAD, api: true, cwdBefore: at, text };
     return { pr, ...apiHeadOfWords(lits.map((l) => l as string)), api: true, cwdBefore: at, text };
