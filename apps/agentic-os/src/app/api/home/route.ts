@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 
 import { LISTED_IDS_MESSAGE, ListedIdsUnavailable } from '@/lib/snapshot-mask';
-import { getHomeView } from '@/server/queries/home';
+import { readHome } from '@/server/queries/home';
 
 /**
  * What waits for Dave now, and one line for each section of the app (card app-home-page). GET only: any other method answers 405.
@@ -16,7 +16,7 @@ const answer = (body: unknown, status = 200) => NextResponse.json(body, { status
 
 export async function GET() {
   try {
-    return answer(await getHomeView());
+    return answer(await readHome());
   } catch (error) {
     if (error instanceof ListedIdsUnavailable) return answer({ error: LISTED_IDS_MESSAGE, code: 'ids' }, 503);
     // The class of the error only: a message can hold a query or a path.

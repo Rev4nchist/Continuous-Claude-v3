@@ -31,7 +31,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createCancellation } from './cancel.mjs';
-import { seedHomeLanes } from './home-fixture.mjs';
+import { HOME_DONE, seedHomeLanes } from './home-fixture.mjs';
 import { seedKeel } from './keel-fixture.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -349,7 +349,7 @@ async function main() {
       E2E_RD_LEASE_LANE: LANE.lease, E2E_RD_WAITS_LANE: LANE.waits, E2E_RD_START_LANE: LANE.start,
       E2E_RD_PARK_LANE: LANE.park, E2E_RD_LEASEEND_LANE: LANE.leaseEnd, E2E_RD_UNOWNED_LANE: LANE.unowned,
       E2E_RD_REMIND_FUTURE: LANE.remindFuture, E2E_RD_REMIND_ACKED: LANE.remindAcked, E2E_RD_REMIND_PAST: LANE.remindPast,
-      E2E_RD_LONG_ID_LANE: LANE.longId, E2E_RD_DONE_TOTAL: String(DONE_TOTAL), E2E_RD_DONE_SHOWN: '10',
+      E2E_RD_LONG_ID_LANE: LANE.longId, E2E_RD_DONE_TOTAL: String(DONE_TOTAL + (home ? HOME_DONE : 0)), E2E_RD_DONE_SHOWN: '10',
       // card 2b: the folder the app reads the breakpoint file from, and the facts the seat-compacts spec expects
       AGENTIC_OS_BREAKPOINT_DIR: files.breakpointDir, E2E_RD_COMPACT_COUNT: String(compacts.count), E2E_RD_COMPACT_LAST_MS: String(compacts.lastMs),
       E2E_RD_BREAKPOINT_AT_MS: String(files.breakpointAtMs),

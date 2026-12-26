@@ -45,17 +45,22 @@ export function foldOpenQuestions(snapshots: QuestionSnapshot[], nowMs: number):
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** The step of a state file: the three old fields, plus the plugin's `id` and a question count (1 to 4, AskUserQuestion only). */
+/** How many questions a dialog holds, 1 to 4. The plugin writes the number (index.tsx, tool.call); a list counts by its length. Any other value is not known. */
+function questionCount(value: unknown): number | null {
+  const count: unknown = Array.isArray(value) ? value.length : value;
+  return typeof count === 'number' && Number.isInteger(count) && count >= 1 && count <= 4 ? count : null;
+}
+
+/** The step of a state file: the three old fields, plus the plugin's `id` and a question count (AskUserQuestion only). */
 export function parseStepFields(value: unknown): StepFields | null {
   if (!isRecord(value)) return null;
   const { tool, startedAt, label, id, questions } = value;
   if (typeof tool !== 'string' || tool === '' || typeof startedAt !== 'number' || !Number.isFinite(startedAt)) return null;
-  const count = tool === 'AskUserQuestion' && Array.isArray(questions) && questions.length >= 1 && questions.length <= 4 ? questions.length : null;
   return {
     tool: tool.slice(0, 80),
     label: typeof label === 'string' ? stripControl(label.slice(0, LABEL_CLIP)) : '',
     startedAt,
     id: typeof id === 'string' && id !== '' ? id.slice(0, 80) : null,
-    questions: count,
+    questions: tool === 'AskUserQuestion' ? questionCount(questions) : null,
   };
 }

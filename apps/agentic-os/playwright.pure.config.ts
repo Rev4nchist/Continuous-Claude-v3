@@ -19,6 +19,9 @@ export default defineConfig({
     'card-step-ask.spec.ts',
     // card app-home-page, step 2: small tests of the builder (the lines, the tap log, the notes of a lane, the masked ids)
     'home-parts.spec.ts',
+    // card app-home-page, step 3: the corrections of the list behind the page
+    'home-fixes.spec.ts',
+    'home-server.spec.ts',
     'keel-model.spec.ts',
     'keel-history.spec.ts',
     'pr-feed-parse.spec.ts',
@@ -93,6 +96,10 @@ export default defineConfig({
     // card app-home-page: the item list of Home, and its sentence (the DB twin home-lane-asks-db runs in the main config)
     'home-items.spec.ts',
     'home-sentence.spec.ts',
+    // card app-home-page, step 3: small tests of the page rules (the shared line, the fold of a section, the facts of an item)
+    'home-page-parts.spec.ts',
+    // card app-home-page, step 3: the rows, the words, the ages and the addresses of the page (its browser half home-page-view runs in the main config)
+    'home-page.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,

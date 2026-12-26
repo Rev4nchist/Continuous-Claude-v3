@@ -13,11 +13,12 @@ import type { HomeItem, HomeView } from '../src/lib/home-types';
  *
  * Ways the read can be wrong:
  *   the age is the one of the newest note; an older run of the same ask counts; a direct message ends the run; the end of the 50 notes reads as the start;
- *   another board is missing; a done lane still asks; the rest of the note or the full id of the holder goes out
+ *   another board is missing; a done lane still asks; the rest of the note or the full id of the holder goes out; a lane that waits because of its reminder
+ *   has the time of an old note, or none
  */
 
 type Mark = { id: string; since: string };
-type Facts = { ask: string; canary: string; owner: string; old: Mark; young: Mark; longRun: Mark; otherBoard: Mark & { project: string }; done: { id: string } };
+type Facts = { ask: string; canary: string; owner: string; old: Mark; young: Mark; longRun: Mark; otherBoard: Mark & { project: string }; done: { id: string }; reminder: Mark };
 
 test.skip(!process.env.E2E_HOME_FACTS, 'runs only through the scratch harness: run-scratch.mjs -- e2e/home-lane-asks-db.spec.ts');
 
@@ -42,6 +43,7 @@ test('8 a lane mark has the time of its first note with this ask, on every board
   expect(mark('question', facts.young.id), 'the mark of 6 days').toEqual([{ ...here, since: facts.young.since }]);
   expect(mark('question', facts.longRun.id), 'more notes than the read takes').toEqual([{ ...here, since: facts.longRun.since, since_at_least: true }]);
   expect(mark('question', facts.otherBoard.id), 'the other board').toEqual([{ since: facts.otherBoard.since, since_at_least: false, project: facts.otherBoard.project }]);
+  expect(mark('question', facts.reminder.id), 'a reminder that needs him, since its due time').toEqual([{ ...here, since: facts.reminder.since }]);
   expect(itemsOf('question').find((i) => i.id === facts.young.id)?.sentence).toBe(`Title of home-young-mark: ${facts.ask}`);
 
   expect(text, 'a done lane asks nothing').not.toContain(facts.done.id);

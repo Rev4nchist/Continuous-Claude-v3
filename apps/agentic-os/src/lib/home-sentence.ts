@@ -1,4 +1,5 @@
-import type { HomeGroup, HomeItem } from './home-types';
+import { isDue } from './home-due';
+import type { HomeGroup } from './home-types';
 
 /**
  * The one sentence of Home (card app-home-page; Dave picked look 4 on 24 December). PURE: no file, no clock, no server.
@@ -32,10 +33,6 @@ export function centralTime(ms: number, nowMs: number): string {
   const [month, day] = DATE.format(ms).split(' ');
   return `${day} ${month} ${at}`;
 }
-
-/** Can Dave act on it now? Later to-dos, guessed stalls and old marks are not due. */
-const isDue = (item: HomeItem): boolean =>
-  item.kind === 'question' || item.kind === 'merge' || (item.kind === 'todo' && item.when === 'now') || (item.kind === 'stall' && item.certainty === 'sure');
 
 const sentenceOf = (text: string): string => `${text[0].toUpperCase()}${text.slice(1)}.`;
 const joined = (parts: string[], comma = ''): string => (parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')}${comma} and ${parts.at(-1)}`);
