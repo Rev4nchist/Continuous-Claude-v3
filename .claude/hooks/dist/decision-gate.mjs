@@ -4199,7 +4199,7 @@ function withAstMerges(shapes, parsed, pwsh) {
       out3.push(s);
       continue;
     }
-    const h = heads(s.pr);
+    const h = s.raw ? null : heads(s.pr);
     if (!h) {
       push(s);
       continue;
@@ -4210,7 +4210,7 @@ function withAstMerges(shapes, parsed, pwsh) {
     push({ ...rest, ...api ? { api: true } : {}, sha: h.sha, ...h.shaBad ? { shaBad: true } : {}, ...o ? { ftext: o.text, fmtext: maskQuoted(o.text, pwsh ? "PowerShell" : "Bash") } : {} });
   }
   for (const m of found) {
-    if (shapes.some((s) => s.kind === "merge" && s.pr === m.pr)) continue;
+    if (shapes.some((s) => s.kind === "merge" && !s.raw && s.pr === m.pr)) continue;
     const cds = m.cwdBefore.filter((c) => c !== null);
     const masked = maskQuoted(m.text, pwsh ? "PowerShell" : "Bash");
     push({ kind: "merge", pr: m.pr, sha: m.sha, ...m.shaBad ? { shaBad: true } : {}, ...m.api ? { api: true } : {}, at: { cds, unknown: m.cwdBefore.includes(null), loose: cds.length > 0 || m.cwdBefore.includes(null) }, text: m.text, mtext: masked, ftext: m.text, fmtext: masked, prior: NO_PRIOR, pwsh });
@@ -5812,7 +5812,7 @@ var RAW_APP_BRANCH_WHY = "a branch merge into main has no pull request, so no ta
 function judgeRawMerge(shape, deps, dir, cmd) {
   const raw = shape.raw;
   if (raw.repo === null) return deny("merge-raw", RAW_NO_REPO_WHY);
-  const named = raw.repo === "folder" ? cmd.repo : raw.repo;
+  const named = raw.repo === "folder" ? cmd.repo : raw.repo.toLowerCase();
   const ccv3Named = named !== null && named.toLowerCase() === CCV3_REPO.toLowerCase();
   const repo = ccv3Named ? CCV3_REPO : named;
   const target = { ...cmd, repo, foreign: repo !== null && repo !== CCV3_REPO, named: ccv3Named ? CCV3_REPO : cmd.named };

@@ -1463,6 +1463,7 @@ function namesOtherRepo(m: AstMerge, pwsh: boolean): boolean {
  *   - a merge the parser found and the hand reader did not (a call inside a quoted payload, behind a form the cutter misses) becomes a shape in
  *     the cwd and in every cd before it (loose), so it is judged where it may run: the parser's cd list over-reports (CD, chdir), which only widens it;
  *   - a shape the parser did not find is kept as it is (fail closed). A parse with errors changes nothing: rule F1 comes with a later step.
+ *   - a raw shape (card guard-older-gaps) is kept as it is and stands for no parsed call: the parser reads gh calls only.
  */
 function withAstMerges(shapes: Shape[], parsed: Deps['parsed'], pwsh: boolean): Shape[] {
   if (!parsed || Object.values(parsed.byDialect).some((r) => r === undefined || r.errors.length > 0)) return shapes;
@@ -1491,7 +1492,7 @@ function withAstMerges(shapes: Shape[], parsed: Deps['parsed'], pwsh: boolean): 
   };
   for (const s of shapes) {
     if (s.kind !== 'merge') { out.push(s); continue; }
-    const h = heads(s.pr);
+    const h = s.raw ? null : heads(s.pr);
     if (!h) { push(s); continue; }
     const { shaBad: _drop, ...rest } = s;
     const o = own(s);
@@ -1500,7 +1501,7 @@ function withAstMerges(shapes: Shape[], parsed: Deps['parsed'], pwsh: boolean): 
     push({ ...rest, ...(api ? { api: true as const } : {}), sha: h.sha, ...(h.shaBad ? { shaBad: true as const } : {}), ...(o ? { ftext: o.text, fmtext: maskQuoted(o.text, pwsh ? 'PowerShell' : 'Bash') } : {}) });
   }
   for (const m of found) {
-    if (shapes.some((s) => s.kind === 'merge' && s.pr === m.pr)) continue;
+    if (shapes.some((s) => s.kind === 'merge' && !s.raw && s.pr === m.pr)) continue;
     const cds = m.cwdBefore.filter((c): c is string => c !== null);
     const masked = maskQuoted(m.text, pwsh ? 'PowerShell' : 'Bash');
     push({ kind: 'merge', pr: m.pr, sha: m.sha, ...(m.shaBad ? { shaBad: true as const } : {}), ...(m.api ? { api: true as const } : {}), at:{ cds, unknown: m.cwdBefore.includes(null), loose: cds.length > 0 || m.cwdBefore.includes(null) }, text: m.text, mtext: masked, ftext: m.text, fmtext: masked, prior: NO_PRIOR, pwsh });
@@ -3757,7 +3758,8 @@ const RAW_APP_BRANCH_WHY = 'a branch merge into main has no pull request, so no 
 function judgeRawMerge(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo): Decision {
   const raw = shape.raw!;
   if (raw.repo === null) return deny('merge-raw', RAW_NO_REPO_WHY);
-  const named = raw.repo === 'folder' ? cmd.repo : raw.repo;
+  // The keys and the folder's repo are lower case; an address may hold capitals.
+  const named = raw.repo === 'folder' ? cmd.repo : raw.repo.toLowerCase();
   const ccv3Named = named !== null && named.toLowerCase() === CCV3_REPO.toLowerCase();
   const repo = ccv3Named ? CCV3_REPO : named;
   const target: CmdRepo = { ...cmd, repo, foreign: repo !== null && repo !== CCV3_REPO, named: ccv3Named ? CCV3_REPO : cmd.named };
