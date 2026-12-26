@@ -1006,20 +1006,22 @@ const nodeRuns = (files) => {
   return checks.map((c) => ({ ...c, ...helper.runOne(c, 60, { NODE_TEST_CONTEXT: undefined }), name: c.name, argv: c.argv }));
 };
 
-test('C80: a changed test that imports scratch-db gets the database address of this machine, and every other test keeps the dead one', () => {
-  const runs = nodeRuns({
-    'scripts/x/db.test.mjs': dbStub(`assert.notEqual(process.env.CONTINUOUS_CLAUDE_DB_URL, '${DEAD}');`),
-    'scripts/x/plain.test.mjs': `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('plain', () => assert.equal(process.env.CONTINUOUS_CLAUDE_DB_URL, '${DEAD}'));\n`,
-  });
-  assert.deepEqual(runs.map((r) => [r.argv.filter((a) => a.endsWith('.test.mjs')).join(), r.ok]), [['scripts/x/plain.test.mjs', true], ['scripts/x/db.test.mjs', true]], JSON.stringify(runs.map((r) => r.tail)));
-});
-
 // The server part comes from the address of the process that plans the checks: a known one here, so a wrong host or port cannot pass.
 const withMachineUrl = (url, fn) => {
   const had = process.env.CONTINUOUS_CLAUDE_DB_URL;
   process.env.CONTINUOUS_CLAUDE_DB_URL = url;
   try { return fn(); } finally { if (had === undefined) delete process.env.CONTINUOUS_CLAUDE_DB_URL; else process.env.CONTINUOUS_CLAUDE_DB_URL = had; }
 };
+const LOCAL_URL = 'postgresql://u@127.0.0.1:6543/x';
+
+test('C80: a changed test that imports scratch-db gets the database address of this machine, and every other test keeps the dead one', () => {
+  const runs = withMachineUrl(LOCAL_URL, () => nodeRuns({
+    'scripts/x/db.test.mjs': dbStub(`assert.notEqual(process.env.CONTINUOUS_CLAUDE_DB_URL, '${DEAD}');`),
+    'scripts/x/plain.test.mjs': `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('plain', () => assert.equal(process.env.CONTINUOUS_CLAUDE_DB_URL, '${DEAD}'));\n`,
+  }));
+  assert.deepEqual(runs.map((r) => [r.argv.filter((a) => a.endsWith('.test.mjs')).join(), r.ok]), [['scripts/x/plain.test.mjs', true], ['scripts/x/db.test.mjs', true]], JSON.stringify(runs.map((r) => r.tail)));
+});
+
 const URL_KEYS = ['OPC_POSTGRES_URL', 'CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'POSTGRES_URL', 'AGENTIC_OS_DATABASE_URL', 'AGENTICA_POSTGRES_URL'];
 
 test('C83: the address of a test with a database names the server of this machine and a database that does not exist, never the live one', () => {
@@ -1051,7 +1053,7 @@ test('C85: a test that reaches scratch-db through a helper gets the dead address
 });
 
 test('C81: when the database does not answer, the refusal names the file and says that it needs a database', () => {
-  const [run] = nodeRuns({ 'scripts/x/db.test.mjs': dbStub(`throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' });`) });
+  const [run] = withMachineUrl(LOCAL_URL, () => nodeRuns({ 'scripts/x/db.test.mjs': dbStub(`throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' });`) }));
   assert.equal(run.ok, false);
   assert.match(run.tail, /needs a database.*scripts\/x\/db\.test\.mjs/);
 });
@@ -1069,7 +1071,7 @@ test('C82: cancelled tests are named by their file, not only counted', () => {
 test('C86: each form of a real import counts, and a file that only ends like scratch-db does not', () => {
   const groups = (line) => {
     const tree = treeWith({ 'scripts/x/form.test.mjs': `${line}\n` });
-    return defaultChecks(['scripts/x/form.test.mjs'], tree, { which: STUB_WHICH }).filter((c) => /node --test/.test(c.name)).map((c) => c.name);
+    return withMachineUrl(LOCAL_URL, () => defaultChecks(['scripts/x/form.test.mjs'], tree, { which: STUB_WHICH })).filter((c) => /node --test/.test(c.name)).map((c) => c.name);
   };
   const withDb = ['node --test on changed tests with a database'];
   for (const line of [
@@ -1085,4 +1087,24 @@ test('C87: an address on another machine is not given to a test', () => {
   const [run] = withMachineUrl('postgresql://u@db.example.test:5432/x', () => nodeRuns({ 'scripts/x/db.test.mjs': dbStub(`assert.equal(process.env.CONTINUOUS_CLAUDE_DB_URL, '${DEAD}');`) }));
   assert.equal(run.name, 'node --test on changed tests');
   assert.equal(run.ok, true, run.tail);
+});
+
+test('C88: an address with no port names port 5432, because PGPORT stays dead and pg would take it from there', () => {
+  const [run] = withMachineUrl('postgresql://u@127.0.0.1/continuous_claude', () => nodeRuns({ 'scripts/x/db.test.mjs': dbStub("assert.equal(new URL(process.env.CONTINUOUS_CLAUDE_DB_URL).port, '5432');") }));
+  assert.equal(run.ok, true, run.tail);
+});
+
+test('C89: an address that cannot be read is not given out, and it does not stop the plan', () => {
+  const [run] = withMachineUrl('not a url', () => nodeRuns({ 'scripts/x/db.test.mjs': dbStub(`assert.equal(process.env.CONTINUOUS_CLAUDE_DB_URL, '${DEAD}');`) }));
+  assert.equal(run.name, 'node --test on changed tests');
+  assert.equal(run.ok, true, run.tail);
+});
+
+test('C90: a file whose path ends like a failed file is not named with it', () => {
+  const [run] = nodeRuns({
+    'scripts/x/a.test.mjs': "import { test } from 'node:test';\ntest('fine', () => {});\n",
+    '.claude/scripts/x/a.test.mjs': "import { test } from 'node:test';\ntest('broken', () => { throw new Error('boom'); });\n",
+  });
+  assert.equal(run.ok, false);
+  assert.match(run.tail, /: \.claude\/scripts\/x\/a\.test\.mjs( \||$)/);
 });
