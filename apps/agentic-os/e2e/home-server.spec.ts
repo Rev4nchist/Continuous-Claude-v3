@@ -1,0 +1,136 @@
+import { expect, test } from '@playwright/test';
+
+import { createHomeStore } from '../src/lib/home-store';
+import type { HomeView } from '../src/lib/home-types';
+import type { ListedIds } from '../src/lib/listed-id-mask';
+import { ListedIdsUnavailable } from '../src/lib/snapshot-mask';
+import { withServer } from './home-helpers';
+import { IDS, IDS_WITH_WORD } from './listed-id-fixtures';
+
+/**
+ * Card app-home-page, step 3: the store of the answer of Home, and the address of a session (contract section 3, points 7 and 8). PURE: no server and no
+ * database run.
+ *
+ * Ways it can fail:
+ *   7a each open tab reads all sources for itself, or an answer stays for longer than 3 seconds
+ *   7b a failed read stays, and Home does not come back when its sources do
+ *   7c an answer that was masked with an old id list goes out after the list changed, or an answer goes out while there is no list
+ *   7d the route does not use the store
+ *   7f the page cannot know that the id list changed, so it keeps a text that the new mask hides; or an answer of the old list looks like one of the new list
+ *   7e one read that never ends blocks Home until the app starts again
+ *   8  the 8 characters that Home gives open no session, or open one of two that start with them
+ */
+
+const good = (ids: string[]): ListedIds => ({ ok: true, ids });
+
+/** A store on a made-up clock, and a reader that counts. Each answer names the read that made it. */
+function storeWith() {
+  const at = { now: 1000 };
+  const used: string[][] = [];
+  const get = createHomeStore({ now: () => at.now, keepMs: 3000 });
+  const read = async (list: { ids: string[] }): Promise<HomeView> => {
+    used.push(list.ids);
+    return { sentence: `read ${used.length}` } as HomeView;
+  };
+  return { at, used, get: async (list: ListedIds = good(IDS)) => (await get(list, read)).sentence, raw: get };
+}
+
+test('7a calls at the same time share one read, and a good answer stays for 3 seconds', async () => {
+  // Breaks when each call reads for itself, or when the 3 seconds count from the start of the read or never end.
+  const { at, get } = storeWith();
+  expect(await Promise.all([get(), get(), get()])).toEqual(['read 1', 'read 1', 'read 1']);
+  at.now += 2999;
+  expect(await get(), 'inside the 3 seconds').toBe('read 1');
+  at.now += 1;
+  expect(await get(), 'after them').toBe('read 2');
+});
+
+test('7b a failed read is not kept', async () => {
+  // Breaks when a rejected promise stays in the store: Home would be blind for longer than its sources are.
+  const { get, raw } = storeWith();
+  const broken = () => Promise.reject(new TypeError('away'));
+  expect((await Promise.allSettled([raw(good(IDS), broken), raw(good(IDS), broken)])).map(({ status }) => status)).toEqual(['rejected', 'rejected']);
+  expect(await get()).toBe('read 1');
+});
+
+test('7c a new id list empties the store, and with no list nothing goes out', async () => {
+  // Breaks when the kept answer does not look at the list that masked it, or when two bundles with the same list empty the store of each other.
+  const { used, get } = storeWith();
+  expect(await get()).toBe('read 1');
+  expect(await get(good([...IDS])), 'the same ids in another array').toBe('read 1');
+  expect(await get(good(IDS_WITH_WORD)), 'one id more').toBe('read 2');
+  expect(used[1], 'the read gets the new list').toEqual(IDS_WITH_WORD);
+  // A list that changes while a read is open: the caller of now does not get the answer of then.
+  expect(await Promise.all([get(good(IDS)), get(good(IDS_WITH_WORD))])).toEqual(['read 3', 'read 4']);
+  for (const list of [{ ok: false, reason: 'absent' }, good([])] as ListedIds[]) await expect(get(list)).rejects.toThrow(ListedIdsUnavailable);
+  expect(used.length, 'no read without a list').toBe(4);
+});
+
+test('7f each answer says since when its id list is in use, and says nothing about the list', async () => {
+  // Breaks when the time stays the same after a change of the list, when it changes without one, or when a slow read of the old list gets the time of the new one.
+  const { at, raw } = storeWith();
+  const since = async (ids: string[], read = async () => ({ sentence: 'x' }) as HomeView) => (await raw(good(ids), read)).masked_since;
+  const first = await since(IDS);
+  at.now += 10_000;
+  expect(await since([...IDS]), 'the same ids').toBe(first);
+  let finish: (view: HomeView) => void = () => undefined;
+  at.now += 10_000;
+  const slow = since(IDS, () => new Promise((done) => { finish = done; }));
+  const second = await since(IDS_WITH_WORD);
+  finish({ sentence: 'old' } as HomeView);
+  expect(await slow, 'a read of the old list keeps its time').toBe(first);
+  expect(Date.parse(second)).toBeGreaterThan(Date.parse(first));
+  // Back to the first list in the same moment: a new time again, or a text of the second list would count as one of the first.
+  expect(Date.parse(await since(IDS))).toBeGreaterThan(Date.parse(second));
+  expect(second).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+});
+
+test('7e a read that never ends gives its place to a new one after 30 seconds', async () => {
+  // Breaks when the store waits without an end: the client gives up after 15 seconds, and each later request would wait for the same dead read.
+  const { at, get, raw } = storeWith();
+  const dead = raw(good(IDS), () => new Promise<HomeView>(() => undefined));
+  const first = (call: Promise<unknown>) => Promise.race([call, new Promise((done) => setTimeout(() => done('still waiting'), 50))]);
+  at.now += 29_999;
+  expect(await first(get()), 'before the limit it shares the read that runs').toBe('still waiting');
+  at.now += 1;
+  expect(await first(get()), 'after it').toBe('read 1');
+  expect(await first(dead), 'the dead read stays dead').toBe('still waiting');
+  expect(await get(), 'and the new answer is kept').toBe('read 1');
+});
+
+test('7d the route answers from the store', async () => {
+  // Breaks when the route reads the sources for each request: the time of the read is another one then.
+  test.setTimeout(60_000);
+  const answers = await withServer({}, async () => {
+    const { GET } = await import('../src/app/api/home/route');
+    const one = async () => { const response = await GET(); return { status: response.status, cache: response.headers.get('cache-control'), readAt: ((await response.json()) as HomeView).read_at }; };
+    return [await one(), await one()];
+  });
+  expect(answers[0]).toEqual({ status: 200, cache: 'no-store', readAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) });
+  expect(answers[1]).toEqual(answers[0]);
+});
+
+test('8 the first 8 characters of a session id open that session, and never one of two', async () => {
+  // Breaks when page.tsx does not ask fullSessionId, when the first of two files wins, or when a file that is no session counts.
+  test.setTimeout(60_000);
+  const [one, twin, other] = ['aaaa1111-0000-4000-8000-000000000001', 'bbbb2222-0000-4000-8000-000000000002', 'bbbb2222-0000-4000-8000-000000000003'];
+  const files = Object.fromEntries([one, twin, other, 'aaaa1111 copy', 'dddd4444-old'].map((name) => [`state/${name}.json`, { sessionId: name, at: Date.now() }]));
+  const opened = await withServer(files, async () => {
+    const { fullSessionId } = await import('../src/server/sources/state-files');
+    const asked = ['aaaa1111', 'AAAA1111', one, 'bbbb2222', 'cccc3333', 'dddd4444', '../../aa', 'aaaa1111-0000'];
+    const ids = Object.fromEntries(await Promise.all(asked.map(async (id) => [id, await fullSessionId(id)] as const)));
+    const { default: Page } = await import('../src/app/(mission-control)/page');
+    const page = await Page({ searchParams: Promise.resolve({ view: 'sessions', session: 'aaaa1111' }) });
+    return { ids, none: await fullSessionId(null), page: page.props as { initialSession: string | null; initialView: string; initial: { detail: { id: string } | null } } };
+  });
+  expect(opened.ids).toEqual({
+    aaaa1111: one, AAAA1111: one, [one]: one,
+    // Two files, or none: the text stays as it is, and the page says "not available" as before.
+    bbbb2222: 'bbbb2222', cccc3333: 'cccc3333', dddd4444: 'dddd4444',
+    // Not 8 hex characters: no file name is looked at.
+    '../../aa': '../../aa', 'aaaa1111-0000': 'aaaa1111-0000',
+  });
+  expect(opened.none).toBeNull();
+  // The database does not answer here. The page keeps the full id all the same, or no later poll could find the session: the API takes only full ids.
+  expect(opened.page).toMatchObject({ initialSession: one, initialView: 'sessions', initial: { detail: null } });
+});

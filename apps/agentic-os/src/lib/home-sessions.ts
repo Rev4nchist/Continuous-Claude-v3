@@ -28,7 +28,7 @@ export type WaitingSession = {
   askedMs: number | null;
   /** The newest sign of life: the database, the state file or the brief. */
   lastSignMs: number;
-  flag: { certainty: 'sure' | 'guessed'; sinceMs: number } | null;
+  flag: { certainty: 'sure' | 'guessed'; sinceMs: number; questions: number | null } | null;
 };
 
 /**
@@ -36,8 +36,8 @@ export type WaitingSession = {
  * while the file is young. The chip alone comes from an open dialog or from an open ask, so with an ask in the file it says nothing new.
  */
 function flagOf({ step, chip, at }: StateSnapshot, hasAsk: boolean, nowMs: number): WaitingSession['flag'] {
-  if (step?.tool === 'AskUserQuestion') return { certainty: nowMs - at < OPEN_QUESTION_FRESH_MS ? 'sure' : 'guessed', sinceMs: step.startedAt };
-  return chip === 'waiting-on-dave' && !hasAsk ? { certainty: 'guessed', sinceMs: at } : null;
+  if (step?.tool === 'AskUserQuestion') return { certainty: nowMs - at < OPEN_QUESTION_FRESH_MS ? 'sure' : 'guessed', sinceMs: step.startedAt, questions: step.questions ?? null };
+  return chip === 'waiting-on-dave' && !hasAsk ? { certainty: 'guessed', sinceMs: at, questions: null } : null;
 }
 
 function waitOf(snapshot: StateSnapshot, fact: SessionFact | undefined, nowMs: number): WaitingSession {
@@ -64,16 +64,26 @@ export function sessionWaits({ snapshots, stats }: StateFiles, facts: SessionFac
 
 type Names = ReadonlyMap<string, string>;
 const sid8Of = (sessionId: string): string => sessionId.slice(0, 8);
-const labelOf = (sessionId: string, names: Names): string => `${names.get(sessionId) ?? 'session'} #${sid8Of(sessionId)}`;
 
 export const toAsks = (sessions: readonly WaitingSession[], names: Names): HomeAsk[] => sessions.flatMap(({ sessionId, projectKey, asks, askedMs, lastSignMs }) =>
-  asks.map(({ text, recommend }) => ({ sid8: sid8Of(sessionId), session: labelOf(sessionId, names), project: projectKey, text, recommend, sinceMs: askedMs, lastSignMs })));
+  asks.map(({ text, recommend }) => ({ sid8: sid8Of(sessionId), session: names.get(sessionId) ?? null, project: projectKey, text, recommend, sinceMs: askedMs, lastSignMs })));
 
 export const toDialogs = (sessions: readonly WaitingSession[], names: Names): HomeDialog[] => sessions.flatMap(({ sessionId, projectKey, flag }) =>
-  (flag === null ? [] : [{ sid8: sid8Of(sessionId), session: labelOf(sessionId, names), project: projectKey, ...flag }]));
+  (flag === null ? [] : [{ sid8: sid8Of(sessionId), session: names.get(sessionId) ?? null, project: projectKey, ...flag }]));
 
 /** The files over the limit are the oldest ones, so they make no read partial. But what waits in them shows nowhere, and Home says how many there are. */
 export const olderFiles = ({ tooMany }: Pick<StateFileStats, 'tooMany'>): string[] => (tooMany > 0 ? [`${tooMany} older session file${tooMany === 1 ? '' : 's'}`] : []);
+
+/** Since this moment the plugin writes an open dialog into the state file (pull request 1202). A session keeps the plugin of its start, or of its last reload. */
+const DIALOGS_SINCE_MS = Date.parse('2026-12-25T16:29:00Z');
+/** No session of before that moment lives longer. Then the line about the dialogs goes, and this constant can go too. */
+const OLD_PLUGIN_MAX_MS = 7 * 24 * 60 * 60_000;
+
+/** What no source can see, in the words of the page. `stats` is null when the files were not read: the problem line says that. */
+export function notSeen(stats: Pick<StateFileStats, 'tooMany'> | null, nowMs: number): string[] {
+  const oldDialogs = nowMs < DIALOGS_SINCE_MS + OLD_PLUGIN_MAX_MS ? ['open dialogs of sessions from before 25 December, 10:29'] : [];
+  return ['Sessions of the Claude Max account', ...(stats === null ? [] : olderFiles(stats)), ...oldDialogs];
+}
 
 type Week = Extract<HomeFacts['spend'], { ok: true }>['value'];
 
