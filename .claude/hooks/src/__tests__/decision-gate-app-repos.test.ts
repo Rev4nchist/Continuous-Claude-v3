@@ -2746,12 +2746,28 @@ describe('RM: a raw merge in a covered app folder', () => {
   });
 
   it.each([
-    ['another head', `${STRAY_PULL}; ${IN_APP_Y} 7 --squash --match-head-commit ${HEAD2}`],
-    ['no head', `${STRAY_PULL}; ${IN_APP_Y} 7 --squash`],
-    ['no PR number', `${STRAY_BRANCH}; ${IN_APP_Y} --squash`],
-  ])('A8: a raw merge allowed there does not hide a parsed merge in a covered app (%s)', async (_case, command) => {
+    ['another head', `${STRAY_PULL}; ${IN_APP_Y} 7 --squash --match-head-commit ${HEAD2}`, 'land'],
+    ['no head', `${STRAY_PULL}; ${IN_APP_Y} 7 --squash`, 'merge-no-head'],
+    ['no PR number', `${STRAY_BRANCH}; ${IN_APP_Y} --squash`, 'no-pr'],
+  ])('A8: a raw merge allowed there does not hide a parsed merge in a covered app (%s)', async (_case, command, pattern) => {
     // Breaks when: a raw shape stands for a parsed call with the same PR number, or with none.
-    expect(await parsed(bash(command, '/work/stray'))).not.toBe('allow');
+    expect(await parsed(bash(command, '/work/stray'))).toBe(pattern);
+  });
+
+  it('A10: a tapped and pinned gh api merge with a redirect passes', async () => {
+    // Breaks when: a gh shape loses the head of the parser and keeps the hand head, which a redirect makes unread.
+    mergeX();
+    expect(await parsed(bash(`${REST} 2>&1`))).toBe('allow');
+    expect(await parsed(pwsh(`${REST} > $null`))).toBe('allow');
+  });
+
+  it('A11 control: that merge with a second merge of the same number in another app and another head is denied', async () => {
+    // Breaks when: the tap of one app covers a second merge in another app that names another head.
+    mergeX();
+    const tail = `pr merge 7 --squash --match-head-commit ${HEAD2}`;
+    expect(await parsed(bash(`${REST} 2>&1; cd /work/app-y && gh ${tail}`))).toBe('merge-no-head');
+    expect(await parsed(bash(`${REST} 2>&1; c=gh; cd /work/app-y && $c ${tail}`))).toBe('merge-no-head');
+    expect(await parsed(pwsh(`${REST} > $null; cd /work/app-y; gh ${tail}`))).toBe('merge-no-head');
   });
 
   it('A9: a tapped and pinned app merge whose address holds capitals passes', async () => {
