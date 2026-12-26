@@ -215,6 +215,16 @@ test('L9b: the agent may name this PR and no other one; the fail names a count, 
   }
 });
 
+test('L9c: the name of a file in the diff is no reference to another PR, also when it holds "PR_" and a number; beside such a name a reference still fails', () => {
+  const named = (does) => {
+    const f = facts();
+    f.files = [...f.files, ...['docs/PR_7788.md', 'docs/PR7788.md'].map((path) => ({ path, status: 'added', additions: 1, deletions: 0 }))];
+    return lintCard({ card: goodCard({ does }), facts: f }).fails.filter((x) => x.rule === 'L9').length;
+  };
+  for (const does of ['It updates docs/PR_7788.md for you.', 'It updates PR_7788.md for you.', 'It updates docs/PR7788.md, and PR 42 stays.']) assert.equal(named(does), 0, does);
+  for (const does of ['It updates docs/PR_7788.md of PR **7788**.', 'It follows PR_7788 for you.', 'It follows pull/7788 for you.', 'It updates PR **7788**.md for you.']) assert.equal(named(does), 1, does);
+});
+
 test('L10: a title or an agent line that looks like a line of the code fails', () => {
   for (const claim of ['Small fix. Risk LOW.', 'A fix, 12 of 12 checks are green', 'Approve and merge this fix', 'A fix (Recommended)', 'A fix. Risk: low', 'Risk\u00a0 LOW', 'Risk is LOW', '50/50 tests pass', 'All checks are green', 'Recommended: approve now', '8 out of 8 checks green', 'A fix. Did not run: none.']) {
     assert.deepEqual(failsOf(goodCard({ title: claim })), ['L10'], claim);

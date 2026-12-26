@@ -31,6 +31,11 @@
 //   a skipped review that was billed gives the start with no question back                         -> RN29
 //   Dave gets a run 2 question with "on" and nobody says why                                       -> RN23, RN26
 //   nobody can see later which paid run had no tap                                                 -> RN18, RN27
+// The package before "on": the value counts only when this run got main from GitHub.
+//   an old copy of main says "on" after the value went back, and a paid run 2 starts with no tap     -> RN30, RN31
+//   a caller forgets to say that main is new, or another base counts as main                       -> RN30, RN31
+//   two runs of one branch start at the same time, and both start with no tap                      -> RN32
+//   the run refuses and ship-ask says that no question is needed, so no tap can come               -> RN30, RN33
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -44,6 +49,7 @@ import { run2Needed } from './lib/cli-run2.mjs';
 import { ANSWER_KEY_GLOBS, countedRuns, crPaths, peekCliRun2, run2BeforeLock, runCodeRabbit, runPreflight, standingFor } from './pre-pr.mjs';
 import { CLI_RUN2_LABEL, capOverrideSpec, gatherCliRun2, planOf } from './ship-ask.mjs';
 import { WORD_ONLY } from '../coordination/tap-table.mjs';
+import { crStep, git as gitRun, makeRepo, prePr } from './pre-pr-partial-run.fixtures.mjs';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
 
 registerTempCleanup();
@@ -93,7 +99,7 @@ function fixture({ runs = 0, finished = true } = {}) {
   writeFileSync(counter, JSON.stringify({ branch: BRANCH, runs: Array.from({ length: runs }, (_, i) => ({ head: String(i + 1).repeat(40), at: `2026-11-22T0${i}:00:00.000Z`, outcome: 'finished', complete: finished, newCode: true })) }));
   return { root, calls, runner, ledgerPath: ledgerOf(), now: new Date('2026-11-22T20:00:00Z'), counter };
 }
-const opts = (f, extra = {}) => ({ root: f.root, branch: BRANCH, head: HEAD, base: 'main', now: f.now, runner: f.runner, ledgerPath: f.ledgerPath, crStore: null, baseCommit: BASE40, guardPaths: ['src/clean.mjs'], cliCapUsd: 3, claimOverride: () => ({ ok: true, tapAt: '2026-11-22T19:00:00.000Z' }), ...extra });
+const opts = (f, extra = {}) => ({ root: f.root, branch: BRANCH, head: HEAD, base: 'main', now: f.now, runner: f.runner, ledgerPath: f.ledgerPath, crStore: null, baseCommit: BASE40, guardPaths: ['src/clean.mjs'], cliCapUsd: 3, claimOverride: () => ({ ok: true, tapAt: '2026-11-22T19:00:00.000Z' }), mainFetched: true, ...extra });
 const counterRows = (f) => JSON.parse(readFileSync(f.counter, 'utf8')).runs;
 
 // ---------- the value of oneTap on main (card prflow-one-tap, part 3B) ----------
@@ -132,6 +138,7 @@ function mainSays(root, text, { mine = text, ref = FORK_MAIN } = {}) {
 /** An empty decision store, so no tap of an earlier row stands in the way. */
 function freshStore() { process.env[DECISIONS_ENV] = path.join(makeTempDir('run2-store-'), 'decisions.json'); }
 const USED = /oneTap is on, but this branch already had its one run 2 with no question, or a run counter of it cannot be read/;
+const STALE = /oneTap is on, but this run did not get main from GitHub, so that value can be old/;
 /** A claim that no row below may reach. */
 const never = (seen) => () => { seen.claimed = (seen.claimed ?? 0) + 1; return { ok: false, reason: 'must not be called' }; };
 
@@ -250,7 +257,7 @@ test('RN10: the cap-override tap key and the run-2 tap key are different decisio
 // the peek uses up Dave's tap -> RN13; an unreadable counter stops a run before the lock -> RN14.
 
 /** The peek over the same inputs as opts(f): the fixture is no git checkout, so the guard paths are given. */
-const peekOf = (f) => peekCliRun2({ root: f.root, branch: BRANCH, head: HEAD, base: 'main', config: null, guardPaths: ['src/clean.mjs'] });
+const peekOf = (f) => peekCliRun2({ root: f.root, branch: BRANCH, head: HEAD, base: 'main', config: null, guardPaths: ['src/clean.mjs'], mainFetched: true });
 
 test('RN11: run2Needed says needed only for a finished run, new code, a counted slot left and no exit before the claim', () => {
   const done = [{ head: '1'.repeat(40), complete: true }];
@@ -487,6 +494,9 @@ test('RN25: each rule text that says that run 2 needs the tap also says what one
   }
   const [flow] = /^### When oneTap is on\r?\n[\s\S]*?(?=^###? )/m.exec(read('.claude', 'rules-ondemand', 'pr-review-loop.md')) ?? [''];
   assert.match(flow, /run 2/, 'the ship flow says it too');
+  assert.match(flow, /did not get main from GitHub.*--gate-denied/s, 'the ship flow says when the value does not count, and how the question comes');
+  const [paid] = /^- Every paid action needs a tap[\s\S]*?(?=^- )/m.exec(read('.claude', 'rules-ondemand', 'pr-review-loop.md')) ?? [''];
+  assert.match(paid, /CLI review.*run 1.*run 2.*oneTap/s, 'the rule about paid actions names the CLI review');
   const core = only(read('.claude', 'rules-ondemand', 'pr-review-loop-core.md'), /oneTap/, 'the core file');
   for (const [name, text] of Object.entries({ ...texts, 'the ship flow': flow, 'the core file': core })) assert.match(text, /one time for each branch/, name);
   assert.match(standard, /limit of 2 counted runs/);
@@ -520,7 +530,7 @@ test('RN26: run 2 starts with no question one time for each branch: after such a
   freshStore();
   const f = fixture({ runs: 1 });
   const { git } = mainSays(f.root, ON);
-  const standing = () => standingFor({ counter: f.counter, branch: BRANCH, git });
+  const standing = () => standingFor({ counter: f.counter, branch: BRANCH, git, mainFetched: true });
   assert.equal(standing(), true, 'the start is there');
   const dies = (o) => { if (o.args[0] === 'usage') return f.runner(o); throw new Error('the CLI died'); };
   await assert.rejects(runCodeRabbit(opts(f, { runner: dies })), /the CLI died/);
@@ -561,10 +571,10 @@ test('RN28: the start with no question counts for the branch name, not for one c
     const { counter } = crPaths(f.root, branch, FORK_MAIN); // another base gives another first commit, and so another file, as a rebase does
     assert.notEqual(counter, f.counter);
     writeFileSync(counter, text);
-    assert.equal(standingFor({ counter: f.counter, branch: BRANCH, git }), want, name);
+    assert.equal(standingFor({ counter: f.counter, branch: BRANCH, git, mainFetched: true }), want, name);
     rmSync(counter);
   }
-  assert.equal(standingFor({ counter: path.join(f.root, 'gone', 'counter.json'), branch: BRANCH, git }), 'used', 'a folder that cannot be listed: a run 2 always has a counter');
+  assert.equal(standingFor({ counter: path.join(f.root, 'gone', 'counter.json'), branch: BRANCH, git, mainFetched: true }), 'used', 'a folder that cannot be listed: a run 2 always has a counter');
 });
 
 test('RN29: a review that CodeRabbit skipped gives the start with no question back only when it was not billed', async () => {
@@ -596,4 +606,104 @@ test('RN27: a billed run 2 with no question has the mark in the paid ledger; one
     assert.deepEqual(rows.map((row) => [row.cost, row.standing, Object.hasOwn(row, 'standing')]), [[0.5, want, want === true]], String(main));
     assert.equal(r.notes.some((n) => /starts with no question/.test(n)), want === true, String(main));
   }
+});
+
+// ---------- the package before "on" (card prflow-one-tap): the value counts only when this run got main from GitHub ----------
+
+/** Preflight in the folder of `at`: the rows about run 2. */
+const run2NotesOf = async ({ root, git }, over = {}) => (await runPreflight({ root, git, config: {}, bodyText: '', fetch: () => ({ state: 'ok' }), summaryCheck: () => ({ result: { step: 'summary', status: 'PASS', detail: '', notes: [] } }), envCheck: () => ({ gates: [], blocked: new Set() }), ...over })).results.filter((x) => x.step === 'coderabbit:run2');
+
+test('RN30: with "on" on the last known main, run 2 needs the tap when the run did not get main; a caller that does not say so is such a run; the refusal names the flag that gets the question', async () => {
+  freshStore();
+  const f = fixture({ runs: 1 });
+  const { git } = mainSays(f.root, ON);
+  const before = counterRows(f);
+  for (const mainFetched of [false, undefined, 'ok', 1]) {
+    const r = await runCodeRabbit(opts(f, { mainFetched }));
+    assert.equal(r.status, 'FAIL', String(mainFetched));
+    assert.match(r.detail, STALE, String(mainFetched));
+    assert.match(r.detail, /ship-ask\.mjs cli-run2 --branch <branch> --gate-denied --json/, 'without the flag ship-ask says that no question is needed');
+  }
+  assert.deepEqual([f.calls.length, counterRows(f)], [0, before], 'no CLI call, no new row');
+  assert.equal(standingFor({ counter: f.counter, branch: BRANCH, git }), 'stale', 'the default is the safe side');
+  const key = tapRun2();
+  assert.equal((await runCodeRabbit(opts(f, { mainFetched: false }))).status, 'PASS', 'the tap opens it');
+  assert.deepEqual([tapOf(key), counterRows(f).at(-1).standing], [null, undefined], 'the tap is used, and the row has no mark');
+  const base = { runs: [{ head: '1'.repeat(40), complete: true }], newCode: true, counted: 1, limit: 2 };
+  const stale = run2Needed({ ...base, standing: 'stale' });
+  assert.deepEqual([stale.needed, stale.stale, stale.used, stale.standing], [true, true, undefined, undefined]);
+  writeFileSync(f.counter, JSON.stringify({ branch: BRANCH, runs: [before[0], { head: OTHER, at: '2026-11-22T12:00:00.000Z', outcome: 'started', newCode: true, standing: true }] }));
+  assert.equal(standingFor({ counter: f.counter, branch: BRANCH, git }), 'used', 'a start that is used up is named first: a new fetch does not bring it back');
+});
+
+test('RN31: preflight, the check before the lock and the full run count main as new only after a good fetch of the base main', async () => {
+  freshStore();
+  const f = fixture({ runs: 1 });
+  const at = { root: f.root, ...mainSays(f.root, ON) };
+  assert.equal(at.git(['update-ref', 'refs/remotes/fork/release', FORK_MAIN]).status, 0);
+  for (const [name, over] of [['the fetch failed', { fetch: () => ({ state: 'failed', detail: 'timed out' }) }], ['no fork remote', { fetch: () => ({ state: 'no-remote' }) }], ['no answer', { fetch: () => null }], ['another base', { base: 'release' }]]) {
+    const [note, ...more] = await run2NotesOf(at, over);
+    assert.deepEqual([note?.status, more], ['NOTE', []], name);
+    assert.match(note.detail, /will need Dave's tap/, name);
+    assert.match(note.detail, STALE, name);
+    assert.match(note.detail, /cli-run2 --branch feat\/x --gate-denied --json/, name);
+  }
+  assert.match((await run2NotesOf(at))[0].detail, /starts with no question/, 'control: a good fetch of main');
+  const lock = (base) => run2BeforeLock({ root: at.root, git: at.git, config: {}, base });
+  assert.equal(lock('main'), null, 'the fetch comes later, so the base alone decides here');
+  assert.match(lock('release')?.detail ?? '', STALE);
+
+  const repo = makeRepo();
+  gitRun(repo.dir, 'checkout', '-q', 'main');
+  writeFileSync(path.join(repo.dir, 'review-router.config.json'), ON);
+  gitRun(repo.dir, 'add', '.');
+  gitRun(repo.dir, 'commit', '-q', '-m', 'on');
+  for (const name of ['main', 'release']) gitRun(repo.dir, 'update-ref', `refs/remotes/fork/${name}`, 'main');
+  gitRun(repo.dir, 'checkout', '-q', 'feat/x');
+  gitRun(repo.dir, 'merge', '-q', '--no-edit', 'main');
+  const { counter } = crPaths(repo.dir, 'feat/x');
+  mkdirSync(path.dirname(counter), { recursive: true });
+  writeFileSync(counter, JSON.stringify({ branch: 'feat/x', runs: [{ head: '1'.repeat(40), at: '2026-11-22T00:00:00.000Z', outcome: 'finished', complete: true, newCode: true }] }));
+  for (const [name, over, starts] of [['the fetch failed', { fetch: () => ({ state: 'failed', detail: 'timed out' }) }, 0], ['another base', { fetch: () => ({ state: 'ok' }), base: 'release' }, 0], ['a good fetch of main', { fetch: () => ({ state: 'ok' }) }, 1]]) {
+    const run = await prePr(repo, { claimRun2: () => ({ ok: false, reason: 'no-decision' }), ...over });
+    const step = crStep(run);
+    assert.deepEqual([step.status, run.crCalls.length], [starts ? 'PASS' : 'FAIL', starts], `${name}: ${run.result.lines.join('\n')}`);
+    if (!starts) assert.match(step.detail, STALE, name);
+  }
+});
+
+test('RN32: two runs of one branch that start at the same time: the one that finds the mark of the other after its own row gives its slot back and starts no CLI', async () => {
+  freshStore();
+  const f = fixture({ runs: 1 });
+  mainSays(f.root, ON);
+  const { counter: other } = crPaths(f.root, BRANCH, FORK_MAIN); // a local main that moves gives the other run another counter file, and another lock
+  assert.notEqual(other, f.counter);
+  const theirs = JSON.stringify({ branch: BRANCH, runs: [{ head: OTHER, at: '2026-11-22T19:59:59.000Z', outcome: 'started', newCode: true, standing: true }] });
+  const before = counterRows(f);
+  const seen = {};
+  const headGit = () => { seen.atHead = counterRows(f).length; writeFileSync(other, theirs); return { status: 0, stdout: `${HEAD}\n` }; };
+  const r = await runCodeRabbit(opts(f, { headGit, claimRun2: never(seen) }));
+  assert.equal(seen.atHead, before.length + 1, 'the other mark comes after the row of this run');
+  assert.equal(r.status, 'FAIL', JSON.stringify(r));
+  assert.match(r.detail, USED);
+  assert.deepEqual([f.calls.length, seen.claimed, counterRows(f), readFileSync(other, 'utf8')], [0, undefined, before, theirs]);
+});
+
+test('RN33: after a run refused on an old main, ship-ask cli-run2 --gate-denied asks the question and says why; the flag opens no other refusal', () => {
+  const plan = (over, args = { gateDenied: true }) => planOf('cli-run2', { ...askData(HEAD), ...over }, args);
+  assert.ok(plan({ standing: true }, {}).refuse, 'control: without the flag nobody asks');
+  const [today, asked] = [plan({}, {}).spec, plan({ standing: true }).spec];
+  assert.equal(asked?.question, today.question.replace('\nRun the CLI review now?', '\nThe plain card is on, but the check did not get the newest main from GitHub, so that value can be old.\nRun the CLI review now?'));
+  assert.deepEqual({ ...asked, question: '' }, { ...today, question: '' }, 'the same labels, so the same tap');
+  assert.deepEqual(plan({ standing: true }).key, plan({}, {}).key);
+  for (const standing of [false, 'used']) assert.deepEqual(plan({ standing }), plan({ standing }, {}), String(standing));
+  for (const over of [{ lastReviewed: null }, { newCode: false }, { counted: 2 }]) assert.equal(plan({ ...over, standing: true }).refuse, plan(over, {}).refuse, JSON.stringify(over));
+  const facts = path.join(makeTempDir('run2-facts-'), 'facts.json');
+  writeFileSync(facts, JSON.stringify({ ...askData(HEAD), standing: true }));
+  freshStore();
+  const cli = (...flags) => spawnSync(process.execPath, [path.join(HERE, 'ship-ask.mjs'), 'cli-run2', '--branch', BRANCH, ...flags, '--json', '--facts', facts], { cwd: REPO, encoding: 'utf8', windowsHide: true, env: { ...process.env, SHIP_ASK_TEST: '1' } });
+  assert.equal(cli().status, 1);
+  const got = cli('--gate-denied');
+  assert.equal(got.status, 0, got.stderr);
+  assert.equal(JSON.parse(got.stdout).question, asked.question);
 });
