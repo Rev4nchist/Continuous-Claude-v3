@@ -36,9 +36,11 @@
 //   a caller forgets to say that main is new, or another base counts as main                       -> RN30, RN31
 //   two runs of one branch start at the same time, and both start with no tap                      -> RN32
 //   the run refuses and ship-ask says that no question is needed, so no tap can come               -> RN30, RN33
+//   a run with a failed fetch finds out at the claim, after its gates took the slot                -> RN31
+//   a counter that is listed and cannot be opened reads as no run                                  -> RN28
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -496,7 +498,7 @@ test('RN25: each rule text that says that run 2 needs the tap also says what one
   assert.match(flow, /run 2/, 'the ship flow says it too');
   assert.match(flow, /did not get main from GitHub.*--gate-denied/s, 'the ship flow says when the value does not count, and how the question comes');
   const [paid] = /^- Every paid action needs a tap[\s\S]*?(?=^- )/m.exec(read('.claude', 'rules-ondemand', 'pr-review-loop.md')) ?? [''];
-  assert.match(paid, /CLI review.*run 1.*run 2.*oneTap/s, 'the rule about paid actions names the CLI review');
+  assert.match(paid, /CLI review.*run 1.*run 2.*one time for each branch.*oneTap/s, 'the rule about paid actions names the CLI review');
   const core = only(read('.claude', 'rules-ondemand', 'pr-review-loop-core.md'), /oneTap/, 'the core file');
   for (const [name, text] of Object.entries({ ...texts, 'the ship flow': flow, 'the core file': core })) assert.match(text, /one time for each branch/, name);
   assert.match(standard, /limit of 2 counted runs/);
@@ -574,6 +576,10 @@ test('RN28: the start with no question counts for the branch name, not for one c
     assert.equal(standingFor({ counter: f.counter, branch: BRANCH, git, mainFetched: true }), want, name);
     rmSync(counter);
   }
+  const { counter: broken } = crPaths(f.root, BRANCH, FORK_MAIN);
+  symlinkSync(path.join(f.root, 'gone'), broken, 'junction'); // the folder lists it, and nothing can open it
+  assert.equal(standingFor({ counter: f.counter, branch: BRANCH, git, mainFetched: true }), 'used', 'a file that is listed and cannot be opened');
+  rmSync(broken);
   assert.equal(standingFor({ counter: path.join(f.root, 'gone', 'counter.json'), branch: BRANCH, git, mainFetched: true }), 'used', 'a folder that cannot be listed: a run 2 always has a counter');
 });
 
@@ -658,17 +664,22 @@ test('RN31: preflight, the check before the lock and the full run count main as 
   writeFileSync(path.join(repo.dir, 'review-router.config.json'), ON);
   gitRun(repo.dir, 'add', '.');
   gitRun(repo.dir, 'commit', '-q', '-m', 'on');
+  gitRun(repo.dir, 'branch', 'release', 'main');
   for (const name of ['main', 'release']) gitRun(repo.dir, 'update-ref', `refs/remotes/fork/${name}`, 'main');
   gitRun(repo.dir, 'checkout', '-q', 'feat/x');
   gitRun(repo.dir, 'merge', '-q', '--no-edit', 'main');
   const { counter } = crPaths(repo.dir, 'feat/x');
   mkdirSync(path.dirname(counter), { recursive: true });
-  writeFileSync(counter, JSON.stringify({ branch: 'feat/x', runs: [{ head: '1'.repeat(40), at: '2026-11-22T00:00:00.000Z', outcome: 'finished', complete: true, newCode: true }] }));
-  for (const [name, over, starts] of [['the fetch failed', { fetch: () => ({ state: 'failed', detail: 'timed out' }) }, 0], ['another base', { fetch: () => ({ state: 'ok' }), base: 'release' }, 0], ['a good fetch of main', { fetch: () => ({ state: 'ok' }) }, 1]]) {
-    const run = await prePr(repo, { claimRun2: () => ({ ok: false, reason: 'no-decision' }), ...over });
-    const step = crStep(run);
-    assert.deepEqual([step.status, run.crCalls.length], [starts ? 'PASS' : 'FAIL', starts], `${name}: ${run.result.lines.join('\n')}`);
-    if (!starts) assert.match(step.detail, STALE, name);
+  const [good, bad] = [() => ({ state: 'ok' }), () => ({ state: 'failed', detail: 'timed out' })];
+  for (const [name, tap, starts, over] of [['the fetch failed', false, false, { fetch: bad }], ['another base', false, false, { fetch: good, base: 'release' }], ['the fetch failed, with the tap', true, true, { fetch: bad }], ['a good fetch of main', false, true, { fetch: good }]]) {
+    writeFileSync(counter, JSON.stringify({ branch: BRANCH, runs: [{ head: '1'.repeat(40), at: '2026-11-22T00:00:00.000Z', outcome: 'finished', complete: true, newCode: true }] }));
+    rmSync(path.join(repo.dir, '.claude', 'cache', 'e2e'), { recursive: true, force: true }); // the saved review of the case before
+    freshStore();
+    if (tap) tapRun2({ head: gitRun(repo.dir, 'rev-parse', 'HEAD') });
+    const run = await prePr(repo, over);
+    const stop = run.result.results.find((r) => r.step === 'coderabbit:run2');
+    assert.deepEqual([stop?.status, crStep(run).status, run.crCalls.length], starts ? [undefined, 'PASS', 1] : ['FAIL', 'SKIP', 0], `${name}: ${run.result.lines.join('\n')}`);
+    if (!starts) assert.match(stop.detail, STALE, name);
   }
 });
 
@@ -685,7 +696,8 @@ test('RN32: two runs of one branch that start at the same time: the one that fin
   const r = await runCodeRabbit(opts(f, { headGit, claimRun2: never(seen) }));
   assert.equal(seen.atHead, before.length + 1, 'the other mark comes after the row of this run');
   assert.equal(r.status, 'FAIL', JSON.stringify(r));
-  assert.match(r.detail, USED);
+  assert.match(r.detail, /another run of this branch started at the same time.*wait for the end of that run/i);
+  assert.doesNotMatch(r.detail, /ship-ask/, 'a tap now would pay for a second review beside the other one');
   assert.deepEqual([f.calls.length, seen.claimed, counterRows(f), readFileSync(other, 'utf8')], [0, undefined, before, theirs]);
 });
 

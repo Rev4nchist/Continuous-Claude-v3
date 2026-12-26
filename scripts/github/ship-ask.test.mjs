@@ -219,7 +219,7 @@ test('SA4e: the real open-pr path reads the GO row store and the repo of the fol
   assert.equal(after.status, 1, after.stdout);
   assert.match(after.stderr, /no question: No question needed: run the draft create/);
   assert.equal(ask(['--gate-denied']).status, 0, 'after a gate deny the tap is asked');
-  assert.equal(run(['land', '--pr', '1', '--gate-denied', '--json'], { cwd: repo, env }).status, 2, '--gate-denied belongs to open-pr only');
+  assert.equal(run(['land', '--pr', '1', '--gate-denied', '--json'], { cwd: repo, env }).status, 2, '--gate-denied belongs to open-pr and cli-run2 only');
   gitIn('remote', 'set-url', 'fork', 'https://github.com/someone/app.git');
   assert.equal(ask().status, 0, 'an app repo keeps the tap');
 });
