@@ -4157,7 +4157,7 @@ function mergeCallOf(call) {
     if (!endpoint) return null;
     const lits = args.map((a) => a.lit);
     const methods = methodsOf("gh", lits.map((l) => l ?? ""));
-    const allLiteral = args.every((a) => a.lit !== null || a === endpoint);
+    const allLiteral = args.every((a) => a.lit !== null);
     const plainGet = lits.some((l, i) => (l === "-X" || l === "--method") && /^GET$/i.test(lits[i + 1] ?? "")) || lits.some((l) => /^(?:-XGET|--method=GET)$/i.test(l ?? ""));
     if (methods.length > 0 && methods.every((v) => /^GET$/i.test(v)) && (allLiteral || plainGet)) return null;
     if (methods.length === 0 && allLiteral && !lits.some((l) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(l ?? ""))) return null;

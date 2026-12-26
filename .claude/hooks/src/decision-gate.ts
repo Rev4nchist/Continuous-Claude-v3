@@ -1446,8 +1446,8 @@ function mergeCallOf(call: Call): AstMerge | null {
     if (!endpoint) return null;
     const lits = args.map((a) => a.lit);
     const methods = methodsOf('gh', lits.map((l) => l ?? ''));
-    const allLiteral = args.every((a) => a.lit !== null || a === endpoint);
-    // A word that is not one literal can hold a later method. Beside such a word, only the plain GET forms count as a read.
+    const allLiteral = args.every((a) => a.lit !== null);
+    // A word that is not one literal, the endpoint too, can hold a later method. Beside such a word, only the plain GET forms count as a read.
     const plainGet = lits.some((l, i) => (l === '-X' || l === '--method') && /^GET$/i.test(lits[i + 1] ?? '')) || lits.some((l) => /^(?:-XGET|--method=GET)$/i.test(l ?? ''));
     if (methods.length > 0 && methods.every((v) => /^GET$/i.test(v)) && (allLiteral || plainGet)) return null;
     // With no method and no field gh sends a GET, which only asks whether the PR is merged. A word that is not one literal could be either.
