@@ -350,11 +350,11 @@ test('CR2 (Minor): two tests with one name, one skipped alone, do not let a fail
 // ---------- seat ruling 2026-12-09: the coordination-tests gate cap (folded into PR 1006) ----------
 // Measured alone at load 34-42 (.claudedocs/e2e-prepr-sampler-small-runs/gate-timing-2026-12-09.log): 321.0 s on clean main
 // (adfa02d7) and 346.5 s on the sampler card. The cap was 5 min (300 s), so every PR that touched scripts/coordination timed out.
-test('CG1: the coordination-tests gate allows 10 minutes (it took 321 s on clean main and 346.5 s on a card)', () => {
+test('CG1: the coordination-tests gate allows 25 minutes (a run passed 10 minutes on 12-25 with no red row)', () => {
   const gate = PRE.SURFACES.flatMap((s) => s.gates ?? []).find((g) => g.id === 'coordination-tests');
   assert.ok(gate, 'the gate exists');
   assert.ok(gate.timeoutMs > 346_500, `the limit ${gate.timeoutMs / 1000} s is under the measured 346.5 s`);
-  assert.equal(gate.timeoutMs, 10 * 60_000);
+  assert.equal(gate.timeoutMs, 25 * 60_000);
 });
 
 test('CT6 (E5, PT3): a directory named like a test file and a junction out of the checkout are refused', () => {
