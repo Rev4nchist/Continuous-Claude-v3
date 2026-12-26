@@ -21,7 +21,7 @@
  * The default checks look at the files the PR changes in the merged tree (names read with git diff -z and core.quotePath=false, so a non-ASCII name stays itself):
  *   .claude/hooks/**   hooks build (.ts .tsx .json .mjs only), then vitest from the shared store on the changed hook test files; a hook .mjs also gets node --check and a hook .json a JSON parse; another hook file is parsed
  *   any *.test.mjs     node --test on the changed test files, with CI's dead database urls. A file with its own import of scratch-db.mjs runs apart: it gets the server of
- *     this machine with a database name that does not exist. Limit: only that direct import is seen. A test that reaches scratch-db.mjs through a helper, or starts it as a
+ *     this machine with a database name that does not exist (an address that is not on this machine is not given out). Limit: only that direct import, at the start of its line, is seen. A test that reaches scratch-db.mjs through a helper, or starts it as a
  *     program, keeps the dead address; its failure names the file. Such a test is still PR code: it can write its own address and reach any database of this machine.
  *   opc/**: a changed opc test file (tests/ or scripts/core/) runs under pytest with CI's dead database urls and an empty HOME, judged by the opc baseline AT THE BASE SHA
  *     (a PR cannot list its own new failure): only a failure that is NOT in the baseline fails; a report that ran nothing, or a module that skipped whole and is not in
@@ -52,7 +52,7 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { executedOf, parseJunit, skippedWhole } from '../ratchets/opc-pytest-ratchet.mjs';
 import { openRunTemp } from '../lib/run-temp.mjs';
-import { scratchUrlFor } from '../coordination/scratch-db.mjs';
+import { assertLocalHost, scratchUrlFor } from '../coordination/scratch-db.mjs';
 
 const CODE_PREFIXES = ['.claude/hooks/', 'scripts/', '.githooks/', '.claude/scripts/', '.claude/skills/', '.claude/plugins/', '.claude/servers/'];
 // Code is judged by EXTENSION inside a code folder (card combined-check-all-surfaces, seat ruling round 2): test-scripts.list, .jsonl, .html, .css, .sql, .xml, .state, .gitignore, docs
@@ -154,24 +154,30 @@ export function tokenize(line) {
   return out;
 }
 
-// An import statement or an awaited import(), at the start of its line. The words in a comment or a string do not count.
-const SCRATCH_DB_IMPORT = /^(?:import\b[^'"\n]*|\}\s*from\s*|\s*(?:(?:const|let)\b[^'"\n=]*=\s*)?await\s+import\s*\(\s*)['"][^'"\n]*scratch-db\.mjs['"]/m;
+// An import statement or an awaited import(), at the start of its line. The words in a line comment or a one-line string do not count.
+const SCRATCH_DB_IMPORT = /^(?:import\b[^'"\n]*|[\w\s,]*\}\s*from\s*|\s*(?:(?:const|let|var)\b[^'"\n=]*=\s*)?await\s+import\s*\(\s*)['"](?:[^'"\n]*\/)?scratch-db\.mjs['"]/m;
 // scratch-db.mjs uses the server of the address only. A test that connects with the address as given finds no database.
 const NO_LIVE_DB = 'no_live_database';
+/** The environment of a test with a scratch database, or null when the address of this process names another machine. PGHOST and PGPORT stay dead: psql without an address reaches nothing. */
 function serverOnlyEnv() {
-  const url = scratchUrlFor(NO_LIVE_DB);
-  return { ...Object.fromEntries(Object.keys(OPC_ENV).filter((k) => k.endsWith('_URL')).map((k) => [k, url])), PGDATABASE: NO_LIVE_DB };
+  const url = new URL(scratchUrlFor(NO_LIVE_DB));
+  // pg reads these query keys over the path, so they could put the live name back.
+  for (const key of [...url.searchParams.keys()]) if (/^(db|dbname|database)$/i.test(key)) url.searchParams.delete(key);
+  try { assertLocalHost(url.toString()); } catch { return null; }
+  return { ...OPC_ENV, ...Object.fromEntries(Object.keys(OPC_ENV).filter((k) => k.endsWith('_URL')).map((k) => [k, url.toString()])), PGDATABASE: NO_LIVE_DB };
 }
-const NO_DATABASE = /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|password authentication failed/;
+
+const NO_DATABASE = /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|password authentication failed|database "[^"]*" does not exist/;
 
 /** The verdict of a node --test check: a failure names the test files, because the counters alone ("fail 0, cancelled 36") name none. */
 function nodeTestJudge(files, needsDb) {
   return (res) => {
     if (res.status === 0) return { ok: true, tail: '' };
     const out = `${res.stdout ?? ''}${res.stderr ?? ''}`;
-    const marked = out.split('\n').filter((l) => /location:|^\s*not ok /.test(l)).join('\n');
-    const named = files.filter((f) => marked.includes(f.split('/').pop()));
-    const what = needsDb && NO_DATABASE.test(out) ? 'needs a database (the database of this machine did not answer)' : 'failed or cancelled tests in';
+    // node prints a Windows path with one or two backslashes. The whole path from the tree root is matched, not the base name.
+    const marked = out.split('\n').filter((l) => /location:|^\s*not ok /.test(l)).join('\n').replace(/\\+/g, '/');
+    const named = files.filter((f) => marked.includes(f));
+    const what = needsDb && NO_DATABASE.test(out) ? 'needs a database (the database of this machine refused or did not answer)' : 'failed or cancelled tests in';
     const counts = out.trim().split('\n').filter((l) => /^# (pass|fail|cancelled) /.test(l.trim())).join(' | ');
     return { ok: false, tail: `${what}: ${(named.length ? named : files).join(', ')}${counts ? ` | ${counts}` : ''}`.slice(0, 600) };
   };
@@ -220,12 +226,14 @@ export function planChecks(changed, tree, deps = {}) {
   const nodeTests = changed.filter((f) => /\.test\.mjs$/i.test(f) && present(f));
   // The changed tests run with CI's dead database urls (a test must not reach a live database). The empty HOME is carried: a test that reads ~/.claude would fail for the wrong reason.
   // A test that imports scratch-db.mjs makes its own database and dies on the dead address, so it runs apart (serverOnlyEnv).
-  const withDb = nodeTests.filter((f) => SCRATCH_DB_IMPORT.test(readFileSync(join(tree, f), 'utf8')));
-  for (const [name, files, env] of [
-    ['node --test on changed tests', nodeTests.filter((f) => !withDb.includes(f)), { ...OPC_ENV }],
-    ['node --test on changed tests with a database', withDb, withDb.length ? serverOnlyEnv() : {}],
+  const imports = nodeTests.filter((f) => SCRATCH_DB_IMPORT.test(readFileSync(join(tree, f), 'utf8')));
+  const dbEnv = imports.length ? serverOnlyEnv() : null;
+  const withDb = dbEnv ? imports : [];
+  for (const [name, files, env, needsDb] of [
+    ['node --test on changed tests', nodeTests.filter((f) => !withDb.includes(f)), { ...OPC_ENV }, false],
+    ['node --test on changed tests with a database', withDb, dbEnv, true],
   ]) {
-    if (files.length) { checks.push({ name, argv: [process.execPath, '--test', ...files], cwd: tree, env, judge: nodeTestJudge(files, files === withDb) }); files.forEach((f) => covered.add(f)); }
+    if (files.length) { checks.push({ name, argv: [process.execPath, '--test', ...files], cwd: tree, env, judge: nodeTestJudge(files, needsDb) }); files.forEach((f) => covered.add(f)); }
   }
   const opc = opcChecks(changed, tree, deps);
   checks.push(...opc.checks); opc.covered.forEach((f) => covered.add(f));
