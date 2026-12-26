@@ -169,11 +169,21 @@ function longLines({ card }) {
 
 const recommends = ({ card, facts }) => (mustHold(facts) && card.options.some((o) => /recommended/i.test(o.label)) ? `a ${facts.band} card that must hold has a Recommended option` : '');
 
+/**
+ * The text without the file names of the diff that read like a PR: "docs/PR_12.md" names a file. Only an exact name goes out, and L1 refuses every other file name. A name like
+ * "12.md" stays in, because "PR 12.md" can mean the PR. So does a name with no ending, for example "PR12".
+ */
+function withoutPrNames(text, files) {
+  const paths = files.flatMap((f) => [f.path, f.was].filter(Boolean));
+  const names = new Set([...paths, ...paths.map((p) => p.split('/').pop())].filter((name) => /\.\w+$/.test(name) && bareOf(name).search(PR_REFERENCE) >= 0));
+  return [PATH_TOKEN, WORD].reduce((rest, token) => rest.replace(token, (word) => (names.has(word) ? ' file ' : word)), text);
+}
+
 /** A listed id anywhere, or another PR in the agent's text. The title may name another PR: the builder wrote it and the card says so. */
-function foreignIds({ card, facts, text }) {
+function foreignIds({ card, facts, files, text }) {
   const ids = countIdsIn(text, Array.isArray(facts.listedIds) ? facts.listedIds : []);
   const othersIn = (agent) => [...agent.matchAll(PR_REFERENCE)].filter((m) => Number(m[1]) !== facts.pr).length;
-  const agent = `${card.does}\n${card.effect}`;
+  const agent = withoutPrNames(`${card.does}\n${card.effect}`, files);
   const others = Math.max(othersIn(agent), othersIn(bareOf(agent)));
   return ids + others > 0 ? `the card holds ${ids} listed ids and ${others} references to another PR` : '';
 }

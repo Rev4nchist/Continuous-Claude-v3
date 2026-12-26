@@ -255,7 +255,7 @@
       "sha256": "1159d80e75cdb1aa09d92e22f8dfaabf8c1596946dbbff98539432956b151ace"
     },
     "scripts/github/lib/stamp-keep.mjs": {
-      "sha256": "e45f1b274cf031f7f445049774c3b1fcc4cf58e458fddabc31baf9556cd73925"
+      "sha256": "50ead73bc7cf7831d00c9e29e23eb54257d4656da89c2f214295243311a0e71c"
     },
     "scripts/ratchets/lib/review-md.mjs": {
       "sha256": "7aa0e85a921cd543a0dd42f2eef50b6a5c5d265d41ca01e7750fb47fad511cdc"

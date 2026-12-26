@@ -3,7 +3,7 @@
  * ship-ask.mjs: builds the AskUserQuestion spec of one ship step and writes the offer to the decision store (pathway-flow-v2, design N1).
  * Tests: scripts/github/ship-ask.test.mjs. Store: scripts/github/lib/decisions.mjs.
  *
- * --gate-denied (open-pr only): ask the Open PR tap after decision-gate denied a standing create.
+ * --gate-denied (open-pr, cli-run2): ask although no question is needed. For open-pr after decision-gate denied a standing create, for cli-run2 after pre-pr refused run 2.
  * Usage: node scripts/github/ship-ask.mjs <commit-and-push|open-pr|land|paid-round|cli-skip|cap-override|cli-run2> [--pr N | --branch B] [--msg file] [--usd N] [--extra-run] [--gate-denied] (--json | --text) [--facts f.json]
  *   cap-override: Dave decides to lift the CLI cap for ONE run. --usd N is the USD cap of that run (above the config cap), --extra-run lifts the per-branch
  *   run count; give one or both. The tap binds branch + head + the flag set + N and is used once by pre-pr.mjs or cr-fix.mjs (lib/cap-override.mjs).
@@ -174,7 +174,7 @@ export { CLI_RUN2_KEEP_LABEL, CLI_RUN2_LABEL };
 
 /**
  * cli-run2: Dave decides that pre-pr may start a real CLI review run 2 on a branch that has no PR yet. data: { branch, head, lastReviewed, files (a number or null), standing }.
- * With `standing` 'used' one more line says why he gets the question although oneTap is on.
+ * With `standing` 'used' or 'stale' one more line says why he gets the question although oneTap is on.
  * The question is built only when pre-pr would start a run (planOf checks that). The cost is the unfiltered file count x the per-file price, as in cap-override.
  */
 export function cliRun2Spec(d) {
@@ -184,6 +184,7 @@ export function cliRun2Spec(d) {
     `CLI review run 2 of ${CR_RUN_LIMIT} for ${clip(d.branch, 60)} at ${String(d.head).slice(0, 7)}: new code since ${String(d.lastReviewed).slice(0, 7)}, the last reviewed head.`,
     `pre-pr starts a real CLI run and uses the last counted run on this branch. Cost: ${cost}.`,
     ...(d.standing === 'used' ? ['The plain card is on, but this branch already had its one second review with no question, or its record cannot be read.'] : []),
+    ...(d.standing === 'stale' ? ['The plain card is on, but the check did not get the newest main from GitHub, so that value can be old.'] : []),
     'Run the CLI review now?',
   ];
   return { header: 'CLI run 2', question: lines.join('\n'), options: [
@@ -854,6 +855,7 @@ export async function gatherCliSkip({ branch }) {
  * branch, the head the CLI last reviewed to the end, and carriesNewCode (the same call) against the config pre-pr uses. A config that cannot be read, or a git
  * failure, gives newCode true: the safe side is to ask. `files` is the changed file count against the base, null when the diff cannot be read.
  * `standing` is the answer of standingFor in pre-pr.mjs: true when run 2 starts with no tap (oneTap is "on" on main), 'used' when this branch had that start before.
+ * This script makes no fetch, so it takes main as new. The run checks that. When it refuses, its text names --gate-denied (planOf).
  */
 export async function gatherCliRun2({ branch }) {
   const t = branchTarget(branch, process.cwd());
@@ -871,7 +873,7 @@ export async function gatherCliRun2({ branch }) {
   const newCode = carriesNewCode(git, 'main', lastReviewed, t.head, config);
   const base = ['refs/remotes/fork/main', 'refs/heads/main'].find((ref) => gitOk(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root));
   const { files } = capFactsOf({ readTotal: () => 0, readNames: () => (base && t.head ? gitText(['diff', '--no-renames', '--name-only', `${base}...${t.head}`], root) : null) });
-  return { branch: t.name, head: t.head, missing: t.missing === true, lastReviewed, counted: countedRuns(runs), newCode, files, standing: standingFor({ counter, branch: t.name, git }) };
+  return { branch: t.name, head: t.head, missing: t.missing === true, lastReviewed, counted: countedRuns(runs), newCode, files, standing: standingFor({ counter, branch: t.name, git, mainFetched: true }) };
 }
 
 /**
@@ -991,8 +993,8 @@ export function planOf(step, data, args) {
     if (!data.lastReviewed) return { refuse: 'No question needed: pre-pr runs CLI run 1 by default, with no question. Ask only before a run 2: a head with new code after a finished CLI run.' };
     if (data.newCode !== true) return { refuse: `No question needed: pre-pr reuses the saved CLI output for ${String(data.lastReviewed).slice(0, 7)} (no new code since), so no run starts and nothing is spent.` };
     if ((Number(data.counted) || 0) >= CR_RUN_LIMIT) return { refuse: `No question: ${CR_RUN_LIMIT} of ${CR_RUN_LIMIT} CLI runs are spent on ${data.branch}. A run 3 needs the cap-override step: ship-ask cap-override --branch ${data.branch}.` };
-    if (data.standing === true) return { refuse: 'No question needed: oneTap is on in the router config on main, so pre-pr starts CLI run 2 one time with no tap. The run limit stays, and so does a daily cap when one is set. Start pre-pr.' };
-    return { spec: cliRun2Spec(data), key: run2Key({ branch: data.branch }), head: data.head, tree: null };
+    if (data.standing === true && args?.gateDenied !== true) return { refuse: 'No question needed: oneTap is on in the router config on main, so pre-pr starts CLI run 2 one time with no tap. The run limit stays, and so does a daily cap when one is set. Start pre-pr. Only when it refuses on an old main, ask with --gate-denied.' };
+    return { spec: cliRun2Spec(data.standing === true ? { ...data, standing: 'stale' } : data), key: run2Key({ branch: data.branch }), head: data.head, tree: null };
   }
   if (step === 'cap-override') {
     if (data.usd == null && data.extraRun !== true) return { refuse: 'no flag was named. Pass --usd N, --extra-run or both: the question names the exact flag set and the tap binds to it.' };
@@ -1026,7 +1028,7 @@ function parseArgs(argv) {
   const byPr = step === 'land' || step === 'paid-round';
   if (byPr && !/^[1-9]\d*$/.test(o.pr ?? '')) return { error: `${step} needs --pr N` };
   if (!byPr && o.pr !== undefined) return { error: `${step} takes --branch, not --pr` };
-  if (step !== 'open-pr' && o.gateDenied) return { error: '--gate-denied is an open-pr flag' };
+  if (!['open-pr', 'cli-run2'].includes(step) && o.gateDenied) return { error: '--gate-denied is an open-pr and a cli-run2 flag' };
   if (step !== 'commit-and-push' && o.msg !== undefined) return { error: '--msg is a commit-and-push flag' };
   if (o.repo !== undefined && (step !== 'land' || !/^[\w.-]+\/[\w.-]+$/.test(o.repo))) return { error: '--repo owner/name is a land flag' };
   if (step !== 'cap-override' && (o.usd !== undefined || o.extraRun)) return { error: '--usd and --extra-run are cap-override flags' };
@@ -1058,7 +1060,7 @@ const textOf = (spec) => [`${spec.header}: ${spec.question}`, ...spec.options.ma
 async function main() {
   const parsed = parseArgs(process.argv.slice(2));
   if (parsed.error) {
-    console.error(`ship-ask: usage: ${parsed.error}. node scripts/github/ship-ask.mjs <commit-and-push|open-pr|land|paid-round|cli-skip|cap-override|cli-run2> [--pr N | --branch B] [--msg file] [--usd N] [--extra-run] (--json | --text) [--facts f.json]`);
+    console.error(`ship-ask: usage: ${parsed.error}. node scripts/github/ship-ask.mjs <commit-and-push|open-pr|land|paid-round|cli-skip|cap-override|cli-run2> [--pr N | --branch B] [--msg file] [--usd N] [--extra-run] [--gate-denied] (--json | --text) [--facts f.json]`);
     process.exit(2);
   }
   const { o } = parsed;
