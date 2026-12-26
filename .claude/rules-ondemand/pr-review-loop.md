@@ -202,6 +202,18 @@ command. A script builds each question, so you do not choose the options or thei
   Its flag is `decisions.enforcePush`: absent means warn only (a warning in the context, no block).
 - Do not write the decision store by hand. A subagent cannot open a PR, land, merge or push: the tap is the main session's.
 
+### When oneTap is on
+
+`oneTap` is a value in `review-router.config.json` on main. It is `shadow` until Dave taps the change to `on`. At `shadow` nothing in this part applies.
+
+- Make the card of the PR before you ask: `docs/coordination/pr-card-prompts.md`, section "A live card". Below HIGH it stands on the Land question.
+  At HIGH and CRITICAL it stands on the review question. With no good card the script gives the question of today. Ask that one.
+- The tap is bound to the text of the card. It licenses `land-pr.ps1` for that head and nothing else, never a merge by hand.
+- CLI review run 2 starts with no question, one time for each branch. Preflight names the most that it can cost. The run limit stays, and so does a daily cap when one is set.
+  Ask `cli-run2` only when preflight or pre-pr says that the tap is needed: a run that died has used the one start.
+  A run 3 (`cap-override`) and a skipped review (`cli-skip`) keep their own tap.
+- A config on main that nobody can read is not `on`: the question of today comes, and a run 2 needs the tap.
+
 ### PR review budget per class
 
 The review router sets the class. This budget counts CodeRabbit PR reviews: the opening review and each

@@ -206,7 +206,9 @@ test('L9: a listed id in the card text fails, and the fail names a count, never 
 
 test('L9b: the agent may name this PR and no other one; the fail names a count, never the number', () => {
   assert.deepEqual(failsOf(goodCard({ does: 'PR 42 prints one line with the reason.' })), []);
-  for (const does of ['It finishes the work of PR #7788.', 'It follows pull/7788.', 'See #7788.', 'It follows pull request 7788.', 'See PR: 7788.']) {
+  assert.deepEqual(failsOf(goodCard({ does: 'PR **42** prints one line with the reason.' })), []);
+  // A screen draws "PR **7788**" as "PR 7788", so the text without the signs of Markdown counts too.
+  for (const does of ['It finishes the work of PR #7788.', 'It follows pull/7788.', 'See #7788.', 'It follows pull request 7788.', 'See PR: 7788.', 'See PR **7788**.', 'See #`7788`.', 'It follows pull request __7788__.']) {
     const r = lintCard({ card: goodCard({ does }), facts: facts() });
     assert.deepEqual(r.fails.map((x) => x.rule), ['L9'], does);
     assert.ok(!JSON.stringify(r).includes('7788'), 'no number in the output');
