@@ -350,11 +350,11 @@ test('CR2 (Minor): two tests with one name, one skipped alone, do not let a fail
 // ---------- seat ruling 2026-12-09: the coordination-tests gate cap (folded into PR 1006) ----------
 // Measured alone at load 34-42 (.claudedocs/e2e-prepr-sampler-small-runs/gate-timing-2026-12-09.log): 321.0 s on clean main
 // (adfa02d7) and 346.5 s on the sampler card. The cap was 5 min (300 s), so every PR that touched scripts/coordination timed out.
-test('CG1: the coordination-tests gate allows 10 minutes (it took 321 s on clean main and 346.5 s on a card)', () => {
+test('CG1: the coordination-tests gate allows 25 minutes (a run passed 10 minutes on 12-25 with one stopwatch row red, HB9)', () => {
   const gate = PRE.SURFACES.flatMap((s) => s.gates ?? []).find((g) => g.id === 'coordination-tests');
   assert.ok(gate, 'the gate exists');
   assert.ok(gate.timeoutMs > 346_500, `the limit ${gate.timeoutMs / 1000} s is under the measured 346.5 s`);
-  assert.equal(gate.timeoutMs, 10 * 60_000);
+  assert.equal(gate.timeoutMs, 25 * 60_000);
 });
 
 test('CT6 (E5, PT3): a directory named like a test file and a junction out of the checkout are refused', () => {
@@ -365,4 +365,56 @@ test('CT6 (E5, PT3): a directory named like a test file and a junction out of th
   for (const rel of ['scripts/skills/dir.test.mjs', 'scripts/link/o.test.mjs']) {
     assert.match(failedFiles(failTap(dir, [rel]).stdout, dir).reason ?? '', /not a test file of this checkout/, rel);
   }
+});
+
+// Card faster-test-runs: row B1k lives in pre-pr.cases.mjs, which its four shard files import. TAP names the cases file, so the gate had
+// "no rerun alone" and the run was lost; the note also lost the error text of the row.
+const NAME = 'B1k (a+b) # 1: a row of the cases file';
+const casesRepo = (body) => makeRepo({
+  'scripts/skills/x.cases.mjs': `${imports}const nodeTest = test;\nlet n = 0;\nconst row = (...a) => { const mine = n % 2 === globalThis.SHARD; n += 1; if (mine) nodeTest(...a); };\nrow('other row', () => {});\nrow(${JSON.stringify(NAME)}, () => { ${body} });\n`,
+  'scripts/skills/x-shard-1.test.mjs': "globalThis.SHARD = 0;\nawait import('./x.cases.mjs');\n",
+  'scripts/skills/x-shard-2.test.mjs': "globalThis.SHARD = 1;\nawait import('./x.cases.mjs');\n",
+});
+const SHARDS = ['--test', 'scripts/skills/x-shard-1.test.mjs', 'scripts/skills/x-shard-2.test.mjs'];
+
+test('CM1: a failed row of a cases file runs alone through its shard files and is a FLAKE when it passes there', async () => {
+  const marker = JSON.stringify(tmp('prepr-ra-cm1-', 'ran'));
+  const dir = casesRepo(`const again = existsSync(${marker}); writeFileSync(${marker}, 'x'); if (!again) throw new Error('first time only');`);
+  const { result, calls } = await direct(dir, SHARDS);
+  assert.equal(result.status, 'PASS', `${result.detail} ${result.notes.join(' | ')}`);
+  assert.deepEqual(result.flakes, ['scripts/skills/x.cases.mjs']);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].args, SHARDS, 'the alone run holds every shard file, whole');
+});
+
+test('CM4: a row that fails only after an earlier row of its shard is REAL: the alone run runs the shard files whole', async () => {
+  const dir = casesRepo("if (globalThis.LEAK) throw new Error('state of an earlier row');");
+  const cases = path.join(dir, 'scripts/skills/x.cases.mjs');
+  // Rows 0 and 2 go to one shard, rows 1 and 3 to the other: the leaker is row 1, the failing row moves to row 3.
+  writeFileSync(cases, readFileSync(cases, 'utf8').replace(`row(${JSON.stringify(NAME)}`, `row('leaker', () => { globalThis.LEAK = true; });\nrow('pad', () => {});\nrow(${JSON.stringify(NAME)}`));
+  const { result } = await direct(dir, SHARDS);
+  assert.equal(result.status, 'FAIL', result.detail);
+  assert.match(result.detail, /^REAL scripts\/skills\/x\.cases\.mjs/);
+});
+
+// One whole shard of pre-pr.cases.mjs took 331 s alone under load, past the cap of one test file.
+test('CM5: the alone run of a cases file may use the whole time of the alone runs, not the cap of one file', async () => {
+  const gate = { ...gateFor(...SHARDS), timeoutMs: 120_000 };
+  const dir = casesRepo('');
+  const first = { status: 'FAIL', detail: 'exit 1: x', notes: [], output: failTap(dir, ['scripts/skills/x.cases.mjs']).stdout };
+  const calls = [];
+  await rerunAlone({ gate, first, root: dir, exec: (spec) => { calls.push(spec); return PASS_TAP; }, limits: { fileMs: 1_000, totalMs: 60_000 } });
+  assert.ok(calls[0].timeoutMs > 1_000 && calls[0].timeoutMs <= 60_000, `${calls[0].timeoutMs} ms`);
+});
+
+test('CM2: a row of a cases file that fails alone too stays REAL', async () => {
+  const { result } = await direct(casesRepo("throw new Error('always');"), SHARDS);
+  assert.equal(result.status, 'FAIL');
+  assert.match(result.detail, /^REAL scripts\/skills\/x\.cases\.mjs/);
+});
+
+test('CM3: the note of a failed row holds its error text, also when the output of the gate is long', async () => {
+  const { first } = await direct(casesRepo("throw new Error('the hook denied at its deadline');"), SHARDS);
+  // Anchored: the raw TAP line of the output tail starts with spaces and names no row.
+  assert.ok(first.notes.some((l) => /^error: B1k .*the hook denied at its deadline/.test(l)), first.notes.join('\n'));
 });
