@@ -40,7 +40,7 @@
 //   a counter that is listed and cannot be opened reads as no run                                  -> RN28
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -579,7 +579,7 @@ test('RN28: the start with no question counts for the branch name, not for one c
   const { counter: broken } = crPaths(f.root, BRANCH, FORK_MAIN);
   symlinkSync(path.join(f.root, 'gone'), broken, 'junction'); // the folder lists it, and nothing can open it
   assert.equal(standingFor({ counter: f.counter, branch: BRANCH, git, mainFetched: true }), 'used', 'a file that is listed and cannot be opened');
-  rmSync(broken);
+  unlinkSync(broken);
   assert.equal(standingFor({ counter: path.join(f.root, 'gone', 'counter.json'), branch: BRANCH, git, mainFetched: true }), 'used', 'a folder that cannot be listed: a run 2 always has a counter');
 });
 
