@@ -1060,7 +1060,7 @@ const textOf = (spec) => [`${spec.header}: ${spec.question}`, ...spec.options.ma
 async function main() {
   const parsed = parseArgs(process.argv.slice(2));
   if (parsed.error) {
-    console.error(`ship-ask: usage: ${parsed.error}. node scripts/github/ship-ask.mjs <commit-and-push|open-pr|land|paid-round|cli-skip|cap-override|cli-run2> [--pr N | --branch B] [--msg file] [--usd N] [--extra-run] (--json | --text) [--facts f.json]`);
+    console.error(`ship-ask: usage: ${parsed.error}. node scripts/github/ship-ask.mjs <commit-and-push|open-pr|land|paid-round|cli-skip|cap-override|cli-run2> [--pr N | --branch B] [--msg file] [--usd N] [--extra-run] [--gate-denied] (--json | --text) [--facts f.json]`);
     process.exit(2);
   }
   const { o } = parsed;

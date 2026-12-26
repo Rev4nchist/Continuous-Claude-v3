@@ -44,7 +44,7 @@ export function claimCliRun2({ branch, head }, deps = {}) {
 export const STANDING_TEXT = 'CLI review run 2 starts with no question (oneTap is on)';
 /** Why run 2 needs the tap although the value is "on". */
 export const USED_TEXT = 'oneTap is on, but this branch already had its one run 2 with no question, or a run counter of it cannot be read';
-export const STALE_TEXT = 'oneTap is on, but this run did not get main from GitHub, so that value can be old. A new run with a good fetch of the base main needs no tap';
+export const STALE_TEXT = 'oneTap is on, but this run did not get main from GitHub, so that value can be old. With a good fetch and the base main the next run needs no tap';
 /** The reason of these two that holds for this answer of run2Needed, in brackets, or ''. */
 export const whyTapText = (run2) => (run2?.used ? ` (${USED_TEXT})` : run2?.stale ? ` (${STALE_TEXT})` : '');
 /** The command that gets the question. ship-ask cannot know that the run found an old main, so after such a refusal the flag asks although main says "on". */

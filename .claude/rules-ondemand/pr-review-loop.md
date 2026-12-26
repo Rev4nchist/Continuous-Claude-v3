@@ -169,7 +169,7 @@ command. A script builds each question, so you do not choose the options or thei
   "Nothing was recorded" and stop. The PR stays a draft.
 - "Show the diff first", "Show the commits first" and "Show the PR body first": print it, then ask the same question again. "Stop here",
   "Keep open" and "Return to draft": nothing runs. Only the first option, or "Land when READY", lets the action run.
-- Every paid action needs a tap. The CLI review has two exceptions. Its run 1 starts by default. Its run 2 starts with no tap when `oneTap` is `on`.
+- Every paid action needs a tap. The CLI review has two exceptions. Its run 1 starts by default. Its run 2 starts with no tap one time for each branch, when `oneTap` is `on`.
   A paid review pick (`coderabbit`, `both`) gets a second question whose first option is "No, keep the PR a draft".
   A paid round needs his priced tap; post only with `node scripts/github/cr-paid.mjs post --pr N`.
   A dialog that returns the first row twice records nothing paid.
@@ -213,6 +213,7 @@ command. A script builds each question, so you do not choose the options or thei
 - CLI review run 2 starts with no question, one time for each branch. Preflight names the most that it can cost. The run limit stays, and so does a daily cap when one is set.
   Ask `cli-run2` only when preflight or pre-pr says that the tap is needed: a run that died has used the one start.
   A run that did not get main from GitHub needs the tap too, because its `on` can be old. Run it again, or ask with `--gate-denied`.
+  A rebase, an amend of the first commit or a local main that moves can start a new count. Then run 1 comes again, with no tap.
   A run 3 (`cap-override`) and a skipped review (`cli-skip`) keep their own tap.
 - A config on main that nobody can read is not `on`: the question of today comes, and a run 2 needs the tap.
 

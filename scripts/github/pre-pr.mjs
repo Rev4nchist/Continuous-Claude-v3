@@ -1964,14 +1964,17 @@ export function standingFor({ counter, branch, git, mainFetched = false }) {
 
 /**
  * How many runs of this branch started with no tap. All files of the branch name beside `counter` count, because a rebase, an amend or a local main that moves gives the
- * branch another file (crPaths). Infinity when a file or the folder cannot be read: then the tap is needed. A name that is used again for new work needs the tap too.
+ * branch another file (crPaths). Infinity when the folder cannot be read or a file that it lists cannot be opened: then the tap is needed. A name that is used again for new
+ * work needs the tap too.
  */
 function standingRowsOf({ counter, branch }) {
   const start = `cr-runs-${safeText(branch)}`;
   const mine = (name) => name.startsWith(start) && /^(?:_[0-9a-f]{40})?-[0-9a-f]{8}\.json$/.test(name.slice(start.length)); // the two forms of crPaths, and no longer name
   try {
     const dir = path.dirname(counter);
-    const docs = readdirSync(dir).filter(mine).map((name) => readCounter(path.join(dir, name), branch));
+    const files = readdirSync(dir).filter(mine).map((name) => path.join(dir, name));
+    if (!files.every((file) => existsSync(file))) return Infinity; // readCounter takes such a file as a branch with no run
+    const docs = files.map((file) => readCounter(file, branch));
     return standingCount(docs.filter((doc) => (doc.branch ?? branch) === branch).flatMap((doc) => doc.runs));
   } catch { return Infinity; }
 }
@@ -2536,7 +2539,7 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     // them goes on with no tap. When both see two marks, both stop.
     if (run2.standing && standingRowsOf({ counter: counterFile, branch }) !== 1) {
       giveBack();
-      return result('coderabbit', 'FAIL', `CLI review run 2 was refused (another run of this branch started at the same time): ${noRun2TapText({ used: true })}. No CLI review was started`);
+      return result('coderabbit', 'FAIL', 'CLI review run 2 was refused: another run of this branch started at the same time, or a run counter cannot be read. Wait for the end of that run, then run pre-pr again. No CLI review was started');
     }
     // Dave's tap for CLI run 2 (card coord-seat-run2-ask): a run after a finished one with new code since, below the run limit, starts only with the tap of this branch
     // and head. Claimed once, here, after the head check and before the cap tap, so a refusal costs no other tap. A counted run that never finished asks nothing (planOf in
@@ -2898,6 +2901,12 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   const envRes = envCheck({ root, gates: gateSet.gates, changed: changes.paths });
   if (envRes.fail) results.push(result('env', 'FAIL', envRes.fail, envRes.others));
   if (envRes.note) results.push(result('env', 'NOTE', envRes.note));
+  // With oneTap "on", a run 2 that did not get main needs the tap (gotMain). The check before the lock stands before the fetch and cannot know that. So such a run ends here, before
+  // its gates, and not at the claim beside them.
+  if (head && !appSkipsCr && !skipCr && !gotMain({ fetched, base, git }) && standingRun2({ git })) {
+    const run2 = peekCliRun2({ root, branch, head, base, config: cfg, git, capOverride, now, ledgerPath, bandDeps });
+    if (run2.stale && !run2.tapped) results.push(result('coderabbit:run2', 'FAIL', noRun2TapText(run2)));
+  }
   const crArgs = () => ({ root, branch, head: head ?? '', base, now, runner: crRunner, skip: skipCr, timeoutMs: crTimeout, log, cliCapUsd: cliCapOf(cfg, { override: capOverride?.usd }), capOverride, claimOverride, claimRun2, ledgerPath, config: cfg, changedPaths: changes.paths, docsOnly: docsVerified, guardPaths: bothSidePaths(git, `${baseCommit}...HEAD`), guardBase: guardBaseOf(git, base), headGit: git, baseCommit, crStore, bandDeps, mainFetched: gotMain({ fetched, base, git }) });
   let warnedGate = false;
   const runOneGate = async (gate) => {
