@@ -1014,6 +1014,31 @@ test('C80: a changed test that imports scratch-db gets the database address of t
   assert.deepEqual(runs.map((r) => [r.argv.filter((a) => a.endsWith('.test.mjs')).join(), r.ok]), [['scripts/x/plain.test.mjs', true], ['scripts/x/db.test.mjs', true]], JSON.stringify(runs.map((r) => r.tail)));
 });
 
+test('C83: the address of a test with a database names the server of this machine and a database that does not exist, never the live one', () => {
+  const [run] = nodeRuns({ 'scripts/x/db.test.mjs': dbStub(`for (const k of ['CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'OPC_POSTGRES_URL']) assert.equal(new URL(process.env[k]).pathname, '/no_live_database', k); assert.equal(process.env.PGDATABASE, 'no_live_database');`) });
+  assert.equal(run.ok, true, run.tail);
+});
+
+test('C84: a test that only names the import in a comment or a string keeps the dead address', () => {
+  const [run] = nodeRuns({ 'scripts/x/text.test.mjs': `// import '../coordination/scratch-db.mjs';\nimport { test } from 'node:test';\nimport assert from 'node:assert/strict';\nconst sample = "import '../coordination/scratch-db.mjs';";\ntest('text', () => assert.equal(process.env.CONTINUOUS_CLAUDE_DB_URL, '${DEAD}', sample));\n` });
+  assert.equal(run.name, 'node --test on changed tests');
+  assert.equal(run.ok, true, run.tail);
+});
+
+// The stated limit: only a direct import is seen. Through a helper the test keeps the dead address, and the refusal must still name it.
+test('C85: a test that reaches scratch-db through a helper gets the dead address, and the refusal names the test file', () => {
+  const tree = treeWith({
+    'scripts/coordination/scratch-db.mjs': 'export const stub = 1;\n',
+    'scripts/x/helper.mjs': `import '../coordination/scratch-db.mjs';\nexport const connect = () => { if (process.env.CONTINUOUS_CLAUDE_DB_URL === '${DEAD}') throw new Error('connect ECONNREFUSED 127.0.0.1:1'); };\n`,
+    'scripts/x/via.test.mjs': "import { describe, it, before } from 'node:test';\nimport { connect } from './helper.mjs';\ndescribe('s', () => { before(() => connect()); it('a', () => {}); });\n",
+  });
+  const [check] = defaultChecks(['scripts/x/via.test.mjs'], tree, { which: STUB_WHICH }).filter((c) => /node --test/.test(c.name));
+  const run = helper.runOne(check, 60, { NODE_TEST_CONTEXT: undefined });
+  assert.equal(check.name, 'node --test on changed tests');
+  assert.equal(run.ok, false);
+  assert.match(run.tail, /scripts\/x\/via\.test\.mjs/);
+});
+
 test('C81: when the database does not answer, the refusal names the file and says that it needs a database', () => {
   const [run] = nodeRuns({ 'scripts/x/db.test.mjs': dbStub(`throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' });`) });
   assert.equal(run.ok, false);
