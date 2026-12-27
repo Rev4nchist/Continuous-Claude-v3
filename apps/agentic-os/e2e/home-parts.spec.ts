@@ -352,6 +352,33 @@ test('20 the read of all sources uses these rules, also while the database is aw
   const problem = (view: HomeView, name: string) => view.problems.find((one) => one.name === name)?.text ?? 'read';
   expect(['Open questions', 'Dialog flags', 'Sessions'].map((name) => problem(views.empty, name)), 'no folder').toEqual(Array(3).fill('not read yet'));
   expect(itemsOf(views.full).map(({ id }) => id.replace(/^(ask:.*:).*/, '$1hash')).filter((id) => /^(ask|dialog|land):/.test(id))).toEqual(['ask:2222bbbb:hash', 'dialog:1111aaaa', 'land:17']);
-  expect(itemsOf(views.full)[0]).toMatchObject({ answer_in: { name: 'lion', handle: '2222bbbb' }, project: null });
+  expect(itemsOf(views.full)[0]).toMatchObject({ answer_in: { name: 'lion', handle: '2222bbbb' }, project: null, words_of: null });
   expect(['Open questions', 'Dialog flags', 'Pull requests', 'Your answers'].map((name) => problem(views.full, name))).toEqual(['read in part', 'read in part', 'read in part', 'read']);
+});
+
+test('22 the server hands held lanes into asks and dialogs and clears words_of when the read failed or was cut', async () => {
+  // Breaks when home.ts drops held lanes, skips the truncation flag, or leaves words_of set after a failed held-lane read.
+  withServerFiles();
+  const { toSessionItems } = await import('../src/server/queries/home');
+  const { groupHeldLanes } = await import('../src/server/queries/fleet-card-fields');
+  const { sessionWaits } = await import('../src/lib/home-sessions');
+  const sid = (n: number) => `${n}${n}${n}${n}aaaa-0000-4000-8000-000000000000`;
+  const shots = [shot(sid(1), { brief: brief(['Own?']) }), shot(sid(2), { brief: brief(['Other?']) }), shot(sid(3), { brief: brief(['Seat?']) }), shot(sid(4), { step: dialogStep(NOW - MIN) })];
+  const facts = new Map(shots.map(({ sessionId }) => [sessionId, { ...live, projectKey: 'continuous-claude' }]));
+  const waits = sessionWaits(files(shots), facts, NOW)!;
+  const rows = [
+    { id: 'own-card', title: 'Own', owner_session_id: sid(1), project_key: 'continuous-claude', lease_expires_epoch: null, claimed_at_epoch: null },
+    { id: 'other-card', title: 'Other', owner_session_id: sid(2), project_key: 'other-board', lease_expires_epoch: null, claimed_at_epoch: null },
+    { id: 're-program', title: 'Seat', owner_session_id: sid(3), project_key: 'continuous-claude', lease_expires_epoch: null, claimed_at_epoch: null },
+    { id: 'dialog-other', title: 'Dialog', owner_session_id: sid(4), project_key: 'other-board', lease_expires_epoch: null, claimed_at_epoch: null },
+  ];
+  const lanes = groupHeldLanes(rows, NOW / 1000);
+  const wordsOf = (held: { ok: true; value: { lanes: typeof lanes; truncated: boolean } } | { ok: false; error: unknown }) => {
+    const { asks, dialogs } = toSessionItems(waits, new Map(), held);
+    const items = itemsOf(buildHome(sources({ asks: ok(asks), dialogs: ok(dialogs) }), plain));
+    return Object.fromEntries(items.map((i) => [i.answer_in?.handle, i.words_of]));
+  };
+  expect(wordsOf({ ok: true, value: { lanes, truncated: false } })).toEqual({ '1111aaaa': 'continuous-claude', '2222aaaa': null, '3333aaaa': null, '4444aaaa': null });
+  expect(wordsOf({ ok: true, value: { lanes, truncated: true } }), 'cut read').toEqual({ '1111aaaa': null, '2222aaaa': null, '3333aaaa': null, '4444aaaa': null });
+  expect(wordsOf({ ok: false, error: new Error('db away') }), 'failed read').toEqual({ '1111aaaa': null, '2222aaaa': null, '3333aaaa': null, '4444aaaa': null });
 });
