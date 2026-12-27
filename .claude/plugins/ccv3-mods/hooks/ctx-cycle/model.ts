@@ -177,12 +177,15 @@ export const recover = (rec: CycleRecord, now: number): CycleRecord => {
       return afterNoAnswer(rec, now)
     case 'resuming':
       if (rec.resumeSentAt === undefined) return to('failed', 'reload before the resume was sent; run the resume command yourself')
-      // A sent text that has not started can still wait behind a turn: the record stays, and the boot counts the rest of its 30 minutes.
-      return rec.resumeTurnId === undefined ? rec : to('done')
+      // A sent text that has not started can still wait behind a turn: the record stays, and the boot counts the rest of its 30 minutes. A record of
+      // an older copy has no token, so a quoted mark could take it: it is closed as before.
+      return rec.resumeTurnId === undefined && rec.resumeToken !== undefined ? rec : to('done')
     case 'compacting':
       return to('failed', 'state unclear after a reload; nothing to type, the question comes again')
     case 'handoff':
     case 'ready':
+      // After a compact from outside only the resume is left: it ages from the start of the phase, as a sent resume does, not from the tap.
+      if (rec.compactedOutside === true) return now - rec.phaseAt > DEADLINE_MS.resuming ? to('failed', 'the resume was not sent in time; run the resume command yourself') : rec
       return isStale(rec, now) ? to('failed', 'the tap is older than 30 minutes; nothing was compacted') : rec
     default:
       return rec

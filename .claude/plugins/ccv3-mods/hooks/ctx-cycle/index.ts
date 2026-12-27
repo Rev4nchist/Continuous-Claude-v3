@@ -338,7 +338,7 @@ const onTurnStart = async ($: EngineInterface, loadToken: string, turnId: string
     if (rec === null || rec.loadToken !== loadToken) return
     const isHandoff = rec.phase === 'handoff' && rec.handoffTurnId === undefined && text.includes(HANDOFF_MARK)
     // The token is this send's own: a text that only quotes the mark is not the resume (aegis 12-27).
-    const isResume = rec.phase === 'resuming' && rec.resumeTurnId === undefined && text.includes(RESUME_MARK) && (rec.resumeToken === undefined || text.includes(`token ${rec.resumeToken}`))
+    const isResume = rec.phase === 'resuming' && rec.resumeTurnId === undefined && text.includes(RESUME_MARK) && rec.resumeToken !== undefined && text.includes(`token ${rec.resumeToken}`)
     if (!isHandoff && !isResume) return
     const now = await $.clock.now()
     // A started resume turn proves the send, also when this write beats the one that records it. phaseAt starts again: the text can have waited
@@ -461,7 +461,7 @@ const pollReady = async ($: EngineInterface, sessionId: string, loadToken: strin
   // Compacted from outside already (typed, or by the engine): only the resume is left. This poll sends it, never the end of the handoff turn itself:
   // a resume sent inside that end would be closed by the same end (onResumeTurn).
   if (rec.compactedOutside === true) {
-    // The resume needs a turn of its own: a busy session could take the text inside another turn, where no start names it.
+    // While the session is busy the record stays ready: a further compact then keeps the resume, where it would drop a sent one.
     if ((await sessionInfo($)).state?.status !== 'idle') startPoll($, sessionId, loadToken)
     else await sendResume($, at, rec, loadToken, now)
     return
@@ -564,8 +564,11 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
     }
     if (byCommand) {
       // The reads above can outlast the deadline: a failed cycle is over, so send no /compact.
-      if (!stillOurs((await load($, sessionId)).rec)) return
-      result = await compactByCommand($)
+      const latest = (await load($, sessionId)).rec
+      if (!stillOurs(latest)) return
+      // A compact from outside ran, or runs now: a /compact here would be a second one.
+      if (latest.compactedOutside === true || outsideRunning > 0) byCommand = false
+      else result = await compactByCommand($)
     }
   }
   const after = await load($, sessionId)
@@ -573,6 +576,14 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
   if (!stillOurs(cur)) return
   const t = await $.clock.now()
   if (result.error !== undefined) {
+    // A compact from outside did the work, or does it now: only the resume is left, and the poll sends it.
+    if (cur.compactedOutside === true || outsideRunning > 0) {
+      if ((await save($, { ...cur, phase: 'ready', phaseAt: t }, after.version)) !== null) {
+        armDeadline($, sessionId, loadToken, 'ready', t, t)
+        startPoll($, sessionId, loadToken)
+      }
+      return
+    }
     // The command route runs once: its own refusal ends the cycle.
     if (byCommand || tries >= MAX_COMPACT_TRIES) {
       await failCycle($, after, `the compact was rejected ${byCommand ? '' : `${tries} times `}(${result.error}); ${NOTHING_TO_TYPE}`, t)
@@ -592,7 +603,6 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
   await sendResume($, after, cur, loadToken, t)
 }
 
-/** The compact stands: record resuming, send the resume text once, then record that it was sent. */
 /** One submit with consent. A refusal, a rejection or an odd answer all come back as a drop text, so the caller fails the cycle at once. */
 const trySubmit = async ($: EngineInterface, text: string): Promise<string | null> => {
   try {
@@ -612,6 +622,7 @@ const oldCount = async ($: EngineInterface): Promise<number | undefined> => {
   }
 }
 
+/** The compact stands: record resuming, send the resume text once, then record that it was sent. */
 const sendResume = async ($: EngineInterface, after: Loaded, cur: CycleRecord, loadToken: string, t: number): Promise<void> => {
   const sessionId = cur.sessionId
   const token = Math.floor(Math.random() * 36 ** 8).toString(36).padStart(8, '0')
@@ -781,8 +792,8 @@ const onCompacted = async ($: EngineInterface, loadToken: string, outside: boole
     if (next === null) return
     if ((await save($, next, at.version)) === null) continue
     // A sent resume that had not started stops here (the plan's change 1): one line says so.
-    if (at.rec?.phase === 'resuming' && at.rec.resumeSentAt !== undefined) {
-      await tellDave($, `Ctx cycle: a second compact came before the resume started, so the resume stops. The handoff is ${refOf(at.rec)}.`)
+    if (at.rec?.phase === 'resuming') {
+      await tellDave($, `Ctx cycle: a second compact came before the resume started, so the resume stops. The handoff is ${refOf(at.rec) ?? 'not recorded'}.`)
     }
     return
   }
@@ -872,33 +883,34 @@ export const ctxCycle = (on: On) => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
-  // The proof for compactByCommand, and the level reset after a compact. It never changes the result. `precompute` is left out: it installs nothing.
-  // The direct call of this mod raises trigger plugin and is not watched.
+  // The proof for compactByCommand, and what a compact does to the record (onCompacted). It never changes the result. `precompute` is left out: it
+  // installs nothing. The direct call of this mod raises trigger plugin: it marks nothing, and runCompact tells it.
   on('session.compact', { trigger: ['manual', 'auto', 'plugin'] }, async ($, e, next) => {
     const isSubagent = (e as { agentId?: unknown }).agentId !== undefined
     const byCommand = commandWatch.open && e.trigger === 'manual'
     // From outside: typed, or the engine's own. The mod's compact is trigger plugin, or its /compact command.
     const outside = !isSubagent && !byCommand && e.trigger !== 'plugin'
     if (outside) outsideRunning += 1
-    let out: Awaited<ReturnType<typeof next>>
+    // Lowered only after the record holds the mark, so the poll cannot compact in between.
     try {
-      out = await next(e)
-    } finally {
-      if (outside) outsideRunning -= 1
-    }
-    if (isSubagent) return out
-    const skip = (out as { skip?: string }).skip
-    if (byCommand) commandWatch.seen = { skip }
-    try {
-      if (skip === undefined && copy.interactive && !(await isOff($))) {
-        // The line first: it reads the phase before onCompacted moves the record.
-        await sayOutsideCompact($, e.trigger, byCommand).catch(() => undefined)
-        await onCompacted($, loadToken, outside)
+      const out = await next(e)
+      if (isSubagent) return out
+      const skip = (out as { skip?: string }).skip
+      if (byCommand) commandWatch.seen = { skip }
+      try {
+        if (skip === undefined && copy.interactive && !(await isOff($))) {
+          // The line first: it reads the phase before onCompacted moves the record.
+          await sayOutsideCompact($, e.trigger, byCommand).catch(() => undefined)
+          await onCompacted($, loadToken, outside)
+        }
+      } catch {
+        // The level is not reset; the compaction stands.
       }
-    } catch {
-      // The level is not reset; the compaction stands.
+      return out
+    } finally {
+      // A second register call resets the count while a compact runs: it never goes under zero.
+      if (outside) outsideRunning = Math.max(0, outsideRunning - 1)
     }
-    return out
   }).catch(($, e, next) => next(e))
 
   // Only Dave's own prompt counts: the same two tests that let a prompt answer an open ask (hooks/agentic-os/brief.ts), so a timer, a peer, a background task and
