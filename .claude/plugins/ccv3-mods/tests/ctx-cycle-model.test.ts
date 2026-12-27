@@ -106,9 +106,11 @@ describe('phases', () => {
       ['idle', 'asking'], ['asking', 'handoff'], ['asking', 'idle'], ['handoff', 'ready'], ['handoff', 'handoff'], ['handoff', 'failed'],
       ['ready', 'compacting'], ['ready', 'failed'], ['compacting', 'resuming'], ['compacting', 'ready'], ['compacting', 'failed'],
       ['resuming', 'done'], ['resuming', 'failed'], ['done', 'idle'], ['failed', 'idle'],
+      // Card ctx-cycle-repair: a compact from outside the mod ends or shortens a cycle.
+      ['handoff', 'idle'], ['handoff', 'resuming'], ['ready', 'resuming'], ['resuming', 'idle'],
     ]
     for (const [a, b] of legal) expect({ a, b, ok: model.canMove(a, b) }).toEqual({ a, b, ok: true })
-    const illegal: Array<[model.Phase, model.Phase]> = [['idle', 'compacting'], ['idle', 'resuming'], ['done', 'resuming'], ['failed', 'compacting'], ['ready', 'resuming'], ['asking', 'compacting'], ['handoff', 'compacting']]
+    const illegal: Array<[model.Phase, model.Phase]> = [['idle', 'compacting'], ['idle', 'resuming'], ['done', 'resuming'], ['failed', 'compacting'], ['asking', 'compacting'], ['handoff', 'compacting']]
     for (const [a, b] of illegal) expect({ a, b, ok: model.canMove(a, b) }).toEqual({ a, b, ok: false })
   })
 
@@ -117,7 +119,7 @@ describe('phases', () => {
     expect(model.DEADLINE_MS.handoff).toBe(15 * 60_000)
     expect(model.DEADLINE_MS.ready).toBe(10 * 60_000)
     expect(model.DEADLINE_MS.compacting).toBe(5 * 60_000)
-    expect(model.DEADLINE_MS.resuming).toBe(5 * 60_000)
+    expect(model.DEADLINE_MS.resuming).toBe(30 * 60_000)
     expect(model.onDeadline('asking')).toBe('idle')
     for (const p of ['handoff', 'ready', 'compacting', 'resuming'] as const) expect(model.onDeadline(p)).toBe('failed')
   })
@@ -147,6 +149,7 @@ describe('phases', () => {
     const r = model.recover(rec({ phase: 'compacting', phaseAt: 1000 }), 2000)
     expect(typeof r.failReason).toBe('string')
     expect((r.failReason ?? '').length).toBeGreaterThan(5)
+    expect(r.failReason).not.toMatch(/run \/compact|\/compact yourself/)
   })
 })
 
