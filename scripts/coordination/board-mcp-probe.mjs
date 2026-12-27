@@ -13,7 +13,8 @@
  * temp folders for the id list, the guides and the session names. The database variables of lane.mjs name a dead port, so a server that falls back to
  * them fails and never reaches the live database.
  *
- * DATABASE. The address must name a scratch database on this machine (lanes_pr1_...). Any other address, or none, is refused before the first
+ * DATABASE. A run that names only rows with `noDb` (the rows of the tool `home`) needs none. For every other run the
+ * address must name a scratch database on this machine (lanes_pr1_...). Any other address, or none, is refused before the first
  * connection. The probe never writes to the database it is given: it makes its own on the same server through scratch-db.mjs (migration 0006) and
  * drops it at the end, also when a check throws.
  *
@@ -71,7 +72,7 @@ const MAX_ANSWER = 32 * 1024;
  * No `run`: NOT BUILT. Leak checks plant the ids of fixtures/leak-corpus.mjs.
  */
 const CHECKS = [
-  { name: 'server-file', from: 'section 4', what: 'scripts/coordination/board-mcp.mjs exists', noDb: true, run: () => (existsSync(SERVER) ? [] : ['the file does not exist']) },
+  { name: 'server-file', from: 'section 4', what: 'scripts/coordination/board-mcp.mjs exists', run: () => (existsSync(SERVER) ? [] : ['the file does not exist']) },
   { name: 'scratch-db', from: 'J10', what: 'the checks use a new scratch database at migration 0006', run: scratchProblems },
 
   { name: 'modern-client', from: 'section 5', what: 'a 2026-07-28 client gets server/discover, tools/list and tools/call with no handshake', run: modernClient },
@@ -1769,7 +1770,8 @@ async function main() {
   }
   // server-file always runs: `--only` must not give exit 0 while there is no server.
   const checks = CHECKS.filter((c) => !only || only.includes(c.name) || c.name === 'server-file');
-  const needsDb = !only || checks.some((c) => !c.noDb);
+  // Only a run that names nothing but `noDb` rows makes no database. `--only server-file` alone keeps the old way.
+  const needsDb = !only || CHECKS.some((c) => only.includes(c.name) && !c.noDb);
   const base = needsDb ? scratchAddress() : null;
   let ctx;
   if (needsDb) {
