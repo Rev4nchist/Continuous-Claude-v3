@@ -976,12 +976,12 @@ export function homeChecks(h) {
         if (points(x.id) > 300 || !x.id.startsWith('finish:') || !x.id.isWellFormed()) problems.push(`${name}: id of ${points(x.id)} characters`);
         if (name === 'zz whole' ? x.id !== whole || x.address === null : x.address !== null) problems.push(`${name}: address is ${x.address}`);
       }
-      // The mask sees a short number behind a "#" only, so the row looks for the bare one itself.
-      for (const before of ['#', '-']) for (let n = 200; n < 300; n += 1) {
-        items = { old: [old(`finish:${'z'.repeat(n - 7)}${before}${PR}7${'z'.repeat(400)}`, 'zz cut')] };
+      // The mask sees a short number behind a "#" only, and it knows no half of one. So no digit may stand before the cut.
+      for (const part of [`#${PR}7`, `-${PR}7`, `-${PR}`]) for (let n = 200; n < 300; n += 1) {
+        items = { old: [old(`finish:${'z'.repeat(n - 7)}${part}${'z'.repeat(400)}`, 'zz cut')] };
         const out = await home({ group: 'old' });
-        if (!out.ok) problems.push(`${before} number at ${n}: ${out.kind}/${out.rule}`);
-        else if (hits(JSON.stringify(out)) || out.data.groups[0].items[0].id.includes(`${before}${PR}~`)) problems.push(`${before} number at ${n}: the cut made a listed number`);
+        if (!out.ok) problems.push(`${part} at ${n}: ${out.kind}/${out.rule}`);
+        else if (hits(JSON.stringify(out)) || /\d~/.test(out.data.groups[0].items[0].id)) problems.push(`${part.replace(PR, 'listed')} at ${n}: a number, or a part of one, stands before the cut`);
       }
     } finally { await app.close(); }
     return problems;
