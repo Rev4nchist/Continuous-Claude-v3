@@ -68,6 +68,8 @@ export type CycleRecord = {
   /** The token count the engine still gave right after a compact. It holds that old count until the next response, so a reading equal to it decides nothing. */
   compactedFrom?: number
   resumeSentAt?: number
+  /** A compact that the mod did not run (typed, or by the engine) came during this cycle: the mod compacts no more, it only sends the resume. */
+  compactedOutside?: boolean
   failReason?: string
   /** The last reason the guard held the compact in ready (run 2). Cleared when the guard clears and at a new tap. The ready deadline names it. */
   guardHold?: string
@@ -91,10 +93,10 @@ export const migrateRecord = (rec: CycleRecord): CycleRecord => {
 const MOVES: Readonly<Record<Phase, readonly Phase[]>> = {
   idle: ['asking'],
   asking: ['handoff', 'idle'],
-  handoff: ['ready', 'handoff', 'failed'],
-  ready: ['compacting', 'failed'],
+  handoff: ['ready', 'handoff', 'failed', 'idle'],
+  ready: ['compacting', 'resuming', 'failed'],
   compacting: ['resuming', 'ready', 'failed'],
-  resuming: ['done', 'failed'],
+  resuming: ['done', 'failed', 'idle'],
   done: ['idle'],
   failed: ['idle'],
 }
@@ -110,7 +112,8 @@ export const DEADLINE_MS: Readonly<Record<ActivePhase, number>> = {
   handoff: 15 * 60_000,
   ready: 10 * 60_000,
   compacting: 5 * 60_000,
-  resuming: 5 * 60_000,
+  // Until the resume turn starts: the text can wait behind a long turn (12-27: 20 minutes). A started turn has no deadline.
+  resuming: 30 * 60_000,
 }
 
 /** Where a phase goes when its deadline passes: an unanswered question goes back to idle; every other phase fails. */
@@ -137,16 +140,21 @@ export const afterDaveTyped = (rec: CycleRecord): CycleRecord | null =>
  */
 export const afterFailed = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined, failReason: undefined })
 
-/** The phases of a running cycle. A compact in one of them leaves the record alone: the end of the cycle resets the level (afterDone, afterFailed). */
-const IN_CYCLE: readonly Phase[] = ['handoff', 'ready', 'compacting', 'resuming']
-
 /**
- * A compact that no cycle started: the level goes back to 0, so the next line asks again (card ctx-cycle-rearm-after-compact). Before, only a reading
+ * A compact of this session ended. The level goes back to 0, so the next line asks again (card ctx-cycle-rearm-after-compact). Before, only a reading
  * under 30 percent did that: on 12-23 a session rested at 31 percent, kept level 60, got no question and stopped at 97.7 percent. An open question is
- * closed: its percent is no longer true, so a late Yes starts nothing. A failed record stays failed until a later turn. Null when the record must not move.
+ * closed: its percent is no longer true, so a late Yes starts nothing. A failed record stays failed until a later turn.
+ *
+ * In a cycle (card ctx-cycle-repair) a compact from outside the mod ends or shortens it, so no second compact follows:
+ * the mod's own compact (compacting) moves nothing; a handoff or a resume whose turn has not started ends the cycle; a handoff being written, or a
+ * ready one, is marked so that only the resume is left; a started resume turn moves nothing. Null when the record must not move.
  */
-export const afterCompact = (rec: CycleRecord, now: number, tokens: number | undefined): CycleRecord | null =>
-  IN_CYCLE.includes(rec.phase) ? null : { ...clearDefer(rec), phase: rec.phase === 'failed' ? 'failed' : 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined, compactedFrom: tokens }
+export const afterCompact = (rec: CycleRecord, now: number, tokens: number | undefined): CycleRecord | null => {
+  if (rec.phase === 'compacting') return null
+  if (rec.phase === 'resuming' && rec.resumeTurnId !== undefined) return null
+  if (rec.phase === 'ready' || (rec.phase === 'handoff' && rec.handoffTurnId !== undefined)) return { ...rec, compactedOutside: true, compactAt: now, compactedFrom: tokens }
+  return { ...clearDefer(rec), phase: rec.phase === 'failed' ? 'failed' : 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined, compactedOutside: undefined, compactedFrom: tokens }
+}
 
 /** A finished cycle on a later answer turn: idle, the level reset. Only a completed compact leads to done, and the resume turn has given a new count. */
 export const afterDone = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined })
@@ -167,7 +175,7 @@ export const recover = (rec: CycleRecord, now: number): CycleRecord => {
     case 'resuming':
       return rec.resumeSentAt === undefined ? to('failed', 'reload before the resume was sent; run the resume command yourself') : to('done')
     case 'compacting':
-      return to('failed', 'state unclear after a reload; run /compact yourself')
+      return to('failed', 'state unclear after a reload; nothing to type, the question comes again')
     case 'handoff':
     case 'ready':
       return isStale(rec, now) ? to('failed', 'the tap is older than 30 minutes; nothing was compacted') : rec

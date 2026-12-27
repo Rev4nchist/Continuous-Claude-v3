@@ -107,10 +107,10 @@ describe('phases', () => {
       ['ready', 'compacting'], ['ready', 'failed'], ['compacting', 'resuming'], ['compacting', 'ready'], ['compacting', 'failed'],
       ['resuming', 'done'], ['resuming', 'failed'], ['done', 'idle'], ['failed', 'idle'],
       // Card ctx-cycle-repair: a compact from outside the mod ends or shortens a cycle.
-      ['handoff', 'idle'], ['handoff', 'resuming'], ['ready', 'resuming'], ['resuming', 'idle'],
+      ['handoff', 'idle'], ['ready', 'resuming'], ['resuming', 'idle'],
     ]
     for (const [a, b] of legal) expect({ a, b, ok: model.canMove(a, b) }).toEqual({ a, b, ok: true })
-    const illegal: Array<[model.Phase, model.Phase]> = [['idle', 'compacting'], ['idle', 'resuming'], ['done', 'resuming'], ['failed', 'compacting'], ['asking', 'compacting'], ['handoff', 'compacting']]
+    const illegal: Array<[model.Phase, model.Phase]> = [['idle', 'compacting'], ['idle', 'resuming'], ['done', 'resuming'], ['failed', 'compacting'], ['asking', 'compacting'], ['handoff', 'compacting'], ['handoff', 'resuming']]
     for (const [a, b] of illegal) expect({ a, b, ok: model.canMove(a, b) }).toEqual({ a, b, ok: false })
   })
 

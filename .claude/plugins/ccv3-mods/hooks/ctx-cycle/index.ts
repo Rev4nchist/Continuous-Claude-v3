@@ -93,14 +93,27 @@ const save = async ($: EngineInterface, rec: CycleRecord, version: number): Prom
   return r.version
 }
 
-const OUTCOME_LOG_LINES = 200
+// 200 lines lost the cause of 3 typed compacts (count of 12-27).
+const OUTCOME_LOG_LINES = 2000
 
 type OutcomeFacts = { surfaces?: readonly string[]; status?: string; phase?: ActivePhase }
 
-type Outcome = 'deferred' | 'asked' | 'yes' | 'not-now' | 'no-answer' | 'throw' | 'compact-rejected' | 'deadline'
+type Outcome = 'deferred' | 'asked' | 'yes' | 'not-now' | 'no-answer' | 'throw' | 'compact-rejected' | 'deadline' | 'failed'
+
+/** When this copy of the mod loaded. A copy that keeps running after a change shows by this time (12-27: 16 typed compacts came from copies of 12-22). */
+const LOADED = new Date().toISOString()
+
+const modVersion = async ($: EngineInterface): Promise<string> => {
+  try {
+    const manifest = JSON.parse(String(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))) as { version?: unknown }
+    return String(manifest.version ?? 'unknown')
+  } catch {
+    return 'unknown'
+  }
+}
 
 /**
- * One line per step of an ask in ~/.claude/state/ctx-cycle/<session id>.log.jsonl, the newest 200 kept (findings of 12-15: two misses could not be
+ * One line per step of an ask in ~/.claude/state/ctx-cycle/<session id>.log.jsonl, the newest 2000 kept (findings of 12-15: two misses could not be
  * explained because nothing recorded why no question came). Fixed words and numbers only: no question text, no session id in a line. A deferral line carries its reason (model.ts guardReason: fixed words, cleaned, capped).
  * The fs API has no append, so two copies that write at one moment can lose a line: accepted. A failed write never touches the cycle.
  * A refused compact also carries what the session said at that moment, and a deadline the phase it ended (`facts`: fixed words).
@@ -112,7 +125,8 @@ const logOutcome = async ($: EngineInterface, sessionId: string, outcome: Outcom
     const path = `${home}/.claude/state/ctx-cycle/${safeName(sessionId)}.log.jsonl`
     const old = await $.fs.read(path).then(t => (typeof t === 'string' ? t : ''), () => '')
     const kept = old.split('\n').filter(l => l.trim() !== '').slice(-(OUTCOME_LOG_LINES - 1))
-    await $.fs.write(path, `${[...kept, JSON.stringify({ at, outcome, level, ...(pct === null ? {} : { pct: Math.round(pct * 10) / 10 }), ...(reason === undefined ? {} : { reason }), ...facts })].join('\n')}\n`)
+    const row = { at, outcome, level, ...(pct === null ? {} : { pct: Math.round(pct * 10) / 10 }), ...(reason === undefined ? {} : { reason }), ...facts, version: await modVersion($), loaded: LOADED }
+    await $.fs.write(path, `${[...kept, JSON.stringify(row)].join('\n')}\n`)
   } catch {
     // Diagnostics only.
   }
@@ -155,18 +169,36 @@ const hhmm = (ms: number): string => new Date(ms).toTimeString().slice(0, 5)
 const failCycle = async ($: EngineInterface, loaded: Loaded, reason: string, now: number): Promise<boolean> => {
   // A lost compare-and-set means another copy moved the record: it owns the ending, so this one clears and says nothing.
   if (loaded.rec !== null && (await save($, { ...loaded.rec, phase: 'failed', phaseAt: now, failReason: reason }, loaded.version)) === null) return false
+  if (loaded.rec !== null) await logOutcome($, loaded.rec.sessionId, 'failed', loaded.rec.level, null, now, reason)
   await tellDave($, `Ctx cycle stopped: ${reason}. If your lane note says WAITS ON: auto /compact, rewrite it.`)
   return true
 }
 
-/** A failed cycle shows twice: a toast for the moment and a transcript line that stays (live run 1: Dave saw nothing for 15 minutes). ui.log is newer than the repo's copy of the types, so the call is typed loosely. */
-const tellDave = async ($: EngineInterface, text: string): Promise<void> => {
+/** ui.log is newer than the repo's copy of the types, so the call is typed loosely. A line that cannot be written (an engine without ui.log) stops nothing. */
+const transcriptLine = ($: EngineInterface, text: string): void => {
   try {
     ;($ as unknown as { ui: { log: (t: string) => void } }).ui.log(text)
   } catch {
-    // A transcript line that cannot be written (an engine without ui.log) must not hide the toast.
+    // No line.
   }
+}
+
+/** A failed cycle shows twice: a toast for the moment and a transcript line that stays (live run 1: Dave saw nothing for 15 minutes). */
+const tellDave = async ($: EngineInterface, text: string): Promise<void> => {
+  transcriptLine($, text)
   await $.ui.toast(text, { timeoutMs: 15_000 })
+}
+
+/**
+ * One line after each compact, so Dave sees that one ran and who ran it (12-27: a typed compact 9 minutes after the mod's own). No size: right after a
+ * compact the count is still the old one.
+ */
+const sayCompacted = ($: EngineInterface, who: string, at: number): void => transcriptLine($, `Compacted at ${hhmm(at)} by ${who}.`)
+
+/** A compact the session.compact event reports. The mod's own one is told by runCompact: the event of the mod's own call may not reach its own hook. */
+const sayOutsideCompact = async ($: EngineInterface, trigger: string, byCommand: boolean): Promise<void> => {
+  if (byCommand || (await load($, await $.session.id())).rec?.phase === 'compacting') return
+  sayCompacted($, trigger === 'auto' ? 'the engine' : trigger === 'manual' ? 'you' : 'a plugin', await $.clock.now())
 }
 
 // ---- stage 2: the handoff file fact and the deadlines ----
@@ -253,12 +285,15 @@ const armDeadline = ($: EngineInterface, sessionId: string, loadToken: string, p
   })
 }
 
+// Dave types /compact in no session (12-27): a failed cycle goes back to level 0 on a later turn and asks again, and the engine's compact is the net.
+const NOTHING_TO_TYPE = 'nothing to type: the question comes again'
+
 const DEADLINE_REASON: Record<ActivePhase, string> = {
   asking: 'the question was not answered',
   handoff: 'no handoff file after 15 minutes; run /create_handoff yourself',
-  ready: 'the session did not go idle within 10 minutes; nothing was compacted, run /compact yourself when ready',
-  compacting: 'the compact did not finish; check the session and run /compact yourself if needed',
-  resuming: 'the resume did not finish; run the resume command yourself',
+  ready: `the session did not go idle within 10 minutes; nothing was compacted, ${NOTHING_TO_TYPE}`,
+  compacting: `the compact did not finish; ${NOTHING_TO_TYPE}`,
+  resuming: 'the resume did not start within 30 minutes; run the resume command yourself',
 }
 
 const onDeadlineFire = async ($: EngineInterface, sessionId: string, loadToken: string, phase: ActivePhase, phaseAt: number): Promise<void> => {
@@ -272,7 +307,7 @@ const onDeadlineFire = async ($: EngineInterface, sessionId: string, loadToken: 
     // An unanswered question keeps its level: it comes again only after Dave types here, or at the next line (card team-duty-states).
     if ((await save($, afterNoAnswer(rec, now), at.version)) !== null) await logOutcome($, sessionId, 'no-answer', rec.level, null, now)
   } else {
-    const reason = phase === 'handoff' && rec.handoffTurnId === undefined ? NOT_STARTED_REASON : phase === 'ready' && rec.guardHold !== undefined ? `the guard held the compact for 10 minutes (${rec.guardHold}); nothing was compacted, run /compact yourself when ready` : DEADLINE_REASON[phase]
+    const reason = phase === 'handoff' && rec.handoffTurnId === undefined ? NOT_STARTED_REASON : phase === 'ready' && rec.guardHold !== undefined ? `the guard held the compact for 10 minutes (${rec.guardHold}); nothing was compacted, ${NOTHING_TO_TYPE}` : DEADLINE_REASON[phase]
     // A deadline leaves no other row, so nobody could count it (seat ruling 12-22). A copy that lost the write logs nothing.
     if (await failCycle($, at, reason, now)) await logOutcome($, sessionId, 'deadline', rec.level, null, now, reason, { phase })
   }
@@ -290,8 +325,10 @@ const onTurnStart = async ($: EngineInterface, loadToken: string, turnId: string
     const now = await $.clock.now()
     if ((await save($, { ...rec, handoffTurnId: turnId, phaseAt: now }, at.version)) !== null) armDeadline($, sessionId, loadToken, 'handoff', now, now)
   } else if (rec.phase === 'resuming' && rec.resumeTurnId === undefined && text.includes(RESUME_MARK)) {
-    // A started turn proves the send, also when this write beats the one that records it.
-    await save($, { ...rec, resumeTurnId: turnId, resumeSentAt: rec.resumeSentAt ?? (await $.clock.now()) }, at.version)
+    // A started turn proves the send, also when this write beats the one that records it. phaseAt starts again: the text can have waited 20 minutes,
+    // and the resume skill checks the age of this phase.
+    const now = await $.clock.now()
+    await save($, { ...rec, phaseAt: now, resumeTurnId: turnId, resumeSentAt: rec.resumeSentAt ?? now }, at.version)
   }
 }
 
@@ -402,6 +439,12 @@ const pollReady = async ($: EngineInterface, sessionId: string, loadToken: strin
   // A kill switch turned on while the cycle waits stops it here; the ready deadline then ends the cycle.
   if (await isOff($)) return
   const now = await $.clock.now()
+  // Compacted from outside already (typed, or by the engine): only the resume is left. This poll sends it, never the end of the handoff turn itself:
+  // a resume sent inside that end would be closed by the same end (onResumeTurn).
+  if (rec.compactedOutside === true) {
+    await sendResume($, at, rec, loadToken, now)
+    return
+  }
   if (isStale(rec, now)) {
     await failCycle($, at, 'the tap is older than 30 minutes; nothing was compacted', now)
     return
@@ -454,7 +497,12 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
   const sessionId = rec.sessionId
   const now = await $.clock.now()
   const tries = (rec.compactTries ?? 0) + 1
-  if ((await save($, { ...rec, phase: 'compacting', phaseAt: now, compactTries: tries }, at.version)) === null) return
+  if ((await save($, { ...rec, phase: 'compacting', phaseAt: now, compactTries: tries }, at.version)) === null) {
+    // A compact from outside marked the record while the guard ran: the poll goes on and sends the resume.
+    const moved = (await load($, sessionId)).rec
+    if (moved?.phase === 'ready' && moved.compactedOutside === true) startPoll($, sessionId, loadToken)
+    return
+  }
   armDeadline($, sessionId, loadToken, 'compacting', now, now)
   // This call still owns the cycle only while the record is the one it saved: a deadline or another copy moves it.
   const stillOurs = (r: CycleRecord | null): r is CycleRecord => r !== null && r.phase === 'compacting' && r.loadToken === loadToken && r.phaseAt === now
@@ -491,7 +539,7 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
       }
     }
     if (byCommand) {
-      // The reads above can outlast the deadline: a failed cycle has told Dave to run /compact, so send none.
+      // The reads above can outlast the deadline: a failed cycle is over, so send no /compact.
       if (!stillOurs((await load($, sessionId)).rec)) return
       result = await compactByCommand($)
     }
@@ -503,7 +551,7 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
   if (result.error !== undefined) {
     // The command route runs once: its own refusal ends the cycle.
     if (byCommand || tries >= MAX_COMPACT_TRIES) {
-      await failCycle($, after, `the compact was rejected ${byCommand ? '' : `${tries} times `}(${result.error}); run /compact yourself`, t)
+      await failCycle($, after, `the compact was rejected ${byCommand ? '' : `${tries} times `}(${result.error}); ${NOTHING_TO_TYPE}`, t)
       return
     }
     if ((await save($, { ...cur, phase: 'ready', phaseAt: t }, after.version)) !== null) {
@@ -513,9 +561,10 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
     return
   }
   if (typeof result.skip === 'string') {
-    await failCycle($, after, `the compact was skipped (${result.skip}); run /compact yourself`, t)
+    await failCycle($, after, `the compact was skipped (${result.skip}); ${NOTHING_TO_TYPE}`, t)
     return
   }
+  sayCompacted($, 'the mod', t)
   await sendResume($, after, cur, loadToken, t)
 }
 
@@ -606,7 +655,7 @@ const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, 
     return
   }
   await logOutcome($, sessionId, 'yes', level, pct, now)
-  const moved = await save($, { ...at.rec, phase: 'handoff', phaseAt: now, tapAt: now, handoffTurns: 0, handoff: undefined, compactTries: undefined, compactAt: undefined, resumeSentAt: undefined, failReason: undefined, guardHold: undefined, handoffTurnId: undefined, handoffRetried: undefined, resumeTurnId: undefined }, at.version)
+  const moved = await save($, { ...at.rec, phase: 'handoff', phaseAt: now, tapAt: now, handoffTurns: 0, handoff: undefined, compactTries: undefined, compactAt: undefined, resumeSentAt: undefined, failReason: undefined, guardHold: undefined, handoffTurnId: undefined, handoffRetried: undefined, resumeTurnId: undefined, compactedOutside: undefined }, at.version)
   if (moved === null) {
     await tellDave($, QUESTION_CLOSED)
     return
@@ -784,9 +833,14 @@ export const ctxCycle = (on: On) => {
     const out = await next(e)
     if ((e as { agentId?: unknown }).agentId !== undefined) return out
     const skip = (out as { skip?: string }).skip
-    if (commandWatch.open && e.trigger === 'manual') commandWatch.seen = { skip }
+    const byCommand = commandWatch.open && e.trigger === 'manual'
+    if (byCommand) commandWatch.seen = { skip }
     try {
-      if (skip === undefined && copy.interactive && !(await isOff($))) await onCompacted($, loadToken)
+      if (skip === undefined && copy.interactive && !(await isOff($))) {
+        // The line first: it reads the phase before onCompacted moves the record.
+        await sayOutsideCompact($, e.trigger, byCommand).catch(() => undefined)
+        await onCompacted($, loadToken)
+      }
     } catch {
       // The level is not reset; the compaction stands.
     }

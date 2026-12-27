@@ -6,10 +6,10 @@ import { logLine, saveMark, summaryWithin, within } from '../ctx-cycle/summary'
 import { keeperFacts } from './facts'
 import { addRecord, compactBlock, keeperResultLine, markerKept, openCounts, sayResult } from './model'
 
-// Compact keeper (M4). A manual /compact asks the summarizer to keep this session's plan, open tasks, lane and
+// Compact keeper (M4). A compaction asks the summarizer to keep this session's plan, open tasks, lane and
 // watched PRs, a fixed keep-list (decisions, paths, the failing test, the handoff, what was run), the facts
-// (git branch, session label, this session's newest handoff), and to copy one marker line. The person's /compact and a compact with trigger plugin
-// (today only ctx-cycle makes one): this mod never compacts by itself.
+// (git branch, session label, this session's newest handoff), and to copy one marker line. It acts on the person's /compact, on the engine's own
+// compact and on trigger plugin (today only ctx-cycle makes one): this mod never compacts by itself.
 // The atoms are the Agentic OS ones (declared there under the same keys); this module only reads them, except `compactions`:
 // after the compaction it records whether the summary (the first message of the result) kept the marker, and shows the person one toast with
 // the answer. The record and the toast are observers.
@@ -29,7 +29,8 @@ const isOff = async ($: EngineInterface): Promise<boolean> =>
 
 export const compactKeeper = (on: On) => {
   // `plugin` too: the ctx-cycle mod compacts with that trigger after Dave taps Yes on the Ctx handoff question (card ctx-auto-cycle).
-  on('session.compact', { trigger: ['manual', 'plugin'] }, async ($, e, next) => {
+  // `auto` too: the engine's own compact is the safety net, also inside a turn (card ctx-cycle-repair).
+  on('session.compact', { trigger: ['manual', 'auto', 'plugin'] }, async ($, e, next) => {
     // A subagent compacts its own transcript: this session's plan does not belong in it.
     if (e.agentId !== undefined || (await isOff($))) return next(e)
     const view = { plan: await read($, plan), tasks: await read($, tasks), lanes: await read($, lanes), prs: await read($, prs) }
@@ -63,7 +64,7 @@ export const compactKeeper = (on: On) => {
       // saves a snapshot, so the Ctx handoff question counts from here. Its own try and a time limit: a throw reaching the .catch below would compact twice.
       try {
         await within($, 1500, async () => {
-          if (e.trigger === 'manual') {
+          if (e.trigger === 'manual' || e.trigger === 'auto') {
             const lines = await summaryWithin($, sessionId)
             if (lines.length > 0) logLine($, `Work before this compact:\n${lines.join('\n')}`)
           }

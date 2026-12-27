@@ -1220,10 +1220,11 @@ describe('ctx-cycle resume turn (engine)', () => {
     expect(phaseOf(w)).toBe('done')
   })
 
-  test('Z2 a resume text whose turn never starts still fails after 5 minutes', async ($, on) => {
+  // 30 minutes since card ctx-cycle-repair: the text can wait behind a long turn.
+  test('Z2 a resume text whose turn never starts still fails after 30 minutes', async ($, on) => {
     const w = world(on)
     await toResuming($, w)
-    await w.clock.advance(5 * 60_000 + 1000)
+    await w.clock.advance(30 * 60_000 + 1000)
     expectTold(w, /resume command/)
   })
 
