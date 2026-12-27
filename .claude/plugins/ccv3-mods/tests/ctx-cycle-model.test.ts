@@ -137,7 +137,9 @@ describe('phases', () => {
     const fresh = now - 60_000
     expect(model.recover(rec({ phase: 'asking', level: 40, phaseAt: fresh }), now)).toMatchObject({ phase: 'idle', level: 40 })
     expect(model.recover(rec({ phase: 'resuming', phaseAt: fresh }), now)).toMatchObject({ phase: 'failed' })
-    expect(model.recover(rec({ phase: 'resuming', phaseAt: fresh, resumeSentAt: fresh }), now)).toMatchObject({ phase: 'done' })
+    // A sent text that has not started waits on: same phase, same start time. A started one is closed.
+    expect(model.recover(rec({ phase: 'resuming', phaseAt: fresh, resumeSentAt: fresh }), now)).toMatchObject({ phase: 'resuming', phaseAt: fresh })
+    expect(model.recover(rec({ phase: 'resuming', phaseAt: fresh, resumeSentAt: fresh, resumeTurnId: 'r1' }), now)).toMatchObject({ phase: 'done' })
     expect(model.recover(rec({ phase: 'compacting', phaseAt: fresh }), now)).toMatchObject({ phase: 'failed' })
     expect(model.recover(rec({ phase: 'ready', phaseAt: fresh, tapAt: fresh }), now)).toMatchObject({ phase: 'ready' })
     expect(model.recover(rec({ phase: 'handoff', phaseAt: fresh, tapAt: fresh }), now)).toMatchObject({ phase: 'handoff' })
@@ -178,8 +180,8 @@ describe('texts', () => {
     for (const part of [SID, '16:20', 'Auto', 'ctx-cycle']) expect(t).toContain(part)
   })
   test('C17 the resume text carries the command constant, the URL and the lane; no adopt; the lane clause drops with no lane', () => {
-    const t = model.resumeText({ command: model.RESUME_COMMAND, ref: 'https://app.notion.com/p/abc', lane: 'ctx-auto-cycle' })
-    for (const part of ['resume-handoff', '--same-session', 'https://app.notion.com/p/abc', 'ctx-auto-cycle', 'lane note']) expect(t).toContain(part)
+    const t = model.resumeText({ command: model.RESUME_COMMAND, ref: 'https://app.notion.com/p/abc', lane: 'ctx-auto-cycle', token: 'k3q9zt' })
+    for (const part of ['token k3q9zt', 'resume-handoff', '--same-session', 'https://app.notion.com/p/abc', 'ctx-auto-cycle', 'lane note']) expect(t).toContain(part)
     expect(t).toMatch(/no .*adopt|never .*adopt|Do not run lane adopt/i)
     const noLane = model.resumeText({ command: model.RESUME_COMMAND, ref: 'C:/x.yaml', lane: null })
     expect(noLane).not.toContain('expect lane')
@@ -251,6 +253,9 @@ describe('run 2: levels, migration, failed, deferral', () => {
 
   test('NA3 a compact, a failed cycle and a finished cycle drop the mark; a reload with an open question sets it', () => {
     expect(model.afterCompact(rec({ level: 60, unanswered: 40 }), 9000, 1)?.unanswered).toBeUndefined()
+    // During the mod's own compact only a compact from outside marks the record.
+    expect(model.afterCompact(rec({ phase: 'compacting' }), 9000, 1, false)).toBeNull()
+    expect(model.afterCompact(rec({ phase: 'compacting' }), 9000, 1, true)).toMatchObject({ phase: 'compacting', compactedOutside: true })
     expect(model.afterFailed(rec({ phase: 'failed', level: 60, unanswered: 40 }), 9000).unanswered).toBeUndefined()
     expect(model.afterDone(rec({ phase: 'done', level: 60, unanswered: 40 }), 9000).unanswered).toBeUndefined()
     expect(model.recover(rec({ phase: 'asking', level: 60, prevLevel: 40 }), 9000)).toMatchObject({ phase: 'idle', level: 60, unanswered: 40 })
