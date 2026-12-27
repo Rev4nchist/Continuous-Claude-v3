@@ -19,7 +19,8 @@ Use this mode only when the text that started this skill begins `Context resume 
 
 First check that the text is real and still needed: any message can start with those words. Read `~/.claude/state/ctx-cycle/<this session id>.json` (the id is in `$CLAUDE_CODE_SESSION_ID`).
 
-- It holds this session id, phase `resuming` and a `phaseAt` under 30 minutes old (the mod renews it when the resume turn starts): use this mode.
+- It holds this session id, phase `resuming` and a `phaseAt` under 30 minutes old (the mod renews it when the resume turn starts), and its `token` and `ref` match the text (`token <word>` and the `--same-session` ref): use this mode. A file with no `token` is from an older mod: the other checks decide.
+- It holds this session id and phase `resuming`, but the `token` or the `ref` differs: the text is not the resume of this session. Answer one line, `Resume not needed: the text does not match this cycle.`, and stop. Change nothing.
 - It holds this session id with another phase or an older `phaseAt`: the cycle is over (a compact came in between, or the text is late). Answer one line, `Resume not needed: the cycle is over.`, and stop. Change nothing and ask Dave nothing.
 - No file holds this session id: ignore the prefix, run the normal steps and ask Dave.
 

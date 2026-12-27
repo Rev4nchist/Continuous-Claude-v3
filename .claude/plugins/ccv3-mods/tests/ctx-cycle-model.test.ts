@@ -183,7 +183,7 @@ describe('texts', () => {
     const t = model.resumeText({ command: model.RESUME_COMMAND, ref: 'https://app.notion.com/p/abc', lane: 'ctx-auto-cycle', token: 'k3q9zt' })
     for (const part of ['token k3q9zt', 'resume-handoff', '--same-session', 'https://app.notion.com/p/abc', 'ctx-auto-cycle', 'lane note']) expect(t).toContain(part)
     expect(t).toMatch(/no .*adopt|never .*adopt|Do not run lane adopt/i)
-    const noLane = model.resumeText({ command: model.RESUME_COMMAND, ref: 'C:/x.yaml', lane: null })
+    const noLane = model.resumeText({ command: model.RESUME_COMMAND, ref: 'C:/x.yaml', lane: null, token: 'k3q9zt' })
     expect(noLane).not.toContain('expect lane')
     expect(model.RESUME_COMMAND).toBe('resume-handoff')
   })

@@ -2033,12 +2033,13 @@ describe('ctx-cycle asks again after a compact (engine)', () => {
 
   // The other three phases of a cycle move since card ctx-cycle-repair (rows CR1 to CR6); compacting is the mod's own compact.
   for (const phase of ['compacting']) {
-    test(`RC8 a compact by hand in phase ${phase} moves nothing of the record`, async ($, on) => {
+    test(`RC8 a compact by hand in phase ${phase} moves no phase: it only marks the record`, async ($, on) => {
       const { w } = await idle60($, on)
       w.kv.set(`ctx-cycle:${SID}`, { value: { ...(w.kv.get(`ctx-cycle:${SID}`)?.value as object), phase, tapAt: NOW }, version: 9 })
-      const before = JSON.stringify(w.kv.get(`ctx-cycle:${SID}`))
+      const before = w.kv.get(`ctx-cycle:${SID}`)?.value as { level: number; phaseAt: number }
       await compactBy($)
-      expect(JSON.stringify(w.kv.get(`ctx-cycle:${SID}`))).toBe(before)
+      // The mark stops a second compact when the own one of the mod is then refused (row OC2).
+      expect(w.kv.get(`ctx-cycle:${SID}`)?.value).toMatchObject({ phase, level: before.level, phaseAt: before.phaseAt, compactedOutside: true })
     })
   }
 

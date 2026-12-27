@@ -62,6 +62,8 @@ export type CycleRecord = {
   handoffRetried?: boolean
   /** The id of the turn that began with the resume text. */
   resumeTurnId?: string
+  /** A new random word for each resume send. Only a turn whose text holds it is the resume turn; the state file holds it for the skill. */
+  resumeToken?: string
   handoff?: { path: string; notionUrl: string | null; yamlPending: boolean }
   compactTries?: number
   compactAt?: number
@@ -146,11 +148,12 @@ export const afterFailed = (rec: CycleRecord, now: number): CycleRecord => ({ ..
  * closed: its percent is no longer true, so a late Yes starts nothing. A failed record stays failed until a later turn.
  *
  * In a cycle (card ctx-cycle-repair) a compact from outside the mod ends or shortens it, so no second compact follows:
- * the mod's own compact (compacting) moves nothing; a handoff or a resume whose turn has not started ends the cycle; a handoff being written, or a
- * ready one, is marked so that only the resume is left; a started resume turn moves nothing. Null when the record must not move.
+ * the mod's own compact (compacting) moves nothing; a compact from outside (`outside`) that lands during it marks the record, so a retry compacts no more;
+ * a handoff or a resume whose turn has not started ends the cycle; a handoff being written, or a ready one, is marked so that only the resume is left;
+ * a started resume turn moves nothing. Null when the record must not move.
  */
-export const afterCompact = (rec: CycleRecord, now: number, tokens: number | undefined): CycleRecord | null => {
-  if (rec.phase === 'compacting') return null
+export const afterCompact = (rec: CycleRecord, now: number, tokens: number | undefined, outside = false): CycleRecord | null => {
+  if (rec.phase === 'compacting') return outside ? { ...rec, compactedOutside: true, compactAt: now, compactedFrom: tokens } : null
   if (rec.phase === 'resuming' && rec.resumeTurnId !== undefined) return null
   if (rec.phase === 'ready' || (rec.phase === 'handoff' && rec.handoffTurnId !== undefined)) return { ...rec, compactedOutside: true, compactAt: now, compactedFrom: tokens }
   return { ...clearDefer(rec), phase: rec.phase === 'failed' ? 'failed' : 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined, compactedOutside: undefined, compactedFrom: tokens }
@@ -173,7 +176,9 @@ export const recover = (rec: CycleRecord, now: number): CycleRecord => {
       // The reload took the question away before anyone answered it.
       return afterNoAnswer(rec, now)
     case 'resuming':
-      return rec.resumeSentAt === undefined ? to('failed', 'reload before the resume was sent; run the resume command yourself') : to('done')
+      if (rec.resumeSentAt === undefined) return to('failed', 'reload before the resume was sent; run the resume command yourself')
+      // A sent text that has not started can still wait behind a turn: the record stays, and the boot counts the rest of its 30 minutes.
+      return rec.resumeTurnId === undefined ? rec : to('done')
     case 'compacting':
       return to('failed', 'state unclear after a reload; nothing to type, the question comes again')
     case 'handoff':
@@ -435,8 +440,8 @@ export const handoffText = ({ sessionId, hhmm }: { sessionId: string; hhmm: stri
   `No question to Dave. Write the YAML with session_id ${sessionId}, status: partial, outcome PARTIAL_PLUS or PARTIAL_MINUS.\n` +
   'Then end the turn. Code checks the YAML, compacts this session, and starts the resume.'
 
-export const resumeText = ({ command, ref, lane }: { command: string; ref: string; lane: string | null }): string =>
-  `${RESUME_MARK} after the compact). Run /${command} --same-session ${ref} now: use the ${command} skill in same-session mode on that handoff.\n` +
+export const resumeText = ({ command, ref, lane, token }: { command: string; ref: string; lane: string | null; token: string }): string =>
+  `${RESUME_MARK} after the compact, token ${token}). Run /${command} --same-session ${ref} now: use the ${command} skill in same-session mode on that handoff.\n` +
   'No question to Dave. Do not run lane adopt or /rename. Do not spawn a research Task.\n' +
   (lane === null ? '' : `Run node C:/Users/dkhay/.claude/scripts/lane.mjs mine and expect lane ${lane}. If it is missing, stop and tell Dave.\n`) +
   'Rewrite your lane note now: WAITS ON the real next wait, NEXT from the handoff. The note must not say auto /compact.\n' +

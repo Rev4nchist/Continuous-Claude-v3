@@ -18,7 +18,7 @@ const tasks = atom({ plugin: 'ccv3-mods', key: 'tasks' } as const, [] as OsTask[
 const plan = atom({ plugin: 'ccv3-mods', key: 'plan' } as const, null as OsPlan | null)
 const lanes = atom({ plugin: 'ccv3-mods', key: 'lanes' } as const, null as OsLane[] | null)
 const prs = atom({ plugin: 'ccv3-mods', key: 'prs' } as const, [] as PrWatch[])
-/** The keeper's record of manual compactions, newest last (the /os Session tab and Overview read it). */
+/** The keeper's record of compactions, newest last (the /os Session tab and Overview read it). */
 /** The session name; the Agentic OS mod writes it (same key), this module only reads it. */
 const sessionName = atom({ plugin: 'ccv3-mods', key: 'sessionName' } as const, null as string | null)
 const compactions = atom({ plugin: 'ccv3-mods', key: 'compactions' } as const, [] as KeeperRecord[])
@@ -60,7 +60,7 @@ export const compactKeeper = (on: On) => {
       } catch {
         // The record is lost; the compaction stands.
       }
-      // Dave, 12-12: the work summary. A manual compaction prints what was done before it (one transcript line); every manual or plugin compaction
+      // Dave, 12-12: the work summary. A manual or automatic compaction prints what was done before it (one transcript line); every compaction
       // saves a snapshot, so the Ctx handoff question counts from here. Its own try and a time limit: a throw reaching the .catch below would compact twice.
       try {
         await within($, 1500, async () => {
