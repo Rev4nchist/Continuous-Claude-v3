@@ -18,7 +18,7 @@ function homeAddress(test, env) {
   if (!test) return 'http://127.0.0.1:3010/api/home';
   const address = env.AGENTIC_OS_HOME_URL ?? 'http://127.0.0.1:1/api/home';
   const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/api\/home$/.exec(address);
-  if (!match || Number(match[1]) > 65535) throw new Error();
+  if (!match || match[1] === '3010' || Number(match[1]) > 65535) throw new Error();
   return address;
 }
 

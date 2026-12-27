@@ -7,34 +7,42 @@ import { answerBytes, MAX_BYTES, wrap } from './board-mcp-reads.mjs';
 const FULL_READERS = new Set(['ext-code', 'ext-desk']);
 const PROJECT = 'continuous-claude';
 const BODY_BYTES = 256 * 1024;
+const PAGE_MS = 120_000;
 const groupKey = z.enum(['question', 'merge', 'todo', 'stall', 'old']);
 const sectionKey = z.enum(['lanes', 'sessions', 'pulls', 'seat', 'projects', 'spend', 'clock']);
 const number = z.int().nonnegative();
 const nullable = z.string().nullable();
+// isoOf also emits signed six-digit years at the limits of Date.
+const time = z.iso.datetime({ offset: true }).or(z.string().refine((s) =>
+  /^[+-]\d{6}-/.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString() === s));
+const label = (max) => z.string().regex(/^[^\p{Cc}\p{Zl}\p{Zp}\p{Cs}]+$/u).refine((s) => [...s].length <= max);
+const board = label(120).nullable();
+const keyed = (schema, keys) => z.array(schema).length(keys.options.length)
+  .refine((rows) => new Set(rows.map(({ key }) => key)).size === keys.options.length);
 export const homeInput = { group: groupKey.optional(), offset: number.optional() };
 
 // Mirror HomeAnswer. Strip unknown fields at every level, including inside answer_in.
 const item = z.object({
-  id: z.string(), kind: groupKey, section: sectionKey, project: nullable, words_of: nullable.optional(),
-  sentence: z.string(), typed: z.boolean(), since: nullable, since_at_least: z.boolean(),
+  id: label(300), kind: groupKey, section: sectionKey, project: board, words_of: board.optional(),
+  sentence: z.string(), typed: z.boolean(), since: time.nullable(), since_at_least: z.boolean(),
   certainty: z.enum(['sure', 'guessed']), detail: nullable, recommend: nullable,
-  answer_in: z.object({ name: nullable, handle: z.string() }).nullable(),
-  when: z.enum(['now', 'later']).nullable(), condition: nullable, source: z.string(), source_at: nullable,
+  answer_in: z.object({ name: nullable, handle: label(60) }).nullable(),
+  when: z.enum(['now', 'later']).nullable(), condition: nullable, source: z.string(), source_at: time.nullable(),
   opens: z.object({ section: sectionKey, ref: nullable }).nullable(),
 });
 const group = z.object({
-  key: groupKey, state: z.enum(['ok', 'part', 'failed']), last_ok: nullable,
+  key: groupKey, state: z.enum(['ok', 'part', 'failed']), last_ok: time.nullable(),
   count: number.nullable(), items: z.array(item),
-}).refine(({ state, count, items }) => state === 'failed'
-  ? count === null && items.length === 0 : count === items.length);
+}).refine(({ key, items }) => items.every(({ kind }) => kind === key))
+  .refine(({ state, count, items }) => state === 'failed'
+    ? count === null && items.length === 0 : count === items.length);
 const section = z.object({
   key: sectionKey, line: z.string(), state: z.enum(['not_checked', 'question', 'merge', 'stall', 'plain']),
-  scope: nullable, at: nullable, more: z.array(z.string()), items: z.array(z.string()),
+  scope: nullable, at: time.nullable(), more: z.array(z.string()), items: z.array(z.string()),
 });
 const homeAnswer = z.object({
-  read_at: z.string(), masked_since: z.string(), sentence: z.string(), sections: z.array(section),
-  groups: z.array(group).length(groupKey.options.length)
-    .refine((groups) => new Set(groups.map(({ key }) => key)).size === groupKey.options.length),
+  read_at: time, masked_since: time, sentence: z.string(),
+  sections: keyed(section, sectionKey), groups: keyed(group, groupKey),
   sources: z.object({ total: number, ok: number }),
   problems: z.array(z.object({ name: z.string(), text: z.string() })), silent: z.array(z.string()),
 });
@@ -88,6 +96,29 @@ function decode(reply) {
   return parsed.success ? { ok: true, data: parsed.data } : error('bad-answer');
 }
 
+// Share the open request. Only a continuation may reuse a completed read.
+function homeReader(homeUrl, now) {
+  let saved, until, expiry, pending;
+  async function refresh() {
+    try {
+      const result = decode(await askApp(homeUrl));
+      if (result.ok) {
+        saved = result;
+        until = now() + PAGE_MS;
+        clearTimeout(expiry);
+        expiry = setTimeout(() => { saved = undefined; }, PAGE_MS).unref();
+      }
+      return result;
+    } finally {
+      pending = undefined;
+    }
+  }
+  return (offset) => {
+    if (offset > 0 && saved && now() < until) return saved;
+    return pending ??= refresh();
+  };
+}
+
 function visibleGroup(row, full) {
   const items = full ? row.items : row.items.filter((one) => one.project === PROJECT && one.words_of === PROJECT);
   return { ...row, items, left_out: row.count === null ? null : row.count - items.length };
@@ -97,7 +128,8 @@ function visibleGroup(row, full) {
 function select(view, full, key) {
   const groups = view.groups.filter((row) => !key || row.key === key).map((row) => visibleGroup(row, full));
   const silent = full || !view.silent.length ? view.silent : ['Some sessions do not report.'];
-  const data = { read_at: view.read_at, problems: view.problems, silent, groups };
+  const problems = full || !view.problems.length ? view.problems : [{ name: 'sources', text: 'Some sources were not read.' }];
+  const data = { read_at: view.read_at, problems, silent, groups };
   if (full && !key) {
     data.sentence = view.sentence;
     data.sections = view.sections;
@@ -106,20 +138,22 @@ function select(view, full, key) {
 }
 
 function itemId(id, ids) {
-  return id.split(/([:/])/).map((part) => {
-    if (!/^\d+$/.test(part)) return part;
+  const hash = /^(?:ask:|dialog:|typed:[0-9a-fA-F]{8}(?::\d+)?$)/.test(id);
+  return id.replace(hash ? /(?<=^|[:/])\d+(?=[:/]|$)/g : /\d+/g, (part) => {
     const hit = maskText('#' + part, ids);
     return hit.masked ? hit.text.replace(/^#/, '') : part;
-  }).join('');
+  });
 }
+
+const homeText = (s, ids, author = 'app') => wrap(s, 'home', author, { limit: 1000, ids });
 
 function itemView(row, originalId, ids) {
   const { kind, section, project, certainty, since, since_at_least, when, source, source_at, answer_in } = row;
   const id = itemId(row.id, ids);
   const author = row.typed ? 'session' : 'app';
-  const text = (s) => wrap(s, 'home', author, { limit: 1000, ids });
+  const text = (s) => homeText(s, ids, author);
   return {
-    id, kind, section, for: 'Dave', project, certainty, since, since_at_least, when, source, source_at,
+    id, kind, section, for: 'Dave', project, certainty, since, since_at_least, when, source: homeText(source, ids), source_at,
     sentence: text(row.sentence), recommend: text(row.recommend), detail: text(row.detail), condition: text(row.condition),
     answer_in: answer_in && { name: text(answer_in.name), handle: answer_in.handle },
     address: row.opens && id === originalId ? '/home?item=' + encodeURIComponent(id) : null,
@@ -127,17 +161,30 @@ function itemView(row, originalId, ids) {
 }
 
 function frame(view, full, offset, ids) {
+  const text = (s) => homeText(s, ids);
   const groups = view.groups.map(({ items, ...fields }) => ({ ...fields, items: [], more: items.length > offset }));
   const data = {
-    for: 'Dave', reads: full ? 'all' : PROJECT, read_at: view.read_at, groups, problems: view.problems, silent: view.silent,
+    for: 'Dave', reads: full ? 'all' : PROJECT, read_at: view.read_at, groups, silent: view.silent.map(text),
+    problems: view.problems.map((p) => ({ name: text(p.name), text: text(p.text) })),
   };
   if (view.sections) {
-    const text = (s) => wrap(s, 'home', 'app', { limit: 1000, ids });
     data.sentence = text(view.sentence);
     data.sections = view.sections.map(({ key, state, scope, at, line, more }) =>
-      ({ key, state, scope, at, line: text(line), more: more.map(text) }));
+      ({ key, state, scope: text(scope), at, line: text(line), more: more.map(text) }));
   }
   return { ok: true, data };
+}
+
+// Give each visible group a starting item in the overview when they fit together.
+// Its next offset is then positive and the whole walk can use the same read.
+function* pageOrder(groups, offset) {
+  if (groups.length > 1) {
+    for (const [i, row] of groups.entries()) if (row.items.length) yield [i, 0];
+    offset = 1;
+  }
+  for (const [i, row] of groups.entries()) {
+    for (let j = offset; j < row.items.length; j++) yield [i, j];
+  }
 }
 
 function page(raw, full, { group, offset = 0 }, ids, requestId) {
@@ -145,28 +192,28 @@ function page(raw, full, { group, offset = 0 }, ids, requestId) {
   if (countDeep(value, ids) !== 0) return deny('listed-id');
   const out = frame(value, full, offset, ids);
   if (answerBytes(out, requestId) > MAX_BYTES) return refuse('too_large');
-  for (const [i, target] of out.data.groups.entries()) {
+  for (const [i, j] of pageOrder(value.groups, offset)) {
+    const target = out.data.groups[i];
     const { items } = value.groups[i];
-    for (let j = offset; j < items.length; j++) {
-      target.items.push(itemView(items[j], raw.groups[i].items[j].id, ids));
-      target.more = j + 1 < items.length;
-      if (answerBytes(out, requestId) <= MAX_BYTES) continue;
-      target.items.pop();
-      target.more = true;
-      return group && !target.items.length ? refuse('too_large') : out;
-    }
+    target.items.push(itemView(items[j], raw.groups[i].items[j].id, ids));
+    target.more = j + 1 < items.length;
+    if (answerBytes(out, requestId) <= MAX_BYTES) continue;
+    target.items.pop();
+    target.more = true;
+    return group && !target.items.length ? refuse('too_large') : out;
   }
   return out;
 }
 
-export function createHomeTool({ homeUrl, actor, getIds }) {
+export function createHomeTool({ homeUrl, actor, getIds, now = () => performance.now() }) {
   const full = FULL_READERS.has(actor);
+  const read = homeReader(homeUrl, now);
   return async function home(args = {}, requestId = 0) {
     try {
       const ids = getIds();
       countDeep(null, ids);
       if (args.offset !== undefined && !args.group) return refuse('bad-input');
-      const result = decode(await askApp(homeUrl));
+      const result = await read(args.offset);
       const out = result.ok ? page(select(result.data, full, args.group), full, args, ids, requestId) : result;
       const current = getIds();
       return countDeep(out, current) === 0 && current === ids ? out : deny('listed-id');
