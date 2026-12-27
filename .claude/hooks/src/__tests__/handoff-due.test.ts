@@ -279,6 +279,32 @@ describe('H15 to H23: the gate with real files', () => {
       expect([model, at(189_999), at(190_000)]).toEqual([model, true, false]);
     }
   });
+  it('H25: the text carries a token, and the mark holds the same token for create_handoff', () => {
+    const home = temp();
+    const send = () => {
+      put(markOf(home), line({ since: NOW, ctx: 5 }));
+      fs.rmSync(`${markOf(home)}.told`, { force: true });
+      const text = takeNotice(home, SID, NOW + 1)!;
+      return { text, mark: JSON.parse(fs.readFileSync(markOf(home), 'utf8')) };
+    };
+    const a = send();
+    expect(a.mark).toEqual({ since: NOW, ctx: 5, sessionId: SID, at: NOW + 1, token: a.mark.token });
+    expect(a.mark.token).toMatch(/^[a-z0-9]{8}$/);
+    expect(a.text.startsWith(`Context handoff (code-sent by the automatic compact, token ${a.mark.token}) `)).toBe(true);
+    expect(a.text).toContain('Run /create_handoff in Auto mode now.');
+    expect(send().mark.token).not.toBe(a.mark.token);
+  });
+  it('H26: no text while our own cycle is open or resumes, and it comes after', () => {
+    const home = temp();
+    const cycle = path.join(home, '.claude', 'state', 'ctx-cycle', `${SID}.json`);
+    put(markOf(home), line({ since: NOW, ctx: 5 }));
+    for (const phase of ['handoff', 'ready', 'compacting', 'resuming']) {
+      put(cycle, line({ phase, phaseAt: NOW }));
+      expect([phase, takeNotice(home, SID, NOW)]).toEqual([phase, null]);
+    }
+    put(cycle, line({ phase: 'idle', phaseAt: NOW }));
+    expect(takeNotice(home, SID, NOW)).toContain('token ');
+  });
   it('H23: a manual compact clears the mark', async () => {
     let cleared = 0;
     const deps: DispatchDeps = {
