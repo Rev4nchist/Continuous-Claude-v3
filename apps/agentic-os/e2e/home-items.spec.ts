@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 
 import { buildHome } from '../src/lib/home-items';
-import { sessionWaits, toAsks, toDialogs } from '../src/lib/home-sessions';
 import {
   HOME_GROUPS, HOME_SECTIONS, type HomeAsk, type HomeDialog, type HomeFacts, type HomeFinish, type HomeGroupKey, type HomeItem, type HomeLaneAsk, type HomePull, type HomeRead,
   type HomeReminder, type HomeSectionKey, type HomeSources, type HomeStall, type HomeTyped, type HomeView, type TapAnswer,
@@ -17,7 +16,6 @@ import { askSince, type NoteEvent } from '../src/server/queries/home-lane-asks';
 import { cleanText } from '../src/server/queries/lane-coord';
 import { createBoardLoader } from '../src/server/sources/board-shared';
 import { parseTapLog } from '../src/server/sources/tap-log';
-import type { StateFiles, StateSnapshot } from '../src/server/sources/state-files';
 import { COMMENT, IDS_WITH_WORD, PR, SHA, WORD_ID } from './listed-id-fixtures';
 
 /**
@@ -75,9 +73,9 @@ const HEAD = '0a1b2c3d'.repeat(5);
 const OTHER_HEAD = '9f8e7d6c'.repeat(5);
 
 const ask = (patch: Partial<HomeAsk> = {}): HomeAsk =>
-  ({ sid8: SID, session: 'Chart builder', project: 'made-up-app', otherBoards: false, text: 'Which color for the chart?', recommend: 'Blue', sinceMs: NOW - HOUR, lastSignMs: NOW - HOUR, ...patch });
+  ({ sid8: SID, session: 'Chart builder', project: 'made-up-app', text: 'Which color for the chart?', recommend: 'Blue', sinceMs: NOW - HOUR, lastSignMs: NOW - HOUR, ...patch });
 const dialog = (patch: Partial<HomeDialog> = {}): HomeDialog =>
-  ({ sid8: SID, session: 'Chart builder', project: 'made-up-app', otherBoards: false, certainty: 'sure', sinceMs: NOW - HOUR, questions: null, ...patch });
+  ({ sid8: SID, session: 'Chart builder', project: 'made-up-app', certainty: 'sure', sinceMs: NOW - HOUR, questions: null, ...patch });
 const laneAsk = (patch: Partial<HomeLaneAsk> = {}): HomeLaneAsk =>
   ({ board: 'made-up-board', lane: 'chart-colors', title: 'Chart colors', ask: 'Dave picks the color', sinceMs: NOW - DAY, atLeast: false, holderSid8: null, ...patch });
 const typed = (patch: Partial<HomeTyped> = {}): HomeTyped =>
@@ -554,55 +552,4 @@ test('A6 a listed word in a board name is masked in words_of as in project', () 
   expect(items).toHaveLength(5);
   for (const item of items) expect([item.project, item.words_of], item.id).toEqual(['masked-id', 'masked-id']);
   expect(countListed(JSON.stringify(view), IDS_WITH_WORD)).toBe(0);
-});
-
-// ---------------------------------------------------------------- step 4 repairs (section 10.3, R8, rows A8 to A11)
-
-const ASK_SID = 'aaaa1111-0000-4000-8000-000000000001';
-const DIALOG_SID = 'bbbb2222-0000-4000-8000-000000000002';
-
-/** One asking session and one open-dialog session on `project`, built through sessionWaits, toAsks and toDialogs. */
-function twoSessionView(project: string | null, heldLanes: ReadonlyMap<string, { id: string; projectKey?: string | null }[]> | null, marks: HomeLaneAsk[] = []) {
-  const shot = (sessionId: string, patch: Partial<StateSnapshot>): StateSnapshot =>
-    ({ sessionId, at: NOW - HOUR, endedAt: null, chip: null, step: null, brief: null, cache: null, hud: null, ...patch }) as StateSnapshot;
-  const brief = { title: null, goal: null, goalSource: null, stopAt: null, plan: [], proofs: [], decisions: [], updatedAt: NOW - HOUR, ask: [{ kind: 'question', text: 'Which color?', recommend: null, answered: false, source: 'brief_set' }] } as unknown as StateSnapshot['brief'];
-  const snapshots = [shot(ASK_SID, { brief }), shot(DIALOG_SID, { step: { tool: 'AskUserQuestion', label: '', startedAt: NOW - HOUR } })];
-  const files: StateFiles = { snapshots, stats: { dir: 'd', filesSeen: 2, unreadable: 0, oversize: 0, tooMany: 0, dirUnreadable: false, recent: { unreadable: 0, oversize: 0, tooMany: 0 } } };
-  const facts = new Map(snapshots.map(({ sessionId }) => [sessionId, { row: true, ended: false, projectKey: project, lastSignMs: NOW - HOUR }]));
-  const sessions = sessionWaits(files, facts, NOW)?.sessions ?? [];
-  const asks = toAsks(sessions, new Map([[ASK_SID, 'Chart builder']]), heldLanes);
-  const dialogs = toDialogs(sessions, new Map([[DIALOG_SID, 'Night shift']]), heldLanes);
-  const items = group(home({ asks: read(asks), dialogs: read(dialogs), laneAsks: read(marks) }), 'question').items;
-  return { asks, dialogs, byPrefix: Object.fromEntries(items.map((i) => [i.id.split(':')[0], [i.project, i.words_of]])) };
-}
-
-test('A8 a session holding a lane of another board gets words_of null on ask and dialog while project stays', () => {
-  // Breaks when held lanes of another board are ignored on asks or dialogs, or when a matching lane mark restores words_of.
-  const held = new Map([[ASK_SID, [{ id: 'own', projectKey: CC }, { id: 'cross', projectKey: OTHER_BOARD }]], [DIALOG_SID, [{ id: 'cross-2', projectKey: OTHER_BOARD }]]]);
-  const { asks, dialogs, byPrefix } = twoSessionView(CC, held, [laneAsk({ board: CC, holderSid8: SID })]);
-  expect([asks[0].otherBoards, dialogs[0].otherBoards]).toEqual([true, true]);
-  expect(byPrefix).toEqual({ ask: [CC, null], dialog: [CC, null] });
-});
-
-test('A9 the holder of re-program gets words_of null on ask and dialog while project stays', () => {
-  // Breaks when re-program on the same board is treated as a single-board lane.
-  const held = new Map([[ASK_SID, [{ id: 're-program', projectKey: CC }]], [DIALOG_SID, [{ id: 're-program', projectKey: CC }]]]);
-  const { asks, dialogs, byPrefix } = twoSessionView(CC, held);
-  expect([asks[0].otherBoards, dialogs[0].otherBoards]).toEqual([true, true]);
-  expect(byPrefix).toEqual({ ask: [CC, null], dialog: [CC, null] });
-});
-
-test('A10 when held lanes are not known, ask and dialog get words_of null while project stays', () => {
-  // Breaks when missing held lanes default to false instead of null.
-  const { asks, dialogs, byPrefix } = twoSessionView(CC, null, [laneAsk({ board: CC, holderSid8: SID })]);
-  expect([asks[0].otherBoards, dialogs[0].otherBoards]).toEqual([null, null]);
-  expect(byPrefix).toEqual({ ask: [CC, null], dialog: [CC, null] });
-});
-
-test('A11 a session holding only lanes of its own board keeps its board in words_of', () => {
-  // Breaks when every held lane clears words_of, or when otherBoards is not set to false.
-  const held = new Map([[ASK_SID, [{ id: 'card-a', projectKey: CC }, { id: 'card-b', projectKey: CC }]], [DIALOG_SID, []]]);
-  const { asks, dialogs, byPrefix } = twoSessionView(CC, held);
-  expect([asks[0].otherBoards, dialogs[0].otherBoards]).toEqual([false, false]);
-  expect(byPrefix).toEqual({ ask: [CC, CC], dialog: [CC, CC] });
 });
