@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 
 import { db } from '@/db';
 import type { SessionFact, SessionFacts } from '@/lib/home-sessions';
+import { capRows } from '@/lib/reader-sources';
 
 import { readSessionNames } from '@/server/sources/identity-names';
 import type { StateFiles, StateSnapshot } from '@/server/sources/state-files';
@@ -426,14 +427,16 @@ const HELD_LANE_LIMIT = 200;
 
 const LANE_TITLE_CLIP = 200;
 
+export type HeldLanesRead = { lanes: Map<string, HeldLane[]>; truncated: boolean };
+
 /**
  * Lanes held by a session, by owner session id: ALL of them, each with its title and lease time left. Shared
  * lane sort key (band, due_at, priority, id), so the first entry is stable. Done lanes are excluded by
- * HELD_LANE_STATES. Bounded by HELD_LANE_LIMIT. The lease end and the database clock come from the same
- * query, so `leaseSecondsLeft` does not depend on this machine's clock; it is negative when the lease has
- * lapsed. Throws when the query fails.
+ * HELD_LANE_STATES. Fetches one row past HELD_LANE_LIMIT so callers know when the read is partial. The lease
+ * end and the database clock come from the same query, so `leaseSecondsLeft` does not depend on this
+ * machine's clock; it is negative when the lease has lapsed. Throws when the query fails.
  */
-export async function getHeldLanes(): Promise<Map<string, HeldLane[]>> {
+export async function readHeldLanes(): Promise<HeldLanesRead> {
   const { rows } = await db.execute<{
     id: string;
     title: string | null;
@@ -454,8 +457,13 @@ export async function getHeldLanes(): Promise<Map<string, HeldLane[]>> {
         sql`, `,
       )})
     ORDER BY ${sql.raw(laneOrderSql('l'))}
-    LIMIT ${HELD_LANE_LIMIT}
+    LIMIT ${HELD_LANE_LIMIT + 1}
   `);
-  const dbNow = Number(rows[0]?.db_now_epoch ?? Date.now() / 1000);
-  return groupHeldLanes(rows, dbNow);
+  const { rows: kept, truncated } = capRows(rows, HELD_LANE_LIMIT);
+  const dbNow = Number(kept[0]?.db_now_epoch ?? Date.now() / 1000);
+  return { lanes: groupHeldLanes(kept, dbNow), truncated };
+}
+
+export async function getHeldLanes(): Promise<Map<string, HeldLane[]>> {
+  return (await readHeldLanes()).lanes;
 }

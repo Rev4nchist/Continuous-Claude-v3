@@ -64,12 +64,29 @@ export function sessionWaits({ snapshots, stats }: StateFiles, facts: SessionFac
 
 type Names = ReadonlyMap<string, string>;
 const sid8Of = (sessionId: string): string => sessionId.slice(0, 8);
+const SEAT_LANE = 're-program';
 
-export const toAsks = (sessions: readonly WaitingSession[], names: Names): HomeAsk[] => sessions.flatMap(({ sessionId, projectKey, asks, askedMs, lastSignMs }) =>
-  asks.map(({ text, recommend }) => ({ sid8: sid8Of(sessionId), session: names.get(sessionId) ?? null, project: projectKey, text, recommend, sinceMs: askedMs, lastSignMs })));
+/** One lane held by a session: id and board key (matches HeldLane of fleet-card-fields.ts). */
+export type SessionHeldLane = { id: string; projectKey?: string | null };
+/** Held lanes grouped by full session id, or null when the read failed or was cut. */
+export type HeldLanesBySession = ReadonlyMap<string, readonly SessionHeldLane[]> | null;
 
-export const toDialogs = (sessions: readonly WaitingSession[], names: Names): HomeDialog[] => sessions.flatMap(({ sessionId, projectKey, flag }) =>
-  (flag === null ? [] : [{ sid8: sid8Of(sessionId), session: names.get(sessionId) ?? null, project: projectKey, ...flag }]));
+/** True when the session holds re-program or any lane outside `projectKey`. Null when held lanes are not known whole. */
+export function hasOtherBoards(sessionId: string, projectKey: string | null, heldLanes: HeldLanesBySession): boolean | null {
+  if (heldLanes === null) return null;
+  const lanes = heldLanes.get(sessionId) ?? [];
+  return lanes.some((lane) => lane.id === SEAT_LANE || !lane.projectKey || lane.projectKey !== projectKey);
+}
+
+export const toAsks = (sessions: readonly WaitingSession[], names: Names, heldLanes: HeldLanesBySession = null): HomeAsk[] =>
+  sessions.flatMap(({ sessionId, projectKey, asks, askedMs, lastSignMs }) => {
+    const otherBoards = hasOtherBoards(sessionId, projectKey, heldLanes);
+    return asks.map(({ text, recommend }) => ({ sid8: sid8Of(sessionId), session: names.get(sessionId) ?? null, project: projectKey, otherBoards, text, recommend, sinceMs: askedMs, lastSignMs }));
+  });
+
+export const toDialogs = (sessions: readonly WaitingSession[], names: Names, heldLanes: HeldLanesBySession = null): HomeDialog[] =>
+  sessions.flatMap(({ sessionId, projectKey, flag }) =>
+    (flag === null ? [] : [{ sid8: sid8Of(sessionId), session: names.get(sessionId) ?? null, project: projectKey, otherBoards: hasOtherBoards(sessionId, projectKey, heldLanes), ...flag }]));
 
 /** The files over the limit are the oldest ones, so they make no read partial. But what waits in them shows nowhere, and Home says how many there are. */
 export const olderFiles = ({ tooMany }: Pick<StateFileStats, 'tooMany'>): string[] => (tooMany > 0 ? [`${tooMany} older session file${tooMany === 1 ? '' : 's'}`] : []);

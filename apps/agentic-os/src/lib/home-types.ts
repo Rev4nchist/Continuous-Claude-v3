@@ -104,6 +104,8 @@ export type HomeAsk = {
   /** The name of the session, without its handle. Null: it has none. */
   session: string | null;
   project: string | null;
+  /** True: this session holds a lane of another board or re-program. Null: held lanes were not read whole. */
+  otherBoards: boolean | null;
   text: string;
   recommend: string | null;
   sinceMs: number | null;
@@ -112,7 +114,16 @@ export type HomeAsk = {
 };
 
 /** The flag "a dialog is open", which holds no text. `questions`: how many questions the dialog holds, 1 to 4. Null: not known. */
-export type HomeDialog = { sid8: string; session: string | null; project: string | null; certainty: 'sure' | 'guessed'; sinceMs: number | null; questions: number | null };
+export type HomeDialog = {
+  sid8: string;
+  session: string | null;
+  project: string | null;
+  /** True: this session holds a lane of another board or re-program. Null: held lanes were not read whole. */
+  otherBoards: boolean | null;
+  certainty: 'sure' | 'guessed';
+  sinceMs: number | null;
+  questions: number | null;
+};
 
 /** A lane in the column Waiting on Dave, on any board. */
 export type HomeLaneAsk = {

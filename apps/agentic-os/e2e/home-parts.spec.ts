@@ -110,7 +110,7 @@ test('5 a path, a key and a full session id do not go out, whatever the source l
 });
 
 test('6 a lane mark goes to the oldest ask of its holder, and an old mark stands alone', () => {
-  const ask = (text: string, minutes: number) => ({ sid8: 'aaaa1111', session: 'lion', project: 'x', text, recommend: null, sinceMs: NOW - minutes * MIN, lastSignMs: NOW });
+  const ask = (text: string, minutes: number) => ({ sid8: 'aaaa1111', session: 'lion', project: 'x', otherBoards: false, text, recommend: null, sinceMs: NOW - minutes * MIN, lastSignMs: NOW });
   const mark = (lane: string, days: number) => ({ board: 'x', lane, title: `Card ${lane}`, ask: 'Dave picks', sinceMs: NOW - days * DAY, atLeast: false, holderSid8: 'aaaa1111' });
   const view = buildHome(sources({ asks: ok([ask('new', 5), ask('first', 50)]), laneAsks: ok([mark('young', 1), mark('old', 8)]) }), plain);
   const [question, old] = [view.groups[0].items, view.groups[4].items];
@@ -124,7 +124,7 @@ test('7 a listed word id does not go out beside a colon that the code writes', (
   // Breaks when the code joins a raw text or an id with ":" and masks after it: the matcher takes a word with a colon at its side for a part of a longer key.
   const mark = (lane: string, holderSid8: string | null) => ({ board: 'x', lane, title: `Card ${WORD_ID}`, ask: 'Dave picks', sinceMs: NOW - DAY, atLeast: false, holderSid8 });
   const view = buildHome(sources({
-    asks: ok([{ sid8: 'aaaa1111', session: 'lion', project: 'x', text: 'Which one?', recommend: null, sinceMs: NOW, lastSignMs: NOW }]), laneAsks: ok([mark('held', 'aaaa1111'), mark('free', null)]),
+    asks: ok([{ sid8: 'aaaa1111', session: 'lion', project: 'x', otherBoards: false, text: 'Which one?', recommend: null, sinceMs: NOW, lastSignMs: NOW }]), laneAsks: ok([mark('held', 'aaaa1111'), mark('free', null)]),
     typed: ok([{ id: `todo:${WORD_ID}`, text: 'Look at it.', recommend: null, kind: null, when: null, condition: null, untilMs: null }]), finish: ok([{ id: WORD_ID, question: 'Old one?', recommend: null }]),
     reminders: ok([{ board: WORD_ID, lane: 'pass', title: 'Renew', dueMs: NOW }]), stalls: ok([{ kind: 'lease-ran-out', subject: WORD_ID, board: null, sentence: 'It stands.', certainty: 'sure', sinceMs: NOW }]),
   }), (text) => maskString(text, IDS_WITH_WORD).text);
@@ -188,7 +188,7 @@ test('9 a cut inside a number takes the whole number away', async () => {
 
 test('10 the hash of an id is made from the cleaned text', () => {
   // Breaks when the id is the hash of the masked text alone: two texts that look the same then have two ids, and the id tells which path stood there.
-  const ask = (path: string) => ({ sid8: 'aaaa1111', session: 'lion', project: 'x', text: `Read ${path} now?`, recommend: null, sinceMs: NOW, lastSignMs: NOW });
+  const ask = (path: string) => ({ sid8: 'aaaa1111', session: 'lion', project: 'x', otherBoards: false, text: `Read ${path} now?`, recommend: null, sinceMs: NOW, lastSignMs: NOW });
   const idsOf = (path: string) => itemsOf(buildHome(sources({ asks: ok([ask(path)]), typed: ok([typedRow({ id: 'typed:00000000', text: `Open ${path}` })]) }), plain)).map(({ id }) => id);
   expect(idsOf('C:\\Users\\someone\\a.txt')).toEqual(idsOf('C:\\Users\\another\\b.txt'));
 });
@@ -223,7 +223,7 @@ test('11 a dialog flag stands until its session has ended, and is only sure whil
 
 test('12 a dialog flag of more than 24 hours is an old mark', () => {
   // Breaks when the flag falls away with its age, or when the group "old" does not say that its flags were not read.
-  const flag = (sid8: string, hours: number) => ({ sid8, session: 's', project: null, certainty: 'guessed' as const, sinceMs: NOW - hours * HOUR, questions: null });
+  const flag = (sid8: string, hours: number) => ({ sid8, session: 's', project: null, otherBoards: false, certainty: 'guessed' as const, sinceMs: NOW - hours * HOUR, questions: null });
   const view = buildHome(sources({ dialogs: ok([flag('aaaa1111', 24), flag('bbbb2222', 25)]) }), plain);
   expect([placeOf(view, 'dialog:aaaa1111'), placeOf(view, 'dialog:bbbb2222')]).toEqual(['question', 'old']);
   expect(buildHome(sources({ dialogs: { ok: false, lastOkMs: null } }), plain).groups.map(({ key, state }) => [key, state]).filter(([, state]) => state !== 'ok')).toEqual([['question', 'part'], ['old', 'part']]);
