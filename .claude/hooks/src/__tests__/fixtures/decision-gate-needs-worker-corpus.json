@@ -1,6 +1,7 @@
 {
- "about": "Command texts that an existing decision-gate test expects to deny, warn or notice (recorded 12-13 by wrapping decide and handle over every decision-gate*.test.ts file, one file at a time). Single line, at most 300 characters. Card hook-hotpath-cuts: none may skip the Worker. The files list is the set of decision-gate*.test.ts files the recorder ran; a row fails when the set changes (record again). Since 12-26 the lists are a union: the old texts plus a new record of the six decision-gate test files of card guard-older-gaps.",
+ "about": "Command texts that an existing decision-gate test expects to deny, warn or notice (recorded 12-13 by wrapping decide and handle over every decision-gate*.test.ts file, one file at a time). Single line, at most 300 characters. Card hook-hotpath-cuts: none may skip the Worker. The files list is the set of decision-gate*.test.ts files the recorder ran; a row fails when the set changes (record again). Since 12-26 the lists are a union: the old texts plus a new record of the six decision-gate test files of card guard-older-gaps. On 12-27 the record of decision-gate-app-one-click.test.ts was added the same way.",
  "files": [
+  "decision-gate-app-one-click.test.ts",
   "decision-gate-app-registry-local.test.ts",
   "decision-gate-app-repos-chain.test.ts",
   "decision-gate-app-repos-git.test.ts",
@@ -1858,7 +1859,24 @@
   "echo \"GIT_DIR=x\" && gh pr create --draft --head feat/x --title t --body-file b.md",
   "git commit -m 'deny GIT_DIR= env forms' && gh pr create --draft --head feat/x --title t --body-file b.md",
   "c\\d /tmp/other-repo && gh pr create --draft --head feat/x --title t --body-file b.md",
-  "c''d /tmp/other-repo && gh pr create --draft --head feat/x --title t --body-file b.md"
+  "c''d /tmp/other-repo && gh pr create --draft --head feat/x --title t --body-file b.md",
+  "gh api repos/acme/app/pulls -X POST -F draft=true -F head=feat/x -F base=main -F body=@b.md -f title=t",
+  "gh api repos/acme/app/pulls -X POST -F head=feat/x -F base=main -F body=@b.md -f title=t",
+  "gh api repos/acme/app/pulls -X POST -f draft=true -F head=feat/x -F base=main -F body=@b.md -f title=t",
+  "gh api repos/acme/app/pulls -X POST -F draft=false -F head=feat/x -F base=main -F body=@b.md -f title=t",
+  "gh api repos/acme/app/pulls -X POST -F draft=true -F head=feat/x -F base=dev -F body=@b.md -f title=t",
+  "gh api repos/acme/app/pulls -X POST -F draft=true -F head=feat/x -F body=@b.md -f title=t",
+  "gh api repos/acme/app/pulls -X POST -F draft=true -F head=feat/x -F base=main -f body=text -f title=t",
+  "gh api repos/acme/app/pulls -X POST -F draft=true -F head=feat/x -F base=main -F body=@- -f title=t",
+  "gh pr create --draft --head feat/x --base main --title t --body-file b.md",
+  "git fetch origin && gh api repos/acme/app/pulls -X POST -F draft=true -F head=feat/x -F base=main -F body=@b.md -f title=t",
+  "gh api repos/acme/app/pulls -X POST -F draft=true -F head=feat/x -F base=main -F body=@b.md -f title=t; git status",
+  "cd /work/app && gh api repos/acme/app/pulls -X POST -F draft=true -F head=feat/x -F base=main -F body=@b.md -f title=t",
+  "gh api repos/acme/app/pulls -X POST -F draft=true -F head=feat/x -F base=main -F body=@b.md -f title=t | cat",
+  "gh api repos/acme/app/pulls -X POST -F draft=true -F head=feat/x -F base=main -F body=@b.md -f title=t --input x.json",
+  "gh api repos/acme/app/pulls -X POST -F draft=true -F head=someone:feat/x -F base=main -F body=@b.md -f title=t",
+  "gh api repos/acme/other/pulls -X POST -F draft=true -F head=feat/x -F base=main -F body=@b.md -f title=t",
+  "gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F draft=true -F head=feat/x -F base=main -F body=@b.md -f title=t"
  ],
  "powershell": [
   "\"C:\\Program Files\\Git\\bin\\git.exe\" push fork feat/x",
