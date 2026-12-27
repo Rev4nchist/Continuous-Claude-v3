@@ -6,8 +6,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { spawnSync } from 'child_process';
+import { fileURLToPath } from 'url';
 import {
-  STOP_MS, STOP_TOKENS, cycleOpen, fallbackYaml, freshHandoff, handoffVerdict, isHeadless, limitFor, takeNotice, windowFrom, withHandoff,
+  HARD_MS, STOP_MS, STOP_TOKENS, cycleOpen, fallbackYaml, freshHandoff, handoffVerdict, isHeadless, limitFor, takeNotice, windowFrom, withHandoff, noticeText, readDue,
   type GateFacts,
 } from '../shared/handoff-due.js';
 import { runDispatcher, type DispatchDeps, type Safety, type BlockRow } from '../pre-compact-dispatcher.js';
@@ -38,7 +40,8 @@ describe('H1: the window comes from env, then the settings, per model first', ()
   it('the first file that has a value wins (project before user)', () => expect(windowFrom({}, [{ autoCompactWindow: 100_000 }, user], 'claude-x')).toBe(100_000));
   it('no source gives null', () => expect(windowFrom({}, [{}, null], null)).toBeNull());
   it('the model limit: haiku is 200000, an unknown model gets the small limit', () => {
-    expect(limitFor('claude-haiku-4-5')).toBe(200_000);
+    for (const m of ['claude-haiku-4-5', 'claude-opus-4-6', 'claude-sonnet-4-6']) expect([m, limitFor(m)]).toEqual([m, 200_000]);
+    expect(limitFor('claude-sonnet-5-6')).toBe(1_000_000);
     expect(limitFor('claude-opus-5-5')).toBe(1_000_000);
     expect(limitFor(null)).toBe(200_000);
     expect(limitFor('claude-haiku-5-5')).toBe(1_000_000);
@@ -72,9 +75,9 @@ describe('H2 to H5: when the rule does not stop a compact', () => {
     expect(handoffVerdict(facts({ window: null })).stop).toBe(false);
     expect(handoffVerdict(facts({ ctx: null })).stop).toBe(false);
   });
-  it('H5: never within 10000 tokens of the model limit', () => {
-    expect(handoffVerdict(facts({ window: 200_000, limit: 200_000, ctx: 190_000 }))).toMatchObject({ stop: false, reason: 'ceiling' });
-    expect(handoffVerdict(facts({ window: 200_000, limit: 200_000, ctx: 189_999 })).stop).toBe(true);
+  it('H5: never within 35000 tokens of the model limit', () => {
+    expect(handoffVerdict(facts({ window: 200_000, limit: 200_000, ctx: 165_000 }))).toMatchObject({ stop: false, reason: 'ceiling' });
+    expect(handoffVerdict(facts({ window: 200_000, limit: 200_000, ctx: 164_999 })).stop).toBe(true);
   });
 });
 
@@ -90,7 +93,7 @@ describe('H6 to H9: the stop and the pass', () => {
     expect(handoffVerdict(facts({ due, ctx: 390_000 }))).toEqual({ stop: true, reason: 'handoff-due', due });
   });
   it('H8: after the time or the token budget the compact passes', () => {
-    const due = { since: NOW - STOP_MS, ctx: 370_000 };
+    const due = { since: NOW - STOP_MS, ctx: 370_000, at: NOW - STOP_MS };
     expect(handoffVerdict(facts({ due }))).toMatchObject({ stop: false, reason: 'time' });
     expect(handoffVerdict(facts({ due: { ...due, since: NOW }, ctx: 370_000 + STOP_TOKENS }))).toMatchObject({ stop: false, reason: 'tokens' });
   });
@@ -276,7 +279,7 @@ describe('H15 to H23: the gate with real files', () => {
         env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '800000' },
         tail: assistant([], { message: { model, usage: { input_tokens } } }),
       }).stop;
-      expect([model, at(189_999), at(190_000)]).toEqual([model, true, false]);
+      expect([model, at(164_999), at(165_000)]).toEqual([model, true, false]);
     }
   });
   it('H25: the text carries a token, and the mark holds the same token for create_handoff', () => {
@@ -305,6 +308,68 @@ describe('H15 to H23: the gate with real files', () => {
     put(cycle, line({ phase: 'idle', phaseAt: NOW }));
     expect(takeNotice(home, SID, NOW)).toContain('token ');
   });
+  const boundary = (at: number) => line({ type: 'system', subtype: 'compact_boundary', timestamp: new Date(at).toISOString() });
+  const generalDir = (cwd: string) => path.join(cwd, 'thoughts', 'shared', 'handoffs', 'general');
+  it('H27: a handoff from before the last compact does not count', () => {
+    const r = rig();
+    const cut = Date.now() - 60_000;
+    put(handoffOf(r.cwd), 'goal: x\n', cut - 1000);
+    expect(gate(r, { tail: `${boundary(cut)}\n${TAIL}` }).stop).toBe(true);
+    put(handoffOf(r.cwd), 'goal: x\n', cut + 1000);
+    expect(gate(r, { tail: `${boundary(cut)}\n${TAIL}` }).stop).toBe(false);
+  });
+  it('H28: the YAML that code wrote never counts as the handoff of the next compact', () => {
+    const r = rig();
+    const full = assistant([], { message: { model: 'claude-opus-5-5', usage: { input_tokens: 995_000 } } });
+    gate(r, { tail: full }).after!();
+    expect(fs.readdirSync(generalDir(r.cwd))).toHaveLength(1);
+    expect(gate(r).stop).toBe(true);
+  });
+  it('H33: the mark is gone and the YAML is there before the four hooks run', () => {
+    const r = rig();
+    gate(r);
+    const g = gate(r, { env: ENV, tail: assistant([], { message: { model: 'claude-opus-5-5', usage: { input_tokens: 995_000 } } }) });
+    expect([g.stop, fs.existsSync(markOf(r.home)), fs.readdirSync(generalDir(r.cwd)).length]).toEqual([false, false, 1]);
+  });
+  it('H30: the count takes the output, and skips error and subagent lines', () => {
+    const haiku = (input_tokens: number, output_tokens = 0) => assistant([], { message: { model: 'claude-haiku-4-5', usage: { input_tokens, output_tokens } } });
+    const synthetic = assistant([], { message: { model: '<synthetic>', usage: { input_tokens: 0, output_tokens: 0 } } });
+    const sub = assistant([], { isSidechain: true, message: { model: 'claude-haiku-4-5', usage: { input_tokens: 10 } } });
+    for (const tail of [haiku(150_000, 20_000), `${haiku(170_000)}\n${synthetic}`, `${haiku(170_000)}\n${sub}`]) {
+      expect(gate(rig(), { tail }).stop).toBe(false);
+    }
+    expect(gate(rig(), { tail: haiku(100_000, 1000) }).stop).toBe(true);
+  });
+  it('H34: the YAML of code goes under the project folder, with the local date in its name', () => {
+    const r = rig();
+    const sub = path.join(r.cwd, 'opc');
+    fs.mkdirSync(sub);
+    handoffGate({ session_id: SID, cwd: sub }, {
+      home: r.home, env: { ...ENV, CLAUDE_PROJECT_DIR: r.cwd }, tail: assistant([], { message: { model: 'claude-opus-5-5', usage: { input_tokens: 995_000 } } }),
+    });
+    const d = new Date();
+    const local = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}-`;
+    expect(fs.readdirSync(generalDir(r.cwd))[0].startsWith(local)).toBe(true);
+  });
+  it('H36: a session_id quoted inside another file does not count, and a mark from the future is no mark', () => {
+    const r = rig();
+    put(path.join(r.cwd, 'thoughts', 'shared', 'handoffs', 's', 'other.yaml'), `session_id: bbbbbbbb-1111\nnow: "see session_id: ${SID}"\n`, Date.now());
+    expect(freshHandoff([r.cwd], SID, 0)).toBeNull();
+    put(markOf(r.home), line({ since: NOW + 3 * 3600_000, ctx: 1 }));
+    expect(readDue(r.home, SID, NOW)).toBeNull();
+  });
+  it('H32: the built notice hook answers on UserPromptSubmit and on PostToolUse', () => {
+    const hook = fileURLToPath(new URL('../../dist/handoff-due-notice.mjs', import.meta.url));
+    for (const event of ['UserPromptSubmit', 'PostToolUse']) {
+      const home = temp();
+      put(markOf(home), line({ since: Date.now(), ctx: 1 }));
+      const r = spawnSync(process.execPath, [hook], {
+        input: line({ session_id: SID, hook_event_name: event }), encoding: 'utf8', env: { ...process.env, CCV3_USER_HOME: home },
+      });
+      const out = JSON.parse(r.stdout).hookSpecificOutput;
+      expect([out.hookEventName, out.additionalContext.includes('token ')]).toEqual([event, true]);
+    }
+  }, 30_000);
   it('H23: a manual compact clears the mark', async () => {
     let cleared = 0;
     const deps: DispatchDeps = {
@@ -315,5 +380,41 @@ describe('H15 to H23: the gate with real files', () => {
     expect(cleared).toBe(1);
     await runDispatcher({ trigger: 'manual', session_id: SID, agent_id: 'a1' }, deps);
     expect(cleared).toBe(1);
+  });
+});
+
+describe('H29 to H37: masking, the budget, the texts and the log', () => {
+  const PW = 'password=FakePw123xyz';
+  const KEY = 'API_KEY=sk-FAKE0123456789abcdefghij0123456789';
+  const base = { sessionId: SID, date: '2027-01-01', goal: 'g', now: 'n', done: [], decisions: [], next: [], files: [] };
+
+  it('H29: the YAML of code masks secrets in every field', () => {
+    const y = fallbackYaml({ ...base, goal: `use ${PW}`, now: `I set ${KEY}`, done: [PW], decisions: [KEY], next: [PW], lanes: [KEY] });
+    expect(y).not.toContain('FakePw123xyz');
+    expect(y).not.toContain('sk-FAKE0123456789');
+  });
+  it('H31: the 10 minutes start at the notice; with no notice the limit is longer', () => {
+    const at = (due: GateFacts['due']) => handoffVerdict(facts({ due })).reason;
+    expect(at({ since: NOW - STOP_MS, ctx: 370_000, at: NOW - 60_000 })).toBe('handoff-due');
+    expect(at({ since: NOW - STOP_MS, ctx: 370_000 })).toBe('handoff-due');
+    expect(at({ since: NOW - HARD_MS, ctx: 370_000 })).toBe('time');
+    expect(at({ since: NOW - STOP_MS, ctx: 370_000, at: NOW - STOP_MS })).toBe('time');
+  });
+  it('H35: the texts keep the confirm-first rules, and lane lines are not next steps', () => {
+    for (const text of [noticeText('abcd1234'), withHandoff('# x\n', 'a.yaml')]) {
+      expect(text).toContain('Confirm-first rules still apply');
+      expect(text).not.toMatch(/ask Dave nothing/i);
+    }
+    const y = fallbackYaml({ ...base, lanes: ['- card: land it'] });
+    expect(y).toContain('next: []');
+    expect(y).toContain('lanes_context:');
+  });
+  it('H37: the log row says why the handoff rule let the compact pass', async () => {
+    const rows: BlockRow[] = [];
+    await runDispatcher({ trigger: 'auto', session_id: SID }, {
+      env: {}, now: () => NOW, readContextTokens: () => 1, readSafety: async () => { throw new Error('not read'); },
+      runHooks: async () => [], logRow: (row) => { rows.push(row); }, handoffGate: async () => ({ stop: false, first: false, reason: 'tokens' }),
+    });
+    expect(rows[0].reasons).toEqual(['handoff:tokens', 'no-window']);
   });
 });
