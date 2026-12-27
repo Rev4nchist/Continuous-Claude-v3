@@ -2,9 +2,10 @@
  * cli-skip-reserve: the real reservation file and the real decision store, in a temp folder (card tap-spend-after-create).
  * The pre-pr-gate rows use a double; these rows prove the code behind it. Never touches the live store: CCV3_DECISIONS_FILE points into a temp folder.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { decisionReserve, decisionSettle, reservePath, RESERVE_TTL_MS } from '../shared/cli-skip-reserve.js';
 import { decisionRead, decisionRecord, offerWrite } from '../shared/decisions-store.js';
@@ -152,5 +153,43 @@ describe('R: the reservation file', () => {
     expect(offerWrite({ step: tap.step, key: tap.key, head: tap.head, spec }).ok).toBe(true);
     expect(decisionRecord({ ...tap, entry: 'test' }).ok).toBe(true);
     expect(decisionReserve({ ...tap, toolUseId: 'b', now: T0 + 1000, env })).toEqual({ ok: true });
+  });
+
+  /** The note file of one call, as a settle without the reservation lock writes it. */
+  const noteOf = (id: string): string =>
+    join(dirname(reservePath(env)), `${basename(reservePath(env))}.settle-${createHash('sha256').update(id).digest('hex').slice(0, 32)}`);
+  const reserveA = () => decisionReserve({ ...tap, toolUseId: 'a', now: T0, env });
+
+  it('R14: a settle note that is not JSON: the refusal names that note, not a busy store', () => {
+    // Breaks when: every note error answers "store", so no one can find the file that blocks each later create.
+    writeFileSync(noteOf('z'), '{');
+    expect(reserveA()).toEqual({ ok: false, reason: 'note', note: noteOf('z') });
+    expect(decisionRead(tap)).not.toBeNull();
+  });
+
+  it('R15: a settle note that holds null is named the same way', () => {
+    // Breaks when: only a JSON parse error is read as a bad note.
+    writeFileSync(noteOf('z'), 'null');
+    expect(reserveA()).toEqual({ ok: false, reason: 'note', note: noteOf('z') });
+  });
+
+  it('R16: a folder with a note name is named the same way', () => {
+    // Breaks when: a read error of a note falls through to "store".
+    mkdirSync(noteOf('z'));
+    expect(reserveA()).toEqual({ ok: false, reason: 'note', note: noteOf('z') });
+  });
+
+  it('R17: control: a good note is applied and removed', () => {
+    // Breaks when: the note reader stops applying notes.
+    reserveA();
+    writeFileSync(noteOf('a'), JSON.stringify({ toolUseId: 'a', outcome: 'drop' }));
+    expect(decisionReserve({ ...tap, toolUseId: 'b', now: T0 + 1000, env })).toEqual({ ok: true });
+    expect(existsSync(noteOf('a'))).toBe(false);
+  });
+
+  it('R18: control: a half-written .tmp note is ignored', () => {
+    // Breaks when: a note that another process is still writing blocks a create.
+    writeFileSync(`${noteOf('z')}.123.tmp`, '{');
+    expect(reserveA()).toEqual({ ok: true });
   });
 });

@@ -143,7 +143,7 @@ export interface Deps {
   decisionRead?: (t: { step: Step; key: string; head: string }) => { label: string } | null;
   decisionUse?: (t: { step: Step; key: string; head: string; label?: string }) => { ok: boolean };
   /** Card tap-spend-after-create: the cli-skip tap is reserved at the allow and spent at PostToolUse. Missing: the tap is spent at the allow, as before. */
-  decisionReserve?: (t: { step: Step; key: string; head: string; label?: string; toolUseId: string; now: number; voidIf?: (toolUseId: string) => boolean }) => { ok: boolean; reason?: string };
+  decisionReserve?: (t: { step: Step; key: string; head: string; label?: string; toolUseId: string; now: number; voidIf?: (toolUseId: string) => boolean }) => { ok: boolean; reason?: string; note?: string };
   decisionSettle?: (t: { toolUseId: string; outcome: 'spend' | 'release' }) => { ok: boolean };
   /** True when a PreToolUse hook logged a deny for this tool_use_id (the guard decision log). */
   guardDenied?: (toolUseId: string) => boolean;
@@ -1077,11 +1077,14 @@ export function handle(raw: string, deps: Deps): string {
         ? (toolUseId ? reserve({ ...tap, toolUseId, now: deps.now(), voidIf: deps.guardDenied }) : { ok: false, reason: 'no-tool-use-id' })
         : deps.decisionUse?.(tap);
       if (used?.ok !== true) {
-        const reason = (used as { reason?: string } | undefined)?.reason;
-        logGuardDecision(HOOK, input, 'deny', reason === 'reserved' ? 'cli-skip-reserved' : 'cli-skip-not-used', { command });
+        const { reason, note } = (used ?? {}) as { reason?: string; note?: string };
+        logGuardDecision(HOOK, input, 'deny', reason === 'reserved' ? 'cli-skip-reserved' : note ? `cli-skip-bad-note ${note}` : 'cli-skip-not-used', { command });
         const why = reason === 'reserved'
           ? 'another create holds Dave\'s cli-skip tap for this branch and head. Wait for it to end, or run this command again after 10 minutes. The tap is not used up and needs no new question'
-          : 'Dave\'s cli-skip decision for this branch and head could not be used up (the decision store was busy or the decision is gone). Run the command again. If it keeps failing, ask Dave with node scripts/github/ship-ask.mjs cli-skip --branch <branch> --json';
+          : note
+            // The note can be the only record of a tap that is still owed, so nobody removes it before the seat has read it.
+            ? `a settle note that cannot be read blocks Dave's cli-skip tap: ${note}. Run the command again one time. If it stays, the seat reads the note first and settles the tap; nobody removes it before that`
+            : 'Dave\'s cli-skip decision for this branch and head could not be used up (the decision store was busy or the decision is gone). Run the command again. If it keeps failing, ask Dave with node scripts/github/ship-ask.mjs cli-skip --branch <branch> --json';
         return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `BLOCKED (pre-pr-gate): ${why}.` } });
       }
     }
