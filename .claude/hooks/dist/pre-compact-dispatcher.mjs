@@ -374,9 +374,9 @@ function bootTrace(env = process.env, _bootCall) {
 if (!Object.hasOwn(process.env, "VITEST")) bootTrace(process.env, "__CCV3_HOOK_TRACE_BOOT_V1__");
 
 // src/pre-compact-dispatcher.ts
-import * as fs9 from "fs";
+import * as fs11 from "fs";
 import * as os4 from "os";
-import * as path7 from "path";
+import * as path9 from "path";
 
 // src/pre-compact-extract.ts
 import * as fs2 from "fs";
@@ -1327,12 +1327,12 @@ var oneLine = (s) => s.replace(/\s+/g, " ").trim();
 var cut = (s, n) => s.length > n ? `${s.slice(0, Math.max(0, n - 1))}\u2026` : s;
 function answersFromText(content, questions) {
   const out = {};
-  for (const q of questions) {
-    const start = content.indexOf(`"${q}"="`);
+  for (const q2 of questions) {
+    const start = content.indexOf(`"${q2}"="`);
     if (start < 0) continue;
-    const from = start + q.length + 4;
+    const from = start + q2.length + 4;
     const ends = [content.indexOf('". You can now', from), content.indexOf('", "', from)].filter((i) => i >= 0);
-    out[q] = content.slice(from, ends.length ? Math.min(...ends) : content.length).replace(/"$/, "");
+    out[q2] = content.slice(from, ends.length ? Math.min(...ends) : content.length).replace(/"$/, "");
   }
   return out;
 }
@@ -1345,11 +1345,11 @@ function resultFor(o, call) {
   const tur = o.toolUseResult;
   if (isObj(tur) && isObj(tur.answers)) {
     const out = {};
-    for (const [q, a] of Object.entries(tur.answers)) if (typeof a === "string") out[q] = a;
+    for (const [q2, a] of Object.entries(tur.answers)) if (typeof a === "string") out[q2] = a;
     return out;
   }
   const msg = isObj(o.message) ? o.message : {};
-  return answersFromText(toolResultText(msg.content), call.questions.map((q) => q.question));
+  return answersFromText(toolResultText(msg.content), call.questions.map((q2) => q2.question));
 }
 function noteFor(o, question) {
   const ann = isObj(o.toolUseResult) ? o.toolUseResult.annotations : void 0;
@@ -1375,7 +1375,7 @@ function parseTranscriptTail(text) {
       for (const b of msg.content) {
         if (!isObj(b) || b.type !== "tool_use" || b.name !== "AskUserQuestion" || typeof b.id !== "string") continue;
         const qs = isObj(b.input) && Array.isArray(b.input.questions) ? b.input.questions : [];
-        const questions = qs.filter(isObj).filter((q) => typeof q.question === "string").map((q) => ({ header: typeof q.header === "string" ? q.header : "", question: q.question }));
+        const questions = qs.filter(isObj).filter((q2) => typeof q2.question === "string").map((q2) => ({ header: typeof q2.header === "string" ? q2.header : "", question: q2.question }));
         if (questions.length) pending.set(b.id, { questions });
       }
     } else if (o.type === "user" && Array.isArray(msg.content)) {
@@ -1386,10 +1386,10 @@ function parseTranscriptTail(text) {
         pending.delete(b.tool_use_id);
         const answers = resultFor(o, call);
         const at = typeof o.timestamp === "string" ? o.timestamp : "";
-        for (const q of call.questions) {
-          if (typeof answers[q.question] !== "string") continue;
-          const note = noteFor(o, q.question);
-          decisions.push({ at, header: q.header, question: q.question, answer: answers[q.question], ...note ? { note } : {} });
+        for (const q2 of call.questions) {
+          if (typeof answers[q2.question] !== "string") continue;
+          const note = noteFor(o, q2.question);
+          decisions.push({ at, header: q2.header, question: q2.question, answer: answers[q2.question], ...note ? { note } : {} });
         }
       }
     } else if (o.type === "user" && typeof msg.content === "string" && !o.isMeta) {
@@ -1490,6 +1490,7 @@ function decisionLine(d) {
   const note = d.note ? ` (note: ${mask(d.note, NOTE_CUT)})` : "";
   return `- [${hhmm(d.at)}] ${head}${mask(d.question, QUESTION_CUT)} -> ${mask(d.answer, ANSWER_CUT)}${note}`;
 }
+var AUTO_RESUME = "Resume: go on with the same task. Run git status and git diff, check your run and land locks, and read your lane messages again. Do not re-ask a decision above.";
 function buildBreakpoint(input) {
   const head = [
     "# Session breakpoint",
@@ -1497,7 +1498,7 @@ function buildBreakpoint(input) {
     ...input.branch ? [`branch: ${mask(input.branch, 100)}`] : [],
     ...input.name ? [`name: ${mask(input.name, NAME_CUT)}`] : []
   ];
-  const resume = ["## Resume", "Resume: continue with the NEXT step of the lane note. Do not re-ask a decision above."];
+  const resume = ["## Resume", input.trigger === "auto" ? AUTO_RESUME : "Resume: continue with the NEXT step of the lane note. Do not re-ask a decision above."];
   const role = input.roleLines ?? [];
   let room = MAX_FILE_CHARS - size(head) - size(resume) - size(role) - 40;
   const fresh = input.decisions.map(decisionLine);
@@ -2215,6 +2216,298 @@ function landLockLive(mtimeMs, nowMs) {
   return mtimeMs !== null && nowMs - mtimeMs < LAND_LOCK_MAX_AGE_MS;
 }
 
+// src/handoff-due-gate.ts
+import { spawnSync } from "child_process";
+import * as fs10 from "fs";
+import * as path8 from "path";
+
+// src/shared/handoff-due.ts
+import * as fs9 from "fs";
+import * as path7 from "path";
+var STOP_MS = 10 * 60 * 1e3;
+var STOP_TOKENS = 6e4;
+var CEILING_MARGIN = 1e4;
+var AUTO_WINDOW = 4e5;
+var CYCLE_FRESH_MS = 15 * 60 * 1e3;
+var BEFORE_STOP_MS = 10 * 60 * 1e3;
+var CYCLE_PHASES = /* @__PURE__ */ new Set(["handoff", "ready", "compacting", "resuming"]);
+var SAFE_ID = /^[A-Za-z0-9-]{8,64}$/;
+function handoffVerdict(f) {
+  const pass = (reason) => ({ stop: false, reason });
+  if (f.headless) return pass("headless");
+  if (f.cycleOpen) return pass("cycle-open");
+  if (f.window === null) return pass("no-window");
+  if (f.ctx === null) return pass("no-context");
+  if (f.fresh) return pass("handoff-there");
+  if (f.ctx >= f.limit - CEILING_MARGIN) return pass("ceiling");
+  if (f.due && f.now - f.due.since >= STOP_MS) return pass("time");
+  if (f.due && f.ctx - f.due.ctx >= STOP_TOKENS) return pass("tokens");
+  return { stop: true, reason: "handoff-due", due: f.due ?? { since: f.now, ctx: f.ctx } };
+}
+var windowValue = (v) => {
+  if (v === "auto") return AUTO_WINDOW;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+function windowFrom(env, settings, model) {
+  const fromEnv = windowValue(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW);
+  if (fromEnv !== null) return fromEnv;
+  for (const s of settings) {
+    const o = s;
+    const n = windowValue(model ? o?.modelSettings?.[model]?.autoCompactWindow : void 0) ?? windowValue(o?.autoCompactWindow);
+    if (n !== null) return n;
+  }
+  return null;
+}
+var MODELS_1M = /opus-(4-[678]|5)|sonnet-(4-6|5)|haiku-5|fable-5|mythos-5/;
+var limitFor = (model) => model && MODELS_1M.test(model) ? 1e6 : 2e5;
+var isHeadless = (entrypoint, env) => String(env.CLAUDE_CODE_ENTRYPOINT || entrypoint || "").startsWith("sdk") && env.CCV3_HANDOFF_HEADLESS !== "1";
+var readJson = (file) => {
+  try {
+    return JSON.parse(fs9.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+};
+var duePath = (home, sid) => SAFE_ID.test(sid) ? path7.join(home, ".claude", "state", "handoff-due", `${sid}.json`) : null;
+function readDue(home, sid, nowMs) {
+  const file = duePath(home, sid);
+  const d = file ? readJson(file) : null;
+  return d && typeof d.since === "number" && typeof d.ctx === "number" && nowMs - d.since < 60 * 60 * 1e3 ? d : null;
+}
+function writeDue(home, sid, due) {
+  const file = duePath(home, sid);
+  if (!file) return;
+  fs9.mkdirSync(path7.dirname(file), { recursive: true });
+  fs9.writeFileSync(file, JSON.stringify(due));
+  fs9.rmSync(toldPath(file), { force: true });
+}
+var toldPath = (file) => `${file}.told`;
+function clearDue(home, sid) {
+  const file = duePath(home, sid);
+  if (!file) return;
+  fs9.rmSync(file, { force: true });
+  fs9.rmSync(toldPath(file), { force: true });
+}
+function cycleOpen(home, sid, nowMs) {
+  if (!SAFE_ID.test(sid)) return false;
+  const s = readJson(path7.join(home, ".claude", "state", "ctx-cycle", `${sid}.json`));
+  return !!s && CYCLE_PHASES.has(String(s.phase)) && nowMs - Number(s.phaseAt) < CYCLE_FRESH_MS;
+}
+function yamlFiles(dir, out = []) {
+  let entries;
+  try {
+    entries = fs9.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
+    const full = path7.join(dir, e.name);
+    if (e.isDirectory()) yamlFiles(full, out);
+    else if (/\.ya?ml$/i.test(e.name) && !e.name.startsWith("auto-handoff-")) out.push(full);
+  }
+  return out;
+}
+function freshHandoff(roots, sid, sinceMs) {
+  const sid8 = sid.slice(0, 8);
+  for (const root of new Set(roots)) {
+    for (const file of yamlFiles(path7.join(root, "thoughts", "shared", "handoffs"))) {
+      try {
+        if (fs9.statSync(file).mtimeMs < sinceMs) continue;
+        if (path7.basename(file).includes(sid8) || fs9.readFileSync(file, "utf8").includes(`session_id: ${sid}`)) return file;
+      } catch {
+      }
+    }
+  }
+  return null;
+}
+var freshSince = (due, nowMs) => due?.since ?? nowMs - BEFORE_STOP_MS;
+function withHandoff(breakpoint, file) {
+  const block = `## Handoff of this session
+Read ${file} now and go on from it. Do not run resume_handoff. Ask Dave nothing.
+`;
+  const rest = breakpoint.replace(/## Handoff of this session\n[^\n]*\n/g, "");
+  const at = rest.indexOf("\n## ");
+  return at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`;
+}
+var q = (s) => JSON.stringify(s.replace(/\s+/g, " ").trim().slice(0, 300));
+var list = (name, items) => `${name}:${items.length ? `
+${items.map((i) => `  - ${q(i)}`).join("\n")}` : " []"}`;
+function fallbackYaml(f) {
+  return [
+    "---",
+    "session: general",
+    `session_id: ${f.sessionId}`,
+    `date: ${f.date}`,
+    "status: partial",
+    "outcome: PARTIAL_MINUS",
+    "notion: pending",
+    `project: ${q(path7.basename(f.repo ?? "") || "unknown")}`,
+    `repo: ${q(f.repo ?? "")}`,
+    `branch: ${q(f.branch ?? "")}`,
+    "priority: Mid",
+    `notion_title: ${q(`[Code\u2192Next session] automatic compact of ${f.sessionId.slice(0, 8)} \u2014 ${f.date}`)}`,
+    "written_by: code, at an automatic compact with no handoff",
+    "---",
+    "",
+    `goal: ${q(f.goal)}`,
+    `now: ${q(f.now)}`,
+    list("done_this_session", f.done),
+    list("decisions", f.decisions),
+    list("next", f.next),
+    list("files", f.files),
+    ""
+  ].join("\n");
+}
+
+// src/handoff-due-gate.ts
+function sessionFactsOf(tail) {
+  const lines = tail.split("\n");
+  let model = null;
+  let entrypoint = null;
+  for (let i = lines.length - 1; i >= 0 && (model === null || entrypoint === null); i--) {
+    try {
+      const e = JSON.parse(lines[i]);
+      if (e.isSidechain) continue;
+      entrypoint ??= e.entrypoint ?? null;
+      if (e.type === "assistant" && e.message?.model && !e.message.model.startsWith("<")) model ??= e.message.model;
+    } catch {
+    }
+  }
+  return { model, entrypoint };
+}
+function workOf(tail) {
+  const work = { last: "", done: [], open: [], files: [] };
+  const files = /* @__PURE__ */ new Set();
+  for (const line of tail.split("\n")) {
+    try {
+      const e = JSON.parse(line);
+      if (e.type !== "assistant" || e.isSidechain || !Array.isArray(e.message?.content)) continue;
+      for (const b of e.message.content) {
+        if (b.type === "text" && b.text?.trim()) work.last = b.text;
+        if (b.type !== "tool_use") continue;
+        if (/^(Edit|Write|NotebookEdit)$/.test(b.name ?? "") && b.input?.file_path) files.add(b.input.file_path);
+        const list2 = /TodoWrite|update_plan/.test(b.name ?? "") ? b.input?.todos ?? b.input?.items : null;
+        if (!Array.isArray(list2)) continue;
+        const items = list2;
+        work.done = items.filter((t) => t.status === "completed").map((t) => String(t.content));
+        work.open = items.filter((t) => t.status !== "completed").map((t) => String(t.content));
+      }
+    } catch {
+    }
+  }
+  work.files = [...files];
+  return work;
+}
+var readSettings = (file) => {
+  try {
+    return JSON.parse(fs10.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+};
+var gitLines = (cwd, args) => {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 3e3, windowsHide: true });
+  return r.status === 0 ? r.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : [];
+};
+function writeFallback(input, deps, nowMs) {
+  const sid = String(input.session_id);
+  const cwd = input.cwd || process.cwd();
+  const work = workOf(deps.tail ?? "");
+  const typed = deps.tail ? parseTranscriptTail(deps.tail) : { decisions: [], typed: [] };
+  const bp = breakpointPath(deps.home, sid);
+  let lanes = [];
+  try {
+    lanes = bp ? (fs10.readFileSync(bp, "utf8").split("## Lanes held\n")[1]?.split("\n## ")[0] ?? "").split("\n").filter(Boolean) : [];
+  } catch {
+  }
+  const at = new Date(nowMs).toISOString();
+  const file = path8.join(cwd, "thoughts", "shared", "handoffs", "general", `${at.slice(0, 10)}_${at.slice(11, 16).replace(":", "-")}_${sid.slice(0, 8)}_auto-compact.yaml`);
+  fs10.mkdirSync(path8.dirname(file), { recursive: true });
+  fs10.writeFileSync(file, fallbackYaml({
+    sessionId: sid,
+    date: at.slice(0, 10),
+    repo: gitLines(cwd, ["rev-parse", "--show-toplevel"])[0] ?? cwd,
+    branch: gitLines(cwd, ["branch", "--show-current"])[0] ?? "",
+    goal: typed.typed[0]?.text ?? "See the transcript: no typed line in its tail",
+    now: work.last || "Go on with the running task",
+    done: work.done,
+    next: [...work.open, ...lanes],
+    decisions: typed.decisions.map((d) => `${d.question} -> ${d.answer}`),
+    files: [.../* @__PURE__ */ new Set([...work.files, ...gitLines(cwd, ["status", "--porcelain"])])].slice(0, 40)
+  }));
+  return file;
+}
+function nameHandoff(home, sid, handoff, nowMs) {
+  const bp = breakpointPath(home, sid);
+  if (!bp) return;
+  let old = null;
+  let stat = null;
+  try {
+    stat = fs10.statSync(bp);
+    old = fs10.readFileSync(bp, "utf8");
+  } catch {
+  }
+  const recent = !!stat && Date.now() - stat.mtimeMs < FRESH_MS - 6e4;
+  const base = recent && old !== null ? old : buildBreakpoint({
+    sessionId: sid,
+    branch: null,
+    now: new Date(nowMs),
+    trigger: "auto",
+    lanes: [],
+    decisions: [],
+    typed: [],
+    carried: carriedDecisionLines(old)
+  });
+  fs10.mkdirSync(path8.dirname(bp), { recursive: true });
+  fs10.writeFileSync(bp, withHandoff(base, handoff.split(path8.sep).join("/")));
+  if (recent && stat) fs10.utimesSync(bp, stat.atime, stat.mtime);
+}
+function handoffClear(input, home) {
+  clearDue(home, String(input.session_id ?? ""));
+}
+function handoffGate(input, deps) {
+  const sid = String(input.session_id ?? "");
+  const now = deps.now ?? Date.now();
+  if (!duePath(deps.home, sid)) return { stop: false, first: false };
+  const cwd = input.cwd || process.cwd();
+  const projectDir = deps.env.CLAUDE_PROJECT_DIR || cwd;
+  const { model, entrypoint } = sessionFactsOf(deps.tail ?? "");
+  const window = windowFrom(deps.env, [
+    readSettings(path8.join(projectDir, ".claude", "settings.local.json")),
+    readSettings(path8.join(projectDir, ".claude", "settings.json")),
+    readSettings(path8.join(deps.home, ".claude", "settings.json"))
+  ], model);
+  const due = readDue(deps.home, sid, now);
+  const verdict = handoffVerdict({
+    headless: isHeadless(entrypoint, deps.env),
+    cycleOpen: cycleOpen(deps.home, sid, now),
+    window,
+    ctx: deps.tail ? contextTokensOf(deps.tail) : null,
+    limit: limitFor(model),
+    due,
+    fresh: freshHandoff([cwd, projectDir], sid, freshSince(due, now)),
+    now
+  });
+  if (verdict.stop) {
+    if (!due && verdict.due) writeDue(deps.home, sid, verdict.due);
+    return { stop: true, first: !due };
+  }
+  if (["headless", "cycle-open", "no-window", "no-context"].includes(verdict.reason)) {
+    clearDue(deps.home, sid);
+    return { stop: false, first: false };
+  }
+  return {
+    stop: false,
+    first: false,
+    after: () => {
+      clearDue(deps.home, sid);
+      const handoff = freshHandoff([cwd, projectDir], sid, freshSince(due, now)) ?? writeFallback(input, deps, now);
+      nameHandoff(deps.home, sid, handoff, now);
+    }
+  };
+}
+
 // src/pre-compact-dispatcher.ts
 var CEILING_FRACTION = 0.85;
 var STDOUT_MAX = 600;
@@ -2242,11 +2535,16 @@ async function runDispatcher(input, deps) {
     } catch {
     }
   };
+  let after;
   const allow = async (runFour) => {
     let messages = [];
     if (runFour) {
       try {
         messages = await deps.runHooks(input);
+      } catch {
+      }
+      try {
+        after?.();
       } catch {
       }
     }
@@ -2257,7 +2555,24 @@ async function runDispatcher(input, deps) {
       log2("allow", ["subagent"], null, null);
       return await allow(false);
     }
-    if (input.trigger !== "auto") return await allow(true);
+    if (input.trigger !== "auto") {
+      try {
+        deps.handoffClear?.(input);
+      } catch {
+      }
+      return await allow(true);
+    }
+    if (deps.handoffGate) {
+      try {
+        const g = await deps.handoffGate(input);
+        if (g.stop) {
+          if (g.first) log2("block", ["handoff"], null, null);
+          return { exitCode: 2, stdout: "", stderr: "[PreCompact] auto compact waits for the handoff of this session\n" };
+        }
+        after = g.after;
+      } catch {
+      }
+    }
     const win = windowOf(deps.env);
     if (win === null) {
       log2("allow", ["no-window"], null, null);
@@ -2294,15 +2609,15 @@ var TAIL_BYTES3 = 8 * 1024 * 1024;
 function readTail(file) {
   if (!file) return null;
   try {
-    const fd = fs9.openSync(file, "r");
+    const fd = fs11.openSync(file, "r");
     try {
-      const size2 = fs9.fstatSync(fd).size;
+      const size2 = fs11.fstatSync(fd).size;
       const len = Math.min(size2, TAIL_BYTES3);
       const buf = Buffer.alloc(len);
-      fs9.readSync(fd, buf, 0, len, size2 - len);
+      fs11.readSync(fd, buf, 0, len, size2 - len);
       return buf.toString("utf-8");
     } finally {
-      fs9.closeSync(fd);
+      fs11.closeSync(fd);
     }
   } catch {
     return null;
@@ -2310,14 +2625,14 @@ function readTail(file) {
 }
 var isMissing = (e) => e?.code === "ENOENT";
 function realDeps(home, env) {
-  const laneCli = path7.join(home, ".claude", "scripts", "lane.mjs");
+  const laneCli = path9.join(home, ".claude", "scripts", "lane.mjs");
   const tails = /* @__PURE__ */ new Map();
   const tailOf = (file) => {
     if (!file) return null;
     if (!tails.has(file)) tails.set(file, readTail(file));
     return tails.get(file) ?? null;
   };
-  const state = (...p) => path7.join(home, ".claude", "state", ...p);
+  const state = (...p) => path9.join(home, ".claude", "state", ...p);
   const readSafety = async (input) => {
     const sid = String(input.session_id || "");
     const sid8 = sid.slice(0, 8);
@@ -2333,7 +2648,7 @@ function realDeps(home, env) {
     const landLock = await attempt(() => {
       const file = env.CCV3_LAND_LOCK || state("land.lock");
       try {
-        return landLockLive(fs9.statSync(file).mtimeMs, nowMs);
+        return landLockLive(fs11.statSync(file).mtimeMs, nowMs);
       } catch (e) {
         if (isMissing(e)) return false;
         throw e;
@@ -2351,7 +2666,7 @@ function realDeps(home, env) {
       const file = env.CCV3_DECISIONS_FILE || state("ccv3-mods", "decisions.json");
       let text;
       try {
-        text = fs9.readFileSync(file, "utf8");
+        text = fs11.readFileSync(file, "utf8");
       } catch (e) {
         if (isMissing(e)) return false;
         throw e;
@@ -2392,19 +2707,19 @@ function realDeps(home, env) {
         runner: spawnLaneCli(laneCli),
         now: () => /* @__PURE__ */ new Date(),
         laneCli,
-        stateFile: path7.join(home, ".claude", "state", "pre-compact-lane-note.json")
+        stateFile: path9.join(home, ".claude", "state", "pre-compact-lane-note.json")
       })).systemMessage)
     ]);
     return msgs.filter(Boolean);
   };
   const logRow = (row) => {
     const file = state("precompact-guard", "blocks.jsonl");
-    fs9.mkdirSync(path7.dirname(file), { recursive: true });
+    fs11.mkdirSync(path9.dirname(file), { recursive: true });
     try {
-      if (fs9.statSync(file).size > 1024 * 1024) fs9.renameSync(file, `${file}.1`);
+      if (fs11.statSync(file).size > 1024 * 1024) fs11.renameSync(file, `${file}.1`);
     } catch {
     }
-    fs9.appendFileSync(file, `${JSON.stringify(row)}
+    fs11.appendFileSync(file, `${JSON.stringify(row)}
 `);
   };
   return {
@@ -2416,7 +2731,9 @@ function realDeps(home, env) {
     },
     readSafety,
     runHooks,
-    logRow
+    logRow,
+    handoffGate: async (input) => handoffGate(input, { home, env, tail: tailOf(input.transcript_path) }),
+    handoffClear: (input) => handoffClear(input, home)
   };
 }
 async function readStdin5() {

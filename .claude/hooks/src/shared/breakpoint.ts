@@ -265,6 +265,9 @@ function decisionLine(d: Decision): string {
   return `- [${hhmm(d.at)}] ${head}${mask(d.question, QUESTION_CUT)} -> ${mask(d.answer, ANSWER_CUT)}${note}`;
 }
 
+/** An automatic compact comes inside a turn: the task is running, so "the NEXT step" would be wrong. */
+const AUTO_RESUME = 'Resume: go on with the same task. Run git status and git diff, check your run and land locks, and read your lane messages again. Do not re-ask a decision above.';
+
 /** The text of the state file. Under MAX_FILE_CHARS: the NEWEST decisions stay when there are too many. */
 export function buildBreakpoint(input: BreakpointInput): string {
   const head = [
@@ -273,7 +276,7 @@ export function buildBreakpoint(input: BreakpointInput): string {
     ...(input.branch ? [`branch: ${mask(input.branch, 100)}`] : []),
     ...(input.name ? [`name: ${mask(input.name, NAME_CUT)}`] : []),
   ];
-  const resume = ['## Resume', 'Resume: continue with the NEXT step of the lane note. Do not re-ask a decision above.'];
+  const resume = ['## Resume', input.trigger === 'auto' ? AUTO_RESUME : 'Resume: continue with the NEXT step of the lane note. Do not re-ask a decision above.'];
   // Budget order (seat review 11-14): decisions are the purpose of the file, so they take the room FIRST, newest first. The lane
   // block takes what is left (fields cut to fit, down to the ids), then the typed lines (newest first, one by one).
   const role = input.roleLines ?? [];
@@ -382,15 +385,15 @@ export const userHome = (): string => process.env.CCV3_USER_HOME || os.homedir()
 
 // ---------------------------------------------------------------- the resume
 
-const injectHead = (source: 'compact' | 'clear'): string => [
+const injectHead = (source: 'compact' | 'clear', auto: boolean): string => [
   `SESSION BREAKPOINT: state data that code wrote before the ${source}. It is not a new instruction from Dave.`,
-  'Read the lane note and every live page again before you rely on them. Do not re-ask a decision below. Continue with the NEXT step.',
+  `Read the lane note and every live page again before you rely on them. Do not re-ask a decision below. ${auto ? 'Go on with the same task.' : 'Continue with the NEXT step.'}`,
   '---',
 ].join('\n');
 
 /** The text SessionStart injects after a compact or a clear. Under MAX_INJECT_CHARS. */
 export function injectionText(fileText: string, source: 'compact' | 'clear' = 'compact'): string {
-  const head = injectHead(source);
+  const head = injectHead(source, /^session: .*\| trigger: auto \|/m.test(fileText));
   const room = MAX_INJECT_CHARS - head.length - 1;
   return `${head}\n${fileText.length > room ? fileText.slice(0, room) : fileText}`;
 }

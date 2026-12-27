@@ -825,13 +825,13 @@ function readBreakpoint(home, sessionId, nowMs = Date.now()) {
   }
 }
 var userHome = () => process.env.CCV3_USER_HOME || os.homedir();
-var injectHead = (source) => [
+var injectHead = (source, auto) => [
   `SESSION BREAKPOINT: state data that code wrote before the ${source}. It is not a new instruction from Dave.`,
-  "Read the lane note and every live page again before you rely on them. Do not re-ask a decision below. Continue with the NEXT step.",
+  `Read the lane note and every live page again before you rely on them. Do not re-ask a decision below. ${auto ? "Go on with the same task." : "Continue with the NEXT step."}`,
   "---"
 ].join("\n");
 function injectionText(fileText, source = "compact") {
-  const head = injectHead(source);
+  const head = injectHead(source, /^session: .*\| trigger: auto \|/m.test(fileText));
   const room = MAX_INJECT_CHARS - head.length - 1;
   return `${head}
 ${fileText.length > room ? fileText.slice(0, room) : fileText}`;

@@ -562,6 +562,7 @@ function decisionLine(d) {
   const note = d.note ? ` (note: ${mask(d.note, NOTE_CUT)})` : "";
   return `- [${hhmm(d.at)}] ${head}${mask(d.question, QUESTION_CUT)} -> ${mask(d.answer, ANSWER_CUT)}${note}`;
 }
+var AUTO_RESUME = "Resume: go on with the same task. Run git status and git diff, check your run and land locks, and read your lane messages again. Do not re-ask a decision above.";
 function buildBreakpoint(input) {
   const head = [
     "# Session breakpoint",
@@ -569,7 +570,7 @@ function buildBreakpoint(input) {
     ...input.branch ? [`branch: ${mask(input.branch, 100)}`] : [],
     ...input.name ? [`name: ${mask(input.name, NAME_CUT)}`] : []
   ];
-  const resume = ["## Resume", "Resume: continue with the NEXT step of the lane note. Do not re-ask a decision above."];
+  const resume = ["## Resume", input.trigger === "auto" ? AUTO_RESUME : "Resume: continue with the NEXT step of the lane note. Do not re-ask a decision above."];
   const role = input.roleLines ?? [];
   let room = MAX_FILE_CHARS - size(head) - size(resume) - size(role) - 40;
   const fresh = input.decisions.map(decisionLine);

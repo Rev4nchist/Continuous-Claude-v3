@@ -28,6 +28,7 @@ import {
   runLockStateFor,
   startWithoutEnd,
 } from './shared/precompact-signals.js';
+import { handoffClear, handoffGate } from './handoff-due-gate.js';
 
 export type Signal = 'safe' | 'unsafe' | 'unreadable';
 export interface Safety {
@@ -62,6 +63,10 @@ export interface DispatchDeps {
   readSafety: (input: DispatchInput) => Promise<Safety>;
   runHooks: (input: DispatchInput) => Promise<string[]>;
   logRow: (row: BlockRow) => void;
+  /** Card compact-auto-handoff: stops the compact until the handoff is written. `after` runs after the four hooks of an allow. */
+  handoffGate?: (input: DispatchInput) => Promise<{ stop: boolean; first: boolean; after?: () => void }>;
+  /** Ends the handoff mark at a compact that is not automatic. */
+  handoffClear?: (input: DispatchInput) => void;
 }
 export interface DispatchResult { exitCode: 0 | 2; stdout: string; stderr: string }
 
@@ -92,10 +97,12 @@ export async function runDispatcher(input: DispatchInput, deps: DispatchDeps): P
   const log = (decision: 'allow' | 'block', reasons: string[], ctx: number | null, win: number | null) => {
     try { deps.logRow({ t: new Date(deps.now()).toISOString(), session, trigger, decision, reasons, ctx, window: win }); } catch { /* a log fault never changes the decision */ }
   };
+  let after: (() => void) | undefined;
   const allow = async (runFour: boolean): Promise<DispatchResult> => {
     let messages: string[] = [];
     if (runFour) {
       try { messages = await deps.runHooks(input); } catch { /* one hook fault must not stop the compact */ }
+      try { after?.(); } catch { /* the handoff texts never change the decision */ }
     }
     return { exitCode: 0, stdout: allowLine(messages), stderr: '' };
   };
@@ -104,7 +111,21 @@ export async function runDispatcher(input: DispatchInput, deps: DispatchDeps): P
       log('allow', ['subagent'], null, null);
       return await allow(false);
     }
-    if (input.trigger !== 'auto') return await allow(true);
+    if (input.trigger !== 'auto') {
+      try { deps.handoffClear?.(input); } catch { /* a mark left over expires after an hour */ }
+      return await allow(true);
+    }
+
+    if (deps.handoffGate) {
+      try {
+        const g = await deps.handoffGate(input);
+        if (g.stop) {
+          if (g.first) log('block', ['handoff'], null, null);
+          return { exitCode: 2, stdout: '', stderr: '[PreCompact] auto compact waits for the handoff of this session\n' };
+        }
+        after = g.after;
+      } catch { /* a fault in the handoff rule never blocks */ }
+    }
 
     const win = windowOf(deps.env);
     if (win === null) { log('allow', ['no-window'], null, null); return await allow(true); }
@@ -236,6 +257,8 @@ function realDeps(home: string, env: NodeJS.ProcessEnv): DispatchDeps {
     readSafety,
     runHooks,
     logRow,
+    handoffGate: async (input) => handoffGate(input, { home, env, tail: tailOf(input.transcript_path) }),
+    handoffClear: (input) => handoffClear(input, home),
   };
 }
 
