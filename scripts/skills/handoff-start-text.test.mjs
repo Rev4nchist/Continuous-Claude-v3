@@ -1,0 +1,21 @@
+// The start texts that put /create_handoff into Auto mode. The ctx-cycle mod proves its text with a state file; the hook of the
+// automatic compact (card compact-auto-handoff) has no such file, so Auto mode needs a rule of its own for that text.
+// Run: node --test scripts/skills/handoff-start-text.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const lines = fs.readFileSync(path.join(ROOT, '.claude', 'skills', 'create_handoff', 'SKILL.md'), 'utf8').split(/\r?\n/);
+const AUTO_COMPACT_MARK = 'Context handoff (code-sent by the automatic compact';
+
+test('Auto mode names the text of the automatic compact and asks no state file of it', () => {
+  const entry = lines.find((line) => line.startsWith('Use this mode only when'));
+  assert.ok(entry?.includes(AUTO_COMPACT_MARK), 'the entry rule of Auto mode does not name the text of the automatic compact');
+  const rule = lines.find((line) => line.startsWith('- ') && line.includes('text of the automatic compact'));
+  assert.ok(rule, 'no rule for the text of the automatic compact');
+  assert.match(rule, /[Dd]o not read the state file/);
+  assert.match(rule, /not `WAITS ON: auto \/compact`/);
+});
