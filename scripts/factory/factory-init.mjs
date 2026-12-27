@@ -7,8 +7,8 @@
 //   .github/workflows/ci.yml    one job that runs the app gates on a pull request and a push to main
 //   .github/workflows/gitleaks.yml   the full-history secret scan (the CCv3 workflow, copied)
 //   .gitignore                  the cache folders of the harness
-// What it never runs: a GitHub write (the branch rule), a review-tool install, `lane.mjs project register`, the land script. It prints each
-// of them with the words "needs Dave's tap". Never CodeRabbit: only CCv3, Minions and greymatter-sec-sandbox are connected to it.
+// What it never runs: a GitHub write (the branch rule), `lane.mjs project register`, the land script. It prints each
+// of them with the words "needs Dave's tap". It sets no review bot, no Greptile and no CodeRabbit, and asks nobody to install one (Dave, typed 2026-12-27).
 // An existing file that differs is kept, unless --force. The CCv3 repo, a folder that is not a git repo and the home folder are refused.
 //
 // Usage: node scripts/factory/factory-init.mjs --repo <folder> [--name owner/name] [--gate "cmd arg ..."]... [--apply] [--force] [--json]
@@ -118,7 +118,7 @@ export function buildAppConfig(gates, ccv3Config) {
       'classes: path globs per risk class. r3 (data and migrations) is CRITICAL. infra and steering raise the class. A path in no class is normal.',
       'matrix: the review band. control_plane lists the gate files of this repo; a change there scores. security_tier is HIGH at least.',
       'pre_pr.app_gates: what pre-pr runs in this repo (id, cmd, args, timeoutMs). A run with no gate fails. summary_mode fail: a missing summary file fails.',
-      'Reviewer rule: Greptile with a tap per review. Nothing here asks for another bot. The owner edits this file.',
+      'Reviewer rule: no review bot. The review is the local checks of pre-pr and the reviewers that Dave names. The owner edits this file.',
     ],
     deep_enabled: false,
     classes: {
@@ -306,9 +306,9 @@ function requiredChecksOf(base, writes, force) {
   return { checks: unique, notes };
 }
 
-/** The appRepos block of a new app, for Dave to add to the CCv3 config (review-status.mjs appContractOf reads it). */
+/** The appRepos block of a new app, for Dave to add to the CCv3 config (review-status.mjs appContractOf reads it). reviewers none: no review bot for an app (Dave, typed 2026-12-27). */
 export function appContractBlock(name, checks = ['checks', 'gitleaks']) {
-  const entry = { remote: 'origin', required_checks: checks, reviewers: 'greptile', cli_review: false, migrations: 'none' };
+  const entry = { remote: 'origin', required_checks: checks, reviewers: 'none', cli_review: false, migrations: 'none' };
   return { appRepos: { [name.toLowerCase()]: entry } };
 }
 
@@ -324,8 +324,6 @@ function printOnlySteps({ root, name, key, checks }) {
       command: `add to review-router.config.json in the CCv3 repo: ${JSON.stringify(appContractBlock(name, checks))}` },
     { id: 'land-flags', dave: true, why: 'the land script runs from the CCv3 checkout and needs the repo, its folder and its remote, and no sync of the CCv3 live copy',
       command: `pwsh -File scripts/github/land-pr.ps1 -Pr <N> -Repo ${name} -RepoPath ${root.replace(/\\/g, '/')} -Remote origin -NoSync` },
-    { id: 'review-routing', dave: true, why: 'review routing is Greptile Base with a tap per review (the reviewers field of the contract block above). The Greptile GitHub app must be installed on the repo. A review of none needs Dave\'s tap; never CodeRabbit',
-      command: `Install the Greptile GitHub app on ${name} (GitHub settings, Dave's yes)` },
   ];
 }
 
