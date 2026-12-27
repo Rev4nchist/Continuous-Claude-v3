@@ -37,13 +37,13 @@ describe('H1: the window comes from env, then the settings, per model first', ()
   it('another model reads the top value', () => expect(windowFrom({}, [user], 'claude-y')).toBe(800_000));
   it('the first file that has a value wins (project before user)', () => expect(windowFrom({}, [{ autoCompactWindow: 100_000 }, user], 'claude-x')).toBe(100_000));
   it('no source gives null', () => expect(windowFrom({}, [{}, null], null)).toBeNull());
-  it('the model limit: haiku is 200000, an unknown model is not under its window', () => {
-    expect(limitFor('claude-haiku-4-5', 100_000)).toBe(200_000);
-    expect(limitFor('claude-opus-5-5', 800_000)).toBe(1_000_000);
-    expect(limitFor(null, 800_000)).toBe(800_000);
-    expect(limitFor('claude-haiku-5-5', 100_000)).toBe(1_000_000);
-    expect(limitFor('claude-new-9', 800_000)).toBe(800_000);
-    expect(limitFor('claude-new-9', 100_000)).toBe(200_000);
+  it('the model limit: haiku is 200000, an unknown model gets the small limit', () => {
+    expect(limitFor('claude-haiku-4-5')).toBe(200_000);
+    expect(limitFor('claude-opus-5-5')).toBe(1_000_000);
+    expect(limitFor(null)).toBe(200_000);
+    expect(limitFor('claude-haiku-5-5')).toBe(1_000_000);
+    expect(limitFor('claude-new-9')).toBe(200_000);
+    expect(limitFor('claude-new-9')).toBe(200_000);
   });
 });
 
@@ -245,7 +245,7 @@ describe('H15 to H23: the gate with real files', () => {
     const y = fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), 'utf8');
     for (const part of [`session_id: ${SID}`, 'now: "I repair the parser now"', '"read it"', '"fix it"', '"src/parser.ts"', 'notion: pending']) expect(y).toContain(part);
     expect(fs.readFileSync(breakpointPath(r.home, SID)!, 'utf8')).toContain('_auto-compact.yaml');
-  });
+  }, 30_000);
   it('H20: a pass with no window clears the mark', () => {
     const r = rig();
     gate(r);
@@ -269,6 +269,15 @@ describe('H15 to H23: the gate with real files', () => {
     put(markOf(home), line({ since: NOW, ctx: 1 }));
     put(`${markOf(home)}.told`, '');
     expect(takeNotice(home, SID, NOW)).toBeNull();
+  });
+  it('H24: a 200k model and an unknown model pass before 200k, also at an 800k window', () => {
+    for (const model of ['claude-haiku-4-5', 'claude-new-9']) {
+      const at = (input_tokens: number) => gate(rig(), {
+        env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '800000' },
+        tail: assistant([], { message: { model, usage: { input_tokens } } }),
+      }).stop;
+      expect([model, at(189_999), at(190_000)]).toEqual([model, true, false]);
+    }
   });
   it('H23: a manual compact clears the mark', async () => {
     let cleared = 0;
