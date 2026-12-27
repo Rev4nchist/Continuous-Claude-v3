@@ -301,6 +301,7 @@ test('LP17 (aegis delta L2, critic 6): the PR key is canonical for the CCv3 repo
 //   LP26 a branch that sets "on" in its own config file shows a card                           -> the config of the checkout is read
 //   LP27 the land starts to read the title, so a new title stops a land that Dave approved     -> the pick or the land asks GitHub for the title
 //   LP29 one bad read of the store loses the card of the tap, so the land row names none       -> the question is read more than one time (counsel T2 of the switch)
+//   LP30 two file counts stand on one question, or Dave takes each option as a yes to merge   -> the line below the card does not know the card (critic and aegis of the switch)
 //   LP28 the brief of the mod stores the tap on a card question a second time                  -> a script changed a label, and brief.ts does not know the new one
 const CARD = await import(pathToFileURL(path.join(HERE, 'lib', 'live-card.mjs')).href);
 // The band of the five files comes from the live config, so it is read here and not written down: a card for another band is not shown.
@@ -477,6 +478,23 @@ test('LP29: a store read that fails in the middle of the confirm never turns the
   assert.equal(seen.includes('no card'), false, seen.join(', '));
   assert.equal(seen[0], 'refused', 'control: the first read is needed');
   assert.equal(seen.at(-1), 'card', 'control: no read failed');
+});
+
+test('LP30: with a card, the line below it counts all files as the card does, and one line says which option approves the merge; with no card the question is the one of today', () => {
+  const paths = [...FIVE, 'docs/notes.md'];
+  const plain = setup({ paths }).ask().question;
+  assert.match(plain, / 5 files\.\n/, 'control: today the docs file is left out');
+  assert.doesNotMatch(plain, /approves the merge/);
+  const t = setup({ paths, oneTap: 'on' });
+  saveCard(t);
+  const lines = t.ask().question.split('\n');
+  assert.ok(lines.includes(`PR #${PR}, band ${BAND}, 6 files.`), lines.join(' | '));
+  assert.ok(lines.includes('Only "No review, land when READY" approves the merge. With another option you get the Land question later.'), lines.join(' | '));
+  // Four rows are the limit of a question. When they are taken, the row that approves the merge is not there, and the line must not name it.
+  const result = { recommended: 'none', why: ['x'], size: { files: 1, total: 1 }, capacity: { state: 'unknown' }, auto: { band: 'HIGH' }, head: HEAD, options: ['none', 'wait', 'coderabbit', 'both'].map((pathway) => ({ pathway, available: true, reason: 'r' })) };
+  const full = LEDGER.askSpecOf(PR, result, 'unknown', Date.parse(NOW), DEFAULT_REPO, [CARD_TEXT], true);
+  assert.equal(full.options.some((o) => ROW.test(o.label)), false, 'control: no such row');
+  assert.ok(full.question.split('\n').includes('No option here approves the merge. You get the Land question later.'), full.question);
 });
 
 test('LP12: dropKey with landPick removes review, paid-round and pick land rows in one update, and keeps a Land-screen tap', () => {

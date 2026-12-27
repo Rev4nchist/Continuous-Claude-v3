@@ -368,11 +368,11 @@ test('PC18: a later change to the card check or the card writer is HIGH by name 
 // ---- the command line: main(argv, deps) gives the exit code; 0 done, 1 a FAIL card or no pass, 2 an error, 3 the flag is off ----
 
 /** `dir` null: no --dir. */
-async function run(argv, { dir = makeTempDir('pr-card-'), gh = fakeGh(), oneTap = 'shadow', now = NOW } = {}) {
+async function run(argv, { dir = makeTempDir('pr-card-'), gh = fakeGh(), oneTap = 'shadow', now = NOW, codeProblem = () => null } = {}) {
   const { main } = await card();
   const lines = [];
   const say = (s) => lines.push(String(s));
-  const code = await main([...argv, ...(dir === null ? [] : ['--dir', dir])], { gh, config: { ...CONFIG, oneTap }, listedIds: [LISTED, LISTED_PR], now, out: say, err: say });
+  const code = await main([...argv, ...(dir === null ? [] : ['--dir', dir])], { gh, config: { ...CONFIG, oneTap }, listedIds: [LISTED, LISTED_PR], now, codeProblem, out: say, err: say });
   return { code, dir, text: lines.join('\n') };
 }
 function textFile(text = TEXT) {
@@ -663,7 +663,7 @@ test('PC35: a wrong title of the builder has its own count beside the pass: it d
 // can give a word of its own; PC40 a long card is cut; PC41 the shadow log changes; PC42 the draft rule is dropped for all; PC43 a card does not name its session; PC44 a listed id
 // is printed before it is found; PC45 old answers make a card for a new head; PC46 a line of the card poses as a line of the question; PC47 a PR on another branch gets a card;
 // PC48 a branch switches the value on for itself; PC49 Dave cannot see where a text of the builder or of the agent ends; PC50 a refused card leaves no trace, so the card before
-// it still shows; PC51 the prompts ask for another answer than the script takes; PC53 the words about refused versions make a good card too long.
+// it still shows; PC51 the prompts ask for another answer than the script takes; PC55 an old checkout makes a card with an old band rule; PC53 the words about refused versions make a good card too long.
 
 const TITLE = { wrong: 0, unsure: 0, title: 'ship-ask says why it asks', note: 'none' };
 const SESSION = '3917a095-745d-4dad-b733-9cb5b0bda490';
@@ -671,7 +671,7 @@ const SESSION = '3917a095-745d-4dad-b733-9cb5b0bda490';
 let saves = 0;
 const nextSave = () => new Date(NOW.getTime() + (saves += 1) * 1000);
 /** save with the value on. Each answer names the commit that its agent read (`read`); an answer that is no object goes in as it is. `given`: two answer files as they are. */
-async function saveOn({ text = TEXT, title = TITLE, head = HEAD, read = head, gh = {}, argv = [], oneTap = 'on', session = SESSION, dir = path.join(makeTempDir('pr-card-live-'), 'pr-cards'), given = null } = {}) {
+async function saveOn({ text = TEXT, title = TITLE, head = HEAD, read = head, gh = {}, argv = [], oneTap = 'on', session = SESSION, dir = path.join(makeTempDir('pr-card-live-'), 'pr-cards'), given = null, codeProblem } = {}) {
   const named = (answer) => textFile(answer !== null && typeof answer === 'object' && !Array.isArray(answer) ? { head: read, ...answer } : answer);
   const files = given ?? { text: named(text), title: named(title) };
   // The folder of the live cards stands beside the store file, and no flag names another one.
@@ -680,7 +680,7 @@ async function saveOn({ text = TEXT, title = TITLE, head = HEAD, read = head, gh
   const set = (env) => { for (const [key, value] of Object.entries(env)) if (value === null) delete process.env[key]; else process.env[key] = value; };
   set(wanted);
   try {
-    return { files, ...(await run(['save', '42', '--head', head, '--text', files.text, '--title', files.title, ...argv], { oneTap, gh: fakeGh(gh), now: nextSave(), dir: oneTap === 'on' ? null : makeTempDir('pr-card-') })), dir };
+    return { files, ...(await run(['save', '42', '--head', head, '--text', files.text, '--title', files.title, ...argv], { oneTap, gh: fakeGh(gh), now: nextSave(), dir: oneTap === 'on' ? null : makeTempDir('pr-card-'), codeProblem })), dir };
   } finally { set(before); }
 }
 const liveCard = async (dir, head = HEAD) => (await import('./lib/live-card.mjs')).liveCardFor({ dir, pr: 42, head });
@@ -881,6 +881,20 @@ test('PC48: the value comes from the config that is committed on main: "on" in t
     assert.match(lines.join('\n'), why);
     assert.deepEqual(readdirSync(dir), []);
   }
+});
+
+test('PC55: a checkout whose band code or card code is not the one of main gives no facts and saves no live card, and the reason names the files; the shadow log does not look', async () => {
+  const asked = [];
+  const codeProblem = (files) => { asked.push(...files); return 'the band code of this checkout differs from fork/main at 998e8c0: scripts/github/review-router.mjs. More words that belong to the land step.'; };
+  const why = /no live card from this checkout: the band code of this checkout differs from fork\/main at 998e8c0: scripts\/github\/review-router\.mjs\. Run it from a checkout that holds main\.$/;
+  const saved = await saveOn({ codeProblem });
+  noCard(saved, 2, why);
+  assert.deepEqual(namesIn(saved.dir), [], 'an old checkout is no refusal of the card, so the card before it still shows');
+  const facts = await run(['facts', '42'], { oneTap: 'on', dir: null, codeProblem });
+  assert.deepEqual([facts.code, why.test(facts.text)], [2, true], facts.text);
+  for (const file of ['review-router.mjs', 'land-none-check.mjs', 'pr-card.mjs', 'pr-card-lint.mjs', 'lib/live-card.mjs']) assert.ok(asked.includes(`scripts/github/${file}`), file);
+  assert.equal((await saveOn()).code, 0, 'control: the code of main');
+  assert.equal((await run(['save', '42', '--head', HEAD, '--text', textFile()], { codeProblem })).code, 0, 'the shadow log is as it was');
 });
 
 test('PC47: a PR that does not go into main gets no live card: with a new base it can bring more files with the same head', async () => {
