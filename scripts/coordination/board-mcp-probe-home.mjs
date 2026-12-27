@@ -863,7 +863,9 @@ export function homeChecks(h) {
       const problems = [];
       try {
         const { value, server } = await withServer(ctx, async (s) => {
-          // The server reads its list at the start and then at most every 5 s. After this wait the warm call reads it, so the 4 s below count from here.
+          // The server reads its list at the start and then at most every 5 s. So: wait until it is up, then 5.1 s. The warm call then reads the list,
+          // and the 4 s below count from that read.
+          await s.request('tools/list');
           await new Promise((done) => setTimeout(done, 5100));
           const t0 = Date.now();
           const warm = await s.tool('home');
