@@ -54,7 +54,7 @@ Each builder replies `HANDOFF DONE <lane> <head> <Notion url>`. Rule on any revi
 
 ## Step 5: seat handoff
 
-1. Write `DUTY: OFF` in line 1 of `.claudedocs/coordination/duty-now.md`, with the time. Run `CronList` and delete every seat timer. Rewrite the `re-program` lane note: `OPEN:` (not `WAITS ON:`), NEXT, MS.
+1. Write `DUTY: OFF` in line 1 of `.claudedocs/coordination/duty-now.md`, with the time. Run `CronList` and delete every repeating seat timer. Rewrite the `re-program` lane note: `OPEN:` (not `WAITS ON:`), NEXT, MS.
 2. Log the wrap in `.claudedocs/coordination/milestones/re-program.md`.
 3. Run `/create_handoff` for the seat (folder `re-plan-eval`). Give the outcome as the seat judges it. Include "Take the lane first", the line "read duty-now.md first, OFF means no timer" and every ruling made for the morning. Use the title `/create_handoff` builds: `[Code→Next session] <topic> (<repo>) — YYYY-MM-DD`.
 

@@ -49,8 +49,8 @@ The team state is one file in the primary checkout: `.claudedocs/coordination/du
 
 ### The one seat timer
 
-- Day, with a builder on duty: `CronCreate`, cron `3-59/7 * * * *`. Night, with a builder on duty: cron `17,47 * * * *`. Nobody on duty: no timer. Never two.
-- Prompt: "Seat tick. Read duty-now.md and do the step of its state in docs/coordination/seat-rules.md, section Duty states. Run CronList and delete each other seat timer. Nobody on duty: do the step Work runs out."
+- Day, with a builder on duty: `CronCreate`, cron `3-59/7 * * * *`. Night, with a builder on duty: cron `17,47 * * * *`. Nobody on duty: no timer. Never two repeating timers.
+- Prompt: "Seat tick. Read duty-now.md and do the step of its state in docs/coordination/seat-rules.md, section Duty states. Run CronList and delete each other repeating seat timer. A one-shot that duty-now.md names stays. Nobody on duty: do the step Work runs out."
 - The seat note says `OPEN:` in place of `WAITS ON:`. The Stop hook then asks the seat for no message watch.
 
 ### Steps by moment
@@ -62,11 +62,11 @@ The team state is one file in the primary checkout: `.claudedocs/coordination/du
 | Nobody has work | Order OFF DUTY for all, delete the timer, ask Dave once for the next card |
 | Dave is silent, no stop word | Ask no second question. At the first tick after 22:30 with one hour of silence, do the stop word step |
 | About 21:00 | Show the night list in one short message. A large seat context needs only his Yes on the Ctx handoff question |
-| Dave's stop word, in any window | Write `DUTY: NIGHT` with the time and his words. Delete every timer. Send one order to each builder. Make the night timer only for a package. Ask nothing. Tell him: leave the laptop open and on power |
+| Dave's stop word, in any window | Write `DUTY: NIGHT` with the time and his words. Delete every repeating timer. Send one order to each builder. Make the night timer only for a package. Ask nothing. Tell him: leave the laptop open and on power |
 | Night shift | Rule on messages. Give a START only when the run ends before the next quiet window. After a shared fault send one line, "fixed at HH:MM", to each session that was awake |
 | Work runs out | Order OFF DUTY for the last builder. Write the morning list and the lane note. Publish the board once, 2 minutes after the last park. Write `DUTY: OFF`. Delete the timer |
-| The app or the PC came back | Read `duty-now.md`. OFF: arm nothing. DAY or NIGHT: run `CronList`, make the one timer, check each builder on duty. File missing: make no timer, build the file again from `ListAgents` and the lanes |
-| Before "you can close or restart now" | Word to all: stop every watch, timer and background task, write `OPEN: restart` in place of `WAITS ON:` in the lane note, end the turn, start nothing. Check that no session works and no `wake-watch.mjs` runs. The seat stops its own timer and watch last, then gives the word |
+| The app or the PC came back | Read `duty-now.md`. OFF: arm nothing. DAY or NIGHT: run `CronList`, make the one timer and each one-shot that the file names. The seat wakes each builder on duty by SendMessage. Dave opens only the seat window and T3 Code. File missing: make no timer, build the file again from `ListAgents` and the lanes |
+| Before "you can close or restart now" | Word to all: stop every watch, timer and background task, write `OPEN: restart` in place of `WAITS ON:` in the lane note, end the turn, start nothing. Check that no session works and no `wake-watch.mjs` runs. The seat stops its own timers and watch last, then gives the word. After the word the seat starts nothing. A tick, a hook text or a side note gets one line and no tool call |
 
 ### Questions and quiet windows
 
