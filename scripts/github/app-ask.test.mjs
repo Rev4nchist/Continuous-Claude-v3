@@ -310,6 +310,123 @@ test('AAR7: the ready option text says the decision gate allows the ready comman
   assert.doesNotMatch(text, /only gate|new tap|gates/i);
 });
 
+// Card app-one-click (Dave, 2026-12-27): no question when the decision gate allows the step without one. The gate stays the only judge: after its deny,
+// --gate-denied asks. Ways it can fail: a Land tap on record still costs a second click (AO1); another answer, PR or repo skips the question (AO2);
+// a draft that the gate allows still costs a click (AO3); one missing fact skips the question that the gate then needs (AO4); --gate-denied does not ask (AO5).
+const recordTap = async (w, { step, key, head, label }) => {
+  const before = process.env.CCV3_DECISIONS_FILE;
+  process.env.CCV3_DECISIONS_FILE = w.store;
+  try {
+    const d = await loadStore();
+    assert.equal(d.offerWrite({ step, key, head, spec: { header: 'T', question: 'Q?', options: [{ label }, { label: 'Other' }] } }).ok, true);
+    assert.deepEqual(d.decisionRecord({ step, key, head, label }), { ok: true });
+  } finally { if (before === undefined) delete process.env.CCV3_DECISIONS_FILE; else process.env.CCV3_DECISIONS_FILE = before; }
+};
+const openOffers = (w, step) => offers(w).filter((o) => o.step === step && o.open !== false);
+
+test('AO1: ready asks nothing when the newest Land answer of this PR is a yes, and names the command to run', async () => {
+  for (const label of ['Land now (Recommended)', 'Land when READY (Recommended)']) {
+    const w = world();
+    const dir = repo(w, 'app', { remotes: { origin: ACME } });
+    await recordTap(w, { step: 'land', key: 'acme/app#7', head: PRHEAD, label });
+    const r = run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '7', '--facts', factsFile(w, DRAFT_FACTS), '--json']);
+    assert.equal(r.code, 1, label);
+    assert.match(r.err, /No question needed/);
+    assert.match(r.err, /gh pr ready 7 -R acme\/app/);
+    assert.equal(r.out, '');
+    assert.equal(openOffers(w, 'ready').length, 0);
+  }
+});
+
+test('AO2: ready still asks after another Land answer, or a yes for another PR or repo; --gate-denied asks after a yes', async () => {
+  for (const [name, tap] of [
+    ['Keep open', { label: 'Keep open' }], ['Return to draft', { label: 'Return to draft' }], ['the merge label', { label: 'Merge now (no READY check)' }],
+    ['the review pick', { label: 'Land when READY (from the review pick)' }], ['another PR', { key: 'acme/app#8' }], ['another repo', { key: 'acme/lib#7' }],
+  ]) {
+    const w = world();
+    const dir = repo(w, 'app', { remotes: { origin: ACME } });
+    await recordTap(w, { step: 'land', key: 'acme/app#7', head: PRHEAD, label: 'Land now (Recommended)', ...tap });
+    const r = run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '7', '--facts', factsFile(w, DRAFT_FACTS)]);
+    assert.equal(r.code, 0, `${name}: ${r.err}`);
+    assert.equal(openOffers(w, 'ready').length, 1, name);
+    assert.match(r.out, /note: .*Land question/, 'the dev is told that one click covers both steps');
+  }
+  const w = world();
+  const dir = repo(w, 'app', { remotes: { origin: ACME } });
+  await recordTap(w, { step: 'land', key: 'acme/app#7', head: PRHEAD, label: 'Land now (Recommended)' });
+  assert.equal(run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '7', '--facts', factsFile(w, DRAFT_FACTS), '--gate-denied', '--json']).code, 0);
+});
+
+/** The facts of an app draft that the gate opens with no tap, over the injected git of planWith. */
+const openPlan = async ({ o = {}, facts = {} } = {}) => {
+  const { planWith } = await load();
+  const sha = 'a'.repeat(40);
+  const git = (args) => {
+    const a = args.join(' ');
+    if (a === 'branch --show-current') return { status: 0, stdout: 'feat/x\n' };
+    if (a === 'remote') return { status: 0, stdout: 'origin\n' };
+    if (a.includes('get-url')) return { status: 0, stdout: `${ACME}\n` };
+    if (/^rev-parse HEAD(\^\{tree\})?$/.test(a)) return { status: 0, stdout: `${sha}\n` };
+    if (a.endsWith('refs/remotes/origin/feat/x^{commit}')) return facts.pushed === null ? { status: 1, stdout: '' } : { status: 0, stdout: `${facts.pushed ?? sha}\n` };
+    return { status: 128, stdout: '' };
+  };
+  const stamp = facts.stamp === null ? null : { head: sha, at: new Date(Date.now() - 60_000).toISOString(), cr_skipped: true, cr_skip_reason: 'app-config', results: [{ step: 'gate:tests', status: 'PASS' }], ...facts.stamp };
+  const contract = facts.contract === null ? null : { remote: 'origin', cli_review: false, ...facts.contract };
+  const standing = { enforced: facts.enforced ?? true, contract: () => contract, stamp: () => stamp, voidAt: () => facts.voidAt ?? null, answer: () => facts.answer ?? null };
+  return planWith({ sub: 'open-pr', remote: 'origin', base: 'main', ...o }, { git, standing });
+};
+
+test('AO3: open-pr asks nothing when the contract, the pushed head and the stamp match, and the refusal holds the create and --gate-denied', async () => {
+  await assert.rejects(openPlan(), (err) => {
+    assert.match(err.message, /No question needed/);
+    assert.match(err.message, /gh api repos\/acme\/app\/pulls -X POST -F draft=true -F head=<branch> -F base=main -F body=@<file> -f title=<title>/);
+    assert.match(err.message, /--gate-denied/);
+    return true;
+  });
+  await assert.rejects(openPlan({ facts: { contract: { cli_review: true }, stamp: { cr_skipped: false, cr_skip_reason: null } } }), /No question needed/);
+});
+
+test('AO4: open-pr asks when one fact is missing', async () => {
+  const old = new Date(Date.now() - 25 * 3_600_000).toISOString();
+  for (const [name, given] of Object.entries({
+    'no contract': { facts: { contract: null } },
+    'a contract for another remote': { facts: { contract: { remote: 'up' } } },
+    'the gate only warns': { facts: { enforced: false } },
+    'another base': { o: { base: 'dev' } },
+    'no base': { o: { base: undefined } },
+    'not pushed': { facts: { pushed: null } },
+    'pushed at another commit': { facts: { pushed: 'b'.repeat(40) } },
+    'no stamp': { facts: { stamp: null } },
+    'a stamp for another head': { facts: { stamp: { head: 'b'.repeat(40) } } },
+    'an old stamp': { facts: { stamp: { at: old } } },
+    'a voided stamp': { facts: { voidAt: Date.now() } },
+    'a failed row': { facts: { stamp: { results: [{ step: 'gate:tests', status: 'FAIL' }] } } },
+    'a flag skip': { facts: { stamp: { cr_skip_reason: 'flag' } } },
+    'app-config against a contract with a CLI review': { facts: { contract: { cli_review: true } } },
+    'Dave said Not now at this head': { facts: { answer: { label: 'Not now' } } },
+  })) {
+    const plan = await openPlan(given);
+    assert.equal(plan.spec.options[0].label, 'Open draft PR (Recommended)', name);
+  }
+});
+
+test('AO5: --gate-denied asks for the draft, and is a flag of open-pr and ready only', async () => {
+  const plan = await openPlan({ o: { gateDenied: true } });
+  assert.equal(plan.spec.options[0].label, 'Open draft PR (Recommended)');
+  const { parseArgs } = await load();
+  assert.equal(parseArgs(['open-pr', '--gate-denied', '--json']).o.gateDenied, true);
+  assert.equal(parseArgs(['ready', '--pr', '7', '--gate-denied']).o.gateDenied, true);
+  for (const argv of [['push', '--gate-denied'], ['merge', '--pr', '7', '--gate-denied']]) assert.ok(parseArgs(argv).error, argv.join(' '));
+});
+
+test('AO6: the real command in a repo with no contract asks as before', () => {
+  const w = world();
+  const dir = repo(w, 'app', { remotes: { origin: ACME } });
+  const r = run(w, dir, ['open-pr', '--dir', dir, '--remote', 'origin', '--base', 'main', '--json']);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(openOffers(w, 'open-pr').length, 1);
+});
+
 test('AA6: a CCv3 checkout is refused with a text that names ship-ask.mjs, for every sub-command and every remote name', () => {
   for (const url of ['https://github.com/Rev4nchist/Continuous-Claude-v3.git', 'git@github.com:rev4nchist/continuous-claude-v3', 'ssh://git@github.com/REV4NCHIST/Continuous-Claude-V3/']) {
     const w = world();

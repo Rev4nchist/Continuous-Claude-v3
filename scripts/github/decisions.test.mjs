@@ -299,6 +299,37 @@ test('D19: decisionRowRead names the card of a tap and never the git tree of a s
   }
 });
 
+// Card app-one-click: the ready step of an app pull request reads the newest Land answer over every head.
+test('D21: decisionNewest gives the newest answer of a step and key over every head, and nothing when a time cannot be read', async () => {
+  const d = await load();
+  const file = fresh();
+  assert.equal(d.decisionNewest({ step: 'land', key: KEY }), null, 'an empty store');
+  const put = (head, label, at, over = {}) => {
+    assert.equal(offer(d, { head, ...over }).ok, true);
+    assert.equal(d.decisionRecord({ ...triple({ head, ...over }), label }).ok, true);
+    const store = JSON.parse(readFileSync(file, 'utf8'));
+    Object.assign(store.decisions[[over.step ?? 'land', over.key ?? KEY, head].join('\n')], { at, tapAt: at });
+    writeFileSync(file, JSON.stringify(store));
+  };
+  const OLD = 'b'.repeat(40);
+  const [t1, t2, t3] = [3, 2, 1].map((h) => new Date(Date.now() - h * 3_600_000).toISOString());
+  put(HEAD, 'Land now (Recommended)', t1);
+  put(OLD, 'Keep open', t2);
+  assert.deepEqual(d.decisionNewest({ step: 'land', key: KEY }), { label: 'Keep open', head: OLD, at: t2 });
+  put(HEAD, 'Land now (Recommended)', t3);
+  assert.equal(d.decisionNewest({ step: 'land', key: KEY }).label, 'Land now (Recommended)');
+  put('c'.repeat(40), 'Keep open', new Date().toISOString(), { key: `${KEY}0` });
+  put('c'.repeat(40), 'Keep open', new Date().toISOString(), { step: 'ready' });
+  assert.equal(d.decisionNewest({ step: 'land', key: KEY }).head, HEAD, 'another key and another step do not count');
+  const store = JSON.parse(readFileSync(file, 'utf8'));
+  Object.assign(store.decisions[`land\n${KEY}\n${OLD}`], { at: 'no time', tapAt: 'no time' });
+  writeFileSync(file, JSON.stringify(store));
+  assert.equal(d.decisionNewest({ step: 'land', key: KEY }), null, 'a time that cannot be read: nobody knows which answer is the newest');
+  writeFileSync(file, '{torn');
+  assert.equal(d.decisionNewest({ step: 'land', key: KEY }), null, 'a broken store');
+  assert.equal(d.decisionNewest({ step: 'nope', key: KEY }), null);
+});
+
 test('D20: the built push gate takes a ship tap for the tree of the push and nothing else: a tap on a card, or a ship tap that names a card, opens no push', async () => {
   const d = await load();
   const repo = makeTempDir('decisions-push-');
