@@ -118,7 +118,7 @@ export function buildAppConfig(gates, ccv3Config) {
       'classes: path globs per risk class. r3 (data and migrations) is CRITICAL. infra and steering raise the class. A path in no class is normal.',
       'matrix: the review band. control_plane lists the gate files of this repo; a change there scores. security_tier is HIGH at least.',
       'pre_pr.app_gates: what pre-pr runs in this repo (id, cmd, args, timeoutMs). A run with no gate fails. summary_mode fail: a missing summary file fails.',
-      'Reviewer rule: no review bot. The review is the local checks of pre-pr and the reviewers that Dave names. The owner edits this file.',
+      'Reviewer rule: no review bot, so nothing reviews a pull request by itself. Before the land, run pre-pr and ask the reviewers that Dave names. The owner edits this file.',
     ],
     deep_enabled: false,
     classes: {
@@ -320,7 +320,7 @@ function printOnlySteps({ root, name, key, checks }) {
       command: `gh api -X PUT repos/${name}/branches/main/protection --input branch-protection.json   (body: ${body})` },
     { id: 'register', dave: true, why: 'rule B6.2: a board entry for this repo, so the Open and Land taps apply and the lane board has a page',
       command: `node C:/Users/dkhay/.claude/scripts/lane.mjs project register ${root.replace(/\\/g, '/')} --key ${key}` },
-    { id: 'contract', dave: true, why: 'READY and the land script refuse this repo until review-router.config.json on CCv3 main holds its entry. This step never writes the CCv3 tree. migrations is "none": give the folder rule if the app has migrations',
+    { id: 'contract', dave: true, why: 'READY and the land script refuse this repo until review-router.config.json on CCv3 main holds its entry. This step never writes the CCv3 tree. reviewers is "none": no bot reviews a pull request of this app. migrations is "none": give the folder rule if the app has migrations',
       command: `add to review-router.config.json in the CCv3 repo: ${JSON.stringify(appContractBlock(name, checks))}` },
     { id: 'land-flags', dave: true, why: 'the land script runs from the CCv3 checkout and needs the repo, its folder and its remote, and no sync of the CCv3 live copy',
       command: `pwsh -File scripts/github/land-pr.ps1 -Pr <N> -Repo ${name} -RepoPath ${root.replace(/\\/g, '/')} -Remote origin -NoSync` },
