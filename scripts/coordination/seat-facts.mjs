@@ -20,7 +20,7 @@
  *       --files must equal the card diff, fork/main...<head> of that checkout (card seat-approval-checks): else exit 1 with the missing
  *       and the extra names. Exit 2 with no fork/main ref. --next-files are files of a later commit and stay outside the compare.
  *       A go row names no next files by default. --next-files needs --next-max-lines. A control-plane or critical file in --next-files is
- *       refused (exit 3) without --allow-control-plane.
+ *       refused (exit 3) without --allow-control-plane. So is a non-test file of TRUST_BOUNDARY (review-router.mjs), the code list that raises the band.
  *   check-go --lane L --head <40 hex>
  *       GO HELD (a go row for the head), GO KEPT <via> (a go-kept row, or a new one written now) or NO GO with the cause (exit 1).
  *       It walks the first-parent line from the head and starts at the first commit that holds a row (a go row over a go-kept row, the newest of
@@ -60,7 +60,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { v710Check } from './v710-check.mjs';
-import { DEFAULT_REPO, matchGlob } from '../github/review-router.mjs';
+import { bandOf, DEFAULT_REPO, matchGlob } from '../github/review-router.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT_NAME = 'seat-facts.mjs';
@@ -256,18 +256,18 @@ function writerLabel(env, sessionId) {
 
 // ---------- control plane ----------
 
-/** The control-plane and critical globs of review-router.config.json (read only). */
-function controlGlobs() {
-  const cfg = JSON.parse(readFileSync(path.join(HERE, '..', '..', 'review-router.config.json'), 'utf8'));
-  return [...new Set([...(cfg.matrix?.control_plane ?? []), ...(cfg.checkpoint?.critical ?? [])])];
-}
+const routerConfig = () => JSON.parse(readFileSync(path.join(HERE, '..', '..', 'review-router.config.json'), 'utf8'));
+
+/** The control-plane and critical globs of review-router.config.json (read only). controlHits also takes the protected files of the code list (TRUST_BOUNDARY), as the band reads them. */
+const controlGlobs = (cfg) => [...new Set([...(cfg.matrix?.control_plane ?? []), ...(cfg.checkpoint?.critical ?? [])])];
 
 /** Letter case and backslashes never hide a file: both the glob and the path are lower case with forward slashes (review-router lowercases paths too). */
 const norm = (s) => String(s).replaceAll('\\', '/').toLowerCase();
 
 const controlHits = (files) => {
-  const globs = [...controlGlobs(), ...FIXED_REFUSE].map(norm);
-  return files.filter((f) => globs.some((g) => matchGlob(g, norm(f))));
+  const cfg = routerConfig();
+  const globs = [...controlGlobs(cfg), ...FIXED_REFUSE].map(norm);
+  return files.filter((f) => globs.some((g) => matchGlob(g, norm(f))) || bandOf([norm(f)], cfg)?.tapFiles.length);
 };
 
 // ---------- args ----------
