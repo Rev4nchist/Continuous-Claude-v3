@@ -72,7 +72,8 @@ test('PT5: every listed script is in this repository', () => {
 
 /** A branch with a docs change only, on a main that holds a whole-tree check which fails. */
 function repoWithBrokenCheck() {
-  const root = treeWith({ 'scripts/ratchets/repo-shape.mjs': 'process.exit(1);\n', '.gitignore': '.claude/cache/\n', 'REVIEW.md': readFileSync(path.join(ROOT, 'REVIEW.md'), 'utf8') });
+  // The empty context-budget guard: a .md change plans that cheap gate, and without the file it fails before the whole-tree check.
+  const root = treeWith({ 'scripts/rules/context-budget-guard.mjs': '', 'scripts/ratchets/repo-shape.mjs': 'process.exit(1);\n', '.gitignore': '.claude/cache/\n', 'REVIEW.md': readFileSync(path.join(ROOT, 'REVIEW.md'), 'utf8') });
   const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8', windowsHide: true }).trim();
   git('init', '-q', '-b', 'main'); git('add', '.'); git('commit', '-q', '-m', 'base'); git('checkout', '-q', '-b', 'feat/x');
   writeFileSync(path.join(root, 'notes.md'), 'x\n'); git('add', '.'); git('commit', '-q', '-m', 'work'); git('commit', '-q', '--allow-empty', '-m', 'green');
