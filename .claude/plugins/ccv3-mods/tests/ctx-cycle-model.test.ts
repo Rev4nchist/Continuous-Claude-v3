@@ -138,9 +138,17 @@ describe('phases', () => {
     expect(model.recover(rec({ phase: 'asking', level: 40, phaseAt: fresh }), now)).toMatchObject({ phase: 'idle', level: 40 })
     expect(model.recover(rec({ phase: 'resuming', phaseAt: fresh }), now)).toMatchObject({ phase: 'failed' })
     // A sent text that has not started waits on: same phase, same start time. A started one is closed.
-    expect(model.recover(rec({ phase: 'resuming', phaseAt: fresh, resumeSentAt: fresh }), now)).toMatchObject({ phase: 'resuming', phaseAt: fresh })
-    expect(model.recover(rec({ phase: 'resuming', phaseAt: fresh, resumeSentAt: fresh, resumeTurnId: 'r1' }), now)).toMatchObject({ phase: 'done' })
+    expect(model.recover(rec({ phase: 'resuming', phaseAt: fresh, resumeSentAt: fresh, resumeToken: 'k3q9zt' }), now)).toMatchObject({ phase: 'resuming', phaseAt: fresh })
+    expect(model.recover(rec({ phase: 'resuming', phaseAt: fresh, resumeSentAt: fresh, resumeToken: 'k3q9zt', resumeTurnId: 'r1' }), now)).toMatchObject({ phase: 'done' })
+    // RL2: a record of an older copy has no token, so a quoted mark could take it: it is closed as before.
+    expect(model.recover(rec({ phase: 'resuming', phaseAt: fresh, resumeSentAt: fresh }), now)).toMatchObject({ phase: 'done' })
     expect(model.recover(rec({ phase: 'compacting', phaseAt: fresh }), now)).toMatchObject({ phase: 'failed' })
+    // RL3: after an outside compact only the resume is left: the record ages from the start of its phase, not from the tap.
+    const left = { phase: 'ready' as const, compactedOutside: true, tapAt: now - 40 * 60_000, phaseAt: fresh }
+    expect(model.recover(rec(left), now)).toMatchObject({ phase: 'ready' })
+    const late = model.recover(rec({ ...left, phaseAt: now - 31 * 60_000 }), now)
+    expect(late.phase).toBe('failed')
+    expect(late.failReason).toContain('the resume was not sent')
     expect(model.recover(rec({ phase: 'ready', phaseAt: fresh, tapAt: fresh }), now)).toMatchObject({ phase: 'ready' })
     expect(model.recover(rec({ phase: 'handoff', phaseAt: fresh, tapAt: fresh }), now)).toMatchObject({ phase: 'handoff' })
     expect(model.recover(rec({ phase: 'ready', phaseAt: now - 40 * 60_000, tapAt: now - 40 * 60_000 }), now)).toMatchObject({ phase: 'failed' })

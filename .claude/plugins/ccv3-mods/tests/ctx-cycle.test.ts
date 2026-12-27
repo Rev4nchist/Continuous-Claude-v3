@@ -2153,7 +2153,6 @@ describe('ctx-cycle one question for each level (engine)', () => {
     for (let i = 0; i < 3; i++) {
       await type($, 'scheduled-trigger', 'Seat tick.')
       expect(await asksAt($, w, o, 450_000 + i * 1000)).toBe(1)
-      await w.clock.advance(TEN)
     }
   })
 
@@ -2502,6 +2501,9 @@ describe('ctx-cycle one compact per cycle and no typed compact (engine)', () => 
 // DR1  a compact that drops a sent resume says nothing
 // VR1  each log row reads plugin.json again
 // SC1  a failed row holds folder paths
+// OC3  a compact from outside lands during the refused direct call, and /compact compacts a second time
+// OC4  a marked record on the third refusal fails the cycle and sends no resume
+// DR2  a compact between the two writes of the resume send drops it with no line
 describe('ctx-cycle the resume has one owner (engine)', () => {
   type World = ReturnType<typeof world>
   const compactBy = ($: Engine, trigger = 'manual'): Promise<unknown> =>
@@ -2582,6 +2584,7 @@ describe('ctx-cycle the resume has one owner (engine)', () => {
     await toReady($, w)
     w.live.status = 'busy'
     await compactBy($)
+    w.env.CCV3_MOD_CTX_CYCLE_OFF = '1'
     await w.clock.advance(15 * 60_000)
     expect(phaseOf(w)).toBe('ready')
     await w.clock.advance(16 * 60_000)
@@ -2615,6 +2618,41 @@ describe('ctx-cycle the resume has one owner (engine)', () => {
     expect(w.seen.events).toEqual(['compact', 'compact:manual', 'resume'])
     expect(compactLines(w).length).toBe(1)
     expect(compactLines(w)[0]).toContain('by you')
+  })
+
+  test('OC3 desktop: a compact from outside before the /compact command: no second compact, the resume goes out', async ($, on) => {
+    const w = world(on, { surfaces: [], env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }, refuse: 'headless', stallInfo: true })
+    w.host.manual = () => compactBy($)
+    await toReady($, w)
+    await pollOnce(w)
+    await compactBy($)
+    w.host.release?.()
+    await settle(w)
+    await settle(w)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'compact:manual', 'resume'])
+  })
+
+  test('OC4 a compact from outside during the third try: the cycle does not fail, the resume goes out', async ($, on) => {
+    const w = world(on, { holdCompact: 'own' })
+    await toReady($, w)
+    bump(w, { compactTries: 2 })
+    await pollOnce(w)
+    await compactBy($)
+    w.host.finish?.()
+    await settle(w)
+    await settle(w)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'compact:manual', 'resume'])
+    expect(phaseOf(w)).toBe('resuming')
+  })
+
+  test('DR2 a compact after the resuming write and before the sent mark still says that the resume stops', async ($, on) => {
+    const w = world(on)
+    await toResuming($, w)
+    bump(w, { resumeSentAt: undefined })
+    await compactBy($)
+    expect(w.seen.logs.filter(t => t.includes('the resume stops')).length).toBe(1)
   })
 
   test('LW1 a lost write at the resume send is tried again', async ($, on) => {
