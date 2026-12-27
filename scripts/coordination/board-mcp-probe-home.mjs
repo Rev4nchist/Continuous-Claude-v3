@@ -1,5 +1,5 @@
 /**
- * board-mcp-probe-home -- checks T1 to T13 for the read tool `home` (card app-home-page, step 4).
+ * board-mcp-probe-home -- checks T1 to T18 for the read tool `home` (card app-home-page, step 4).
  *
  * Pure factory: importing this file does nothing. board-mcp-probe.mjs passes its helpers to homeChecks() and runs the returned checks with no database.
  * Every answer uses made-up texts and the made-up ids of fixtures/leak-corpus.mjs. Never calls port 3010.
@@ -204,7 +204,7 @@ syncBuiltinESMExports();
   return { env: { NODE_OPTIONS: `--import=${pathToFileURL(file).href}`, ZZ_PORT_TRACE: out }, out };
 }
 
-/** Build the thirteen checks T1..T13 for board-mcp-probe.mjs. */
+/** Build the checks T1 to T18 for board-mcp-probe.mjs. */
 export function homeChecks(h) {
   const { withServer, Server, TOOLS, VERSIONS, MAX_ANSWER, asReader, sameList, leaksIn, hits } = h;
   const readTrace = (path) => readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
@@ -915,7 +915,7 @@ export function homeChecks(h) {
 
   /** T18: only a call with an offset above 0 is served from the kept read, and only for 120 seconds. The clock is made up. */
   async function homeKeptRead(ctx) {
-    const { createHomeTool } = await import(new URL('./board-mcp-home.mjs', import.meta.url).href);
+    const { createHomeTool } = await import(pathToFileURL(join(dirname(ctx.server), 'board-mcp-home.mjs')).href);
     const items = Array.from({ length: 3 }, (_, i) => makeItem(`ask:zz-kept-${i}`));
     const app = await makeApp((_req, res) => sendJson(res, 200, makeAnswer({ items: { question: items } })));
     let clock = 0;
@@ -934,6 +934,7 @@ export function homeChecks(h) {
       await step('offset 1 after 119 s', { group: 'question', offset: 1 }, 119_000, 1);
       await step('offset 0 with a group', { group: 'question', offset: 0 }, 119_500, 2);
       await step('no offset with a group', { group: 'question' }, 119_600, 3);
+      await step('offset 1 in the 120 s of the third read', { group: 'question', offset: 1 }, 200_000, 3);
       await step('offset 1 after 121 s', { group: 'question', offset: 1 }, 119_600 + 121_000, 4);
     } finally { await app.close(); }
     return problems;
