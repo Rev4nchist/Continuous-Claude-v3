@@ -145,27 +145,25 @@ function select(view, full, key) {
 function itemId(id, ids) {
   // The id and the texts of one item must show the same, so each kind of id follows the rule of its texts.
   const whole = /^(?:ask:|dialog:|lane:|remind:|stall:|typed:[0-9a-fA-F]{8}(?::\d+)?$)/.test(id);
-  return id.replace(whole ? /(?<=^|[:/])\d+(?=[:/]|$)/g : /\d+/g, (part) => {
+  const numbers = (text) => text.replace(whole ? /(?<=^|[:/])\d+(?=[:/]|$)/g : /\d+/g, (part) => {
     const hit = maskText('#' + part, ids);
     return hit.masked ? hit.text.replace(/^#/, '') : part;
   });
-}
-
-// The app gives an id no limit. A long one keeps its start and gets a hash, so it stays one id. The start ends
-// before a number and the hash has letters only: neither can make a listed number.
-function shortId(id, ids) {
   const points = [...id];
-  if (points.length <= ID_POINTS) return id;
-  const hash = createHash('sha256').update(id).digest('hex').slice(0, 16).replace(/\d/g, (d) => 'ghijklmnop'[d]);
-  const start = maskText(points.slice(0, ID_POINTS - 40).join('').replace(/\d+$/, ''), ids).text;
-  return `${start}~${hash}`;
+  if (points.length <= ID_POINTS) return numbers(id);
+  // The app gives an id no limit. A long one keeps its start and gets a hash, so it stays one id. The cut comes before the
+  // masks: it can make a listed number, and each number costs one mask call. The hash is made without numbers, so it
+  // proves none, and it has letters only.
+  const start = numbers(points.slice(0, ID_POINTS - 40).join(''));
+  const hash = createHash('sha256').update(id.replace(/\d+/g, '0')).digest('hex').slice(0, 16);
+  return `${maskText(start, ids).text}~${hash.replace(/\d/g, (d) => 'ghijklmnop'[d])}`;
 }
 
 const homeText = (s, ids, author = 'app') => wrap(s, 'home', author, { limit: 1000, ids });
 
 function itemView(row, originalId, ids) {
   const { kind, section, project, certainty, since, since_at_least, when, source, source_at, answer_in } = row;
-  const id = shortId(itemId(row.id, ids), ids);
+  const id = itemId(row.id, ids);
   const author = row.typed ? 'session' : 'app';
   const text = (s) => homeText(s, ids, author);
   return {
