@@ -14,6 +14,7 @@
  *   L9  the text form of the tool result is not read
  *   L10 a multi-select array or an empty answer records
  *   L11 a question with the offer's header but other options (a forged spec) records
+ *   L12 a tap on a question that was replaced meanwhile records for the new question (counsel T1 of the one-tap switch)
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -194,6 +195,18 @@ describe('decision-ledger', () => {
     const out = handle(payload(forged, 'Land now (Recommended)'));
     expect(decisionRead(landTriple(12))).toBeNull();
     expect(contextOf(out)).toMatch(/does not match/);
+  });
+
+  it('L12 a question that is replaced while the hook reads the lane ids does not take the tap, and the note says so', () => {
+    offer('land', landKey(12), landSpec(12));
+    const newer = { ...landSpec(12), question: 'Approve and merge PR 12 at aaaaaaa?\nAnother card.' };
+    // getAuditFor runs between the read of the open questions and the record: in a live run this is the lane CLI (up to 2 s).
+    const out = handle(payload(landSpec(12), 'Land now (Recommended)'), () => { offer('land', landKey(12), newer); return { session: null, lane: null }; });
+    expect(decisionRead(landTriple(12))).toBeNull();
+    expect(contextOf(out)).toMatch(/^Not recorded: .*question changed/);
+    // The new question is still open, and a tap on it records.
+    handle(payload(newer, 'Keep open'));
+    expect(decisionRead(landTriple(12))?.label).toBe('Keep open');
   });
 
   // Lane app-pr-ready-land (seat ruling 2026-11-30): the step `ready` is the tap for marking an app PR ready (app-ask.mjs ready).

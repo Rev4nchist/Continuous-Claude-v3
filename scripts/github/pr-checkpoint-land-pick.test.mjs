@@ -300,6 +300,7 @@ test('LP17 (aegis delta L2, critic 6): the PR key is canonical for the CCv3 repo
 //   LP25 a pick on a card leaves an older Land yes with another card, or takes a newer one     -> the times are not compared
 //   LP26 a branch that sets "on" in its own config file shows a card                           -> the config of the checkout is read
 //   LP27 the land starts to read the title, so a new title stops a land that Dave approved     -> the pick or the land asks GitHub for the title
+//   LP29 one bad read of the store loses the card of the tap, so the land row names none       -> the question is read more than one time (counsel T2 of the switch)
 //   LP28 the brief of the mod stores the tap on a card question a second time                  -> a script changed a label, and brief.ts does not know the new one
 const CARD = await import(pathToFileURL(path.join(HERE, 'lib', 'live-card.mjs')).href);
 // The band of the five files comes from the live config, so it is read here and not written down: a card for another band is not shown.
@@ -459,6 +460,23 @@ test('LP25: a pick on a card takes the place of an older Land yes at this head, 
     const row = D.decisionRowRead(land());
     assert.deepEqual([row.label, row.tree], landFirst ? [LAND_PICK_LABEL, tree] : ['Land now', old], name);
   }
+});
+
+test('LP29: a store read that fails in the middle of the confirm never turns the tap on a card into a tap with no card: it is refused, or the card is known', () => {
+  const t = setup({ oneTap: 'on' });
+  saveCard(t);
+  tap(labelOf(t.ask(), ROW), 'cli');
+  const seen = [];
+  for (let bad = 1; bad <= 4; bad += 1) {
+    let reads = 0;
+    const read = (name) => (triple) => { reads += 1; return reads === bad ? null : D[name](triple); };
+    const d = { ...D, offerRead: read('offerRead'), decisionRead: read('decisionRead'), decisionRowRead: read('decisionRowRead') };
+    const check = LEDGER.ledgerConfirmCheck({ pr: PR, repo: DEFAULT_REPO, head: HEAD, pathway: 'none', by: 'dave', d });
+    seen.push(check.problem !== null ? 'refused' : check.card === true ? 'card' : 'no card');
+  }
+  assert.equal(seen.includes('no card'), false, seen.join(', '));
+  assert.equal(seen[0], 'refused', 'control: the first read is needed');
+  assert.equal(seen.at(-1), 'card', 'control: no read failed');
 });
 
 test('LP12: dropKey with landPick removes review, paid-round and pick land rows in one update, and keeps a Land-screen tap', () => {

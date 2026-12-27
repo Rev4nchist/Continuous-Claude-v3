@@ -8,6 +8,7 @@
 //   a decision is read for another head, key or step than the one it was recorded for                           -> D3
 //   decisionUse leaves the decision, so one tap pays twice                                                     -> D4
 //   the offer stays open after a record, so a second answer overwrites the first tap                           -> D5
+//   a tap on a question that was replaced meanwhile counts for the new question                                -> D23
 //   a new offer keeps an old decision (no fresh tap), or resets the miss counter (the 2 re-asks never end)     -> D6
 //   the miss counter stops at the wrong count, or survives a record                                            -> D7
 //   two processes write at once and one update is lost                                                         -> D8
@@ -94,6 +95,22 @@ test('D5: a record closes the offer, so a second answer cannot replace the first
   assert.equal(d.decisionRecord({ ...triple(), label: 'Land now (Recommended)' }).ok, true);
   assert.equal(d.decisionRecord({ ...triple(), label: 'Keep open' }).ok, false);
   assert.equal(d.decisionRead(triple()).label, 'Land now (Recommended)');
+});
+
+test('D23: a tap that names the question it answers is refused when another question took its place, and the new question stays open; with no name the tap records as before', async () => {
+  fresh();
+  const d = await load();
+  const first = offer(d, { tree: `card:${'1'.repeat(64)}` });
+  const second = offer(d, { tree: `card:${'2'.repeat(64)}` });
+  const label = 'Land now (Recommended)';
+  assert.deepEqual(d.decisionRecord({ ...triple(), label, nonce: first.nonce }), { ok: false, reason: 'question-changed' });
+  assert.equal(d.decisionRead(triple()), null, 'the tap on the first card is no tap on the second one');
+  assert.equal(d.decisionLogRead().rows.length, 0, 'a refused tap is not in the log');
+  assert.equal(d.offerRead(triple()).open, true);
+  assert.deepEqual(d.decisionRecord({ ...triple(), label, nonce: second.nonce }), { ok: true });
+  assert.equal(d.decisionRowRead(triple()).tree, `card:${'2'.repeat(64)}`);
+  offer(d);
+  assert.deepEqual(d.decisionRecord({ ...triple(), label }), { ok: true }, 'a caller that names no question');
 });
 
 test('D6: a new offer clears an old decision and keeps the miss count', async () => {

@@ -1560,6 +1560,53 @@ test('L6: an empty lock that is removed between the read and the stat is gone, n
   assert.equal(JSON.parse(readFileSync(lock, 'utf8')).pid, process.pid);
 });
 
+test('L7: two runs that find the same dead lock in the same moment: one gets it, and the other one does not remove the new lock (counsel T3 of the one-tap switch)', () => {
+  const mine = (head) => ({ pid: process.pid, head, at: new Date().toISOString() });
+  const opts = { nowMs: Date.now(), staleMs: 60_000 };
+  const race = (name, body, startOther) => {
+    const lock = path.join(mkdtempSync(path.join(os.tmpdir(), 'pre-pr-l7-')), 'cr-lock.json');
+    writeFileSync(lock, body);
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    let first = null;
+    // Run one starts and ends its whole take while run two has read the dead lock and has not removed it.
+    const second = startOther(lock, () => { if (first === null) { first = 'busy'; first = acquireLock(lock, mine('run one'), opts); } });
+    assert.deepEqual(first, { ok: true }, name);
+    assert.equal(second.ok, false, `${name}: run two must not get the lock too`);
+    assert.equal(JSON.parse(readFileSync(lock, 'utf8')).head, 'run one', `${name}: the lock of run one is still there`);
+    assert.deepEqual(readdirSync(path.dirname(lock)), ['cr-lock.json'], `${name}: no helper file is left`);
+  };
+  race('an old empty lock', '', (lock, other) => acquireLock(lock, mine('run two'), { ...opts, stat: (p) => { const s = nodeFs.statSync(p); other(); return s; } }));
+  race('a lock of a dead process', JSON.stringify({ pid: 999_999_999, head: 'dead', at: new Date().toISOString() }), (lock, other) => {
+    const real = process.kill;
+    process.kill = (pid, signal) => { if (pid === 999_999_999) other(); return real.call(process, pid, signal); };
+    try { return acquireLock(lock, mine('run two'), opts); } finally { process.kill = real; }
+  });
+});
+
+test('L8: two processes that change the same run counter at the same time lose no change (counsel T3 of the one-tap switch)', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pre-pr-l8-'));
+  const counter = path.join(dir, 'cr-runs-x.json');
+  const EACH = 40;
+  const at = '2026-12-27T12:00:00.000Z';
+  writeFileSync(counter, JSON.stringify({ branch: 'x', runs: ['a', 'b'].flatMap((who) => Array.from({ length: EACH }, (_, i) => ({ head: `${who}${i}`, at }))) }));
+  const code = [
+    `const { markGateFailed } = await import(${JSON.stringify(pathToFileURL(path.join(HERE, 'pre-pr.mjs')).href)});`,
+    "const [file, who] = process.argv.slice(1); process.stdout.write('ready');",
+    "await new Promise((go) => process.stdin.once('data', go));",
+    `for (let i = 0; i < ${EACH}; i += 1) if (!markGateFailed(file, { head: who + i, at: ${JSON.stringify(at)} })) process.exit(2);`,
+    'process.exit(0);',
+  ].join('\n');
+  const kids = ['a', 'b'].map((who) => spawn(process.execPath, ['--input-type=module', '-e', code, counter, who], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }));
+  const ends = kids.map((kid) => { let err = ''; kid.stderr.on('data', (x) => { err += x; }); return once(kid, 'exit').then(([exit]) => ({ exit, err: err.split('\n').find((l) => /Error/.test(l)) ?? '' })); });
+  await Promise.all(kids.map((kid) => once(kid.stdout, 'data')));
+  for (const kid of kids) kid.stdin.write('go\n');
+  assert.deepEqual(await Promise.all(ends), [{ exit: 0, err: '' }, { exit: 0, err: '' }]);
+  const { runs } = JSON.parse(readFileSync(counter, 'utf8'));
+  assert.equal(runs.filter((r) => r.gateFailed === true).length, 2 * EACH);
+  assert.deepEqual(readdirSync(dir), ['cr-runs-x.json'], 'no helper file is left');
+});
+
 test('L5: a lock older than the time limit plus 10 minutes is stale even when its pid is alive; a newer one blocks and its path is named', async () => {
   const old = crFixture();
   const lockOld = crPaths(old.root, 'feat/x').lock;
