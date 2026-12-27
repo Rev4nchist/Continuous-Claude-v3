@@ -95,4 +95,5 @@ test('PT6: the preflight runs a whole-tree check that the change does not touch,
 test('PT7: after an earlier FAIL the whole-tree check is skipped', async () => {
   const pf = await preflightOf({ ...repoWithBrokenCheck(), body: '' });
   assert.equal(treeRow(pf)?.status, 'SKIP', pf.lines.join('\n'));
+  assert.match(treeRow(pf).detail, /evidence failed/);
 });

@@ -168,7 +168,7 @@ test('MB10: a gate FAIL with no "not ok" line names the last test file in the ou
 });
 
 // Card faster-test-runs: the error text of the 4th failed row was lost when the gate log was cut in the middle.
-test('MB12: the notes hold the error text of each failed row that they name, and stay bounded', () => {
+test('MB13: the notes hold the error text of each failed row that they name, and stay bounded', () => {
   const tap = (n, text) => Array.from({ length: n }, (_, i) => `not ok ${i + 1} - row ${i + 1}\n  ---\n  error: 'boom ${i + 1} ${text}'\n  ...`).join('\n');
   const five = failNotes(tap(5, ''), 'C:/repo').filter((l) => l.startsWith('error: '));
   assert.deepEqual(five.map((l) => /boom (\d+)/.exec(l)?.[1]), ['1', '2', '3', '4', '5'], five.join('\n'));

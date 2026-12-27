@@ -1361,10 +1361,9 @@ export function failNotes(clean, root) {
   const names = failingTestsOf(clean, root);
   const more = names.length > FAILING_NAMES_CAP ? [`... ${names.length - FAILING_NAMES_CAP} more failing tests`] : [];
   const head = names.length === 0 ? ['no failing test line found', ...lastTestFileNote(clean, root)] : [...names.slice(0, FAILING_NAMES_CAP).map((n) => `failing: ${n}`), ...more];
-  // The run log keeps only the two ends of a long output, so the error text of each named row stands here too. The rows share 5000 characters.
+  // The run log keeps only the two ends of a long output, so the error text of each named row stands here too: at most FAILING_NAMES_CAP rows of 500 characters.
   const withError = failedRows(clean, root).filter((r) => r.error).filter((r, i, all) => all.findIndex((o) => o.name === r.name) === i).slice(0, FAILING_NAMES_CAP);
-  const each = Math.min(500, Math.floor(5000 / Math.max(1, withError.length)));
-  const errors = withError.map((r) => `error: ${r.name}: ${r.error}`.slice(0, each));
+  const errors = withError.map((r) => `error: ${r.name}: ${r.error}`.slice(0, 500));
   return [...head, ...errors, ...clean.split(/\r?\n/).filter(Boolean).slice(-12)];
 }
 
@@ -3082,6 +3081,7 @@ export async function runPreflight({ root, appContract = undefined, mode = 'ccv3
   if (envRes.fail) results.push(result('env', 'FAIL', envRes.fail, envRes.others));
   if (envRes.note) results.push(result('env', 'NOTE', envRes.note));
   // Card faster-test-runs: then the cheap whole-tree checks of the online ratchets job, whatever the change set touches. An app repository has none of them.
+  // The env step does not see these gates: a missing package in one is a FAIL with the package error, not a SKIP.
   const cheap = envRes.gates.filter((g) => g.cheap);
   for (const gate of [...cheap, ...(mode === 'ccv3' ? treeCheckGates({ root, planned: cheap }) : [])]) {
     const cause = results.find((r) => r.status === 'FAIL');

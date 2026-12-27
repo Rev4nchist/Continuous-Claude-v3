@@ -22,7 +22,7 @@ export const gitIn = (dir, ...args) => execFileSync(GIT, ['-c', 'user.email=t@t'
 
 export const putIn = (dir, rel, lines) => { mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); writeFileSync(path.join(dir, rel), `${lines.join('\n')}\n`); };
 
-export let template = null;
+let template = null;
 
 after(() => { if (template) rmSync(template.dir, { recursive: true, force: true }); });
 

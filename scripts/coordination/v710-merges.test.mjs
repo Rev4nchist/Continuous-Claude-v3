@@ -6,7 +6,7 @@ import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { CONFLICT_LINE, v710Check } from './v710-check.mjs';
 import { GIT } from './test-git.mjs';
-import { SRC, DIST, BUILD, makeRepo } from './v710-repo.mjs';
+import { TWENTY, SRC, DIST, BUILD, makeRepo } from './v710-repo.mjs';
 
 // ---- card v710-multi-merge: a GO head plus several merges of fork/main ----
 // How the chain can fail, and the test that catches it (written before the code):
