@@ -73,6 +73,8 @@ async function withOtherBoardWait<T>(run: () => Promise<T>): Promise<T> {
   const client = new pg.Client({ connectionString: need('AGENTIC_OS_DATABASE_URL') });
   await client.connect();
   try {
+    // As lane.mjs does once for each connection: without it the database refuses a change of a lane of another board (migration 0004).
+    await client.query(`SELECT set_config('lane.client_version', '2', false)`);
     await client.query(
       `INSERT INTO agentic_os.lane (id, title, track, state, priority, owner_session_id, claimed_at, lease_expires_at, fence, note, project_key)
        VALUES ($1, $2, 'harness', 'active', 50, $3::text, now(), now() + interval '60 minutes', 1, 'WAITS ON: seat GO', $4)`,
