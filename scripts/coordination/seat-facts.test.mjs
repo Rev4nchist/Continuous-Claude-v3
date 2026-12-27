@@ -682,12 +682,16 @@ test('T7g: a next commit is kept from a kept head too (GO, merge, next commit)',
 
 test('T8a: a control-plane or critical file in --next-files is refused with exit 3 and writes nothing', () => {
   const repo = makeRepo(); const e = makeEnv(repo);
-  for (const f of ['scripts/github/pre-pr.mjs', '.claude/hooks/src/my-guard.ts', 'scripts/github/review-router.mjs']) {
+  // From config-stricter on: on no config list. The code list of the review router (TRUST_BOUNDARY) holds them, and the band reads that list too.
+  // "X.TEST.mjs" is no test file for the band, so it is none here.
+  for (const f of ['scripts/github/pre-pr.mjs', '.claude/hooks/src/my-guard.ts', 'scripts/github/review-router.mjs', 'scripts/github/config-stricter.mjs', 'scripts/github/lib/cli-run2.mjs', 'scripts/github/ship-ask.mjs', 'scripts/github/land-decision.mjs', '.github/workflows/x.yml', 'Scripts\\GitHub\\ship-ask.mjs', 'scripts/github/lib/X.TEST.mjs']) {
     const r = go(e, repo.G, ['--next-files', f, '--next-max-lines', '5']);
     assert.equal(r.status, 3, `${f}: ${r.out}`);
     assert.match(r.out, /--allow-control-plane/);
   }
   assert.deepEqual(e.rows(), []);
+  const free = go(e, repo.G, ['--next-files', 'scripts/github/lib/cli-run2.test.mjs', '--next-max-lines', '5']);
+  assert.equal(free.status, 0, `a test file of the list is free, as in the band: ${free.out}`);
 });
 
 test('T8b: with --allow-control-plane the go row is written and says so', () => {
@@ -700,14 +704,16 @@ test('T8b: with --allow-control-plane the go row is written and says so', () => 
 });
 
 test('T8c: a next commit never covers a control-plane file, even when the go row allowed it', () => {
-  const repo = makeRepo(); const e = makeEnv(repo);
-  go(e, repo.G, ['--next-files', 'scripts/github/pre-pr.mjs', '--next-max-lines', '5', '--allow-control-plane']);
-  write(repo.dir, 'scripts/github/pre-pr.mjs', 'one\n');
-  const N = commit(repo.dir, 'touch pre-pr');
-  const r = checkGo(e, N);
-  assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /control-plane|critical/i);
-  assert.deepEqual(e.rowsOf('go-kept'), []);
+  for (const f of ['scripts/github/pre-pr.mjs', 'scripts/github/ship-ask.mjs']) { // the second one only through the code list of the review router
+    const repo = makeRepo(); const e = makeEnv(repo);
+    go(e, repo.G, ['--next-files', f, '--next-max-lines', '5', '--allow-control-plane']);
+    write(repo.dir, f, 'one\n');
+    const N = commit(repo.dir, `touch ${f}`);
+    const r = checkGo(e, N);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /control-plane|critical/i);
+    assert.deepEqual(e.rowsOf('go-kept'), []);
+  }
 });
 
 // ---------- T9: verify ----------

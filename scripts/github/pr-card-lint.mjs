@@ -171,12 +171,13 @@ const recommends = ({ card, facts }) => (mustHold(facts) && card.options.some((o
 
 /**
  * The text without the file names of the diff that read like a PR: "docs/PR_12.md" names a file. Only an exact name goes out, and L1 refuses every other file name. A name like
- * "12.md" stays in, because "PR 12.md" can mean the PR. So does a name with no ending, for example "PR12".
+ * "12.md" stays in, because "PR 12.md" can mean the PR. So does a name with no ending, for example "PR12", and a name with more characters behind it ("docs/PR_12.md-old").
  */
 function withoutPrNames(text, files) {
   const paths = files.flatMap((f) => [f.path, f.was].filter(Boolean));
   const names = new Set([...paths, ...paths.map((p) => p.split('/').pop())].filter((name) => /\.\w+$/.test(name) && bareOf(name).search(PR_REFERENCE) >= 0));
-  return [PATH_TOKEN, WORD].reduce((rest, token) => rest.replace(token, (word) => (names.has(word) ? ' file ' : word)), text);
+  const goesOn = (rest) => /^[\p{L}\p{M}\p{N}_@/+~-]/u.test(rest);
+  return [PATH_TOKEN, WORD].reduce((all, token) => all.replace(token, (word, at) => (names.has(word) && !goesOn(all.slice(at + word.length)) ? ' file ' : word)), text);
 }
 
 /** A listed id anywhere, or another PR in the agent's text. The title may name another PR: the builder wrote it and the card says so. */
