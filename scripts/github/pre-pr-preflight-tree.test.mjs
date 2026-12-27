@@ -11,11 +11,12 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
-import { defaultExecAsync, makeGit, runGate } from './pre-pr.mjs';
+import { defaultExecAsync, makeGit, runGate, runPreflight } from './pre-pr.mjs';
 import { TREE_CHECKS, treeCheckGates } from './lib/tree-checks.mjs';
 
 registerTempCleanup();
@@ -67,4 +68,31 @@ test('PT5: every listed script is in this repository', () => {
   const scripts = TREE_CHECKS.flatMap((c) => c.scripts);
   assert.equal(TREE_CHECKS.length, 14);
   assert.deepEqual(scripts.filter((s) => !existsSync(path.join(ROOT, s))), []);
+});
+
+/** A branch with a docs change only, on a main that holds a whole-tree check which fails. */
+function repoWithBrokenCheck() {
+  const root = treeWith({ 'scripts/ratchets/repo-shape.mjs': 'process.exit(1);\n', '.gitignore': '.claude/cache/\n', 'REVIEW.md': readFileSync(path.join(ROOT, 'REVIEW.md'), 'utf8') });
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-q', '-b', 'main'); git('add', '.'); git('commit', '-q', '-m', 'base'); git('checkout', '-q', '-b', 'feat/x');
+  writeFileSync(path.join(root, 'notes.md'), 'x\n'); git('add', '.'); git('commit', '-q', '-m', 'work'); git('commit', '-q', '--allow-empty', '-m', 'green');
+  const body = `## Evidence\n\nProof type: harness\n\nRED: \`x\` @ ${git('rev-parse', 'HEAD~1')}\n\`\`\`text\nred\n\`\`\`\n\nGREEN: \`x\` @ ${git('rev-parse', 'HEAD')}\n\`\`\`text\ngreen\n\`\`\`\n`;
+  return { root, body };
+}
+const preflightOf = ({ root, body }) => runPreflight({
+  root, bodyText: body, config: JSON.parse(readFileSync(path.join(ROOT, 'review-router.config.json'), 'utf8')), fetch: () => null, skipCr: true,
+  summaryCheck: () => ({ result: { step: 'summary', status: 'PASS', detail: 'stub', notes: [] } }),
+  envCheck: ({ gates }) => ({ fail: null, others: [], note: null, blocked: new Set(), gates }),
+});
+const treeRow = (pf) => pf.results.find((r) => r.step === 'gate:tree-repo-shape');
+
+test('PT6: the preflight runs a whole-tree check that the change does not touch, and its failure fails the preflight', async () => {
+  const pf = await preflightOf(repoWithBrokenCheck());
+  assert.equal(treeRow(pf)?.status, 'FAIL', pf.lines.join('\n'));
+  assert.equal(pf.ok, false);
+});
+
+test('PT7: after an earlier FAIL the whole-tree check is skipped', async () => {
+  const pf = await preflightOf({ ...repoWithBrokenCheck(), body: '' });
+  assert.equal(treeRow(pf)?.status, 'SKIP', pf.lines.join('\n'));
 });

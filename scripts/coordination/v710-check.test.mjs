@@ -466,6 +466,12 @@ function writeCounter(r, text) {
 const counted = (head, extra = {}) => ({ head, at: '2026-11-29T03:20:04Z', outcome: 'finished', newCode: true, complete: true, ...extra });
 const capLines = (res) => res.lines.filter((l) => /^STOP cap|^cap state not checked/.test(l));
 
+// Card faster-test-runs: the file is split in three, so the gate waits on the longest part and not on all rows one after the other.
+test('L13: the coordination list holds the three v710 test files', () => {
+  const text = readFileSync(PRE_PR, 'utf8');
+  for (const name of ['v710-check', 'v710-cap', 'v710-merges']) assert.ok(namesOf(text, 'COORDINATION_TESTS').includes(name), name);
+});
+
 test('L4: check 1 fails, the branch is at the cap and no CLI run finished with a PASS: a STOP line says the Open will be denied', () => {
   const { r, go, head } = conflictedMerge();
   try {

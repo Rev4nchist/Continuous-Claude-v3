@@ -167,6 +167,16 @@ test('MB10: a gate FAIL with no "not ok" line names the last test file in the ou
   assert.ok(!named.some((n) => /last test file/i.test(n)), 'a named failure adds no file hint');
 });
 
+// Card faster-test-runs: the error text of the 4th failed row was lost when the gate log was cut in the middle.
+test('MB12: the notes hold the error text of each failed row that they name, and stay bounded', () => {
+  const tap = (n, text) => Array.from({ length: n }, (_, i) => `not ok ${i + 1} - row ${i + 1}\n  ---\n  error: 'boom ${i + 1} ${text}'\n  ...`).join('\n');
+  const five = failNotes(tap(5, ''), 'C:/repo').filter((l) => l.startsWith('error: '));
+  assert.deepEqual(five.map((l) => /boom (\d+)/.exec(l)?.[1]), ['1', '2', '3', '4', '5'], five.join('\n'));
+  const many = failNotes(tap(40, 'x'.repeat(2000)), 'C:/repo').filter((l) => l.startsWith('error: '));
+  assert.equal(many.length, 10, 'one for each named row');
+  assert.ok(many.join('').length <= 5000, String(many.join('').length));
+});
+
 test('MB11: defaultOpenPr reads the owner and repo from https, scp and ssh:// urls, encodes the branch in the query, and throws when gh or the url fails', () => {
   const remote = (url) => (args) => (args[0] === 'remote' ? { status: 0, stdout: `${url}\n`, stderr: '' } : { status: 1, stdout: '', stderr: '' });
   const seen = [];
