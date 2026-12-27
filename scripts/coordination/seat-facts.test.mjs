@@ -682,12 +682,15 @@ test('T7g: a next commit is kept from a kept head too (GO, merge, next commit)',
 
 test('T8a: a control-plane or critical file in --next-files is refused with exit 3 and writes nothing', () => {
   const repo = makeRepo(); const e = makeEnv(repo);
-  for (const f of ['scripts/github/pre-pr.mjs', '.claude/hooks/src/my-guard.ts', 'scripts/github/review-router.mjs']) {
+  // The last five are on no config list: the code list of the review router (TRUST_BOUNDARY) holds them, and the band reads that list too.
+  for (const f of ['scripts/github/pre-pr.mjs', '.claude/hooks/src/my-guard.ts', 'scripts/github/review-router.mjs', 'scripts/github/config-stricter.mjs', 'scripts/github/lib/cli-run2.mjs', 'scripts/github/ship-ask.mjs', 'scripts/github/land-decision.mjs', '.github/workflows/x.yml']) {
     const r = go(e, repo.G, ['--next-files', f, '--next-max-lines', '5']);
     assert.equal(r.status, 3, `${f}: ${r.out}`);
     assert.match(r.out, /--allow-control-plane/);
   }
   assert.deepEqual(e.rows(), []);
+  const free = go(e, repo.G, ['--next-files', 'scripts/github/lib/cli-run2.test.mjs', '--next-max-lines', '5']);
+  assert.equal(free.status, 0, `a test file of the list is free, as in the band: ${free.out}`);
 });
 
 test('T8b: with --allow-control-plane the go row is written and says so', () => {

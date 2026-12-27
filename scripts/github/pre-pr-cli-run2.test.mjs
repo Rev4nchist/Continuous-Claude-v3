@@ -36,7 +36,7 @@
 //   a caller forgets to say that main is new, or another base counts as main                       -> RN30, RN31
 //   two runs of one branch start at the same time, and both start with no tap                      -> RN32
 //   the run refuses and ship-ask says that no question is needed, so no tap can come               -> RN30, RN33
-//   a run with a failed fetch finds out at the claim, after its gates took the slot                -> RN31
+//   a run with a failed fetch finds out at the claim, after its gates took the slot, also with --keep-going -> RN31
 //   a counter that is listed and cannot be opened reads as no run                                  -> RN28
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -493,6 +493,7 @@ test('RN25: each rule text that says that run 2 needs the tap also says what one
   for (const [name, text] of Object.entries(texts)) {
     assert.match(text, /\btaps?\b/, name);
     assert.match(text, /oneTap/, name);
+    assert.match(text, /did not get main from GitHub/, name);
   }
   const [flow] = /^### When oneTap is on\r?\n[\s\S]*?(?=^###? )/m.exec(read('.claude', 'rules-ondemand', 'pr-review-loop.md')) ?? [''];
   assert.match(flow, /run 2/, 'the ship flow says it too');
@@ -671,7 +672,7 @@ test('RN31: preflight, the check before the lock and the full run count main as 
   const { counter } = crPaths(repo.dir, 'feat/x');
   mkdirSync(path.dirname(counter), { recursive: true });
   const [good, bad] = [() => ({ state: 'ok' }), () => ({ state: 'failed', detail: 'timed out' })];
-  for (const [name, tap, starts, over] of [['the fetch failed', false, false, { fetch: bad }], ['another base', false, false, { fetch: good, base: 'release' }], ['the fetch failed, with the tap', true, true, { fetch: bad }], ['a good fetch of main', false, true, { fetch: good }]]) {
+  for (const [name, tap, starts, over] of [['the fetch failed', false, false, { fetch: bad }], ['another base', false, false, { fetch: good, base: 'release' }], ['the fetch failed, with the tap', true, true, { fetch: bad }], ['a good fetch of main', false, true, { fetch: good }]].flatMap(([name, tap, starts, over]) => [false, true].map((keepGoing) => [`${name}, keepGoing ${keepGoing}`, tap, starts, { ...over, keepGoing }]))) {
     writeFileSync(counter, JSON.stringify({ branch: BRANCH, runs: [{ head: '1'.repeat(40), at: '2026-11-22T00:00:00.000Z', outcome: 'finished', complete: true, newCode: true }] }));
     rmSync(path.join(repo.dir, '.claude', 'cache', 'e2e'), { recursive: true, force: true }); // the saved review of the case before
     freshStore();
@@ -680,6 +681,8 @@ test('RN31: preflight, the check before the lock and the full run count main as 
     const stop = run.result.results.find((r) => r.step === 'coderabbit:run2');
     assert.deepEqual([stop?.status, crStep(run).status, run.crCalls.length], starts ? [undefined, 'PASS', 1] : ['FAIL', 'SKIP', 0], `${name}: ${run.result.lines.join('\n')}`);
     if (!starts) assert.match(stop.detail, STALE, name);
+    const gates = run.result.results.filter((r) => r.step.startsWith('gate:')).map((r) => r.status);
+    assert.ok(gates.length > 0 && gates.every((s) => s === (starts ? 'PASS' : 'SKIP')), `${name}: the gates are ${gates}`);
   }
 });
 
