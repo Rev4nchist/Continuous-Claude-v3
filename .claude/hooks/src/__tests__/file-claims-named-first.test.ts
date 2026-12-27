@@ -106,6 +106,19 @@ describe('W1: the work does not grow with the claims for a command that names no
     const one = await workWith(1);
     expect(await workWith(200)).toBe(one);
   });
+
+  // The rows above count no work at all, which a guard that stops early also shows. This row has work to count.
+  it('a command that names one claim spells that claim only', async () => {
+    const workWith = async (n: number): Promise<number> => {
+      seen.held = Array.from({ length: n }, (_, i) => claim(`src/held-${i}.ts`));
+      seen.work = 0;
+      expect(reason(await run('Bash', 'rm src/held-0.ts'))).toContain('src/held-0.ts');
+      return seen.work;
+    };
+    const one = await workWith(1);
+    expect(one).toBeGreaterThan(0);
+    expect(await workWith(200)).toBe(one);
+  });
 });
 
 describe('G1: a command that names a claimed file is still denied', () => {
@@ -149,5 +162,31 @@ describe('G2: the deny names the first claim in order', () => {
     seen.held = [claim('src/a.ts'), claim('src/b.ts')];
     const text = reason(await run('Bash', 'rm src/b.ts src/a.ts'));
     expect(text).toContain('src/a.ts');
+  });
+
+  it('the first claim in order is not named', async () => {
+    seen.held = [claim('src/a.ts'), claim('src/b.ts')];
+    expect(reason(await run('Bash', 'rm src/b.ts'))).toContain('src/b.ts');
+  });
+});
+
+describe('G3: no claim is lost by how its name folds or ends', () => {
+  // toLowerCase writes a capital sigma at the end of a word as another letter, by what stands around it. Only a file
+  // system that keeps case denies the second command without the filter, so the platform is set for this row.
+  it('a name that ends in a Greek capital sigma, on a file system that keeps case', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+    try {
+      seen.held = [claim('src/\u0391\u03a3')];
+      expect(reason(await run('Bash', 'rm src/\u0391\u03a3'))).toContain('src/\u0391\u03a3');
+      expect(reason(await run('Bash', 'rm src/\u0391\u03a3`true`'))).toContain('src/\u0391\u03a3');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  it('a stored key that ends in a dot segment', async () => {
+    seen.held = [claim('src/sub/..')];
+    expect(reason(await run('Bash', 'rm -rf src'))).toContain('src/sub/..');
   });
 });
