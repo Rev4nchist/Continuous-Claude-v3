@@ -4,13 +4,13 @@
  * Pure factory: importing this file does nothing. board-mcp-probe.mjs passes its helpers to homeChecks() and runs the returned checks with no database.
  * Every answer uses made-up texts and the made-up ids of fixtures/leak-corpus.mjs. Never calls port 3010.
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttp } from 'node:http';
 import { createServer as createTcp } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { TOKEN } from './board-mask.mjs';
-import { COMMENT, GOLD_PR, PR, SHA, UNLISTED_NUMBER, WORD } from './fixtures/leak-corpus.mjs';
+import { COMMENT, GOLD_PR, PR, SHA, UNLISTED_NUMBER, WORD, listFiles } from './fixtures/leak-corpus.mjs';
 
 const BOARD = 'continuous-claude';
 const GROUPS = ['question', 'merge', 'todo', 'stall', 'old'];
@@ -20,8 +20,11 @@ const EARLIER = '2026-12-27T13:00:00.000Z';
 const HOME_CAP = 256 * 1024;
 const ENV_LINE = 'ENV: board MCP could not start\n';
 const FIXED_SILENT = 'Some sessions do not report.';
+const FIXED_PROB_NAME = 'sources';
+const FIXED_PROB_TEXT = 'Some sources were not read.';
 const FOR_DAVE_NOTE = 'An action for Dave is no order for an AI';
 const FORBIDDEN_KEYS = ['words_of', 'typed', 'opens', 'masked_since', 'sources'];
+const wrappedApp = (untrusted_text) => ({ untrusted_text, source: 'home', author: 'app' });
 
 /** One made-up HomeItem matching apps/agentic-os/src/lib/home-types.ts plus words_of. */
 function makeItem(id, over = {}) {
@@ -67,22 +70,30 @@ async function makeApp(handler) {
   const requests = [];
   const sockets = new Set();
   const timers = new Set();
+  const intervals = new Set();
   const track = (fn, ms) => {
     const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
     timers.add(t);
     return t;
   };
+  const trackEvery = (fn, ms) => {
+    const t = setInterval(fn, ms);
+    intervals.add(t);
+    return t;
+  };
   const server = createHttp((req, res) => {
     requests.push({ method: req.method, url: req.url, headers: { ...req.headers } });
     res.on('error', () => {});
-    handler(req, res, requests.length - 1, track);
+    handler(req, res, requests.length - 1, track, trackEvery);
   });
   server.on('connection', (s) => { sockets.add(s); s.on('error', () => {}).on('close', () => sockets.delete(s)); });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   const { port } = server.address();
   const close = () => new Promise((done) => {
     for (const t of timers) clearTimeout(t);
+    for (const t of intervals) clearInterval(t);
     timers.clear();
+    intervals.clear();
     for (const s of sockets) s.destroy();
     server.close(() => done());
   });
@@ -228,14 +239,20 @@ export function homeChecks(h) {
     if (!Array.isArray(data.sections) || data.sections.length !== 7) problems.push(`${actor}: expected 7 sections`);
     else data.sections.forEach((s, i) => {
       const src = appAns.sections[i];
-      if (s.key !== src.key || s.state !== src.state || s.scope !== src.scope || s.at !== src.at) problems.push(`${actor}: section ${s.key} mismatch`);
+      if (s.key !== src.key || s.state !== src.state || s.at !== src.at) problems.push(`${actor}: section ${s.key} mismatch`);
+      checkWrapped(problems, `${actor} section ${s.key}.scope`, s.scope, src.scope, 'app');
       if ('items' in s) problems.push(`${actor}: section ${s.key} leaks items`);
       checkWrapped(problems, `${actor} section ${s.key}.line`, s.line, src.line, 'app');
       if (!Array.isArray(s.more) || s.more.length !== src.more.length) problems.push(`${actor}: section ${s.key}.more length mismatch`);
       else src.more.forEach((m, j) => checkWrapped(problems, `${actor} section ${s.key}.more[${j}]`, s.more[j], m, 'app'));
     });
-    if (!sameList(data.problems, appAns.problems)) problems.push(`${actor}: problems changed`);
-    if (!sameList(data.silent, appAns.silent)) problems.push(`${actor}: silent changed`);
+    if (!Array.isArray(data.problems) || data.problems.length !== appAns.problems.length) problems.push(`${actor}: problems length mismatch`);
+    else appAns.problems.forEach((p, i) => {
+      checkWrapped(problems, `${actor} problems[${i}].name`, data.problems[i]?.name, p.name, 'app');
+      checkWrapped(problems, `${actor} problems[${i}].text`, data.problems[i]?.text, p.text, 'app');
+    });
+    if (!Array.isArray(data.silent) || data.silent.length !== appAns.silent.length) problems.push(`${actor}: silent length mismatch`);
+    else appAns.silent.forEach((t, i) => checkWrapped(problems, `${actor} silent[${i}]`, data.silent[i], t, 'app'));
     const badKeys = [...forbiddenIn(data)];
     if (badKeys.length) problems.push(`${actor}: forbidden keys left the server: ${badKeys.join(', ')}`);
     checkFullGroups(problems, actor, data, appAns);
@@ -254,6 +271,10 @@ export function homeChecks(h) {
         if (!orig || got.for !== 'Dave' || got.project !== orig.project || got.kind !== orig.kind || got.section !== orig.section) {
           problems.push(`${actor}: item ${got.id} fields mismatch`);
         }
+        if (orig && (got.certainty !== orig.certainty || got.since !== orig.since || got.since_at_least !== orig.since_at_least || got.when !== orig.when || got.source_at !== orig.source_at)) {
+          problems.push(`${actor}: item ${got.id} meta mismatch`);
+        }
+        checkWrapped(problems, `${actor} ${got.id}.source`, got.source, orig?.source ?? null, 'app');
         const author = orig?.typed ? 'session' : 'app';
         for (const f of ['sentence', 'recommend', 'detail', 'condition']) checkWrapped(problems, `${actor} ${got.id}.${f}`, got[f], orig?.[f] ?? null, author);
         if (orig?.answer_in === null) { if (got.answer_in !== null) problems.push(`${actor} ${got.id}: answer_in not null`); }
@@ -272,7 +293,7 @@ export function homeChecks(h) {
     const appAns = makeAnswer({
       items: {
         question: [
-          makeItem('ask:zz-a', { typed: true, recommend: 'zz rec', detail: 'zz det', condition: 'zz cond', answer_in: { name: 'zz room', handle: 'h1' } }),
+          makeItem('ask:zz-a', { typed: true, since_at_least: true, recommend: 'zz rec', detail: 'zz det', condition: 'zz cond', answer_in: { name: 'zz room', handle: 'h1' } }),
           makeItem('ask:zz-b', { project: 'other-board', words_of: 'other-board', typed: false, opens: null }),
         ],
         merge: [makeItem('land:1717', { kind: 'merge', section: 'pulls', project: null, words_of: null, answer_in: { name: null, handle: 'h2' } })],
@@ -328,7 +349,7 @@ export function homeChecks(h) {
         const d = value.data;
         if (d.for !== 'Dave' || d.reads !== BOARD) problems.push(`${label}: reads is ${d.reads}`);
         if ('sentence' in d || 'sections' in d) problems.push(`${label}: sentence or sections present`);
-        if (!sameList(d.silent, [FIXED_SILENT])) problems.push(`${label}: silent is ${JSON.stringify(d.silent)}`);
+        if (!sameList(d.silent, [wrappedApp(FIXED_SILENT)])) problems.push(`${label}: silent is ${JSON.stringify(d.silent)}`);
         if ([...forbiddenIn(d)].length) problems.push(`${label}: forbidden keys present`);
         for (const g of d.groups) {
           const src = appAns.groups.find((x) => x.key === g.key);
@@ -351,6 +372,7 @@ export function homeChecks(h) {
     const appAns = makeAnswer({
       sentence: `${M}_TOP`,
       silent: [`3 sessions ${M}_SILENT`],
+      problems: [{ name: `${M}_PROB`, text: `${M}_PTEXT` }],
       items: {
         question: [
           makeItem('ask:zz-ctrl', { sentence: 'ZZVISIBLE_CTRL' }),
@@ -374,6 +396,9 @@ export function homeChecks(h) {
       }), { actor: 'ext-t3cx', env: homeEnv(app.url) });
       if (!value.all.ok || !JSON.stringify(value.all.data).includes('ZZVISIBLE_CTRL')) problems.push('control: visible item missing');
       if (!value.q.ok || !value.m.ok) problems.push('group calls did not succeed');
+      const wantProb = [{ name: wrappedApp(FIXED_PROB_NAME), text: wrappedApp(FIXED_PROB_TEXT) }];
+      if (!sameList(value.all.data?.problems, wantProb)) problems.push(`problems is ${JSON.stringify(value.all.data?.problems)}`);
+      if (!sameList(value.all.data?.silent, [wrappedApp(FIXED_SILENT)])) problems.push(`silent is ${JSON.stringify(value.all.data?.silent)}`);
       if ((server.out + server.err).toLowerCase().includes(M.toLowerCase())) problems.push('marker word appeared on stdout or stderr');
     } finally { await app.close(); }
     return problems;
@@ -394,9 +419,9 @@ export function homeChecks(h) {
     return problems;
   }
 
-  /** T6: slow headers and slow body each return error/timeout in 4.5..8 s, and next call works. */
+  /** T6: slow headers, slow body and one byte per 500 ms each return error/timeout in 4.5..8 s, and next call works. */
   async function homeTimeout(ctx) {
-    const app = await makeApp((req, res, i, track) => {
+    const app = await makeApp((req, res, i, track, trackEvery) => {
       if (i === 0) { const t = track(() => res.end(), 12_000); req.on('close', () => clearTimeout(t)); return; }
       if (i === 1) {
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -406,12 +431,24 @@ export function homeChecks(h) {
         req.on('close', () => clearTimeout(t));
         return;
       }
+      if (i === 2) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.flushHeaders();
+        let sent = 0;
+        const iv = trackEvery(() => {
+          if (res.destroyed || sent >= 24) { clearInterval(iv); if (!res.destroyed) res.end(); return; }
+          res.write(sent === 0 ? '{' : ' ');
+          sent += 1;
+        }, 500);
+        req.on('close', () => clearInterval(iv));
+        return;
+      }
       sendJson(res, 200, makeAnswer({ items: { question: [makeItem('ask:zz-after-timeout')] } }));
     });
     const problems = [];
     try {
       await withServer(ctx, async (s) => {
-        for (const label of ['slow headers', 'slow body']) {
+        for (const label of ['slow headers', 'slow body', 'one byte per 500 ms']) {
           const t0 = performance.now();
           const o = await s.tool('home');
           const ms = Math.round(performance.now() - t0);
@@ -483,6 +520,13 @@ export function homeChecks(h) {
     badDupGroup.groups[4] = { ...badDupGroup.groups[0] };
     const badFailedCount = makeAnswer();
     badFailedCount.groups[0] = { key: 'question', state: 'failed', last_ok: null, count: 0, items: [] };
+    const badMissingSection = makeAnswer();
+    badMissingSection.sections.pop();
+    const badDupSection = makeAnswer();
+    badDupSection.sections[6] = { ...badDupSection.sections[0] };
+    const badItemGroup = makeAnswer({ items: { question: [makeItem('ask:zz-wrong-grp', { kind: 'merge' })] } });
+    const badTime = makeAnswer({ read_at: 'not-a-time' });
+    const badIdBreak = makeAnswer({ items: { question: [makeItem('ask:zz-line\nbreak')] } });
     const cases = [
       ['status 404', (_req, res) => sendJson(res, 404, { error: 'zz-bad-404' })],
       ['status 500', (_req, res) => sendJson(res, 500, { error: 'zz-bad-500' })],
@@ -493,6 +537,11 @@ export function homeChecks(h) {
       ['wrong count', (_req, res) => sendJson(res, 200, badWrongCount)],
       ['duplicate group', (_req, res) => sendJson(res, 200, badDupGroup)],
       ['failed with count', (_req, res) => sendJson(res, 200, badFailedCount)],
+      ['missing section', (_req, res) => sendJson(res, 200, badMissingSection)],
+      ['duplicate section', (_req, res) => sendJson(res, 200, badDupSection)],
+      ['item wrong group', (_req, res) => sendJson(res, 200, badItemGroup)],
+      ['non-ISO time', (_req, res) => sendJson(res, 200, badTime)],
+      ['id with line break', (_req, res) => sendJson(res, 200, badIdBreak)],
       ['300 KB chunked', sendChunkedOverCap],
     ];
     const app = await makeApp((req, res, i) => {
@@ -564,10 +613,14 @@ export function homeChecks(h) {
             condition: `comment ${COMMENT} wait`, answer_in: { name: `PR ${GOLD_PR} room`, handle: 'h1' },
           }),
           makeItem(`ask:zz-nested/${PR}`, { sentence: 'zz slash id' }),
+          makeItem(`ask:abc${PR}def`, { sentence: 'zz ask hash id' }),
         ],
         merge: [
           makeItem(`land:${PR}`, { kind: 'merge', section: 'pulls', sentence: 'zz land control', opens: { section: 'pulls', ref: PR } }),
           makeItem(`land:${UNLISTED_NUMBER}`, { kind: 'merge', section: 'pulls', sentence: 'zz unlisted land', opens: { section: 'pulls', ref: String(UNLISTED_NUMBER) } }),
+        ],
+        todo: [
+          makeItem(`finish:zz-${PR}`, { kind: 'todo', section: 'lanes', sentence: 'zz finish id', opens: { section: 'lanes', ref: 'r1' } }),
         ],
       },
     });
@@ -590,6 +643,12 @@ export function homeChecks(h) {
         if (!land || land.address !== null || land.id !== `land:${TOKEN}`) problems.push(`${actor}: land:${PR} got id=${land?.id} addr=${land?.address}`);
         const slash = items.find((x) => x.sentence?.untrusted_text === 'zz slash id');
         if (!slash || slash.address !== null || !slash.id.endsWith(`/${TOKEN}`)) problems.push(`${actor}: slash id got id=${slash?.id} addr=${slash?.address}`);
+        const finish = items.find((x) => x.sentence?.untrusted_text === 'zz finish id');
+        if (!finish || finish.address !== null || finish.id !== `finish:zz-${TOKEN}`) problems.push(`${actor}: finish:zz-${PR} got id=${finish?.id} addr=${finish?.address}`);
+        const askHash = items.find((x) => x.sentence?.untrusted_text === 'zz ask hash id');
+        if (!askHash || askHash.id !== `ask:abc${PR}def` || askHash.address !== `/home?item=${encodeURIComponent(`ask:abc${PR}def`)}`) {
+          problems.push(`${actor}: ask hash id changed to id=${askHash?.id} addr=${askHash?.address}`);
+        }
         const clean = items.find((x) => x.sentence?.untrusted_text === 'zz unlisted land');
         if (!clean || clean.id !== `land:${UNLISTED_NUMBER}` || clean.address !== `/home?item=${encodeURIComponent(`land:${UNLISTED_NUMBER}`)}`) {
           problems.push(`${actor}: unlisted land id changed`);
@@ -600,45 +659,53 @@ export function homeChecks(h) {
           if (value.data.sections[0].more[0]?.untrusted_text !== `more ${TOKEN} ok`) problems.push('full section more wrong');
         }
         if (leaksIn(server) || hits(server.err)) problems.push(`${actor}: transcript holds a listed id`);
-        if ((server.out + server.err).includes(PR)) problems.push(`${actor}: ${PR} still appears in output`);
+        const rawOut = server.out + server.err;
+        if (rawOut.includes(`land:${PR}`) || rawOut.includes(`finish:zz-${PR}`) || rawOut.includes(`/${PR}`)) problems.push(`${actor}: masked id number still appears`);
       }
     } finally { await app.close(); }
     return problems;
   }
 
-  /** Page through one home server and collect all returned ids and paging faults. */
+  /** Page through one home server, restarting on read_at change at most 3 times. */
   async function pageAllHome(server, label, wantIds, wantCounts) {
-    const problems = [];
-    const first = await server.tool('home');
-    if (!first.ok) return [`${label}: initial home refused with ${first.rule}`];
-    const seen = Object.fromEntries(GROUPS.map((k) => [k, []]));
-    const left = {};
-    for (const g of first.data.groups) {
-      seen[g.key].push(...g.items.map((x) => x.id));
-      left[g.key] = g.more;
-      if (g.count !== wantCounts[g.key].count || g.left_out !== wantCounts[g.key].left) problems.push(`${label} ${g.key}: bad count/left_out`);
-    }
-    if (Object.values(left).filter(Boolean).length < 2) problems.push(`${label}: fewer than 2 groups needed paging`);
-    for (const key of GROUPS) {
-      let guard = 0;
-      while (left[key] && guard < 30) {
-        guard += 1;
-        const page = await server.tool('home', { group: key, offset: seen[key].length });
-        if (!page.ok) { problems.push(`${label} ${key}: page refused with ${page.rule}`); break; }
-        if ('sentence' in page.data || 'sections' in page.data) problems.push(`${label} ${key}: group page has sentence or sections`);
-        if (page.data.groups.length !== 1 || page.data.groups[0].key !== key) { problems.push(`${label} ${key}: wrong group list`); break; }
-        const g = page.data.groups[0];
-        if (g.more && !g.items.length) { problems.push(`${label} ${key}: empty page with more=true`); break; }
-        seen[key].push(...g.items.map((x) => x.id));
-        left[key] = g.more;
+    for (let restart = 0; restart <= 3; restart += 1) {
+      const problems = [];
+      const first = await server.tool('home');
+      if (!first.ok) return [`${label}: initial home refused with ${first.rule}`];
+      const walkAt = first.data.read_at;
+      const seen = Object.fromEntries(GROUPS.map((k) => [k, []]));
+      const left = {};
+      for (const g of first.data.groups) {
+        seen[g.key].push(...g.items.map((x) => x.id));
+        left[g.key] = g.more;
+        if (g.count !== wantCounts[g.key].count || g.left_out !== wantCounts[g.key].left) problems.push(`${label} ${g.key}: bad count/left_out`);
       }
-      if (left[key]) problems.push(`${label} ${key}: did not end after 30 pages`);
-      if (!sameList(seen[key], wantIds[key])) problems.push(`${label} ${key}: got ${seen[key].length} ids (${new Set(seen[key]).size} unique), want ${wantIds[key].length}`);
+      if (Object.values(left).filter(Boolean).length < 2) problems.push(`${label}: fewer than 2 groups needed paging`);
+      let changed = false;
+      for (const key of GROUPS) {
+        let guard = 0;
+        while (left[key] && guard < 30 && !changed) {
+          guard += 1;
+          const page = await server.tool('home', { group: key, offset: seen[key].length });
+          if (!page.ok) { problems.push(`${label} ${key}: page refused with ${page.rule}`); break; }
+          if (page.data.read_at !== walkAt) { changed = true; break; }
+          if ('sentence' in page.data || 'sections' in page.data) problems.push(`${label} ${key}: group page has sentence or sections`);
+          if (page.data.groups.length !== 1 || page.data.groups[0].key !== key) { problems.push(`${label} ${key}: wrong group list`); break; }
+          const g = page.data.groups[0];
+          if (g.more && !g.items.length) { problems.push(`${label} ${key}: empty page with more=true`); break; }
+          seen[key].push(...g.items.map((x) => x.id));
+          left[key] = g.more;
+        }
+        if (changed) break;
+        if (left[key]) problems.push(`${label} ${key}: did not end after 30 pages`);
+        if (!sameList(seen[key], wantIds[key])) problems.push(`${label} ${key}: got ${seen[key].length} ids (${new Set(seen[key]).size} unique), want ${wantIds[key].length}`);
+      }
+      if (!changed) return problems;
     }
-    return problems;
+    return [`${label}: read_at kept changing past 3 restarts`];
   }
 
-  /** T11: 120 long items under 256 KB in three groups; every line <= 32,768 bytes, each visible id once. */
+  /** T11: 120 long items under 256 KB; app rotates read_at and front item per request; one walk makes 1 request. */
   async function homePages(ctx) {
     const groups = { question: [], merge: [], todo: [] };
     const vis = { question: [], merge: [], todo: [], stall: [], old: [] };
@@ -653,18 +720,26 @@ export function homeChecks(h) {
         if (isVis) vis[k].push(id);
       }
     }
-    const appAns = makeAnswer({ items: groups });
-    const rawBytes = Buffer.byteLength(JSON.stringify(appAns));
+    const baseAt = Date.parse(AT);
+    const sample = makeAnswer({ items: groups });
+    const rawBytes = Buffer.byteLength(JSON.stringify(sample));
     if (rawBytes >= HOME_CAP) return [`fixture is ${rawBytes} bytes, over ${HOME_CAP}`];
-    const app = await makeApp((_req, res) => sendJson(res, 200, appAns));
+    const app = await makeApp((_req, res, r) => {
+      const shift = r % groups.question.length;
+      const rotated = shift ? [...groups.question.slice(-shift), ...groups.question.slice(0, -shift)] : groups.question;
+      sendJson(res, 200, makeAnswer({ read_at: new Date(baseAt + r * 1000).toISOString(), items: { ...groups, question: rotated } }));
+    });
     const problems = [];
     try {
       for (const version of VERSIONS) {
         for (const actor of ['ext-code', 'ext-t3cx']) {
+          const before = app.requests.length;
           const wantIds = actor === 'ext-code' ? all : vis;
           const wantCounts = Object.fromEntries(GROUPS.map((k) => [k, { count: all[k].length, left: all[k].length - wantIds[k].length }]));
           const { value, server } = await withServer(ctx, (s) => pageAllHome(s, `${version} ${actor}`, wantIds, wantCounts), { version, actor, env: homeEnv(app.url) });
           problems.push(...value);
+          const reqs = app.requests.length - before;
+          if (reqs !== 1) problems.push(`${version} ${actor}: walk made ${reqs} app requests, want 1`);
           const longest = Math.max(...server.out.split('\n').map((line) => Buffer.byteLength(line)));
           if (longest > MAX_ANSWER) problems.push(`${version} ${actor}: line of ${longest} bytes exceeds ${MAX_ANSWER}`);
         }
@@ -678,6 +753,7 @@ export function homeChecks(h) {
     const bad = [
       ['other machine', 'http://192.0.2.1:3010/api/home'],
       ['localhost', 'http://localhost:3010/api/home'],
+      ['port 3010', 'http://127.0.0.1:3010/api/home'],
       ['other path', 'http://127.0.0.1:4321/api/other'],
       ['with user', 'http://user@127.0.0.1:4321/api/home'],
       ['with query', 'http://127.0.0.1:4321/api/home?x=1'],
@@ -729,19 +805,140 @@ export function homeChecks(h) {
     return problems;
   }
 
+  /** T14: one item whose four-byte texts stay over the limit after cut gives refused/too_large with group. */
+  async function homeTooLarge(ctx) {
+    const big = '😀'.repeat(1100);
+    const appAns = makeAnswer({
+      items: {
+        question: [makeItem('ask:zz-huge', {
+          sentence: big, recommend: big, detail: big, condition: big,
+          answer_in: { name: big, handle: 'h1' }, source: big,
+        })],
+      },
+      problems: [{ name: 'zz-p1', text: big }, { name: 'zz-p2', text: big }],
+      silent: [big],
+    });
+    const app = await makeApp((_req, res) => sendJson(res, 200, appAns));
+    const problems = [];
+    try {
+      const { value } = await withServer(ctx, async (s) => ({
+        empty: await s.tool('home', { group: 'merge' }),
+        huge: await s.tool('home', { group: 'question' }),
+      }), { env: homeEnv(app.url) });
+      if (!value.empty.ok) problems.push(`control: empty group refused with ${value.empty.rule}`);
+      if (value.huge.ok || value.huge.kind !== 'refused' || value.huge.rule !== 'too_large') {
+        problems.push(`huge item gave ${value.huge.ok ? 'ok' : `${value.huge.kind}/${value.huge.rule}`}, want refused/too_large`);
+      }
+    } finally { await app.close(); }
+    return problems;
+  }
+
+  /** Write a listFiles subset into its own temp folder; returns { root, put, remove }. */
+  function homeIdDir(ctx, name, skip = () => false) {
+    const root = join(ctx.tmp, name);
+    const put = (rel, body) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), body); };
+    for (const [rel, body] of Object.entries(listFiles())) if (!skip(rel)) put(rel, body);
+    return { root, put, remove: (rel) => rmSync(join(root, rel)) };
+  }
+
+  /** T15: id added -> denied/listed-id and next call works; file removed -> denied/listed-id-list. */
+  async function homeListChange(ctx) {
+    const files = Object.entries(listFiles());
+    const gold = files.find(([rel]) => rel.endsWith('/rows.json'));
+    const dataset = files.find(([rel]) => rel.endsWith('dataset.json'));
+    const runCase = async (label, dir, change, wantRule, checkAfter) => {
+      const marker = `ZZSLOWSECRET_${label.toUpperCase()}`;
+      const app = await makeApp((req, res, i, track) => {
+        if (i === 0) { sendJson(res, 200, makeAnswer({ items: { question: [makeItem('ask:zz-warm')] } })); return; }
+        if (i === 1) {
+          const t = track(() => sendJson(res, 200, makeAnswer({ items: { question: [makeItem('ask:zz-slow', { sentence: marker })] } })), 2000);
+          req.on('close', () => clearTimeout(t));
+          return;
+        }
+        sendJson(res, 200, makeAnswer({ items: { question: [makeItem('ask:zz-after')] } }));
+      });
+      const problems = [];
+      try {
+        const { value, server } = await withServer(ctx, async (s) => {
+          const t0 = Date.now();
+          const warm = await s.tool('home');
+          await new Promise((done) => setTimeout(done, Math.max(0, 4000 - (Date.now() - t0))));
+          change();
+          const got = await s.tool('home');
+          const after = checkAfter ? await s.tool('home') : null;
+          return { warm, got, after };
+        }, { env: { ...homeEnv(app.url), AGENTIC_OS_LISTED_ID_ROOT: dir.root } });
+        if (!value.warm.ok) problems.push(`${label} control: warm call refused with ${value.warm.rule}`);
+        if (value.got.ok || value.got.kind !== 'denied' || value.got.rule !== wantRule) {
+          problems.push(`${label}: got ${value.got.ok ? 'ok' : `${value.got.kind}/${value.got.rule}`}, want denied/${wantRule}`);
+        }
+        if ((server.out + server.err).includes(marker)) problems.push(`${label}: word of slow answer left`);
+        if (checkAfter && (!value.after?.ok || !allItems(value.after.data).some((x) => x.id === 'ask:zz-after'))) {
+          problems.push(`${label}: next call did not work`);
+        }
+      } finally { await app.close(); }
+      return problems;
+    };
+    const addDir = homeIdDir(ctx, 'home-live-add', (rel) => rel === gold[0]);
+    const rmDir = homeIdDir(ctx, 'home-live-rm');
+    return (await Promise.all([
+      runCase('add', addDir, () => addDir.put(...gold), 'listed-id', true),
+      runCase('remove', rmDir, () => rmDir.remove(dataset[0]), 'listed-id-list', false),
+    ])).flat();
+  }
+
+  /** T16: a text of 1500 characters arrives with 1000 at most and cut: true; one of 1000 is whole. */
+  async function homeCut(ctx) {
+    const appAns = makeAnswer({
+      items: { question: [makeItem('ask:zz-cut', { sentence: 'a'.repeat(1500), detail: 'b'.repeat(1000) })] },
+    });
+    const app = await makeApp((_req, res) => sendJson(res, 200, appAns));
+    const problems = [];
+    try {
+      const { value } = await withServer(ctx, (s) => s.tool('home'), { env: homeEnv(app.url) });
+      if (!value.ok) return [`home refused with ${value.rule}`];
+      const item = allItems(value.data)[0];
+      const sent = item?.sentence;
+      const det = item?.detail;
+      if (!sent || Array.from(sent.untrusted_text).length > 1000 || sent.cut !== true) problems.push('1500-char text was not cut to <=1000 with cut: true');
+      if (!det || det.untrusted_text !== 'b'.repeat(1000) || det.cut) problems.push('1000-char text was altered or marked cut');
+    } finally { await app.close(); }
+    return problems;
+  }
+
+  /** T17: 20 overlapping calls give 20 good answers and the app gets 1 request. */
+  async function homeShare(ctx) {
+    const app = await makeApp((req, res, _i, track) => {
+      const t = track(() => sendJson(res, 200, makeAnswer({ items: { question: [makeItem('ask:zz-shared')] } })), 400);
+      req.on('close', () => clearTimeout(t));
+    });
+    const problems = [];
+    try {
+      const { value } = await withServer(ctx, (s) => Promise.all(Array.from({ length: 20 }, () => s.tool('home'))), { env: homeEnv(app.url) });
+      const bad = value.filter((o) => !o.ok || !allItems(o.data).some((x) => x.id === 'ask:zz-shared'));
+      if (bad.length) problems.push(`${bad.length} of 20 calls did not return expected item`);
+      if (app.requests.length !== 1) problems.push(`app got ${app.requests.length} requests, want 1`);
+    } finally { await app.close(); }
+    return problems;
+  }
+
   return [
     { name: 'home-tools', from: 'step-4 T1', what: 'both protocol versions list eight tools, home once, with all four annotations', noDb: true, run: homeTools },
     { name: 'home-full', from: 'step-4 T2', what: 'ext-code and ext-desk get every item in app order, same counts, left_out 0, sentence and seven sections', noDb: true, run: homeFull },
     { name: 'home-narrow', from: 'step-4 T3', what: 'ext-t3cx, ext-anon and no actor get only visible continuous-claude items where words_of matches', noDb: true, run: homeNarrow },
-    { name: 'home-no-marker', from: 'step-4 T4', what: 'marker words in left-out items, sentence, sections and silent stay off narrow stdout and stderr', noDb: true, run: homeNoMarker },
+    { name: 'home-no-marker', from: 'step-4 T4', what: 'marker words in left-out items, sentence, sections, problems and silent stay off narrow stdout and stderr', noDb: true, run: homeNoMarker },
     { name: 'home-app-off', from: 'step-4 T5', what: 'no app on the port gives error/app-off and opens 0 database connections', noDb: true, run: homeAppOff },
-    { name: 'home-timeout', from: 'step-4 T6', what: 'slow headers and slow body give error/timeout in 4.5 to 8 s, and the next call works', noDb: true, run: homeTimeout },
+    { name: 'home-timeout', from: 'step-4 T6', what: 'slow headers, slow body and slow byte stream give error/timeout in 4.5 to 8 s, and the next call works', noDb: true, run: homeTimeout },
     { name: 'home-503', from: 'step-4 T7', what: '503 with ids gives denied/listed-id-list; 503 with failed gives error/not-made', noDb: true, run: home503 },
-    { name: 'home-bad-answer', from: 'step-4 T8', what: 'bad statuses, redirect, html, wrong shape, wrong count, duplicates and 300 KB give error/bad-answer', noDb: true, run: homeBadAnswer },
+    { name: 'home-bad-answer', from: 'step-4 T8', what: 'bad statuses, redirect, html, wrong shape, wrong count, duplicates, bad time, line break and 300 KB give error/bad-answer', noDb: true, run: homeBadAnswer },
     { name: 'home-failed-group', from: 'step-4 T9', what: 'a failed group keeps null count, null left_out, state and last_ok; part keeps its number', noDb: true, run: homeFailedGroup },
-    { name: 'home-listed-id', from: 'step-4 T10', what: 'listed ids in texts are masked; listed number in land:<n> is gone and address is null', noDb: true, run: homeListedId },
-    { name: 'home-pages', from: 'step-4 T11', what: '120 long items under 256 KB in three groups stay under 32768 bytes per line and give each visible id once', noDb: true, run: homePages },
-    { name: 'home-address', from: 'step-4 T12', what: 'bad AGENTIC_OS_HOME_URL stops with exit 2 and fixed line; unset never hits port 3010', noDb: true, run: homeAddress },
+    { name: 'home-listed-id', from: 'step-4 T10', what: 'listed ids in texts are masked; listed numbers in land/finish ids are gone and address is null; ask hash stays', noDb: true, run: homeListedId },
+    { name: 'home-pages', from: 'step-4 T11', what: '120 long items under 256 KB rotate per app request; one walk uses 1 request, stays <=32768 bytes and gives each visible id once', noDb: true, run: homePages },
+    { name: 'home-address', from: 'step-4 T12', what: 'bad AGENTIC_OS_HOME_URL including port 3010 stops with exit 2 and fixed line; unset never hits port 3010', noDb: true, run: homeAddress },
     { name: 'home-bad-input', from: 'step-4 T13', what: 'offset without group, wrong group and offset -1 give refused/bad-input', noDb: true, run: homeBadInput },
+    { name: 'home-too-large', from: 'step-4 T14', what: 'one item whose four-byte texts stay over the limit after cut gives refused/too_large with group', noDb: true, run: homeTooLarge },
+    { name: 'home-list-change', from: 'step-4 T15', what: 'id list breaking during a slow answer gives denied and leaks no word of the answer', noDb: true, run: homeListChange },
+    { name: 'home-cut', from: 'step-4 T16', what: 'a text of 1500 characters arrives with 1000 at most and cut: true; one of 1000 is whole', noDb: true, run: homeCut },
+    { name: 'home-share', from: 'step-4 T17', what: '20 overlapping calls give 20 good answers and the app gets 1 request', noDb: true, run: homeShare },
   ];
 }
