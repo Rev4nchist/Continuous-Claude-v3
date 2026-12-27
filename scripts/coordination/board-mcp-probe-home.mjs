@@ -698,7 +698,8 @@ export function homeChecks(h) {
         }
         if (changed) break;
         if (left[key]) problems.push(`${label} ${key}: did not end after 30 pages`);
-        if (!sameList(seen[key], wantIds[key])) problems.push(`${label} ${key}: got ${seen[key].length} ids (${new Set(seen[key]).size} unique), want ${wantIds[key].length}`);
+        const want = wantIds(key);
+        if (!sameList(seen[key], want)) problems.push(`${label} ${key}: got ${seen[key].length} ids (${new Set(seen[key]).size} unique), want ${want.length} in the order that the app sent`);
       }
       if (!changed) return problems;
     }
@@ -708,34 +709,32 @@ export function homeChecks(h) {
   /** T11: 120 long items under 256 KB; app rotates read_at and front item per request; one walk makes 1 request. */
   async function homePages(ctx) {
     const groups = { question: [], merge: [], todo: [] };
-    const vis = { question: [], merge: [], todo: [], stall: [], old: [] };
-    const all = { question: [], merge: [], todo: [], stall: [], old: [] };
     for (const [k, section] of [['question', 'sessions'], ['merge', 'pulls'], ['todo', 'lanes']]) {
       for (let i = 0; i < 40; i += 1) {
         const isVis = i % 4 !== 0;
         const id = `${k}:zz-${String(i).padStart(2, '0')}`;
         const proj = isVis ? BOARD : 'other-board';
         groups[k].push(makeItem(id, { kind: k, section, project: proj, words_of: proj, sentence: `${id} ${'s'.repeat(880)}`, detail: 'd'.repeat(380) }));
-        all[k].push(id);
-        if (isVis) vis[k].push(id);
       }
     }
     const baseAt = Date.parse(AT);
     const sample = makeAnswer({ items: groups });
     const rawBytes = Buffer.byteLength(JSON.stringify(sample));
     if (rawBytes >= HOME_CAP) return [`fixture is ${rawBytes} bytes, over ${HOME_CAP}`];
+    let sent = groups; // what the app sent last: the order that a walk must show
     const app = await makeApp((_req, res, r) => {
       const shift = r % groups.question.length;
       const rotated = shift ? [...groups.question.slice(-shift), ...groups.question.slice(0, -shift)] : groups.question;
-      sendJson(res, 200, makeAnswer({ read_at: new Date(baseAt + r * 1000).toISOString(), items: { ...groups, question: rotated } }));
+      sent = { ...groups, question: rotated };
+      sendJson(res, 200, makeAnswer({ read_at: new Date(baseAt + r * 1000).toISOString(), items: sent }));
     });
     const problems = [];
     try {
       for (const version of VERSIONS) {
         for (const actor of ['ext-code', 'ext-t3cx']) {
           const before = app.requests.length;
-          const wantIds = actor === 'ext-code' ? all : vis;
-          const wantCounts = Object.fromEntries(GROUPS.map((k) => [k, { count: all[k].length, left: all[k].length - wantIds[k].length }]));
+          const wantIds = (k) => (sent[k] ?? []).filter((x) => actor === 'ext-code' || x.project === BOARD).map((x) => x.id);
+          const wantCounts = Object.fromEntries(GROUPS.map((k) => [k, { count: (groups[k] ?? []).length, left: (groups[k] ?? []).length - wantIds(k).length }]));
           const { value, server } = await withServer(ctx, (s) => pageAllHome(s, `${version} ${actor}`, wantIds, wantCounts), { version, actor, env: homeEnv(app.url) });
           problems.push(...value);
           const reqs = app.requests.length - before;
