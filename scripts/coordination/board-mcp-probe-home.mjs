@@ -976,7 +976,7 @@ export function homeChecks(h) {
         if (points(x.id) > 300 || !x.id.startsWith('finish:') || !x.id.isWellFormed()) problems.push(`${name}: id of ${points(x.id)} characters`);
         if (name === 'zz whole' ? x.id !== whole || x.address === null : x.address !== null) problems.push(`${name}: address is ${x.address}`);
       }
-      for (let n = 260; n < 300; n += 1) {
+      for (let n = 200; n < 300; n += 1) {
         items = { old: [old(`finish:${'z'.repeat(n - 7)}#${PR}7${'z'.repeat(400)}`, 'zz cut')] };
         const out = await home({ group: 'old' });
         if (!out.ok) problems.push(`number at ${n}: ${out.kind}/${out.rule}`);

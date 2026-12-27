@@ -1,4 +1,5 @@
 /** Home reads the list built by the app. It never needs a board reader. */
+import { createHash } from 'node:crypto';
 import { get } from 'node:http';
 import { z } from 'zod';
 import { countDeep, maskDeep, maskText } from './board-mask.mjs';
@@ -8,6 +9,7 @@ const FULL_READERS = new Set(['ext-code', 'ext-desk']);
 const PROJECT = 'continuous-claude';
 const BODY_BYTES = 256 * 1024;
 const PAGE_MS = 120_000;
+const ID_POINTS = 300;
 const groupKey = z.enum(['question', 'merge', 'todo', 'stall', 'old']);
 const sectionKey = z.enum(['lanes', 'sessions', 'pulls', 'seat', 'projects', 'spend', 'clock']);
 const number = z.int().nonnegative();
@@ -15,7 +17,8 @@ const nullable = z.string().nullable();
 // isoOf also emits signed six-digit years at the limits of Date.
 const time = z.iso.datetime({ offset: true }).or(z.string().refine((s) =>
   /^[+-]\d{6}-/.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString() === s));
-const label = (max) => z.string().regex(/^[^\p{Cc}\p{Zl}\p{Zp}\p{Cs}]+$/u).refine((s) => [...s].length <= max);
+const oneLine = z.string().regex(/^[^\p{Cc}\p{Zl}\p{Zp}\p{Cs}]+$/u);
+const label = (max) => oneLine.refine((s) => [...s].length <= max);
 const board = label(120).nullable();
 const keyed = (schema, keys) => z.array(schema).length(keys.options.length)
   .refine((rows) => new Set(rows.map(({ key }) => key)).size === keys.options.length);
@@ -23,7 +26,7 @@ export const homeInput = { group: groupKey.optional(), offset: number.optional()
 
 // Mirror HomeAnswer. Strip unknown fields at every level, including inside answer_in.
 const item = z.object({
-  id: label(300), kind: groupKey, section: sectionKey, project: board, words_of: board.optional(),
+  id: oneLine, kind: groupKey, section: sectionKey, project: board, words_of: board.optional(),
   sentence: z.string(), typed: z.boolean(), since: time.nullable(), since_at_least: z.boolean(),
   certainty: z.enum(['sure', 'guessed']), detail: nullable, recommend: nullable,
   answer_in: z.object({ name: nullable, handle: label(60) }).nullable(),
@@ -96,7 +99,8 @@ function decode(reply) {
   return parsed.success ? { ok: true, data: parsed.data } : error('bad-answer');
 }
 
-// Share the open request. Only a continuation may reuse a completed read.
+// Share the open request. Only a continuation may reuse a completed read: an offset above 0, or the first call
+// for a group that the overview of this read left without an item.
 function homeReader(homeUrl, now) {
   let saved, until, expiry, pending;
   async function refresh() {
@@ -113,8 +117,9 @@ function homeReader(homeUrl, now) {
       pending = undefined;
     }
   }
-  return (offset) => {
-    if (offset > 0 && saved && now() < until) return saved;
+  return ({ group, offset = 0 }) => {
+    const goesOn = offset > 0 || saved?.unsent?.delete(group);
+    if (goesOn && saved && now() < until) return saved;
     return pending ??= refresh();
   };
 }
@@ -146,11 +151,21 @@ function itemId(id, ids) {
   });
 }
 
+// The app gives an id no limit. A long one keeps its start and gets a hash, so it stays one id. The start ends
+// before a number and the hash has letters only: neither can make a listed number.
+function shortId(id, ids) {
+  const points = [...id];
+  if (points.length <= ID_POINTS) return id;
+  const hash = createHash('sha256').update(id).digest('hex').slice(0, 16).replace(/\d/g, (d) => 'ghijklmnop'[d]);
+  const start = maskText(points.slice(0, ID_POINTS - 40).join('').replace(/\d+$/, ''), ids).text;
+  return `${start}~${hash}`;
+}
+
 const homeText = (s, ids, author = 'app') => wrap(s, 'home', author, { limit: 1000, ids });
 
 function itemView(row, originalId, ids) {
   const { kind, section, project, certainty, since, since_at_least, when, source, source_at, answer_in } = row;
-  const id = itemId(row.id, ids);
+  const id = shortId(itemId(row.id, ids), ids);
   const author = row.typed ? 'session' : 'app';
   const text = (s) => homeText(s, ids, author);
   return {
@@ -177,7 +192,7 @@ function frame(view, full, offset, ids) {
 }
 
 // Give each visible group a starting item in the overview when they fit together.
-// Its next offset is then positive and the whole walk can use the same read.
+// Its next offset is then positive and the whole walk can use the same read. A group that got none is kept in `unsent`.
 function* pageOrder(groups, offset) {
   if (groups.length > 1) {
     for (const [i, row] of groups.entries()) if (row.items.length) yield [i, 0];
@@ -214,8 +229,9 @@ export function createHomeTool({ homeUrl, actor, getIds, now = () => performance
       const ids = getIds();
       countDeep(null, ids);
       if (args.offset !== undefined && !args.group) return refuse('bad-input');
-      const result = await read(args.offset);
+      const result = await read(args);
       const out = result.ok ? page(select(result.data, full, args.group), full, args, ids, requestId) : result;
+      if (result.ok && out.ok && !args.group) result.unsent = new Set(out.data.groups.filter((row) => row.more && !row.items.length).map(({ key }) => key));
       const current = getIds();
       return countDeep(out, current) === 0 && current === ids ? out : deny('listed-id');
     } catch (cause) {
