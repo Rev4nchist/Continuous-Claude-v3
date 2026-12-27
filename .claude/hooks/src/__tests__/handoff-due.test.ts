@@ -315,8 +315,9 @@ describe('H15 to H23: the gate with real files', () => {
     const cut = Date.now() - 60_000;
     put(handoffOf(r.cwd), 'goal: x\n', cut - 1000);
     expect(gate(r, { tail: `${boundary(cut)}\n${TAIL}` }).stop).toBe(true);
-    put(handoffOf(r.cwd), 'goal: x\n', cut + 1000);
-    expect(gate(r, { tail: `${boundary(cut)}\n${TAIL}` }).stop).toBe(false);
+    const other = rig();
+    put(handoffOf(other.cwd), 'goal: x\n', cut + 1000);
+    expect(gate(other, { tail: `${boundary(cut)}\n${TAIL}` }).stop).toBe(false);
   });
   it('H28: the YAML that code wrote never counts as the handoff of the next compact', () => {
     const r = rig();
