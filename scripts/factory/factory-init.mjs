@@ -118,7 +118,7 @@ export function buildAppConfig(gates, ccv3Config) {
       'classes: path globs per risk class. r3 (data and migrations) is CRITICAL. infra and steering raise the class. A path in no class is normal.',
       'matrix: the review band. control_plane lists the gate files of this repo; a change there scores. security_tier is HIGH at least.',
       'pre_pr.app_gates: what pre-pr runs in this repo (id, cmd, args, timeoutMs). A run with no gate fails. summary_mode fail: a missing summary file fails.',
-      'Reviewer rule: no review bot, so nothing reviews a pull request by itself. Before the land, run pre-pr and ask the reviewers that Dave names. The owner edits this file.',
+      'Reviewer rule: no review bot, so nothing reviews a pull request by itself. Before the land, run pre-pr and ask the reviewers that the owner names. The owner edits this file.',
     ],
     deep_enabled: false,
     classes: {
