@@ -6,7 +6,7 @@ Do not change settings while reading this guide.
 
 The server runs on this PC over standard input and output. Each client starts Node directly.
 The eight tools are `board_whoami`, `board_list`, `board_next`, `board_card`, `board_activity`, `guide_list`, `guide_read` and `home`.
-The board tools read only `continuous-claude`. Card answers can include session notes and scope. Each text is limited to 2000 characters.
+The board tools read only `continuous-claude`. Card answers can include session notes and scope. Each text is limited to 2000 characters, and to 1000 in `home`.
 Session direct messages stay private. An actor label identifies a client and grants no approval.
 The server stops for a client that uses text as request ids while it cannot read the list of protected ids. Repair the list, then start the client again.
 
@@ -19,7 +19,12 @@ The server stops for a client that uses text as request ids while it cannot read
 
 The actor name is a label in the settings of a client. It is no proof.
 Every program started with `--actor ext-code` or `--actor ext-desk` gets the whole Home list.
+T3 Claude threads, Agent SDK programs and headless Claude Code jobs inherit the Claude Code entry, so they get it too.
+To keep a job on the narrow list, give it its own MCP settings with `--actor ext-anon`.
 The default is the narrow list.
+
+The narrow list goes by the project of an item. A question that a session wrote counts as a text of its project.
+It stays out when that session also holds a lane of another board.
 
 A running session sees the new tool only after a new start. Each session starts its own server.
 A changed guide can ask for approval again.
