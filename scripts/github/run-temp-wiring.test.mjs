@@ -485,7 +485,7 @@ const SLEEPY_CHILD = [
   'setInterval(() => {}, 1000);',
 ].join('\n');
 const WRITING_GRANDCHILD = [
-  "const { existsSync, writeFileSync } = require('node:fs');",
+  "const { existsSync, renameSync, writeFileSync } = require('node:fs');",
   "const { join } = require('node:path');",
   "const os = require('node:os');",
   'const [out, release] = process.argv.slice(2);',
@@ -495,7 +495,8 @@ const WRITING_GRANDCHILD = [
   '  try { writeFileSync(join(seen.tmp, `gc-${seen.before + seen.after + seen.fail}.txt`), "x"); seen[late ? "after" : "before"] += 1; } catch (e) { seen.fail += 1; seen.first ||= e.code; }',
   '  if (!late || seen.after + seen.fail < 3) return;',
   '  clearInterval(t);',
-  '  writeFileSync(out, JSON.stringify(seen));',
+  '  writeFileSync(`${out}.tmp`, JSON.stringify(seen));',
+  '  renameSync(`${out}.tmp`, out); // the test never reads half a report',
   '  process.exit(0);',
   '}, 100);',
   'setTimeout(() => process.exit(2), 120000);',

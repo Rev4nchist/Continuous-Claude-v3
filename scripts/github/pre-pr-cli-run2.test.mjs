@@ -493,7 +493,7 @@ test('RN25: each rule text that says that run 2 needs the tap also says what one
   for (const [name, text] of Object.entries(texts)) {
     assert.match(text, /\btaps?\b/, name);
     assert.match(text, /oneTap/, name);
-    assert.match(text, /did not get main from GitHub/, name);
+    assert.match(text, /A run that did not get main from GitHub needs the tap/, name);
   }
   const [flow] = /^### When oneTap is on\r?\n[\s\S]*?(?=^###? )/m.exec(read('.claude', 'rules-ondemand', 'pr-review-loop.md')) ?? [''];
   assert.match(flow, /run 2/, 'the ship flow says it too');
@@ -681,6 +681,7 @@ test('RN31: preflight, the check before the lock and the full run count main as 
     const stop = run.result.results.find((r) => r.step === 'coderabbit:run2');
     assert.deepEqual([stop?.status, crStep(run).status, run.crCalls.length], starts ? [undefined, 'PASS', 1] : ['FAIL', 'SKIP', 0], `${name}: ${run.result.lines.join('\n')}`);
     if (!starts) assert.match(stop.detail, STALE, name);
+    if (!starts) assert.deepEqual([run.result.ok, run.result.stampPath], [false, null], `${name}: no stamp`);
     const gates = run.result.results.filter((r) => r.step.startsWith('gate:')).map((r) => r.status);
     assert.ok(gates.length > 0 && gates.every((s) => s === (starts ? 'PASS' : 'SKIP')), `${name}: the gates are ${gates}`);
   }

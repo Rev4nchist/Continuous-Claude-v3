@@ -267,7 +267,7 @@ const norm = (s) => String(s).replaceAll('\\', '/').toLowerCase();
 const controlHits = (files) => {
   const cfg = routerConfig();
   const globs = [...controlGlobs(cfg), ...FIXED_REFUSE].map(norm);
-  return files.filter((f) => globs.some((g) => matchGlob(g, norm(f))) || bandOf([norm(f)], cfg)?.tapFiles.length);
+  return files.filter((f) => globs.some((g) => matchGlob(g, norm(f))) || bandOf([f], cfg)?.tapFiles.length);
 };
 
 // ---------- args ----------
@@ -337,7 +337,7 @@ function goVerb(opts, ctx) {
   if (!holder.isHolder) return { exitCode: 4, lines: [`go refused: this session does not hold the lane ${MASTER_LANE}; only the seat records a GO. Nothing was written.`] };
   const control = controlHits(nextFiles);
   if (control.length && !opts['allow-control-plane']) {
-    return { exitCode: 3, lines: [`go refused: control-plane or critical file(s) in --next-files: ${control.join(', ')}. Add --allow-control-plane to name them. Nothing was written.`] };
+    return { exitCode: 3, lines: [`go refused: control-plane or critical file(s) in --next-files: ${control.join(', ')}. Add --allow-control-plane to name them; a commit on them still needs a new GO. Nothing was written.`] };
   }
   const wrong = listProblems(ctx.git, head, files);
   if (wrong.length) return { exitCode: 1, lines: [`go refused: --files is not the diff of ${head.slice(0, 8)} against fork/main. Nothing was written.`, ...wrong.map((w) => `  ${w}`)] };

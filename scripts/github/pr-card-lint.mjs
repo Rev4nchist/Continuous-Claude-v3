@@ -176,7 +176,7 @@ const recommends = ({ card, facts }) => (mustHold(facts) && card.options.some((o
 function withoutPrNames(text, files) {
   const paths = files.flatMap((f) => [f.path, f.was].filter(Boolean));
   const names = new Set([...paths, ...paths.map((p) => p.split('/').pop())].filter((name) => /\.\w+$/.test(name) && bareOf(name).search(PR_REFERENCE) >= 0));
-  const goesOn = (rest) => /^[\p{L}\p{M}\p{N}_@/-]/u.test(rest);
+  const goesOn = (rest) => /^[\p{L}\p{M}\p{N}_@/+~-]/u.test(rest);
   return [PATH_TOKEN, WORD].reduce((all, token) => all.replace(token, (word, at) => (names.has(word) && !goesOn(all.slice(at + word.length)) ? ' file ' : word)), text);
 }
 
