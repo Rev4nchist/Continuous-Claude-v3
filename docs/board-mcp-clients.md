@@ -5,9 +5,24 @@ The setup, verification and removal steps below are **not tested** with the boar
 Do not change settings while reading this guide.
 
 The server runs on this PC over standard input and output. Each client starts Node directly.
-The seven tools read only `continuous-claude`. Card answers can include session notes and scope. Each text is limited to 2000 characters.
+The eight tools are `board_whoami`, `board_list`, `board_next`, `board_card`, `board_activity`, `guide_list`, `guide_read` and `home`.
+The board tools read only `continuous-claude`. Card answers can include session notes and scope. Each text is limited to 2000 characters.
 Session direct messages stay private. An actor label identifies a client and grants no approval.
 The server stops for a client that uses text as request ids while it cannot read the list of protected ids. Repair the list, then start the client again.
+
+`home` asks the running app on this PC. It uses no database connection.
+
+| Actor at launch | What `home` returns |
+|---|---|
+| `--actor ext-code` or `--actor ext-desk` | The whole Home list, including items of private projects. |
+| Any other actor, or no `--actor` | Only items of `continuous-claude`. `left_out` is the number of the rest. |
+
+The actor name is a label in the settings of a client. It is no proof.
+Every program started with `--actor ext-code` or `--actor ext-desk` gets the whole Home list.
+The default is the narrow list.
+
+A running session sees the new tool only after a new start. Each session starts its own server.
+A changed guide can ask for approval again.
 
 ## Choose one registration per client
 
@@ -112,7 +127,7 @@ codex mcp remove board
 
 ## Check the connection (not tested)
 
-1. Check for one copy each of `board_whoami`, `board_list`, `board_next`, `board_card`, `board_activity`, `guide_list` and `guide_read`.
+1. Check for one copy each of `board_whoami`, `board_list`, `board_next`, `board_card`, `board_activity`, `guide_list`, `guide_read` and `home`.
 2. Call `board_whoami`. Expect the actor above, only `continuous-claude` and an empty list of writable tools.
 3. Read the guide using the client method above. If the native skill is missing, record that separately.
 4. After removal, check a fresh session for the removed registration. Check other scopes if the tools remain.
