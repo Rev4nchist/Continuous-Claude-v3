@@ -139,10 +139,15 @@ export function askSpecOf(pr, result, slotLine, now = Date.now(), repo = undefin
 const printable = ({ header, question, options }) => ({ header, question, options });
 /** `repo` is the PR's own repo (a factory app PR, card pr-checkpoint-app-repo-ledger). Unset: the CCv3 key, as before. */
 const keyOf = (pr, repo) => store.prKeyOf(pr, repo);
-/** The pathway of a tap: the offer's value map read at the tap's label, or null. */
-const valueOf = (triple, d, tap = d.decisionRead(triple)) => d.offerRead(triple)?.spec?.values?.[tap?.label] ?? null;
-/** True when the question of the tap showed a PR card. Its labels have no " (Recommended)", so the tap is judged against labels built the same way. */
-const cardShown = (triple, d) => store.isCardTree(d.offerRead(triple)?.tree);
+/**
+ * What the question of a tap says: `pathway` is its value at the tapped label, or null. `card` is true when it showed a PR card: its labels have no " (Recommended)", so the tap is
+ * judged against labels built the same way, and the land row keeps the card. Both come from ONE read of the offer. A second read can find a store that another process writes at that
+ * moment, and a tap on a card then looked like a tap with no card (counsel T2 of the one-tap switch). Here such a read gives no pathway, and Dave is asked again.
+ */
+function questionTapped(triple, d, tap) {
+  const offer = d.offerRead(triple);
+  return { pathway: offer?.spec?.values?.[tap?.label] ?? null, card: store.isCardTree(offer?.tree) };
+}
 
 /**
  * True when the tap was made before the PR went back to draft (`repickSince`, an ISO time: the mod's re-pick marker). No value means no marker, so
@@ -211,7 +216,7 @@ export function ledgerStep(args) {
   const spec = askSpecOf(pr, result, slotLine, now, repo, card ? [card.text] : block, card !== null);
   const tree = card?.tree ?? null;
   const tapped = d.decisionRead(triple);
-  const pathway = valueOf(triple, d, tapped);
+  const { pathway, card: cardTapped } = questionTapped(triple, d, tapped);
   if (pathway === null) return askAgain(pr, triple, spec, d, tree);
   // A tap that is refused is used up and the question is asked again. The use names the tap it judged (label and time): when Dave tapped again meanwhile,
   // the newer tap stays and is judged on its own (a re-ask would reopen the offer and delete it).
@@ -226,7 +231,7 @@ export function ledgerStep(args) {
   if (isStale(tapped, repickSince)) return refuse(REPICK_NOTE);
   if (pathway === 'wait') return kept(pr, d, [{ ...triple, label: tapped.label, at: tapped.at }]);
   // The labels of the question that Dave answered: a card can be saved, or go, between his tap and this call.
-  const rows = askSpecOf(pr, result, slotLine, now, repo, [], cardShown(triple, d)).values;
+  const rows = askSpecOf(pr, result, slotLine, now, repo, [], cardTapped).values;
   if (rows[tapped.label] !== pathway) return refuse(changedNote(result, tapped.label, pathway));
   return { state: 'record', pathway, by: 'dave', text: `Dave picked ${pathway}. Record it.` };
 }
@@ -247,9 +252,9 @@ export function ledgerConfirmCheck({ pr, repo, head, pathway, by, result = null,
   if (pr === null) return no('checkpoint.ledger is on: --confirm needs --pr <number>, the PR whose question Dave answered.');
   const triple = { step: 'review', key: keyOf(pr, repo), head };
   const tapped = d.decisionRead(triple);
-  if (valueOf(triple, d, tapped) !== pathway) return no(`No tap of Dave's for ${pathway} on PR #${pr} at ${String(head).slice(0, 7)}. Call pr_checkpoint {pr}: it asks Dave.`);
+  const { pathway: tappedPathway, card } = questionTapped(triple, d, tapped);
+  if (tappedPathway !== pathway) return no(`No tap of Dave's for ${pathway} on PR #${pr} at ${String(head).slice(0, 7)}. Call pr_checkpoint {pr}: it asks Dave.`);
   if (isStale(tapped, repickSince)) return no(`${REPICK_NOTE} Call pr_checkpoint {pr}: it asks Dave again.`);
-  const card = cardShown(triple, d);
   const yes = { problem: null, label: tapped.label, at: tapped.at, ...(card ? { card } : {}) };
   if (result === null) return yes;
   const row = askSpecOf(pr, result, '', now, repo, [], card).values[tapped.label];

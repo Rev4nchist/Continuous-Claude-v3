@@ -2032,20 +2032,35 @@ export function countedRuns(rows) {
 
 /** Mark the counter row of this run (same head and time) gateFailed. Returns false when there is no such row. Only that row changes. */
 export function markGateFailed(counterFile, { head, at }) {
-  const doc = readCounter(counterFile, '');
-  const row = doc.runs.find((r) => r.head === head && r.at === at);
-  if (!row) return false;
-  row.gateFailed = true;
-  writeFileSync(counterFile, JSON.stringify(doc, null, 2));
-  return true;
+  return underCounterLock(counterFile, () => {
+    const doc = readCounter(counterFile, '');
+    const row = doc.runs.find((r) => r.head === head && r.at === at);
+    if (!row) return false;
+    row.gateFailed = true;
+    writeFileSync(counterFile, JSON.stringify(doc, null, 2));
+    return true;
+  });
+}
+
+/**
+ * Runs `fn` (one read, change and write of the counter) under the file lock of the counter, so two runs that write at the same time lose no change (counsel T3 of the one-tap
+ * switch). It is not the run lock of acquireLock: a run holds that one for its whole review, and this one for some milliseconds. A lock that stays held is a write that failed: it throws.
+ */
+function underCounterLock(file, fn) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  let value;
+  const got = withLock(file, {}, () => { value = fn(); return { ok: true }; });
+  if (got.ok !== true) throw new Error(`the run counter was not written: ${got.detail}`);
+  return value;
 }
 
 /** Change the counter from its CURRENT text: read, let `change` edit the document, write. The caller names the one row it changes. */
 function updateCounter(file, branch, change) {
-  const doc = readCounter(file, branch);
-  change(doc);
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(doc, null, 2));
+  underCounterLock(file, () => {
+    const doc = readCounter(file, branch);
+    change(doc);
+    writeFileSync(file, JSON.stringify(doc, null, 2));
+  });
 }
 
 /** An empty or half-written lock younger than this may still be in its writer's hands (wx creates, then writes). */
@@ -2056,12 +2071,39 @@ const pidAlive = (pid) => {
 };
 
 /**
- * Takes the run lock: a file made with flag wx that holds { pid, head, at }. { ok: true } when it is ours. { ok: false, pid, head }
- * when a live process holds it. A lock is stale, and replaced, when its pid is not alive, its body cannot be read, or it is older than
- * `staleMs` (pids are reused on Windows, so a live pid alone does not prove the run is still going).
+ * What stands at the path of the run lock: 'gone', 'dead', or { pid, head } of its holder (both null while its body is not written yet). A lock is dead when its pid is not alive, its
+ * body cannot be read, or it is older than `staleMs` (pids are reused on Windows, so a live pid alone does not prove the run is still going).
+ */
+function lockState(file, { nowMs, staleMs, stat }) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch (err) {
+    if (err.code === 'ENOENT') return 'gone'; // the holder just released it
+    throw err; // another read error: never remove a lock we cannot read
+  }
+  let held = null;
+  try { held = JSON.parse(text); } catch { held = null; }
+  if (!held) {
+    // Empty or half-written: wx creates the file before its body is written. It is dead only when it is old enough that no live writer can
+    // still be between those two steps (LOCK_GRACE_MS), else it is held.
+    let mtimeMs;
+    try { mtimeMs = stat(file).mtimeMs; } catch (err) {
+      if (err.code === 'ENOENT') return 'gone'; // the next create can win (L6)
+      throw err; // another stat error: never guess the lock's age
+    }
+    return Date.now() - mtimeMs < LOCK_GRACE_MS ? { pid: null, head: null } : 'dead';
+  }
+  const age = nowMs - Date.parse(held.at);
+  return Number.isInteger(held.pid) && pidAlive(held.pid) && !(age > staleMs) ? { pid: held.pid, head: held.head } : 'dead';
+}
+
+/**
+ * Takes the run lock: a file made with flag wx that holds { pid, head, at }. { ok: true } when it is ours. { ok: false, pid, head } when a live process holds it.
+ * A dead lock (lockState) is removed under its own short lock, and it is judged again there: two runs can find the same dead lock, and the slower one must not remove the new lock of
+ * the faster one (counsel T3 of the one-tap switch: both runs then had the lock). Only this step removes a lock of another run, so the wx create picks one winner.
  */
 export function acquireLock(file, info, { nowMs, staleMs, stat = statSync }) {
   mkdirSync(path.dirname(file), { recursive: true });
+  const look = () => lockState(file, { nowMs, staleMs, stat });
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       writeFileSync(file, JSON.stringify(info), { flag: 'wx' });
@@ -2069,28 +2111,10 @@ export function acquireLock(file, info, { nowMs, staleMs, stat = statSync }) {
     } catch (err) {
       if (err.code !== 'EEXIST') throw err;
     }
-    let held = null;
-    let text;
-    try { text = readFileSync(file, 'utf8'); } catch (err) {
-      if (err.code === 'ENOENT') continue; // the holder just released it: try again
-      throw err; // another read error: never remove a lock we cannot read
-    }
-    try { held = JSON.parse(text); } catch { held = null; }
-    if (!held) {
-      // Empty or half-written: wx creates the file before its body is written. Remove it only when it is old enough
-      // that no live writer can still be between those two steps (LOCK_GRACE_MS), else report it as held.
-      let mtimeMs;
-      try { mtimeMs = stat(file).mtimeMs; } catch (err) {
-        if (err.code === 'ENOENT') continue; // the holder just released it: the next create can win (L6)
-        throw err; // another stat error: never guess the lock's age
-      }
-      if (Date.now() - mtimeMs < LOCK_GRACE_MS) return { ok: false, pid: null, head: null };
-      rmSync(file, { force: true });
-      continue;
-    }
-    const age = nowMs - Date.parse(held.at);
-    if (Number.isInteger(held.pid) && pidAlive(held.pid) && !(age > staleMs)) return { ok: false, pid: held.pid, head: held.head };
-    rmSync(file, { force: true });
+    const state = look();
+    if (state === 'gone') continue;
+    if (state !== 'dead') return { ok: false, ...state };
+    withLock(`${file}.takeover`, {}, () => { if (look() === 'dead') rmSync(file, { force: true }); });
   }
   return { ok: false, pid: null, head: null };
 }

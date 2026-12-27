@@ -341,17 +341,20 @@ export function offerWrite({ step, key, head, spec, tree, cwd }) {
 }
 
 /**
- * decisionRecord({ step, key, head, label, entry?, audit?, session? }) -> { ok: true } | { ok: false, reason }. `session` is the full id of the recording session (stored as sessionId).
- * Records only an EXACT label of the open offer for the triple, then closes the offer. Reasons: no-open-offer, no-match, lock.
+ * decisionRecord({ step, key, head, label, entry?, audit?, session?, nonce? }) -> { ok: true } | { ok: false, reason }. `session` is the full id of the recording session (stored as sessionId).
+ * Records only an EXACT label of the open offer for the triple, then closes the offer. Reasons: no-open-offer, question-changed, no-match, lock.
  * A label that ends the question (such as "Keep open") is still a decision: the reader decides what a label means.
+ * `nonce` (optional) names the question that the tap answers: the nonce of the offer that the hook read. When another question took its place before this lock, nothing records
+ * and the new question stays open (counsel T1 of the one-tap switch: a tap on one card must not count for the next card). With no nonce the open offer takes the tap.
  */
-export function decisionRecord({ step, key, head, label, entry, audit, session }) {
+export function decisionRecord({ step, key, head, label, entry, audit, session, nonce }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: 'no-open-offer' };
   let logged = { ok: true };
   const result = update((store) => {
     const id = idOf({ step, key, head });
     const offer = store.offers[id];
     if (!offer || offer.open !== true) return { ok: false, reason: 'no-open-offer' };
+    if (nonce !== undefined && offer.nonce !== nonce) return { ok: false, reason: 'question-changed' };
     if (typeof label !== 'string' || !offer.labels.includes(label)) return { ok: false, reason: 'no-match' };
     // tapAt is the time of Dave's tap and `entry` the entry point of the process that recorded it (CLAUDE_CODE_ENTRYPOINT of the hook). Both are stamped
     // here, once, on EVERY decision: a paid post later ages on tapAt and reads the stamp (card prflow-paid-run-guard). A call with no entry stamps null.
