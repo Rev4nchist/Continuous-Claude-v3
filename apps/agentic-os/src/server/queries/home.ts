@@ -4,9 +4,9 @@ import { join } from 'node:path';
 
 import { buildHome } from '@/lib/home-items';
 import { createReadMemory } from '@/lib/home-reads';
-import { notSeen, sessionWaits, toAsks, toDialogs, weekOf, type WaitingSession } from '@/lib/home-sessions';
+import { notSeen, sessionWaits, toAsks, toDialogs, weekOf } from '@/lib/home-sessions';
 import { createHomeStore, type HomeStore } from '@/lib/home-store';
-import type { HomeAnswer, HomeAsk, HomeDialog, HomeFacts, HomeSources, HomeStall, HomeTyped, HomeView } from '@/lib/home-types';
+import type { HomeAnswer, HomeFacts, HomeSources, HomeStall, HomeTyped, HomeView } from '@/lib/home-types';
 import { maskStringWith, prepareMask, type ListedIds } from '@/lib/listed-id-mask';
 import { buildProgressView } from '@/lib/progress-view';
 import { prFeedFresh, prFeedPartial } from '@/lib/reader-sources';
@@ -22,7 +22,7 @@ import { readStateFiles, type StateFiles } from '@/server/sources/state-files';
 import { readAnswers } from '@/server/sources/tap-log';
 
 import { appBoardContext } from './board-view';
-import { getFleetSessions, readHeldLanes, type HeldLanesRead } from './fleet-sessions';
+import { getFleetSessions } from './fleet-sessions';
 import { readDueReminders, readLaneState, type LaneState } from './home-lane-asks';
 import { LANDED_SHOWN, STALE_MINUTES, type OpenPrFeed } from './pr-feed-parse';
 import { readReaders, type ReadersSnapshot } from './readers';
@@ -53,24 +53,13 @@ const { readOf } = createReadMemory();
 
 type Fleet = Awaited<ReturnType<typeof getFleetSessions>>;
 
-/** Maps waiting sessions to asks and dialogs, passing held lanes only when they were read whole. */
-export function toSessionItems(
-  waits: { sessions: readonly WaitingSession[] },
-  names: ReadonlyMap<string, string>,
-  held: Settled<HeldLanesRead>,
-): { asks: HomeAsk[]; dialogs: HomeDialog[] } {
-  const heldLanes = held.ok && !held.value.truncated ? held.value.lanes : null;
-  return { asks: toAsks(waits.sessions, names, heldLanes), dialogs: toDialogs(waits.sessions, names, heldLanes) };
-}
-
 /**
  * Everything that comes from the session files. The asks and the flags need no database: without it nobody knows which sessions have ended, so all of them
  * stand and the read is partial. The two lines do need it: without the join "0 working" is no fact.
  */
-async function sessionReads(active: Settled<ActiveSessions>, files: Settled<StateFiles>, fleet: Settled<Fleet>, held: Settled<HeldLanesRead>, nowMs: number) {
+async function sessionReads(active: Settled<ActiveSessions>, files: Settled<StateFiles>, fleet: Settled<Fleet>, nowMs: number) {
   const waits = files.ok ? sessionWaits(files.value, fleet.ok ? fleet.value.facts : new Map(), nowMs) : null;
   const names = await readSessionNames(waits?.sessions.map(({ sessionId }) => sessionId) ?? []);
-  const items = waits ? toSessionItems(waits, names, held) : null;
   const all = waits !== null && active.ok && fleet.ok && { live: active.value.sessions.length, ...fleet.value, cut: active.value.truncated };
   const week = waits !== null && files.ok && active.ok ? weekOf(files.value.snapshots, new Set(active.value.sessions.map(({ id }) => id)), nowMs) : null;
   const sessions: HomeFacts['sessions'] = readOf('sessions', nowMs, all ? {
@@ -78,8 +67,8 @@ async function sessionReads(active: Settled<ActiveSessions>, files: Settled<Stat
   } : null, errorOf(files, active, fleet));
   const spend: HomeFacts['spend'] = readOf('spend', nowMs, week?.value ? { value: week.value, atMs: week.atMs ?? nowMs } : null, { ...errorOf(files, active), madeMs: week?.atMs });
   return {
-    asks: readOf('asks', nowMs, waits && items && { value: items.asks, partial: waits.partial }, errorOf(files)),
-    dialogs: readOf('dialogs', nowMs, waits && items && { value: items.dialogs, partial: waits.partial }, errorOf(files)),
+    asks: readOf('asks', nowMs, waits && { value: toAsks(waits.sessions, names), partial: waits.partial }, errorOf(files)),
+    dialogs: readOf('dialogs', nowMs, waits && { value: toDialogs(waits.sessions, names), partial: waits.partial }, errorOf(files)),
     sessions, spend, silent: notSeen(files.ok ? files.value.stats : null, nowMs),
   };
 }
@@ -191,16 +180,15 @@ const laneReads = (lanes: Settled<LaneState>, nowMs: number): Pick<HomeSources, 
 async function readHomeSources(nowMs: number): Promise<HomeSources> {
   const files = settle(readStateFiles(nowMs));
   const active = settle(getActiveSessions());
-  const held = settle(readHeldLanes());
   const fleet = settle(Promise.all([active, files]).then(([a, f]) => {
     if (!a.ok) throw a.error;
     if (!f.ok) throw f.error;
     return getFleetSessions(a.value, f.value, nowMs);
   }));
-  const [activeRead, filesRead, fleetRead, heldRead, readers, board, pulls, taps, lists, projects] = await Promise.all([
-    active, files, fleet, held, settle(files.then((f) => readReaders(f.ok ? f.value : null, nowMs))), readBoardParts(), settle(readHomePulls()), settle(readAnswers()), settle(readHomeLists()), readProjects(nowMs),
+  const [activeRead, filesRead, fleetRead, readers, board, pulls, taps, lists, projects] = await Promise.all([
+    active, files, fleet, settle(files.then((f) => readReaders(f.ok ? f.value : null, nowMs))), readBoardParts(), settle(readHomePulls()), settle(readAnswers()), settle(readHomeLists()), readProjects(nowMs),
   ]);
-  const { asks, dialogs, sessions, spend, silent } = await sessionReads(activeRead, filesRead, fleetRead, heldRead, nowMs);
+  const { asks, dialogs, sessions, spend, silent } = await sessionReads(activeRead, filesRead, fleetRead, nowMs);
   const lanes = laneReads(board.lanes, nowMs);
   const pull = pullReads(pulls, nowMs);
   const seatLive = board.lanes.ok ? board.lanes.value.seatLive : null;

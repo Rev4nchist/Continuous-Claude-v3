@@ -85,15 +85,12 @@ const placeOf = ({ session, sid8 }: { session: string | null; sid8: string }, ma
 const sameBoard = (current: string | null, board: string | null): string | null =>
   current !== null && board !== null && current === board ? current : null;
 
-/** An ask starts with its session's project only when held lanes are known whole and none crosses boards. */
-const askWords = (ask: HomeAsk): string | null => (ask.otherBoards === false ? ask.project : null);
-
 const dialogRow = (flag: HomeDialog, nowMs: number, make: Maker): Row => {
   const project = make.orNull(flag.project);
   return make.row({
     ...make.idOf('dialog', [flag.sid8]), kind: flag.sinceMs !== null && nowMs - flag.sinceMs > FLAG_OLD_MS ? 'old' : 'question', section: 'sessions', source: 'dialogs', ref: flag.sid8,
-    text: `A dialog${(flag.questions ?? 1) > 1 ? ` with ${flag.questions} questions` : ''} is open in ${make.orNull(flag.session) ?? 'a session with no name'}`, project,
-    words_of: flag.otherBoards === false ? project : null, sinceMs: flag.sinceMs, certainty: flag.certainty, answer_in: placeOf(flag, make),
+    text: `A dialog${(flag.questions ?? 1) > 1 ? ` with ${flag.questions} questions` : ''} is open in ${make.orNull(flag.session) ?? 'a session with no name'}`, project, words_of: project,
+    sinceMs: flag.sinceMs, certainty: flag.certainty, answer_in: placeOf(flag, make),
   });
 };
 
@@ -114,12 +111,12 @@ function sessionRows({ asks, dialogs, laneAsks, nowMs }: HomeSources, make: Make
     const ask = mark.holderSid8 === null || isOldMark(mark, nowMs) ? undefined : first.get(mark.holderSid8);
     if (ask) {
       notes.set(ask, [...(notes.get(ask) ?? []), `Lane ${make.write(mark.board)}/${make.write(mark.lane)}, ${make.write(mark.title)}: ${make.write(mark.ask)}`]);
-      wordsOf.set(ask, sameBoard(wordsOf.has(ask) ? (wordsOf.get(ask) ?? null) : askWords(ask), mark.board));
+      wordsOf.set(ask, sameBoard(wordsOf.has(ask) ? (wordsOf.get(ask) ?? null) : ask.project, mark.board));
     }
     return ask === undefined;
   });
   return [
-    ...valueOf(asks).map((ask) => askRow(ask, isOld(ask), notes.get(ask) ?? [], wordsOf.has(ask) ? (wordsOf.get(ask) ?? null) : askWords(ask), make)),
+    ...valueOf(asks).map((ask) => askRow(ask, isOld(ask), notes.get(ask) ?? [], wordsOf.has(ask) ? (wordsOf.get(ask) ?? null) : ask.project, make)),
     ...valueOf(dialogs).filter(({ sid8 }) => !first.has(sid8)).map((flag) => dialogRow(flag, nowMs, make)),
     ...marks.map((mark) => markRow(mark, isOldMark(mark, nowMs), make)),
   ];

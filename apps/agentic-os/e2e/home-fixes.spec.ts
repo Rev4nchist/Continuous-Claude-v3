@@ -140,7 +140,7 @@ test('3 a partial read says "at least", and with nothing found it says that not 
 
 test('3b a line that counts items says "at least" too, when their source was read in part or not at all', () => {
   // Breaks when the line of a section takes the number of its items for the whole one: the sentence says "at least 1 question", and the line below it "1 question for you".
-  const ask = { sid8: 'aaaa1111', session: 'lion', project: null, otherBoards: false, text: 'Which color?', recommend: null, sinceMs: NOW, lastSignMs: NOW };
+  const ask = { sid8: 'aaaa1111', session: 'lion', project: null, text: 'Which color?', recommend: null, sinceMs: NOW, lastSignMs: NOW };
   const mark = { board: 'x', lane: 'free', title: 'Free card', ask: 'Dave picks', sinceMs: NOW, atLeast: false, holderSid8: null };
   const stuck = { kind: 'lease-ran-out' as const, subject: 'old-card', board: 'x', sentence: 'It stands still.', certainty: 'sure' as const, sinceMs: NOW };
   const line = (key: string, patch: Partial<HomeSources>, facts: Partial<HomeFacts> = {}) => sectionsOf(home(patch, facts))[key].line;
@@ -220,7 +220,7 @@ test('4d the server gives the list of the seat from an earlier day', async () =>
 
 test('5 a handle that looks like a listed number leaves the name of the session whole', () => {
   // Breaks when home-items.ts joins the name and the handle to one text again, before or after the mask.
-  const session = { sid8: SHA.slice(0, 8), session: 'Chart 17 builder', project: null, otherBoards: false };
+  const session = { sid8: SHA.slice(0, 8), session: 'Chart 17 builder', project: null };
   const view = home({
     dialogs: ok([{ ...session, certainty: 'sure', sinceMs: NOW, questions: null }]), asks: ok([{ ...session, sid8: 'aaaa1111', text: 'Which color?', recommend: null, sinceMs: NOW, lastSignMs: NOW }]),
   }, {}, (text) => maskString(text, IDS).text);
@@ -287,7 +287,7 @@ test('9b a lane that waits only because of its reminder waits since the reminder
 
 test('6b the line of a section counts questions and says so, also when one session asks three', () => {
   // Breaks when the words leave out what is counted: "Sessions: 3 wait for you" reads as three sessions.
-  const ask = (text: string) => ({ sid8: 'aaaa1111', session: 'lion', project: null, otherBoards: false, text, recommend: null, sinceMs: NOW, lastSignMs: NOW });
+  const ask = (text: string) => ({ sid8: 'aaaa1111', session: 'lion', project: null, text, recommend: null, sinceMs: NOW, lastSignMs: NOW });
   const view = home({ asks: ok(['Which color?', 'Which size?', 'Which day?'].map(ask)), typed: ok([typedRow({ id: 'pick-day', kind: 'question' })]) });
   expect([sectionsOf(view).sessions.line, sectionsOf(view).seat.line]).toEqual(['3 questions for you', '1 question for you']);
 });
