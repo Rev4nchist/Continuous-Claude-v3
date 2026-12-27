@@ -466,6 +466,8 @@ jobs:
           scripts/coordination/plain-lines.test.mjs
           scripts/coordination/head-report.test.mjs
           scripts/coordination/v710-check.test.mjs
+          scripts/coordination/v710-cap.test.mjs
+          scripts/coordination/v710-merges.test.mjs
           scripts/coordination/tap-table.test.mjs
           scripts/coordination/land-word.test.mjs
           scripts/coordination/post-land.test.mjs
