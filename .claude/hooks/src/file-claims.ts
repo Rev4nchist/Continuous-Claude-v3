@@ -410,7 +410,12 @@ async function mainShell(input: PreToolUseInput, cmd: ReturnType<typeof readShel
   const topsOf = (project: string): string[] => {
     let t = tops.get(project);
     if (!t) {
-      t = [...new Set([...(ctx && ctx.project === project ? [ctx.top] : []), ...listWorktreeTops(project)])];
+      // The key may name no folder where the file system keeps case. There the cwd repo's worktrees are also read from
+      // the real-case primary checkout. The list only grows, so no claim is spelled less.
+      const mine = ctx && ctx.project === project
+        ? [ctx.top, ...(FOLDS_CASE ? [] : listWorktreeTops(primaryTopOf(ctx.top)))]
+        : [];
+      t = [...new Set([...mine, ...listWorktreeTops(project)])];
       tops.set(project, t);
     }
     return t;

@@ -7377,7 +7377,8 @@ async function mainShell(input, cmd) {
   const topsOf = (project) => {
     let t = tops.get(project);
     if (!t) {
-      t = [.../* @__PURE__ */ new Set([...ctx && ctx.project === project ? [ctx.top] : [], ...listWorktreeTops(project)])];
+      const mine = ctx && ctx.project === project ? [ctx.top, ...FOLDS_CASE2 ? [] : listWorktreeTops(primaryTopOf(ctx.top))] : [];
+      t = [.../* @__PURE__ */ new Set([...mine, ...listWorktreeTops(project)])];
       tops.set(project, t);
     }
     return t;
