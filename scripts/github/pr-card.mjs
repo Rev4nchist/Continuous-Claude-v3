@@ -48,6 +48,7 @@ import { matchGlob } from './lib/answer-paths.mjs';
 import { countIdsIn } from './lib/holdout-ids.mjs';
 import { MAX_CARD, ODD_CHAR, refusalCount, titleLine, tooLongProblem, writeLiveCard, writeRefusal } from './lib/live-card.mjs';
 import { readMainConfig } from './config-stricter.mjs';
+import { BAND_CODE_FILES, baseCodeProblem } from './land-none-check.mjs';
 import { CODE_CLAIM, bareOf, cardText, lintCard, mustHold, surfaceOf } from './pr-card-lint.mjs';
 import { DEFAULT_REPO, bandOf, changedPaths, classify, makeGh } from './review-router.mjs';
 import { REQUIRED_CHECK_RUNS, pullLabelNames } from './review-status.mjs';
@@ -56,6 +57,8 @@ import { posesOnScreen } from './ship-ask.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..');
 const SHADOW_DIR = ['.claudedocs', 'e2e-prflow-one-tap', 'shadow'];
+/** The code that decides what stands on a live card: the band and the card itself. An old checkout has an old rule, so it makes no card that Dave reads. */
+const CARD_CODE_FILES = [...BAND_CODE_FILES, 'scripts/github/pr-card.mjs', 'scripts/github/pr-card-lint.mjs', 'scripts/github/lib/live-card.mjs'];
 const CARDS = 'cards.jsonl';
 const VERDICTS = 'verdicts.jsonl';
 const NEED = 20;
@@ -492,7 +495,13 @@ function offReason(cmd, mode) {
 /** The router config committed on main, as the checkout `root` knows it. No main at all: {}. */
 const mainConfig = (root) => readMainConfig({ git: (args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true }) }).config ?? {};
 
-/** Runs one command and returns the exit code. `deps` holds fakes for the tests: gh, config, root (the checkout that holds the config), listedIds, now, out, err. */
+/** Throws when the card code of the checkout that runs is not the one of main (a fresh fetch). The first sentence of the answer names the files; the rest is about the land step. */
+function refuseOldCode(codeProblem) {
+  const problem = codeProblem(CARD_CODE_FILES);
+  if (problem) throw new Error(`no live card from this checkout: ${problem.split('. ')[0]}. Run it from a checkout that holds main.`);
+}
+
+/** Runs one command and returns the exit code. `deps` holds fakes for the tests: gh, config, root (the checkout that holds the config), listedIds, now, codeProblem, out, err. */
 export async function main(argv, deps = {}) {
   const out = deps.out ?? ((line) => console.log(line));
   const err = deps.err ?? ((line) => console.error(line));
@@ -510,6 +519,7 @@ export async function main(argv, deps = {}) {
     const dir = a.dir ? path.resolve(a.dir) : path.join(primaryRoot(REPO_ROOT), ...SHADOW_DIR);
     const listedIds = () => deps.listedIds ?? readIdList(primaryRoot(REPO_ROOT));
     const live = () => {
+      if (on) refuseOldCode(deps.codeProblem ?? ((files) => baseCodeProblem({ root: REPO_ROOT, baseRef: 'main', files })));
       const run = deps.gh ? null : makeGh(); // the reader gets a path, so it can only GET
       return gatherFacts({ pr: Number(a.arg), repo: DEFAULT_REPO, gh: deps.gh ?? ((url) => run(['api', url])), config, listedIds: listedIds(), now: deps.now, live: on });
     };

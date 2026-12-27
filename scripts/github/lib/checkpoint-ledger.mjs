@@ -24,6 +24,8 @@ const NAMES = { none: 'No review, land on CI', coderabbit: 'CodeRabbit review', 
 // It is a row of the question, not a pathway of the engine: its value in the offer is `none`; pr-checkpoint.mjs reads the tapped label to see the row.
 const NONE_LAND = 'none-land';
 const LAND_ROW_LABEL = 'No review, land when READY ($0)';
+const LAND_ROW_LINE = 'Only "No review, land when READY" approves the merge. With another option you get the Land question later.';
+const NO_LAND_ROW_LINE = 'No option here approves the merge. You get the Land question later.';
 const LAND_BANDS = ['HIGH', 'CRITICAL'];
 const MAX_ROWS = 4;
 /** True when the tapped label is the row "No review, land when READY". */
@@ -108,15 +110,16 @@ function describe(pathway, result, first, slot) {
   return `${base}${spend}${drift}`.trim() || 'No details.';
 }
 
-function questionOf(pr, result, slotLine, block = [], card = false) {
+/** Below a card, `card` is true: the count is that of the card (every file), and one line says which option is the merge, because the card asks to approve and merge. */
+function questionOf(pr, result, slotLine, block = [], card = false, landRow = false) {
   const [why] = result.why.map((w) => w.replace(/[.\s]+$/, '')).filter(Boolean);
-  const files = result.size.files;
+  const files = card ? paidCountOf(result.size) : result.size.files;
   const rec = recommendedOf(result);
   const because = rec === result.recommended ? why : `${NAMES[result.recommended]} is held`;
   return [
     ...(Array.isArray(block) ? block.filter((l) => typeof l === 'string' && l) : []),
     `PR #${pr}, band ${result.auto?.band ?? 'unknown'}, ${files} ${files === 1 ? 'file' : 'files'}.`,
-    ...(card ? [] : [`Recommended: ${NAMES[rec]}${because ? `, because ${clip(because, 140)}` : ''}.`]),
+    card ? (landRow ? LAND_ROW_LINE : NO_LAND_ROW_LINE) : `Recommended: ${NAMES[rec]}${because ? `, because ${clip(because, 140)}` : ''}.`,
     `CodeRabbit slot: ${slotLine}`,
   ].join('\n');
 }
@@ -133,7 +136,7 @@ export function askSpecOf(pr, result, slotLine, now = Date.now(), repo = undefin
   const rec = card ? null : recommendedOf(result);
   const options = rows.map((p, i) => ({ label: `${labelOf(p, result, slot)}${p === rec ? RECOMMENDED : ''}`, description: describe(p, result, i === 0, slot) }));
   const values = Object.fromEntries(rows.map((p, i) => [options[i].label, p === NONE_LAND ? 'none' : p]));
-  return { header: clip(`PR #${pr}`, 12), question: questionOf(pr, result, slotLine, block, card), options, values };
+  return { header: clip(`PR #${pr}`, 12), question: questionOf(pr, result, slotLine, block, card, rows.includes(NONE_LAND)), options, values };
 }
 
 const printable = ({ header, question, options }) => ({ header, question, options });

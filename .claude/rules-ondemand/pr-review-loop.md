@@ -205,11 +205,12 @@ command. A script builds each question, so you do not choose the options or thei
 
 ### When oneTap is on
 
-`oneTap` is a value in `review-router.config.json` on main. It is `shadow` until Dave taps the change to `on`. At `shadow` nothing in this part applies.
+`oneTap` is a value in `review-router.config.json` on main. It is `on` since 2026-12-27 (Dave's Land tap). At another value nothing in this part applies.
 
 - Make the card of the PR before you ask: `docs/coordination/pr-card-prompts.md`, section "A live card". Below HIGH it stands on the Land question.
   At HIGH and CRITICAL it stands on the review question. With no good card the script gives the question of today. Ask that one.
 - The tap is bound to the text of the card. It licenses `land-pr.ps1` for that head and nothing else, never a merge by hand.
+  At HIGH and CRITICAL only the option "No review, land when READY" approves the merge. After each other option the Land question comes too.
 - CLI review run 2 starts with no question, one time for each branch. Preflight names the most that it can cost. The run limit stays, and so does a daily cap when one is set.
   Ask `cli-run2` only when preflight or pre-pr says that the tap is needed: a run that died has used the one start.
   A run that did not get main from GitHub needs the tap too, because its `on` can be old. Run it again, or ask with `--gate-denied`.

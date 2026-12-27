@@ -22,7 +22,7 @@ Two read-only agents work on a card. One writes two lines of it. One checks the 
 
 This section is only for `oneTap` "on". The session of the builder makes the card, and it adds no word of its own. No judge reads a live card. The seat checks the first 10 against the diff.
 
-When the seat sends the word NO CARD, make no card. Then the old Land and review questions come back. Run 2 of the CLI review still starts with no question, until the pull request that sets the value back is on main.
+When the seat sends the word NO CARD, make no card. The seat also moves the folder `pr-cards` aside, because a card that was saved before still shows on a question for the same head. Then the old Land and review questions come back. Run 2 of the CLI review still starts with no question, until the pull request that sets the value back is on main.
 
 When: after the checks of the head are green, and before the question. Below HIGH that is the Land question. At HIGH and CRITICAL it is the review question, so the pull request can still be a draft.
 
@@ -40,8 +40,8 @@ When: after the checks of the head are green, and before the question. Below HIG
    - A listed id: there is no card. Delete the folder, as "Rules for the calls" says.
    - After the second refusal there is no card, and Dave gets the old question. Do not try a third time.
 
-   An exit 2 about GitHub, or about a pull request that changed while its facts were read, is no refusal. Run the step again.
-7. A push, a new title or another band needs a new card. A merge of main that the carry moved the tap over does not.
+   An exit 2 about GitHub, or about a pull request that changed while its facts were read, is no refusal. Run the step again. An exit 2 that says "no live card from this checkout" is none too: run the step from a checkout that holds main.
+7. A push needs a new card and a new tap. A merge of main that the carry moved the tap over does not. A new title or another band needs a new card for a question that is still open. After the tap they do not void it: he tapped on the text of the card and on that head.
 
 Each refused save is counted. While it is the newest one, the question shows no card. The next good card says on its "Not checked" line how many were refused. A tap that Dave gave before a refusal stays good.
 
