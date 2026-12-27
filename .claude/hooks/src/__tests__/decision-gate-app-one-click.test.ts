@@ -10,11 +10,12 @@
  *   O4  an app with no contract, a broken one or one for another remote gets the allow     -> read the app's own config; skip one field
  *   O5  a create that is no lone plain draft into main gets the allow                      -> read only a part of the command
  *   O6  a head that is not on the contract remote gets the allow                           -> read the local branch alone; skip the push URL
- *   O7  a refusal of Dave at this head is overruled                                        -> ignore a recorded answer that is no yes
+ *   O7  a word of Dave at this head is overruled: "Not now", a question asked again         -> read the answers only; read one of the two keys
  *   O8  a CCv3 create gets easier                                                          -> accept app-config on the CCv3 path
  *   O9  the deny does not say what is missing, or names a CCv3 tool                         -> drop the hint
+ *   O10 app-ask and the gate disagree: a dev goes in a circle, or Dave clicks for nothing    -> change one of the two checks
  *   L1  the Land tap does not allow the ready step, or is used up by it                    -> no land read; decisionUse on the land row
- *   L2  another answer, another PR, another repo or an older yes allows it                 -> any land row counts
+ *   L2  another answer, another PR, another repo or an older yes allows it                 -> any land row counts; skip the open questions or the ready answers
  *   L3  one tap covers two ready calls, or a subagent                                      -> return the allow before those tests
  *   D1  the contract reader of the gate and appContractOf of review-status.mjs differ      -> change one of the two
  */
@@ -29,6 +30,8 @@ import * as standing from '../shared/standing-open.js';
 import { decide, type Decision, type Deps } from '../decision-gate.js';
 // @ts-ignore TS7016: review-status.mjs has no declaration file.
 import { appContractOf } from '../../../../scripts/github/review-status.mjs';
+// @ts-ignore TS7016: app-ask.mjs has no declaration file.
+import * as appAsk from '../../../../scripts/github/app-ask.mjs';
 
 const HEAD = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
@@ -95,7 +98,7 @@ function answer(w: World, cwd: string, a: string): { status: number; stdout: str
     if (a !== 'show refs/heads/main:review-router.config.json' || repos === null) return { status: 128, stdout: '' };
     return ok(typeof repos === 'string' ? repos : JSON.stringify({ appRepos: repos }));
   }
-  const remotes = w.ccv3 ? { fork: CCV3_URL } : w.remotes ?? { origin: 'https://github.com/Acme/App.git' };
+  const remotes: Record<string, string> = w.ccv3 ? { fork: CCV3_URL } : w.remotes ?? { origin: `https://github.com/Acme/${cwd === '/work/two' ? 'Two' : 'App'}.git` };
   const pushed = w.pushed === undefined ? HEAD : w.pushed;
   if (a === 'remote -v') return ok(Object.entries(remotes).map(([n, u]) => `${n}\t${u} (fetch)\n${n}\t${u} (push)`).join('\n'));
   if (a === 'remote') return ok(Object.keys(remotes).join('\n'));
@@ -119,7 +122,7 @@ function deps(w: World = {}): Deps {
     '/work/app/b.md': BODY,
     ...w.files,
   };
-  const registry = JSON.stringify({ projects: w.registry ?? [{ key: 'app', path: '/work/app' }, { key: 'old', path: '/work/old', status: 'inactive' }] });
+  const registry = JSON.stringify({ projects: w.registry ?? [{ key: 'app', path: '/work/app' }, { key: 'two', path: '/work/two' }, { key: 'old', path: '/work/old', status: 'inactive' }] });
   return {
     env: { ...process.env },
     home: HOME,
@@ -139,15 +142,26 @@ const patternOf = (input: object, w?: World): string => { const d = verdict(inpu
 const auditOf = (input: object, w?: World): string => { const d = verdict(input, w); return d.action === 'allow' ? d.audit ?? '' : ''; };
 const reasonOf = (input: object, w?: World): string => { const d = verdict(input, w); return d.action === 'deny' ? d.reason : ''; };
 
-/** A tap of Dave, by the real store. `at`: the time of the tap, written over the time of this test. */
-function tap(step: Step, key: string, head: string, label: string, at?: string): void {
-  expect(offerWrite({ step, key, head, spec: { header: 'T', question: 'Q?', options: [{ label }, { label: 'Another option' }] } }).ok).toBe(true);
-  expect(decisionRecord({ step, key, head, label })).toEqual({ ok: true });
+/** Writes the time of a row over the time of this test. */
+function setTime(group: 'offers' | 'decisions', id: string, at: string | undefined): void {
   if (at === undefined) return;
   const store = JSON.parse(readFileSync(storeFile, 'utf8'));
-  Object.assign(store.decisions[`${step}\n${key}\n${head}`], { at, tapAt: at });
+  Object.assign(store[group][id], { at, ...(group === 'decisions' ? { tapAt: at } : {}) });
   writeFileSync(storeFile, JSON.stringify(store));
 }
+/** A question to Dave that he has not answered, by the real store. */
+function ask(step: Step, key: string, head: string, at?: string, label = 'One option'): void {
+  expect(offerWrite({ step, key, head, spec: { header: 'T', question: 'Q?', options: [{ label }, { label: 'Another option' }] } }).ok).toBe(true);
+  setTime('offers', `${step}\n${key}\n${head}`, at);
+}
+/** A tap of Dave, by the real store. */
+function tap(step: Step, key: string, head: string, label: string, at?: string): void {
+  ask(step, key, head, undefined, label);
+  expect(decisionRecord({ step, key, head, label })).toEqual({ ok: true });
+  setTime('decisions', `${step}\n${key}\n${head}`, at);
+}
+/** A time of today, `minutes` ago (the store drops rows older than a week). */
+const ago = (minutes: number): string => new Date(Date.now() - minutes * 60_000).toISOString();
 
 describe('O1 a draft in a registered app opens with no tap', () => {
   it('allows the lone draft create in both shells, and the log line names the app and the head', () => {
@@ -258,14 +272,25 @@ describe('O6 the head is on the contract remote', () => {
   ])('%s keeps the tap', (_name, w) => expect(patternOf(bash(CREATE), w)).not.toBe('allow'));
 });
 
-describe('O7 an answer of Dave that is no yes stays', () => {
-  it('keeps the tap after "Not now" at this head', () => {
-    tap('open-pr', 'acme/app@feat/x:main', HEAD, 'Not now');
+describe('O7 a word of Dave that is no yes stays', () => {
+  const KEYS = ['acme/app@feat/x:main', 'acme/app@feat/x'];
+  it.each(KEYS)('keeps the tap after "Not now" at this head, and while the question is asked again (%s)', (key) => {
+    tap('open-pr', key, HEAD, 'Not now');
     expect(patternOf(bash(CREATE))).toBe('open-pr');
+    // The same question once more: the store drops the "Not now" that it asks again.
+    ask('open-pr', key, HEAD);
+    expect(patternOf(bash(CREATE))).toBe('open-pr');
+    expect(reasonOf(bash(CREATE))).not.toContain('No-tap form');
   });
-  it('an answer at another head does not count', () => {
-    tap('open-pr', 'acme/app@feat/x:main', OTHER, 'Not now');
+  it('a word at another head does not count', () => {
+    tap('open-pr', KEYS[0], OTHER, 'Not now');
     expect(patternOf(bash(CREATE))).toBe('allow');
+    ask('open-pr', KEYS[1], OTHER);
+    expect(patternOf(bash(CREATE))).toBe('allow');
+  });
+  it('a store that is there and cannot be read keeps the tap: a "Not now" may stand in it', () => {
+    writeFileSync(storeFile, '{torn');
+    expect(patternOf(bash(CREATE))).toBe('open-pr');
   });
 });
 
@@ -285,14 +310,16 @@ describe('O8 a CCv3 create stays as it is', () => {
 
 describe('O9 the deny says what is missing', () => {
   const BANNED = /land-pr|ship-ask|\bfork\b|parcadei|seat|GO row|tapGate|enforceAppPush|single quotes/i;
-  it.each<[string, string, World]>([
-    ['command form', `cd /work/app && ${CREATE}`, {}],
-    ['pushed head', CREATE, { pushed: null }],
-    ['body file', CREATE, { stamp: { body_sha256: 'f'.repeat(64) } }],
-    ['pre-pr stamp', CREATE, { stamp: null }],
-  ])('names the check: %s', (check, command, w) => {
+  it.each<[string, string, World, string]>([
+    ['command form', `cd /work/app && ${CREATE}`, {}, 'Run the form alone, from the app folder.'],
+    ['pushed head', CREATE, { pushed: null }, 'Push this head to the remote of the app contract first.'],
+    ['body file', CREATE, { stamp: { body_sha256: 'f'.repeat(64) } }, 'run pre-pr again with this body file.'],
+    ['pre-pr stamp', CREATE, { stamp: null }, 'Run pre-pr on the pushed head with this body file first.'],
+  ])('names the check and its repair before the question to Dave: %s', (check, command, w, repair) => {
     const text = reasonOf(bash(command), w);
-    expect(text).toContain(`No-tap form: ${check} did not pass`);
+    expect(text).toContain(`No-tap form: ${check} did not pass. `);
+    expect(text).toContain(repair);
+    expect(text.indexOf(repair)).toBeLessThan(text.indexOf('Ask him first'));
     expect(text).toContain('gh api repos/acme/app/pulls -X POST -F draft=true -F head=<branch> -F base=main -F body=@<file>');
     expect(text).not.toMatch(BANNED);
   });
@@ -302,6 +329,47 @@ describe('O9 the deny says what is missing', () => {
   });
   it('control: a tool write of the app stamp is refused', () => {
     expect(patternOf({ tool_name: 'Write', tool_input: { file_path: '/work/app/.claude/cache/pre-pr/stamp.json' }, cwd: '/work/app' })).toBe('store-write');
+  });
+});
+
+describe('O10 app-ask says "No question needed" only where the gate allows', () => {
+  /** The light check of app-ask over the world of a row: true when it asks nothing. */
+  const asksNothing = (w: World): boolean => {
+    const stamp = w.stamp === null ? null : JSON.parse(appStamp(w.stamp));
+    const marker = w.files?.['/work/app/.claude/cache/pre-pr/stamp.json.void'];
+    const repos = w.appRepos === undefined ? { 'acme/app': CONTRACT } : w.appRepos;
+    const standingReads = {
+      enforced: true, held: appAsk.openHeld, stamp: () => stamp, voidAt: () => (marker ? Date.parse(JSON.parse(marker).at) : null),
+      contract: (repo: string) => (typeof repos === 'object' && repos !== null ? appContractOf({ appRepos: repos }, repo).contract : null),
+    };
+    const git = (args: string[]) => answer(w, '/work/app', args.filter((x) => x !== '--end-of-options').join(' ').replace(/^rev-parse HEAD(\^\{tree\})?$/, 'rev-parse feat/x^{commit}'));
+    try { appAsk.planWith({ sub: 'open-pr', remote: 'origin', base: 'main' }, { git, standing: standingReads, now: () => NOW }); return false; } catch (err) { return /No question needed/.test(String(err)); }
+  };
+  const step = (name: string, status: string): World => ({ stamp: { results: withStatus(name, status) } });
+  it.each<[string, World, boolean]>([
+    ['the good world', {}, true],
+    ['a finished review', { stamp: { cr_skipped: false, cr_skip_reason: null, results: withStatus('coderabbit', 'PASS') } }, true],
+    ['a summary note that pre-pr took', { stamp: { summary_ok: true, results: withStatus('summary', 'NOTE') } }, true],
+    ['a summary note with no summary', { stamp: { summary_ok: false, results: withStatus('summary', 'NOTE') } }, false],
+    ['a verified docs-only branch', { appRepos: { 'acme/app': { ...CONTRACT, cli_review: true } }, stamp: { cr_skip_reason: 'docs-only', cr_docs_only: true, docs_verified: true } }, true],
+    ['docs-only that was not verified', { appRepos: { 'acme/app': { ...CONTRACT, cli_review: true } }, stamp: { cr_skip_reason: 'docs-only', cr_docs_only: true } }, false],
+    ['no stamp', { stamp: null }, false], ['another head', { stamp: { head: OTHER } }, false], ['an old stamp', { stamp: { at: new Date(NOW - 25 * 3_600_000).toISOString() } }, false],
+    ['a void marker', { files: { '/work/app/.claude/cache/pre-pr/stamp.json.void': JSON.stringify({ void: true, at: new Date(NOW).toISOString() }) } }, false],
+    ['a flag skip', { stamp: { cr_skip_reason: 'flag' } }, false], ['no gate row', { stamp: { results: without('gate:tests') } }, false], ['a gate that did not run', step('gate:tests', 'SKIP'), false],
+    ['evidence as a note', step('evidence', 'NOTE'), false], ['no git:behind row', { stamp: { results: without('git:behind') } }, false], ['no review row', { stamp: { results: without('coderabbit') } }, false],
+    ['no contract', { appRepos: {} }, false], ['a contract for another remote', { appRepos: { 'acme/app': { ...CONTRACT, remote: 'up' } } }, false], ['not pushed', { pushed: null }, false], ['pushed elsewhere', { pushed: OTHER }, false],
+    ['a remote that pushes to another repo', { pushUrl: 'https://github.com/me/fork.git' }, false],
+  ])('%s', (_name, w, want) => {
+    expect(asksNothing(w)).toBe(want);
+    expect(patternOf(bash(CREATE), w)).toBe(want ? 'allow' : 'open-pr');
+  });
+  it('a word of Dave counts the same in both', () => {
+    ask('open-pr', 'acme/app@feat/x', HEAD);
+    expect(asksNothing({})).toBe(false);
+    expect(patternOf(bash(CREATE))).toBe('open-pr');
+    tap('open-pr', 'acme/app@feat/x', HEAD, 'Open draft PR (Recommended)');
+    expect(asksNothing({})).toBe(true);
+    expect(patternOf(bash(CREATE))).toBe('allow');
   });
 });
 
@@ -335,11 +403,31 @@ describe('L2 only the newest Land answer for this pull request counts', () => {
     expect(patternOf(bash(READY))).toBe('ready');
   });
   it('a later "Keep open" at a newer head ends the older yes; a later yes ends the older "Keep open"', () => {
-    tap('land', 'acme/app#7', HEAD, 'Land now', '2026-12-27T10:00:00.000Z');
-    tap('land', 'acme/app#7', OTHER, 'Keep open', '2026-12-27T11:00:00.000Z');
+    tap('land', 'acme/app#7', HEAD, 'Land now', ago(30));
+    tap('land', 'acme/app#7', OTHER, 'Keep open', ago(20));
     expect(patternOf(bash(READY))).toBe('ready');
-    tap('land', 'acme/app#7', HEAD, 'Land now', '2026-12-27T12:00:00.000Z');
+    tap('land', 'acme/app#7', HEAD, 'Land now', ago(10));
     expect(patternOf(bash(READY))).toBe('allow');
+  });
+  it('the Land question asked again at the newer head does not bring the older yes back', () => {
+    tap('land', 'acme/app#7', HEAD, 'Land now', ago(30));
+    tap('land', 'acme/app#7', OTHER, 'Keep open', ago(20));
+    ask('land', 'acme/app#7', OTHER, ago(10));
+    expect(patternOf(bash(READY))).toBe('ready');
+  });
+  it('a later "Not now" or a later open question on the ready step ends the Land yes; an earlier one does not', () => {
+    tap('land', 'acme/app#7', HEAD, 'Land now', ago(30));
+    tap('ready', 'acme/app#7', HEAD, 'Not now', ago(20));
+    expect(patternOf(bash(READY))).toBe('ready');
+    ask('ready', 'acme/app#7', HEAD, ago(10));
+    expect(patternOf(bash(READY))).toBe('ready');
+    tap('land', 'acme/app#7', HEAD, 'Land now', ago(5));
+    expect(patternOf(bash(READY))).toBe('allow');
+  });
+  it('a Land tap of a CCv3 pull request marks nothing ready, also in a registered clone whose remote has another spelling', () => {
+    const clone: World = { remotes: { origin: 'ssh://git@github.com:22/Rev4nchist/Continuous-Claude-v3.git' } };
+    tap('land', 'Rev4nchist/Continuous-Claude-v3#7', HEAD, 'Land now');
+    expect(patternOf(bash(READY), clone)).toBe('ready');
   });
   it('a row whose time cannot be read keeps the tap', () => {
     tap('land', 'acme/app#7', HEAD, 'Land now', 'no time');
@@ -354,6 +442,13 @@ describe('L3 the old limits of the ready step stay', () => {
     expect(patternOf(bash(`gh pr ${'ready'}`))).toBe('no-pr');
     expect(patternOf(bash(READY, '/work/app', { agent_id: 'a1' }))).toBe('subagent');
     expect(patternOf(bash(`${READY} -R other/lib`))).toBe('repo-differs');
+  });
+  it('a ready judged in two folders keeps both log lines: the Land tap of one app and the used ready tap of the other', () => {
+    tap('ready', 'acme/app#7', HEAD, 'Mark ready for review');
+    tap('land', 'acme/two#7', HEAD, 'Land now');
+    const line = auditOf(bash(`cd /work/two; ${READY}`));
+    expect(line).toContain('ready by the Land tap: acme/two#7');
+    expect(line).toContain('ready tap used: acme/app#7');
   });
   it('control: the ready tap is still used once', () => {
     tap('ready', 'acme/app#7', HEAD, 'Mark ready for review');

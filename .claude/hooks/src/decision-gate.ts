@@ -11,6 +11,8 @@
  *             hours old (a time with a zone) matches head and body, holds the result rows of a real run, and its code review ran (or a
  *             verified docs-only branch); and the seat GO store has a go or go-kept row for the head. Anything else keeps the tap. A subagent never gets it.
  *             The allow is logged. A land and a merge keep their tap.
+ *             The same for a registered app (Dave, 12-27, card app-one-click; appStandingYes): the contract of the app on CCv3 main stands in the place
+ *             of the GO row, and the head is on the remote that contract names. The Land tap of an app PR also allows its ready step (appReadyIn).
  *   land      land-pr.ps1, gh pr merge, gh api .../merge: need "Land now" or "Land when READY" for the PR. A PreToolUse hook
  *             does not call GitHub for the PR head. So land-pr.ps1 (which pins the head itself, land-decision.mjs) passes on a PR-level
  *             tap, and a raw merge command passes only with sha= or --match-head-commit equal to the tapped head.
@@ -247,7 +249,7 @@ import { isPrOpenCommand, isPrOpenText, joinContinuations, normalizeGh, squashQu
 import { CCV3_REPO, commandRepo, fileFedGraphql, hasNonLiteralRepo, isReadyShape, namedRepo, priorGhRepo, readyCallsAcrossShells } from './shared/checkpoint-shapes.js';
 import { answerKeyHitsOf } from './shared/answer-paths-door.js';
 import { skipsWorker } from './shared/gate-fast-path.js';
-import { decisionKey, decisionRead, decisionRows, decisionUse, decisionsPath } from './shared/decisions-store.js';
+import { decisionHeld, decisionKey, decisionNewest, decisionRead, decisionRows, decisionUse, decisionsPath } from './shared/decisions-store.js';
 import { HELD_LANES_TIMEOUT_MS, ownCardBranch, readHeldLanes } from './shared/held-lanes.js';
 import { countIdsIn, loadHoldoutIds } from './shared/holdout-ids.js';
 import { CALL_START, GLOBAL_OPT, PATH_PREFIX, VAL, gitCallRe, isGitToken, isSafeToken, safeCallRe } from './shared/git-call.js';
@@ -266,7 +268,7 @@ import { defaultEntry, PROGRAM_WORDS, strip, VERB_WORDS } from './shared/shell-j
 import {
   coverageOf, ghKey, ghRemote, keyRepo, needsGithubField, oneLine, openPrKey, pushDefaults, pushKey, readRegistry, underLiveRoot, type GitRun, type Registry,
 } from './shared/tap-scope.js';
-import { bodyDiffers, draftCreateOf, hasGoRow, readGoRows, stampProves, type GoRowFile } from './shared/standing-open.js';
+import { appContractIn, bodyDiffers, draftCreateOf, hasGoRow, readGoRows, stampProves, type DraftCreate, type GoRowFile } from './shared/standing-open.js';
 import { createRefusal, namesOtherCall, oneCommand, onePrCreate, readCreates, type ReadCreate } from './shared/create-reader.js';
 // @ts-ignore TS7016: repo-identity.mjs has no declaration file (tap-scope.ts imports it the same way; esbuild bundles it).
 import { stripCredentials } from '../../../scripts/github/lib/repo-identity.mjs';
@@ -3647,27 +3649,34 @@ const ALLOW: Decision = { action: 'allow' };
  * Create: the open-pr decision for (branch, head of the branch), or the standing yes (standingYes, CCv3 only). A create from main, or outside CCv3 and every covered folder, is not gated.
  * In a CCv3 checkout a create that names another repo is denied (R5c). Outside CCv3 the covered-folder rule decides (judgeAppCreate).
  */
-/** The allows of the standing yes one decide() call found (per-call Deps, as READY_PENDING): the audit line of the log. */
+/** The allow with no tap of its own that one decide() call found (a standing yes, or a ready by the Land tap; per-call Deps, as READY_PENDING): the audit line of the log. */
 const STANDING = new WeakMap<Deps, string>();
+/** The draft create of `repo` when the whole command is one plain `gh api` call of the Bash or PowerShell tool (unmodelled refuses a second command, a pipe or a redirect), else null. */
+function loneDraftOf(input: HookInput, repo: string): DraftCreate | null {
+  const tool = input.tool_name || input.tool;
+  const raw = String(input.tool_input?.command ?? '').trim();
+  if ((tool !== 'Bash' && tool !== 'PowerShell') || !/^gh\s+api\s/.test(raw) || /[\r\n]/.test(raw)) return null;
+  const rest = raw.replace(/^gh\s+api\s/, '');
+  const pwsh = tool === 'PowerShell';
+  // Counsel T1: PowerShell reads '' inside '...' (and "" inside "...") as one literal quote; pairedWords joins the pieces instead. Deny, never parse.
+  if (pwsh && /''|""/.test(rest)) return null;
+  const words = unmodelled(rest, pwsh) ? null : pairedWords(rest, pwsh);
+  return words === null ? null : draftCreateOf(words, repo);
+}
+/** The text of the body file of a draft create, or null. */
+const draftBody = (input: HookInput, deps: Deps, dir: string, create: DraftCreate): string | null =>
+  deps.readFile(resolve(dir, shellOf(input) === 'pwsh' ? create.bodyPath : gitBashPath(create.bodyPath)));
 /**
- * The standing yes: the whole command is one plain `gh api` draft create of CCv3 (unmodelled refuses a second command, a pipe or a
- * redirect), its head is the pushed head, and a pre-pr stamp, the body file and a seat GO row all match it. Null: every check passed.
+ * The standing yes: the whole command is one plain `gh api` draft create of CCv3 (loneDraftOf), its head is the pushed head, and a pre-pr stamp, the
+ * body file and a seat GO row all match it. Null: every check passed.
  * Else the name of the check that did not (the deny text prints it). Any doubt or error keeps the tap.
  */
 function standingYes(input: HookInput, deps: Deps, dir: string, branch: string, head: string): string | null {
   let check = 'command form';
   try {
-    const tool = input.tool_name || input.tool;
-    const raw = String(input.tool_input?.command ?? '').trim();
     if (input.agent_id) return 'main session only';
     if (!deps.goRows) return 'seat GO row';
-    if ((tool !== 'Bash' && tool !== 'PowerShell') || !/^gh\s+api\s/.test(raw) || /[\r\n]/.test(raw)) return check;
-    const rest = raw.replace(/^gh\s+api\s/, '');
-    const pwsh = tool === 'PowerShell';
-    // Counsel T1: PowerShell reads '' inside '...' (and "" inside "...") as one literal quote; pairedWords joins the pieces instead. Deny, never parse.
-    if (pwsh && /''|""/.test(rest)) return check;
-    const words = unmodelled(rest, pwsh) ? null : pairedWords(rest, pwsh);
-    const create = words === null ? null : draftCreateOf(words, CCV3_REPO);
+    const create = loneDraftOf(input, CCV3_REPO);
     if (create === null || create.head !== branch) return check;
     // CLI run 1 (minor): the create names CCv3, but the folder must be a CCv3 checkout too. A git failure throws and the catch denies.
     check = 'checkout';
@@ -3677,7 +3686,7 @@ function standingYes(input: HookInput, deps: Deps, dir: string, branch: string, 
     const top = deps.git(dir, ['rev-parse', '--show-toplevel']);
     if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === '') return check;
     check = 'body file';
-    const body = deps.readFile(resolve(dir, pwsh ? create.bodyPath : gitBashPath(create.bodyPath)));
+    const body = draftBody(input, deps, dir, create);
     const stampFile = join(top.stdout.trim(), '.claude', 'cache', 'pre-pr', 'stamp.json');
     if (body === null) return check;
     check = 'pre-pr stamp';
@@ -3690,10 +3699,62 @@ function standingYes(input: HookInput, deps: Deps, dir: string, branch: string, 
   }
 }
 
+/** The results of appStandingYes that give no hint in the deny text: this app or this caller has no no-tap form, or Dave has his own word on this open. */
+const NO_APP_FORM = new Set(['app contract', 'main session only', 'answer of Dave']);
+/**
+ * The standing yes of an app (Dave, 12-27, card app-one-click). `place` says that the folder is a registered app, and `repo` is the key repo of the create. All must
+ * hold: a valid contract for this repo on refs/heads/main of the CCv3 clone in the home folder (never the config of the app, never a branch); the remote of the create is
+ * the remote of that contract, and it pushes to the same repo; the whole command is one plain draft create into main (loneDraftOf); <remote>/<branch> is the
+ * head; the body file and the stamp of this checkout match it (stampProves with the app rule). No GO row: the seat does not read app heads.
+ * Dave's own word on this head wins (decisionHeld): an open question, or an answer that is no yes, asked with or without the base, keeps the tap.
+ * Null: every check passed. Else the name of the check that did not. Any doubt or error keeps the tap.
+ */
+function appStandingYes(input: HookInput, deps: Deps, dir: string, place: Place, repo: AppRepo, branch: string, head: string): string | null {
+  let check = 'main session only';
+  try {
+    if (input.agent_id) return check;
+    check = 'answer of Dave';
+    if (decisionHeld({ step: 'open-pr', keys: ['main', null].map((base) => openPrKey({ repo: repo.key, branch, base })), head, isYes: isOpenPrLabel })) return check;
+    check = 'app contract';
+    const main = deps.git(join(deps.home, 'continuous-claude'), ['show', 'refs/heads/main:review-router.config.json']);
+    const contract = appContractIn(main.status === 0 ? main.stdout : null, repo.key);
+    if (contract === null || contract.remote !== repo.offer.remote) return check;
+    check = 'command form';
+    const create = loneDraftOf(input, repo.key);
+    if (create === null || create.head !== branch) return check;
+    check = 'pushed head';
+    const to = pushKey(gitIn(deps, dir), { remote: contract.remote, branch, entryKey: place.entryKey, github: place.github });
+    const pushed = deps.git(dir, ['rev-parse', '--verify', '--quiet', `refs/remotes/${contract.remote}/${branch}^{commit}`]);
+    if (!to.ok || to.key !== repo.key || pushed.status !== 0 || pushed.stdout.trim() !== head) return check;
+    check = 'body file';
+    const body = draftBody(input, deps, dir, create);
+    if (body === null) return check;
+    check = 'pre-pr stamp';
+    const stampFile = join(repoRoots(deps, dir).top, '.claude', 'cache', 'pre-pr', 'stamp.json');
+    const stamp = deps.readFile(stampFile);
+    if (stampProves(stamp, head, body, (deps.now ?? Date.now)(), deps.readFile(`${stampFile}.void`), { cliReview: contract.cliReview })) return null;
+    return bodyDiffers(stamp, head, body) ? 'body file' : check;
+  } catch {
+    return check;
+  }
+}
+/** The step that repairs a check of appStandingYes. Every other check: run the form alone. */
+const APP_FORM_FIX: Record<string, string> = {
+  'pushed head': 'Push this head to the remote of the app contract first.',
+  'body file': 'The body file is not the one that pre-pr checked: run pre-pr again with this body file.',
+  'pre-pr stamp': 'Run pre-pr on the pushed head with this body file first.',
+};
+/**
+ * Before the open-pr text of an app whose contract gives it the no-tap form: the check that did not pass, its repair, and the form. The question to Dave comes after it, as
+ * the second way, so that a dev who can repair the check spends no click. It quotes no stamp and no body.
+ */
+const appStandingWhy = (check: string, repo: string): string =>
+  `No-tap form: ${check} did not pass. ${APP_FORM_FIX[check] ?? 'Run the form alone, from the app folder.'} Then this draft needs no question to Dave. The form: gh api repos/${ghRepoArg(repo)}/pulls -X POST -F draft=true -F head=<branch> -F base=main -F body=@<file> -f title=<title>. Else: `;
+
 function judgeCreate(s: Shape, deps: Deps, dir: string, cmd: CmdRepo, input: HookInput): Decision {
   const route = routeOf(deps, dir, cmd);
   // Round 3 C1 (seat ruling A): both paths read the head from the raw tail, not from the &-cut text.
-  if (route === 'app') return judgeAppCreate(s.tail ?? s.ftext ?? s.text!, s.pwsh === true, deps, dir, cmd, s.read);
+  if (route === 'app') return judgeAppCreate(s.tail ?? s.ftext ?? s.text!, s.pwsh === true, deps, dir, cmd, input, s.read);
   if (route === 'foreign') return deny('repo-foreign', goThereWhy(cmd.repo!));
   const tool = input.tool_name || input.tool || 'Bash';
   const shellText = readShellCommand(input);
@@ -3823,9 +3884,9 @@ function judgeLand(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, landText
   return shape.api ? deny('merge-raw', RAW_CCV3_WHY(shape.pr)) : ALLOW;
 }
 
-/** Create in a folder outside CCv3: when covered, "Open draft PR" for (key repo, branch, head). Unlike CCv3, a create from main needs a tap too. */
-function judgeAppCreate(text: string, pwsh: boolean, deps: Deps, dir: string, cmd: CmdRepo, read?: CreateRead): Decision {
-  return homeRead(inApp(deps, () => appCreate(text, pwsh, deps, dir, cmd, read)));
+/** Create in a folder outside CCv3: when covered, "Open draft PR" for (key repo, branch, head), or the standing yes of the app (appStandingYes). Unlike CCv3, a create from main needs a tap too. */
+function judgeAppCreate(text: string, pwsh: boolean, deps: Deps, dir: string, cmd: CmdRepo, input: HookInput, read?: CreateRead): Decision {
+  return homeRead(inApp(deps, () => appCreate(text, pwsh, deps, dir, cmd, input, read)));
 }
 /** Fix round 6 (item 1): a deny for a covered folder reads decisions.enforce from the home copy only. */
 const homeRead = (d: Decision): Decision => (d.action === 'deny' ? { ...d, homeFlags: true as const } : d);
@@ -3848,10 +3909,10 @@ function coveredCall(deps: Deps, dir: string, body: (place: Place) => Decision):
     throw new AppScopeError(err instanceof AppScopeError ? err.inner : err, false);
   }
 }
-function appCreate(text: string, pwsh: boolean, deps: Deps, dir: string, cmd: CmdRepo, read?: CreateRead): Decision {
-  return coveredCall(deps, dir, (place) => appCreateIn(text, pwsh, deps, dir, cmd, place, read));
+function appCreate(text: string, pwsh: boolean, deps: Deps, dir: string, cmd: CmdRepo, input: HookInput, read?: CreateRead): Decision {
+  return coveredCall(deps, dir, (place) => appCreateIn(text, pwsh, deps, dir, cmd, place, input, read));
 }
-function appCreateIn(text: string, pwsh: boolean, deps: Deps, dir: string, cmd: CmdRepo, place: Place, read?: CreateRead): Decision {
+function appCreateIn(text: string, pwsh: boolean, deps: Deps, dir: string, cmd: CmdRepo, place: Place, input: HookInput, read?: CreateRead): Decision {
   // PR 566 round 2 (a): gh takes the LAST of a repeated --head, the gate reads the first. Two different heads: no tap can name the one
   // that opens, so the create is denied before any head is read.
   // Round 3 C1: the head and base are read from one known place, once (createRead); a create the reader cannot read whole is denied.
@@ -3875,7 +3936,12 @@ function appCreateIn(text: string, pwsh: boolean, deps: Deps, dir: string, cmd: 
   if (r.status !== 0) return deny('head-unresolved', appHeadReadWhy(dir, branch));
   const head = r.stdout.trim();
   const d = decisionRead({ step: 'open-pr', key: openPrKey({ repo: repo.key, branch, base }), head });
-  return d && isOpenPrLabel(d.label) ? ALLOW : deny('open-pr', appOpenPrWhy(deps, dir, repo, branch, head, base));
+  if (d && isOpenPrLabel(d.label)) return ALLOW;
+  const why = appOpenPrWhy(deps, dir, repo, branch, head, base);
+  const failed = appStandingYes(input, deps, dir, place, repo, branch, head);
+  if (failed !== null) return deny('open-pr', NO_APP_FORM.has(failed) || CLI_CREATE_RE.test(text) ? why : appStandingWhy(failed, repo.key) + why);
+  STANDING.set(deps, `standing open-pr yes: ${repo.key}@${branch} at ${head.slice(0, 7)} (app contract and pre-pr stamp), no tap`);
+  return ALLOW;
 }
 
 /** Merge in a folder outside CCv3: when covered, "Merge now (no READY check)" for (key repo, PR) at the head the command names. */
@@ -3906,6 +3972,8 @@ export const isReadyLabel = (label: string): boolean => /^Mark ready for review(
 /**
  * The PR-ready step (part B, seat ruling 2): in a covered app folder it needs Dave's ready tap, key owner/name#N (lowercase), step ready, used once.
  * The head is not read (no GitHub call in a PreToolUse hook): the offer stored it, and it is printed in the allow line as the audit record.
+ * Dave's Land tap allows the step too (Dave, 12-27, card app-one-click): his NEWEST word on the PR, over every head, is a Land-screen yes (landTapOf). It is not
+ * used up here: the land script reads it later, at the exact head. A review pick and "Merge now" are no Land-screen yes.
  * A CCv3 checkout is judged by pre-pr-gate (always denied there); an uncovered folder passes, as before.
  */
 function judgeReady(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo): Decision {
@@ -3921,6 +3989,11 @@ function appReadyIn(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, place: 
   if ('action' in repo) return repo;
   const key = decisionKey({ repo: repo.key, pr: shape.pr });
   const row = decisionRows(deps.env).find((r) => r.step === 'ready' && r.key === key && isReadyLabel(r.label));
+  const land = row ? null : landTapOf(repo.key, key);
+  if (land !== null) {
+    STANDING.set(deps, `ready by the Land tap: ${key} (tapped at head ${land.head.slice(0, 7)})`);
+    return ALLOW;
+  }
   if (!row) return deny('ready', `no "ready" decision from Dave for PR #${prose(shape.pr)} of ${prose(repo.key)} (folder ${at(dir)}). ${askPart(deps, repo.offer, dir, (c) => `Ask him first: run ${c}, ${ASK_HOW}, then mark the PR ready only after he taps "Mark ready for review".`)} The tap is used once.`);
   // Single use (fix round 3, finding 1): the tap is NOT used here. The same tap can be found by several shapes of one command (the cwd and a cd target are one folder), and a
   // deny elsewhere in the command must leave it unused. decide() uses each pending tap once, after every shape is judged and only when the command is allowed.
@@ -3928,6 +4001,15 @@ function appReadyIn(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, place: 
   if (!pending) READY_PENDING.set(deps, (pending = new Map()));
   pending.set(key, { key, head: row.head });
   return ALLOW;
+}
+/**
+ * The Land tap that allows the ready step: the newest word of Dave on the PR, over the Land and the ready question, when it is a yes of the Land screen. Else null: a later
+ * "Not now", "Keep open" or open question ends it. The land row of a review pick licenses the land script only. A CCv3 PR has its own ready path (pre-pr-gate).
+ */
+function landTapOf(repo: string, key: string): { head: string } | null {
+  if (repo.toLowerCase() === CCV3_REPO.toLowerCase()) return null;
+  const d = decisionNewest({ steps: ['land', 'ready'], key });
+  return d?.step === 'land' && d.label !== null && isLandLabel(d.label) && d.label !== LAND_PICK_LABEL ? { head: d.head } : null;
 }
 /** The ready taps one decide() call found and has not used yet (per-call Deps, as CWDS). */
 const READY_PENDING = new WeakMap<Deps, Map<string, { key: string; head: string }>>();
@@ -3945,7 +4027,7 @@ function useReadyTaps(call: Deps, d: Decision): Decision {
     if (!used.ok) return deny('ready', `Dave's ready tap for ${prose(t.key)} could not be used up (${prose(used.reason)}), so the step does not run. Ask him again.`);
     audit.push(`ready tap used: ${t.key} (offered at head ${t.head.slice(0, 7)})`);
   }
-  return { ...d, audit: audit.join('; ') };
+  return { ...d, audit: [...(d.audit ? [d.audit] : []), ...audit].join('; ') };
 }
 
 /**

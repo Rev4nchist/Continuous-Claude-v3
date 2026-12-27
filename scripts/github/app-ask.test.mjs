@@ -313,13 +313,14 @@ test('AAR7: the ready option text says the decision gate allows the ready comman
 // Card app-one-click (Dave, 2026-12-27): no question when the decision gate allows the step without one. The gate stays the only judge: after its deny,
 // --gate-denied asks. Ways it can fail: a Land tap on record still costs a second click (AO1); another answer, PR or repo skips the question (AO2);
 // a draft that the gate allows still costs a click (AO3); one missing fact skips the question that the gate then needs (AO4); --gate-denied does not ask (AO5).
+/** A tap of Dave in the store of the world; label null: the question stays open. */
 const recordTap = async (w, { step, key, head, label }) => {
   const before = process.env.CCV3_DECISIONS_FILE;
   process.env.CCV3_DECISIONS_FILE = w.store;
   try {
     const d = await loadStore();
-    assert.equal(d.offerWrite({ step, key, head, spec: { header: 'T', question: 'Q?', options: [{ label }, { label: 'Other' }] } }).ok, true);
-    assert.deepEqual(d.decisionRecord({ step, key, head, label }), { ok: true });
+    assert.equal(d.offerWrite({ step, key, head, spec: { header: 'T', question: 'Q?', options: [{ label: label ?? 'One' }, { label: 'Other' }] } }).ok, true);
+    if (label !== null) assert.deepEqual(d.decisionRecord({ step, key, head, label }), { ok: true });
   } finally { if (before === undefined) delete process.env.CCV3_DECISIONS_FILE; else process.env.CCV3_DECISIONS_FILE = before; }
 };
 const openOffers = (w, step) => offers(w).filter((o) => o.step === step && o.open !== false);
@@ -338,6 +339,20 @@ test('AO1: ready asks nothing when the newest Land answer of this PR is a yes, a
   }
 });
 
+test('AO1b: the Land question asked again takes the older yes away, and a later "Not now" on the ready question too: ready asks', async () => {
+  const w = world();
+  const dir = repo(w, 'app', { remotes: { origin: ACME } });
+  await recordTap(w, { step: 'land', key: 'acme/app#7', head: PRHEAD, label: 'Land now (Recommended)' });
+  await recordTap(w, { step: 'land', key: 'acme/app#7', head: 'b'.repeat(40), label: 'Keep open' });
+  await recordTap(w, { step: 'land', key: 'acme/app#7', head: 'b'.repeat(40), label: null });
+  const ready = () => run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '7', '--facts', factsFile(w, DRAFT_FACTS), '--json']);
+  assert.equal(ready().code, 0, 'the question is open');
+  await recordTap(w, { step: 'land', key: 'acme/app#7', head: PRHEAD, label: 'Land now (Recommended)' });
+  assert.equal(ready().code, 1, 'the control: a new yes asks nothing');
+  await recordTap(w, { step: 'ready', key: 'acme/app#7', head: PRHEAD, label: 'Not now' });
+  assert.equal(ready().code, 0, 'a later "Not now"');
+});
+
 test('AO2: ready still asks after another Land answer, or a yes for another PR or repo; --gate-denied asks after a yes', async () => {
   for (const [name, tap] of [
     ['Keep open', { label: 'Keep open' }], ['Return to draft', { label: 'Return to draft' }], ['the merge label', { label: 'Merge now (no READY check)' }],
@@ -349,7 +364,8 @@ test('AO2: ready still asks after another Land answer, or a yes for another PR o
     const r = run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '7', '--facts', factsFile(w, DRAFT_FACTS)]);
     assert.equal(r.code, 0, `${name}: ${r.err}`);
     assert.equal(openOffers(w, 'ready').length, 1, name);
-    assert.match(r.out, /note: .*Land question/, 'the dev is told that one click covers both steps');
+    const note = /note: .*Land question.*\(node '([^']+)' land --pr 7 --repo acme\/app --json\)/.exec(r.out);
+    assert.ok(note && existsSync(note[1]), `the dev is told that one click covers both steps, by a path that exists: ${r.out}`);
   }
   const w = world();
   const dir = repo(w, 'app', { remotes: { origin: ACME } });
@@ -357,6 +373,8 @@ test('AO2: ready still asks after another Land answer, or a yes for another PR o
   assert.equal(run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '7', '--facts', factsFile(w, DRAFT_FACTS), '--gate-denied', '--json']).code, 0);
 });
 
+/** The result rows of a real app stamp. */
+const ROWS = [...['summary', 'git:branch', 'git:clean', 'git:behind', 'evidence', 'gate:tests', 'git:stable'].map((step) => ({ step, status: 'PASS' })), { step: 'coderabbit', status: 'SKIP' }];
 /** The facts of an app draft that the gate opens with no tap, over the injected git of planWith. */
 const openPlan = async ({ o = {}, facts = {} } = {}) => {
   const { planWith } = await load();
@@ -370,9 +388,9 @@ const openPlan = async ({ o = {}, facts = {} } = {}) => {
     if (a.endsWith('refs/remotes/origin/feat/x^{commit}')) return facts.pushed === null ? { status: 1, stdout: '' } : { status: 0, stdout: `${facts.pushed ?? sha}\n` };
     return { status: 128, stdout: '' };
   };
-  const stamp = facts.stamp === null ? null : { head: sha, at: new Date(Date.now() - 60_000).toISOString(), cr_skipped: true, cr_skip_reason: 'app-config', results: [{ step: 'gate:tests', status: 'PASS' }], ...facts.stamp };
+  const stamp = facts.stamp === null ? null : { head: sha, at: new Date(Date.now() - 60_000).toISOString(), cr_skipped: true, cr_skip_reason: 'app-config', results: ROWS, ...facts.stamp };
   const contract = facts.contract === null ? null : { remote: 'origin', cli_review: false, ...facts.contract };
-  const standing = { enforced: facts.enforced ?? true, contract: () => contract, stamp: () => stamp, voidAt: () => facts.voidAt ?? null, answer: () => facts.answer ?? null };
+  const standing = { enforced: facts.enforced ?? true, contract: () => contract, stamp: () => stamp, voidAt: () => facts.voidAt ?? null, held: () => facts.held === true };
   return planWith({ sub: 'open-pr', remote: 'origin', base: 'main', ...o }, { git, standing });
 };
 
@@ -380,10 +398,11 @@ test('AO3: open-pr asks nothing when the contract, the pushed head and the stamp
   await assert.rejects(openPlan(), (err) => {
     assert.match(err.message, /No question needed/);
     assert.match(err.message, /gh api repos\/acme\/app\/pulls -X POST -F draft=true -F head=<branch> -F base=main -F body=@<file> -f title=<title>/);
+    assert.match(err.message, /body file changed after pre-pr, run pre-pr again first/);
     assert.match(err.message, /--gate-denied/);
     return true;
   });
-  await assert.rejects(openPlan({ facts: { contract: { cli_review: true }, stamp: { cr_skipped: false, cr_skip_reason: null } } }), /No question needed/);
+  await assert.rejects(openPlan({ facts: { contract: { cli_review: true }, stamp: { cr_skipped: false, cr_skip_reason: null, results: ROWS.map((r) => ({ ...r, status: 'PASS' })) } } }), /No question needed/);
 });
 
 test('AO4: open-pr asks when one fact is missing', async () => {
@@ -400,13 +419,31 @@ test('AO4: open-pr asks when one fact is missing', async () => {
     'a stamp for another head': { facts: { stamp: { head: 'b'.repeat(40) } } },
     'an old stamp': { facts: { stamp: { at: old } } },
     'a voided stamp': { facts: { voidAt: Date.now() } },
-    'a failed row': { facts: { stamp: { results: [{ step: 'gate:tests', status: 'FAIL' }] } } },
+    'a failed row': { facts: { stamp: { results: [...ROWS, { step: 'changes', status: 'FAIL' }] } } },
+    ...Object.fromEntries(['summary', 'git:branch', 'git:clean', 'git:behind', 'evidence', 'gate:tests', 'git:stable', 'coderabbit'].map((step) => [`the row ${step} as a note`, { facts: { stamp: { results: ROWS.map((r) => (r.step === step ? { ...r, status: 'NOTE' } : r)) } } }])),
+    'no row of an app gate': { facts: { stamp: { results: ROWS.filter((r) => r.step !== 'gate:tests') } } },
     'a flag skip': { facts: { stamp: { cr_skip_reason: 'flag' } } },
     'app-config against a contract with a CLI review': { facts: { contract: { cli_review: true } } },
-    'Dave said Not now at this head': { facts: { answer: { label: 'Not now' } } },
+    'Dave has a word on this open': { facts: { held: true } },
   })) {
     const plan = await openPlan(given);
     assert.equal(plan.spec.options[0].label, 'Open draft PR (Recommended)', name);
+  }
+});
+
+test('AO4b: a word of Dave counts for the question with and without the base: an open question and "Not now", at this head only', async () => {
+  const { openHeld } = await load();
+  const head = 'a'.repeat(40);
+  for (const key of ['acme/app@feat/x', 'acme/app@feat/x:main']) {
+    const w = world();
+    const held = (at = head) => { const before = process.env.CCV3_DECISIONS_FILE; process.env.CCV3_DECISIONS_FILE = w.store; try { return openHeld({ repo: 'acme/app', branch: 'feat/x', head: at }); } finally { if (before === undefined) delete process.env.CCV3_DECISIONS_FILE; else process.env.CCV3_DECISIONS_FILE = before; } };
+    assert.equal(held(), false);
+    for (const [label, want] of [[null, true], ['Not now', true], [null, true], ['Open draft PR (Recommended)', false]]) {
+      await recordTap(w, { step: 'open-pr', key, head, label });
+      assert.equal(held(), want, `${key} ${label}`);
+    }
+    await recordTap(w, { step: 'open-pr', key, head, label: 'Not now' });
+    assert.equal(held('b'.repeat(40)), false, 'another head');
   }
 });
 

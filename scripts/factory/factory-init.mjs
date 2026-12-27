@@ -312,6 +312,24 @@ export function appContractBlock(name, checks = ['checks', 'gitleaks']) {
   return { appRepos: { [name.toLowerCase()]: entry } };
 }
 
+/**
+ * The steps of one pull request of this app, for the dev's own notes (card app-one-click). They are printed, never written into the app: they name a folder of this
+ * machine. One question to Dave: the Land question. It comes before the ready step, because his Land click also marks the draft ready.
+ */
+export function pullRequestSteps({ root, name }) {
+  const gh = 'C:/Users/dkhay/continuous-claude/scripts/github';
+  const repo = name.toLowerCase();
+  return [
+    `Check: node ${gh}/pre-pr.mjs --body <file> --base main --wait-lock (in the app folder, at the head that you push)`,
+    'Push: git push origin <branch>',
+    `Open the draft, no question: gh api repos/${name}/pulls -X POST -F draft=true -F head=<branch> -F base=main -F body=@<file> -f title=<title> (alone in its command, from the app folder)`,
+    `Land question, when the online checks are green: node ${gh}/ship-ask.mjs land --pr <N> --repo ${repo} --json`,
+    `Ready, after the Land click, no question: gh pr ready <N> -R ${repo} (in a session that started in the app folder)`,
+    `Wait for READY: node ${gh}/review-status.mjs <N> --repo ${repo}`,
+    `Land: pwsh -File ${gh}/land-pr.ps1 -Pr <N> -Repo ${name} -RepoPath ${root.replace(/\\/g, '/')} -Remote origin -NoSync (it stops when READY is not true: run it again then)`,
+  ];
+}
+
 /** What each step for Dave looks like. Every one is printed, never run. */
 function printOnlySteps({ root, name, key, checks }) {
   const body = JSON.stringify(branchRuleBody(checks));
@@ -331,7 +349,7 @@ function printOnlySteps({ root, name, key, checks }) {
 
 /**
  * The plan for one repo. Reads the target and the CCv3 config; writes nothing.
- * -> { root, name, key, gates, notes, refusal, writes: [{ path, content, status }], gitConfig, printOnly }
+ * -> { root, name, key, gates, notes, refusal, writes: [{ path, content, status }], gitConfig, printOnly, pullRequestSteps }
  */
 export function planInit({ root, name, gates: given = [], git = realGit, force = false }) {
   const base = path.resolve(root);
@@ -339,7 +357,7 @@ export function planInit({ root, name, gates: given = [], git = realGit, force =
   const refusal = refusalFor(base, git) ?? given.map(gateRefusal).find((r) => r !== null)
     ?? given.map((text) => shellWordRefusal(gateFromText(text, 0).cmd)).find((r) => r !== null)
     ?? given.map(plainRefusal).find((r) => r !== null) ?? null;
-  const out = { root: base, name: name ?? 'OWNER/NAME', key: '', gates: [], notes: [], refusal, writes: [], gitConfig: [], printOnly: [] };
+  const out = { root: base, name: name ?? 'OWNER/NAME', key: '', gates: [], notes: [], refusal, writes: [], gitConfig: [], printOnly: [], pullRequestSteps: [] };
   if (refusal) return out;
   const slug = (out.name.split('/').pop() || path.basename(base)).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
   out.key = slug || 'app';
@@ -387,6 +405,7 @@ export function planInit({ root, name, gates: given = [], git = realGit, force =
   const required = requiredChecksOf(base, out.writes, force);
   out.notes.push(...required.notes);
   out.printOnly = printOnlySteps({ root: base, name: out.name, key: out.key, checks: required.checks });
+  out.pullRequestSteps = pullRequestSteps({ root: base, name: out.name });
   return out;
 }
 
@@ -450,6 +469,8 @@ export function render(plan, results, apply) {
   for (const n of plan.notes) lines.push(`NOTE: ${n}`);
   lines.push("PRINTED, NEVER RUN (each needs Dave's tap):");
   for (const p of plan.printOnly) lines.push(`  [${p.id}] needs Dave's tap: ${p.why}\n    ${p.command}`);
+  lines.push('EACH PULL REQUEST (for the notes of the dev, never in the app repo; one question to Dave, the Land question):');
+  plan.pullRequestSteps.forEach((s, i) => lines.push(`  ${i + 1}. ${s}`));
   return lines.join('\n');
 }
 

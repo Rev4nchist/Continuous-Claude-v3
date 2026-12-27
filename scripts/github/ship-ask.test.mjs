@@ -30,7 +30,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -184,6 +184,7 @@ test('SA3d (card app-one-click): an app draft with green checks gets the Land qu
     assert.equal(plan.head, HEAD);
     assert.deepEqual(plan.spec.options.map((o) => o.label), ['Land when READY (Recommended)', 'Keep open'], 'a draft has no "Return to draft"');
     assert.match(plan.spec.options[0].description, /marks the draft ready/i);
+    assert.match(plan.spec.options[0].description, /for this head only: a push needs a new Land click/);
     assert.match(plan.spec.question, /draft with green checks/i);
     assert.doesNotMatch(plan.spec.question, /review starts/i, 'an app with no reviewer starts no review');
     assert.ok(plan.spec.question.split('\n').length <= 7);
@@ -215,7 +216,9 @@ test('SA3f (card app-one-click): an app draft whose checks are not green, or wit
     assert.match(plan.refuse, /draft/, name);
     assert.match(plan.refuse, want, name);
   }
-  assert.match(m.planOf('land', { ...APP_DRAFT, reasons: [] }, { pr: 7 }).refuse, /draft/, 'a status with no draft reason is not understood: no question');
+  const odd = m.planOf('land', { ...APP_DRAFT, reasons: [] }, { pr: 7 }).refuse;
+  assert.match(odd, /draft/, 'a status with no draft reason is not understood: no question');
+  assert.ok(existsSync(/node '([^']+)'/.exec(odd)[1]), `the refusal names a path that exists: ${odd}`);
   assert.match(m.planOf('land', { ...APP_DRAFT, prState: 'closed', reasons: await draftReasons() }, { pr: 7 }).refuse, /closed/);
 });
 
