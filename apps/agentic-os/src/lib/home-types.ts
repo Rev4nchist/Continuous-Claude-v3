@@ -22,7 +22,10 @@ export type HomeItem = {
   section: HomeSectionKey;
   /** The board key or the project of the session. Null is unknown, and unknown counts as private for an AI tool. */
   project: string | null;
-  /** The one board whose words this item holds. Null: words of more than one board, or not known. Null counts as private for an AI tool. */
+  /**
+   * The one board whose words this item holds. Null: words of more than one board, or not known, as for each question and dialog of a session.
+   * Null counts as private for an AI tool that may see one board only.
+   */
   words_of: string | null;
   sentence: string;
   /**

@@ -4,7 +4,7 @@ import { stripControl } from '../server/sources/safe-message';
 import { answersAtHead, FEED_RUN_MS, isAnswered, isMerge, valueOf } from './home-answers';
 import { dayWords, homeProblems, homeSections, isoOf, SOURCE_NAMES, type SourceKey } from './home-sections';
 import { homeSentence } from './home-sentence';
-import { HOME_GROUPS, type HomeAsk, type HomeDialog, type HomeGroup, type HomeGroupKey, type HomeItem, type HomeLaneAsk, type HomePull, type HomeRead, type HomeSectionKey, type HomeSources, type HomeStall, type HomeTyped, type HomeView } from './home-types';
+import { HOME_GROUPS, type HomeAsk, type HomeGroup, type HomeGroupKey, type HomeItem, type HomeLaneAsk, type HomePull, type HomeRead, type HomeSectionKey, type HomeSources, type HomeStall, type HomeTyped, type HomeView } from './home-types';
 import { cutOutsideNumber } from './reader-sources';
 import { textHash } from './waiting-list';
 
@@ -41,7 +41,10 @@ function cutWords(text: string): string {
   return `${head.trimEnd()}…`;
 }
 
-/** What every row needs: the text rules for one mask, and one way to make an item. */
+/**
+ * What every row needs: the text rules for one mask, and one way to make an item. `words_of` is null until a row names the one board whose words it holds.
+ * The question and the dialog of a session never do: a session of one project can ask about another one, and nothing here can prove that it does not.
+ */
 function rowMaker(sources: HomeSources, mask: Mask) {
   const orNull = (text: string | null): string | null => {
     // Masked twice: the redaction can join what stood apart.
@@ -81,19 +84,6 @@ const older = (a: { sinceMs: number | null }, b: { sinceMs: number | null }): bo
 /** The place where Dave answers. The name and the handle pass the mask apart. */
 const placeOf = ({ session, sid8 }: { session: string | null; sid8: string }, make: Maker): HomeItem['answer_in'] => ({ name: make.orNull(session), handle: make.write(sid8) });
 
-/** One board when both sides name the same board; null stays null on any later join. */
-const sameBoard = (current: string | null, board: string | null): string | null =>
-  current !== null && board !== null && current === board ? current : null;
-
-const dialogRow = (flag: HomeDialog, nowMs: number, make: Maker): Row => {
-  const project = make.orNull(flag.project);
-  return make.row({
-    ...make.idOf('dialog', [flag.sid8]), kind: flag.sinceMs !== null && nowMs - flag.sinceMs > FLAG_OLD_MS ? 'old' : 'question', section: 'sessions', source: 'dialogs', ref: flag.sid8,
-    text: `A dialog${(flag.questions ?? 1) > 1 ? ` with ${flag.questions} questions` : ''} is open in ${make.orNull(flag.session) ?? 'a session with no name'}`, project, words_of: project,
-    sinceMs: flag.sinceMs, certainty: flag.certainty, answer_in: placeOf(flag, make),
-  });
-};
-
 /**
  * The asks of the sessions, their dialog flags and the lane marks. An ask that waits now wins over the flag of its session, and takes the mark of a lane
  * that its session holds: that is one thing for Dave, not two. An old ask or an old mark joins nothing.
@@ -106,25 +96,24 @@ function sessionRows({ asks, dialogs, laneAsks, nowMs }: HomeSources, make: Make
     if (!isOld(ask) && (known === undefined || older(ask, known))) first.set(ask.sid8, ask);
   }
   const notes = new Map<HomeAsk, string[]>();
-  const wordsOf = new Map<HomeAsk, string | null>();
   const marks = valueOf(laneAsks).filter((mark) => {
     const ask = mark.holderSid8 === null || isOldMark(mark, nowMs) ? undefined : first.get(mark.holderSid8);
-    if (ask) {
-      notes.set(ask, [...(notes.get(ask) ?? []), `Lane ${make.write(mark.board)}/${make.write(mark.lane)}, ${make.write(mark.title)}: ${make.write(mark.ask)}`]);
-      wordsOf.set(ask, sameBoard(wordsOf.has(ask) ? (wordsOf.get(ask) ?? null) : ask.project, mark.board));
-    }
+    if (ask) notes.set(ask, [...(notes.get(ask) ?? []), `Lane ${make.write(mark.board)}/${make.write(mark.lane)}, ${make.write(mark.title)}: ${make.write(mark.ask)}`]);
     return ask === undefined;
   });
   return [
-    ...valueOf(asks).map((ask) => askRow(ask, isOld(ask), notes.get(ask) ?? [], wordsOf.has(ask) ? (wordsOf.get(ask) ?? null) : ask.project, make)),
-    ...valueOf(dialogs).filter(({ sid8 }) => !first.has(sid8)).map((flag) => dialogRow(flag, nowMs, make)),
+    ...valueOf(asks).map((ask) => askRow(ask, isOld(ask), notes.get(ask) ?? [], make)),
+    ...valueOf(dialogs).filter(({ sid8 }) => !first.has(sid8)).map((flag) => make.row({
+      ...make.idOf('dialog', [flag.sid8]), kind: flag.sinceMs !== null && nowMs - flag.sinceMs > FLAG_OLD_MS ? 'old' : 'question', section: 'sessions', source: 'dialogs', ref: flag.sid8,
+      text: `A dialog${(flag.questions ?? 1) > 1 ? ` with ${flag.questions} questions` : ''} is open in ${make.orNull(flag.session) ?? 'a session with no name'}`, project: make.orNull(flag.project), sinceMs: flag.sinceMs, certainty: flag.certainty, answer_in: placeOf(flag, make),
+    })),
     ...marks.map((mark) => markRow(mark, isOldMark(mark, nowMs), make)),
   ];
 }
 
-const askRow = (ask: HomeAsk, old: boolean, notes: string[], words: string | null, make: Maker): Row => make.row({
+const askRow = (ask: HomeAsk, old: boolean, notes: string[], make: Maker): Row => make.row({
   ...make.idOf('ask', [ask.sid8, make.hashOf(ask.text)]), kind: old ? 'old' : 'question', section: 'sessions', source: 'asks', text: make.write(ask.text), notes, ref: ask.sid8, typed: true,
-  project: make.orNull(ask.project), words_of: make.orNull(words), sinceMs: ask.sinceMs, recommend: make.orNull(ask.recommend), answer_in: placeOf(ask, make),
+  project: make.orNull(ask.project), sinceMs: ask.sinceMs, recommend: make.orNull(ask.recommend), answer_in: placeOf(ask, make),
 });
 
 const isOldMark = (mark: HomeLaneAsk, nowMs: number): boolean => mark.sinceMs !== null && nowMs - mark.sinceMs > LANE_OLD_MS;

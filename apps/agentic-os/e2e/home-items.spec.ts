@@ -465,23 +465,17 @@ const CC = 'continuous-claude';
 const CC_REPO = 'rev4nchist/continuous-claude-v3';
 const OTHER_BOARD = 'other-board';
 
-test('A1 an ask keeps its project in words_of until a lane mark of another board joins it', () => {
-  // Breaks when sessionRows ignores the board of a joined lane mark, changes project, or lets a later matching mark restore words_of.
+test('A1 the question and the dialog of a session name no board in words_of, a lane mark and a reminder name theirs', () => {
+  // Breaks when an ask or a dialog takes the project of its session as the board of its words, or when a mark or a reminder loses its board.
   const own = laneAsk({ board: CC, lane: 'own-lane', holderSid8: SID });
   const other = laneAsk({ board: OTHER_BOARD, lane: 'other-lane', holderSid8: SID });
-  const words = (project: string | null, marks: HomeLaneAsk[]) => {
-    const [item] = group(home({ asks: read([ask({ project })]), laneAsks: read(marks) }), 'question').items;
-    return [item.project, item.words_of];
-  };
-  expect(words(CC, []), 'no mark').toEqual([CC, CC]);
-  expect(words(CC, [own]), 'mark of its own board').toEqual([CC, CC]);
-  expect(words(CC, [other]), 'mark of another board').toEqual([CC, null]);
-  expect(words(CC, [other, own]), 'other then own: null stays null').toEqual([CC, null]);
-  expect(words(CC, [own, other]), 'own then other').toEqual([CC, null]);
-  expect(words(null, [own]), 'unknown project stays null').toEqual([null, null]);
+  for (const [label, marks] of Object.entries({ 'no mark': [], 'a mark of its own board': [own], 'marks of two boards': [other, own] })) {
+    const [item] = group(home({ asks: read([ask({ project: CC })]), laneAsks: read(marks) }), 'question').items;
+    expect([item.project, item.words_of], label).toEqual([CC, null]);
+  }
   const rest = home({ dialogs: read([dialog({ project: CC })]), laneAsks: read([laneAsk({ board: CC })]), reminders: read([reminder({ board: OTHER_BOARD })]) });
-  expect(Object.fromEntries(allItems(rest).map((i) => [i.id, i.words_of]))).toEqual({
-    [`dialog:${SID}`]: CC, [`lane:${CC}/chart-colors`]: CC, [`remind:${OTHER_BOARD}/renew-pass`]: OTHER_BOARD,
+  expect(Object.fromEntries(allItems(rest).map((i) => [i.id, [i.project, i.words_of]]))).toEqual({
+    [`dialog:${SID}`]: [CC, null], [`lane:${CC}/chart-colors`]: [CC, CC], [`remind:${OTHER_BOARD}/renew-pass`]: [OTHER_BOARD, OTHER_BOARD],
   });
 });
 
@@ -542,14 +536,12 @@ test('A5 a duplicate id gets :2 and words_of null while the first keeps its boar
 test('A6 a listed word in a board name is masked in words_of as in project', () => {
   // Breaks when words_of skips make.orNull, make.write or the final mask pass.
   const view = home({
-    asks: read([ask({ project: WORD_ID })]),
-    dialogs: read([dialog({ sid8: OTHER_SID, project: WORD_ID })]),
     laneAsks: read([laneAsk({ board: WORD_ID })]),
     reminders: read([reminder({ board: WORD_ID })]),
     stalls: read([stall({ board: WORD_ID })]),
   });
   const items = allItems(view);
-  expect(items).toHaveLength(5);
+  expect(items).toHaveLength(3);
   for (const item of items) expect([item.project, item.words_of], item.id).toEqual(['masked-id', 'masked-id']);
   expect(countListed(JSON.stringify(view), IDS_WITH_WORD)).toBe(0);
 });

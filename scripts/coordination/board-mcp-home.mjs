@@ -138,8 +138,9 @@ function select(view, full, key) {
 }
 
 function itemId(id, ids) {
-  const hash = /^(?:ask:|dialog:|typed:[0-9a-fA-F]{8}(?::\d+)?$)/.test(id);
-  return id.replace(hash ? /(?<=^|[:/])\d+(?=[:/]|$)/g : /\d+/g, (part) => {
+  // The id and the texts of one item must show the same, so each kind of id follows the rule of its texts.
+  const whole = /^(?:ask:|dialog:|lane:|remind:|stall:|typed:[0-9a-fA-F]{8}(?::\d+)?$)/.test(id);
+  return id.replace(whole ? /(?<=^|[:/])\d+(?=[:/]|$)/g : /\d+/g, (part) => {
     const hit = maskText('#' + part, ids);
     return hit.masked ? hit.text.replace(/^#/, '') : part;
   });

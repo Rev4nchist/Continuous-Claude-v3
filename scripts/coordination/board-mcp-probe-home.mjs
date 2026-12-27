@@ -9,7 +9,7 @@ import { createServer as createHttp } from 'node:http';
 import { createServer as createTcp } from 'node:net';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { TOKEN } from './board-mask.mjs';
+import { readIdList, TOKEN } from './board-mask.mjs';
 import { COMMENT, GOLD_PR, PR, SHA, UNLISTED_NUMBER, WORD, listFiles } from './fixtures/leak-corpus.mjs';
 
 const BOARD = 'continuous-claude';
@@ -621,6 +621,7 @@ export function homeChecks(h) {
         ],
         todo: [
           makeItem(`finish:zz-${PR}`, { kind: 'todo', section: 'lanes', sentence: 'zz finish id', opens: { section: 'lanes', ref: 'r1' } }),
+          makeItem(`remind:${BOARD}/zz-fix-${PR}`, { kind: 'todo', section: 'lanes', sentence: 'zz lane id' }),
         ],
       },
     });
@@ -645,6 +646,9 @@ export function homeChecks(h) {
         if (!slash || slash.address !== null || !slash.id.endsWith(`/${TOKEN}`)) problems.push(`${actor}: slash id got id=${slash?.id} addr=${slash?.address}`);
         const finish = items.find((x) => x.sentence?.untrusted_text === 'zz finish id');
         if (!finish || finish.address !== null || finish.id !== `finish:zz-${TOKEN}`) problems.push(`${actor}: finish:zz-${PR} got id=${finish?.id} addr=${finish?.address}`);
+        // The id and the texts of one item must show the same.
+        const laneId = items.find((x) => x.sentence?.untrusted_text === 'zz lane id');
+        if (laneId?.id !== `remind:${BOARD}/zz-fix-${PR}` || laneId.address === null) problems.push(`${actor}: the id of a lane changed to ${laneId?.id}`);
         const askHash = items.find((x) => x.sentence?.untrusted_text === 'zz ask hash id');
         if (!askHash || askHash.id !== `ask:abc${PR}def` || askHash.address !== `/home?item=${encodeURIComponent(`ask:abc${PR}def`)}`) {
           problems.push(`${actor}: ask hash id changed to id=${askHash?.id} addr=${askHash?.address}`);
@@ -859,6 +863,8 @@ export function homeChecks(h) {
       const problems = [];
       try {
         const { value, server } = await withServer(ctx, async (s) => {
+          // The server reads its list at the start and then at most every 5 s. After this wait the warm call reads it, so the 4 s below count from here.
+          await new Promise((done) => setTimeout(done, 5100));
           const t0 = Date.now();
           const warm = await s.tool('home');
           await new Promise((done) => setTimeout(done, Math.max(0, 4000 - (Date.now() - t0))));
@@ -905,6 +911,32 @@ export function homeChecks(h) {
     return problems;
   }
 
+  /** T18: only a call with an offset above 0 is served from the kept read, and only for 120 seconds. The clock is made up. */
+  async function homeKeptRead(ctx) {
+    const { createHomeTool } = await import(new URL('./board-mcp-home.mjs', import.meta.url).href);
+    const items = Array.from({ length: 3 }, (_, i) => makeItem(`ask:zz-kept-${i}`));
+    const app = await makeApp((_req, res) => sendJson(res, 200, makeAnswer({ items: { question: items } })));
+    let clock = 0;
+    const ids = readIdList(ctx.idRoot);
+    const home = createHomeTool({ homeUrl: app.url, actor: 'ext-code', getIds: () => ids, now: () => clock });
+    const problems = [];
+    const step = async (label, args, at, want) => {
+      clock = at;
+      const out = await home(args);
+      if (!out.ok) problems.push(`${label}: ${out.kind}/${out.rule}`);
+      if (app.requests.length !== want) problems.push(`${label}: ${app.requests.length} requests, want ${want}`);
+    };
+    try {
+      await step('first call', {}, 0, 1);
+      await step('offset 1 at once', { group: 'question', offset: 1 }, 1, 1);
+      await step('offset 1 after 119 s', { group: 'question', offset: 1 }, 119_000, 1);
+      await step('offset 0 with a group', { group: 'question', offset: 0 }, 119_500, 2);
+      await step('no offset with a group', { group: 'question' }, 119_600, 3);
+      await step('offset 1 after 121 s', { group: 'question', offset: 1 }, 119_600 + 121_000, 4);
+    } finally { await app.close(); }
+    return problems;
+  }
+
   /** T17: 20 overlapping calls give 20 good answers and the app gets 1 request. */
   async function homeShare(ctx) {
     const app = await makeApp((req, res, _i, track) => {
@@ -938,6 +970,7 @@ export function homeChecks(h) {
     { name: 'home-too-large', from: 'step-4 T14', what: 'one item whose four-byte texts stay over the limit after cut gives refused/too_large with group', noDb: true, run: homeTooLarge },
     { name: 'home-list-change', from: 'step-4 T15', what: 'id list breaking during a slow answer gives denied and leaks no word of the answer', noDb: true, run: homeListChange },
     { name: 'home-cut', from: 'step-4 T16', what: 'a text of 1500 characters arrives with 1000 at most and cut: true; one of 1000 is whole', noDb: true, run: homeCut },
+    { name: 'home-kept-read', from: 'step-4 T18', what: 'only a call with an offset above 0 is served from the kept read, for 120 seconds; every other call asks the app', noDb: true, run: homeKeptRead },
     { name: 'home-share', from: 'step-4 T17', what: '20 overlapping calls give 20 good answers and the app gets 1 request', noDb: true, run: homeShare },
   ];
 }

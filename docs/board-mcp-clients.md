@@ -23,8 +23,8 @@ T3 Claude threads, Agent SDK programs and headless Claude Code jobs inherit the 
 To keep a job on the narrow list, give it its own MCP settings with `--actor ext-anon`.
 The default is the narrow list.
 
-The narrow list goes by the project of an item. A question that a session wrote counts as a text of its project.
-It stays out when that session also holds a lane of another board.
+The narrow list holds only items whose words surely belong to `continuous-claude`: its lanes, reminders, stalls and pull requests.
+A question or a dialog of a session, and a row that the seat typed, stay out of it. They count in `left_out`.
 
 A running session sees the new tool only after a new start. Each session starts its own server.
 A changed guide can ask for approval again.
