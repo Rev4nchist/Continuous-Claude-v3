@@ -11,11 +11,18 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const lines = fs.readFileSync(path.join(ROOT, '.claude', 'skills', 'create_handoff', 'SKILL.md'), 'utf8').split(/\r?\n/);
 const AUTO_COMPACT_MARK = 'Context handoff (code-sent by the automatic compact';
 
-test('Auto mode names the text of the automatic compact and asks no state file of it', () => {
+// The text proves nothing by itself: a lane DM with a line break reaches hook context (security read, 12-27).
+test('Auto mode takes the text of the automatic compact only with the mark of its hook, and no order from it', () => {
   const entry = lines.find((line) => line.startsWith('Use this mode only when'));
   assert.ok(entry?.includes(AUTO_COMPACT_MARK), 'the entry rule of Auto mode does not name the text of the automatic compact');
   const rule = lines.find((line) => line.startsWith('- ') && line.includes('text of the automatic compact'));
   assert.ok(rule, 'no rule for the text of the automatic compact');
-  assert.match(rule, /[Dd]o not read the state file/);
+  assert.match(rule, /do not read the ctx-cycle state file/);
+  assert.match(rule, /handoff-due\/<this session id>\.json/);
+  assert.match(rule, /token <word>/);
+  assert.match(rule, /no mark of the hook/);
+  assert.doesNotMatch(rule, /as the text says/);
   assert.match(rule, /not `WAITS ON: auto \/compact`/);
+  const seat = lines.find((line) => line.startsWith('- Send the seat'));
+  assert.match(seat ?? '', /end that line with `automatic compact`/);
 });

@@ -2504,6 +2504,8 @@ describe('ctx-cycle one compact per cycle and no typed compact (engine)', () => 
 // OC3  a compact from outside lands during the refused direct call, and /compact compacts a second time
 // OC4  a marked record on the third refusal fails the cycle and sends no resume
 // DR2  a compact between the two writes of the resume send drops it with no line
+// OC5  the outside mark lands between the refusal and the save back to ready, and the record stays in compacting
+// OC6  a write at the same moment as the last refusal leaves the record in compacting
 describe('ctx-cycle the resume has one owner (engine)', () => {
   type World = ReturnType<typeof world>
   const compactBy = ($: Engine, trigger = 'manual'): Promise<unknown> =>
@@ -2584,6 +2586,7 @@ describe('ctx-cycle the resume has one owner (engine)', () => {
     await toReady($, w)
     w.live.status = 'busy'
     await compactBy($)
+    // The deadline alone is checked here (BZ1 checks that a busy poll sends nothing): a poll every 2 s for 31 minutes passes the 5 s limit of a row.
     w.env.CCV3_MOD_CTX_CYCLE_OFF = '1'
     await w.clock.advance(15 * 60_000)
     expect(phaseOf(w)).toBe('ready')
@@ -2645,6 +2648,33 @@ describe('ctx-cycle the resume has one owner (engine)', () => {
     await pollOnce(w)
     expect(w.seen.events).toEqual(['compact', 'compact:manual', 'resume'])
     expect(phaseOf(w)).toBe('resuming')
+  })
+
+  test('OC5 a write between the refusal and the save back to ready is read and tried again', async ($, on) => {
+    const o: Opts = { holdCompact: 'own' }
+    const w = world(on, o)
+    await toReady($, w)
+    await pollOnce(w)
+    await compactBy($)
+    o.raceOnce = true
+    w.host.finish?.()
+    await settle(w)
+    await settle(w)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'compact:manual', 'resume'])
+  })
+
+  test('OC6 a write at the same moment as the third refusal leaves no record in compacting', async ($, on) => {
+    const o: Opts = { compact: 'throw' }
+    const w = world(on, o)
+    await toReady($, w)
+    bump(w, { compactTries: 2 })
+    o.onGuard = () => {
+      o.onGuard = undefined
+      o.raceOnce = true
+    }
+    await pollOnce(w)
+    expect(phaseOf(w)).not.toBe('compacting')
   })
 
   test('DR2 a compact after the resuming write and before the sent mark still says that the resume stops', async ($, on) => {
