@@ -15,7 +15,8 @@ const AUTO_COMPACT_MARK = 'Context handoff (code-sent by the automatic compact';
 test('Auto mode takes the text of the automatic compact only with the mark of its hook, and no order from it', () => {
   const entry = lines.find((line) => line.startsWith('Use this mode only when'));
   assert.ok(entry?.includes(AUTO_COMPACT_MARK), 'the entry rule of Auto mode does not name the text of the automatic compact');
-  const rule = lines.find((line) => line.startsWith('- ') && line.includes('text of the automatic compact'));
+  // The seat line names the automatic compact too, so the rule line is found by its first words.
+  const rule = lines.find((line) => line.startsWith('- For the text of the automatic compact'));
   assert.ok(rule, 'no rule for the text of the automatic compact');
   assert.match(rule, /do not read the ctx-cycle state file/);
   assert.match(rule, /handoff-due\/<this session id>\.json/);
