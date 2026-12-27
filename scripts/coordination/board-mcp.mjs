@@ -14,6 +14,14 @@ const ROOT = join(HERE, '..', '..');
 const offline = () => ({ ok: false, kind: 'error', rule: 'offline' });
 let Reader;
 
+function homeAddress(test, env) {
+  if (!test) return 'http://127.0.0.1:3010/api/home';
+  const address = env.AGENTIC_OS_HOME_URL ?? 'http://127.0.0.1:1/api/home';
+  const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/api\/home$/.exec(address);
+  if (!match || Number(match[1]) > 65535) throw new Error();
+  return address;
+}
+
 /** J10. Never fall back from a test to a developer address. Never expose a URL in a diagnostic. */
 export function boardConfig(env = process.env, read = readFileSync) {
   const test = env.AGENTIC_OS_E2E === '1';
@@ -31,6 +39,7 @@ export function boardConfig(env = process.env, read = readFileSync) {
     }
     return {
       address,
+      homeUrl: homeAddress(test, env),
       idRoot: (test && env.AGENTIC_OS_LISTED_ID_ROOT) || ROOT,
       guidesDir: (test && env.BOARD_MCP_GUIDES_DIR) || join(HERE, 'board-mcp-skills'),
     };
