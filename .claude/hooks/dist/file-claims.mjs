@@ -7340,6 +7340,10 @@ function formsOf(top, cwd, filePath) {
   if (rel && !rel.startsWith("..") && !isAbsolute2(rel)) forms.add(rel);
   return [...forms];
 }
+function mayName(lowerText, filePath) {
+  const name = filePath.toLowerCase().split(/[\\/]/).pop() ?? "";
+  return name === "" || /\s/.test(name) || lowerText.includes(name);
+}
 async function mainShell(input, cmd) {
   const cont = { result: "continue" };
   if (cmd.kind === "unreadable") {
@@ -7362,7 +7366,8 @@ async function mainShell(input, cmd) {
   const sessionId = resolveSessionId(input.session_id);
   claimInTime(input);
   const { claims: allClaims, degraded } = await listBlockingClaims(sessionId, STALE_THRESHOLD_MS);
-  const claims = allClaims.filter((c) => !isIndexRow(c));
+  const lower = cmd.text.toLowerCase();
+  const claims = allClaims.filter((c) => mayName(lower, c.filePath) && !isIndexRow(c));
   if (degraded || claims.length === 0) {
     console.log(JSON.stringify(cont));
     return;

@@ -349,6 +349,18 @@ function formsOf(top: string, cwd: string, filePath: string): string[] {
   return [...forms];
 }
 
+/**
+ * False when the command text cannot name this claim (card file-claims-fast). The classifier matches a claim only where
+ * one of its spellings stands as literal text, and every spelling ends in the file's base name. So a text without that
+ * name gets no deny and no mention from the claim, and its spellings are not built. `lowerText` is the whole command in
+ * lower case, before any data string is blanked. Blanking only turns characters into spaces, so a name that holds white
+ * space is always kept.
+ */
+function mayName(lowerText: string, filePath: string): boolean {
+  const name = filePath.toLowerCase().split(/[\\/]/).pop() ?? '';
+  return name === '' || /\s/.test(name) || lowerText.includes(name);
+}
+
 /** Group B: shell text against the claims other sessions hold. Never makes a claim. */
 async function mainShell(input: PreToolUseInput, cmd: ReturnType<typeof readShellCommand>): Promise<void> {
   const cont = { result: 'continue' };
@@ -376,8 +388,10 @@ async function mainShell(input: PreToolUseInput, cmd: ReturnType<typeof readShel
   claimInTime(input);
   // Database down: continue with NO text (a warning on every shell call would bury the banner).
   const { claims: allClaims, degraded } = await listBlockingClaims(sessionId, STALE_THRESHOLD_MS);
-  // An old row for a memory index (card coord-file-claims-memory-index) blocks no shell write.
-  const claims = allClaims.filter((c) => !isIndexRow(c));
+  // Only claims the text can name are spelled: each one costs a spelling under every checkout of its repo, and a long
+  // session holds hundreds. An old row for a memory index (card coord-file-claims-memory-index) blocks no shell write.
+  const lower = cmd.text.toLowerCase();
+  const claims = allClaims.filter((c) => mayName(lower, c.filePath) && !isIndexRow(c));
   if (degraded || claims.length === 0) {
     console.log(JSON.stringify(cont));
     return;
