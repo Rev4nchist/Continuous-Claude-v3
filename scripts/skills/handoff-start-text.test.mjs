@@ -21,7 +21,10 @@ test('Auto mode takes the text of the automatic compact only with the mark of it
   assert.match(rule, /handoff-due\/<this session id>\.json/);
   assert.match(rule, /token <word>/);
   // A mark counts once, and without a good mark the skill behaves as before this rule.
-  assert.match(rule, /`"used": true`/);
+  // The model cannot write the mark (refused as a sensitive file, pilot of 12-27): a newer handoff of this session is the use.
+  assert.match(rule, /used when a handoff YAML of this session .* is newer than `at`/);
+  assert.match(rule, /[Dd]o not write or remove the mark/);
+  assert.doesNotMatch(rule, /write the file again/);
   assert.match(rule, /Auto mode does not apply/);
   assert.match(rule, /missing folder or file is no error/);
   assert.doesNotMatch(rule, /as the text says/);
