@@ -139,6 +139,7 @@ import { rerunAlone, tapFailure } from './lib/rerun-alone.mjs';
 import { applyFlakeCap } from './lib/node-flake-cap.mjs';
 import { appendGateRows, gateLogPath, gateRows, logsDir } from './lib/gate-log.mjs';
 import { checkSummary } from './lib/pr-summary.mjs';
+import { treeCheckGates } from './lib/tree-checks.mjs';
 import { classify, matchGlob } from './review-router.mjs';
 import { appContractFromMain, parseProof, proofProblems } from './review-status.mjs';
 import { cliCapCheck, cliCapLine, cliCapOf, recordCliSpend, releaseCliReservation, reserveCliSpend } from './cr-paid.mjs';
@@ -248,6 +249,8 @@ const COORDINATION_TESTS = [
   'plain-lines',
   'head-report',
   'v710-check',
+  'v710-cap',
+  'v710-merges',
   'tap-table',
   'land-word',
   'post-land',
@@ -598,7 +601,7 @@ export const SURFACES = [
     // scripts/**/*-probe.mjs: probe-scratch-guard.test.mjs (T2, T3) scans every probe under scripts/, not only coordination.
     globs: ['scripts/coordination/**', 'scripts/**/*-probe.mjs', '.claude/scripts/lane.mjs', 'docker/init-schema.sql', 'apps/agentic-os/drizzle/**'],
     gates: [
-      // 25 min: it took 214-346 s on 12-09 to 12-23, then passed 10 min on 12-25 with one stopwatch row red (HB9). It waits on v710-check.test.mjs, row after row.
+      // 25 min: it took 214-346 s on 12-09 to 12-23, then passed 10 min on 12-25 with one stopwatch row red (HB9). It waited on v710-check.test.mjs, row after row; those rows are now in three files.
       { id: 'coordination-tests', cmd: 'node', args: ['--test', ...COORDINATION_TESTS.map(coordTest)], cwd: '.', timeoutMs: 25 * MIN },
       // Step 2b. Their own gate ids: test CO1 compares the coordination-* gates with the plain file names of CI job coordination-db.
       { id: 'drill-tests', cmd: 'node', args: ['--test', ...COORD_DRILL_TESTS], cwd: '.', timeoutMs: 5 * MIN },
@@ -1358,8 +1361,10 @@ export function failNotes(clean, root) {
   const names = failingTestsOf(clean, root);
   const more = names.length > FAILING_NAMES_CAP ? [`... ${names.length - FAILING_NAMES_CAP} more failing tests`] : [];
   const head = names.length === 0 ? ['no failing test line found', ...lastTestFileNote(clean, root)] : [...names.slice(0, FAILING_NAMES_CAP).map((n) => `failing: ${n}`), ...more];
-  // The run log keeps only the two ends of a long output, so the error text of a failed row stands here too.
-  const errors = failedRows(clean, root).filter((r) => r.error).slice(0, 3).map((r) => `error: ${r.name}: ${r.error}`.slice(0, 500));
+  // The run log keeps only the two ends of a long output, so the error text of each named row stands here too. The rows share 5000 characters.
+  const withError = failedRows(clean, root).filter((r) => r.error).filter((r, i, all) => all.findIndex((o) => o.name === r.name) === i).slice(0, FAILING_NAMES_CAP);
+  const each = Math.min(500, Math.floor(5000 / Math.max(1, withError.length)));
+  const errors = withError.map((r) => `error: ${r.name}: ${r.error}`.slice(0, each));
   return [...head, ...errors, ...clean.split(/\r?\n/).filter(Boolean).slice(-12)];
 }
 
@@ -3076,7 +3081,9 @@ export async function runPreflight({ root, appContract = undefined, mode = 'ccv3
   const envRes = envCheck({ root, gates: gateSet.gates, changed: changes.paths });
   if (envRes.fail) results.push(result('env', 'FAIL', envRes.fail, envRes.others));
   if (envRes.note) results.push(result('env', 'NOTE', envRes.note));
-  for (const gate of envRes.gates.filter((g) => g.cheap)) {
+  // Card faster-test-runs: then the cheap whole-tree checks of the online ratchets job, whatever the change set touches. An app repository has none of them.
+  const cheap = envRes.gates.filter((g) => g.cheap);
+  for (const gate of [...cheap, ...(mode === 'ccv3' ? treeCheckGates({ root, planned: cheap }) : [])]) {
     const cause = results.find((r) => r.status === 'FAIL');
     results.push(envRes.blocked.has(gate.id) ? result(`gate:${gate.id}`, 'SKIP', 'not run: env failed, a package this gate needs is missing (see the env line)')
       : cause ? result(`gate:${gate.id}`, 'SKIP', `not run: ${cause.step} failed, and a run stops at the first FAIL`)
