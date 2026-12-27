@@ -189,4 +189,18 @@ describe('G3: no claim is lost by how its name folds or ends', () => {
     seen.held = [claim('src/sub/..')];
     expect(reason(await run('Bash', 'rm -rf src'))).toContain('src/sub/..');
   });
+
+  // Blanking the data string puts a space before the sigma, which changes its lower-case letter. Only the exact
+  // spelling under the cwd holds the bare name, so the row needs a file system that folds case.
+  it.runIf(process.platform !== 'linux')('a sigma after a data string that the classifier blanks', async () => {
+    seen.held = [claim('src/\u03c31')];
+    const command = "Set-Content -Value 'hello'\u03a31";
+    expect(reason(await run('PowerShell', command, join(repo, 'src')))).toContain('src/\u03c31');
+  });
+
+  // PowerShell reads `t in a double-quoted string as plain text, and the classifier sees two spaces there.
+  it('a name with white space that the command writes with an escape', async () => {
+    seen.held = [claim('src/a  b.ts')];
+    expect(reason(await run('PowerShell', 'Set-Content "src/a`tb.ts" x'))).toContain('src/a  b.ts');
+  });
 });

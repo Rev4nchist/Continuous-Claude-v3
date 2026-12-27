@@ -350,15 +350,22 @@ function formsOf(top: string, cwd: string, filePath: string): string[] {
 }
 
 /**
- * False when the command text cannot name this claim (card file-claims-fast). The classifier matches a claim only where
- * one of its spellings stands as literal text, and every spelling ends in the file's base name. So a text without that
- * name gets no deny and no mention from the claim, and its spellings are not built. `lowerText` is the whole command in
- * lower case, before any data string is blanked. Blanking only turns characters into spaces, so a name that holds white
- * space is always kept.
+ * Lower case that does not depend on the neighbours. toLowerCase writes a capital sigma as one of two letters, by the
+ * characters around it, so a name alone and the same name inside a command (or inside the blanked text the classifier
+ * reads) can differ.
  */
-function mayName(lowerText: string, filePath: string): boolean {
-  const name = filePath.toLowerCase().split(/[\\/]/).pop() ?? '';
-  return name === '' || /\s/.test(name) || lowerText.includes(name);
+const foldName = (s: string): string => s.toLowerCase().replace(/ς/g, 'σ');
+
+/**
+ * False when the command text cannot name this claim (card file-claims-fast). The classifier matches a claim only where
+ * one of its spellings stands as literal text, and a spelling ends in the file's base name. So a text without that name
+ * gets no deny and no mention from the claim, and its spellings are not built. `foldedText` is the whole command through
+ * foldName, before any data string is blanked. Blanking only turns characters into spaces, so a name that holds white
+ * space is always kept. A last segment of `.` or `..` is kept too: path.relative removes it from a spelling.
+ */
+function mayName(foldedText: string, filePath: string): boolean {
+  const name = foldName(filePath).split(/[\\/]/).pop() ?? '';
+  return name === '.' || name === '..' || /\s/.test(name) || foldedText.includes(name);
 }
 
 /** Group B: shell text against the claims other sessions hold. Never makes a claim. */
@@ -390,8 +397,8 @@ async function mainShell(input: PreToolUseInput, cmd: ReturnType<typeof readShel
   const { claims: allClaims, degraded } = await listBlockingClaims(sessionId, STALE_THRESHOLD_MS);
   // Only claims the text can name are spelled: each one costs a spelling under every checkout of its repo, and a long
   // session holds hundreds. An old row for a memory index (card coord-file-claims-memory-index) blocks no shell write.
-  const lower = cmd.text.toLowerCase();
-  const claims = allClaims.filter((c) => mayName(lower, c.filePath) && !isIndexRow(c));
+  const folded = foldName(cmd.text);
+  const claims = allClaims.filter((c) => mayName(folded, c.filePath) && !isIndexRow(c));
   if (degraded || claims.length === 0) {
     console.log(JSON.stringify(cont));
     return;
