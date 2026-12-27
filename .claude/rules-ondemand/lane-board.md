@@ -28,7 +28,7 @@ Life cycle (reference: Lane life cycle):
 - Add planned work first: `L add <id> --title "..." --scope "OWNS: ... NEVER: ... RELATES TO: <ids>"`. Run `add` only for a lane you hold or one with no owner.
 - Claim by id: `L claim <id>`. The loser gets exit 3 and the holder's label. `claim` refuses a `blocked` lane, a `done` lane and an open dependency (exit 4). Read the scope before you claim. Claim before your first edit.
 - Note one status line at each phase: `L note <id> "..."`. A note replaces the old note and renews the lease. Write `WAITS ON:` and `NEXT:` in each note. Write the note again when the wait ends. After a resume phrase or a seat word, your first call is that note.
-- A lease runs 90 minutes. The hook renews it at each prompt. Before a wait over 90 minutes run `L renew`. For a wait of 2 hours or more: `L park <id> --for 6h --reason "<what it waits on>"`. End the park with `L state <id> active`. Never park `re-program`.
+- A lease runs 90 minutes. The hook renews it at each prompt. Before a wait over 90 minutes run `L renew`. For a wait of 2 hours or more: `L park <id> --for 6h --reason "<what it waits on>"`. A parked lane is off duty: no watch. End the park with `L state <id> active`. Never park `re-program`.
 - Only the holder changes a lane (`state`, `release`, `done`, `note`). Another session gets `[not-holder]`, exit 4. A reclaim needs a lease that ended and a holder quiet for 5 minutes.
 - Release a lane you stop: `L release <id>`. Done only after the merge: `L done <id> --merged <sha>`. A lane with no pull request: `L done <id> --no-pr --evidence <path>`, with the file under `.claudedocs/e2e-<lane-id>/`. A lane added by mistake: `L done <id> --note "DROPPED: <why>"`.
 - Hand off: note the lane with the next step, then `/create_handoff`. Keep the lane. A fresh session runs `/rename <name>`, then `L adopt --from <old session id>`. If `adopt` is refused, do not claim: ask Dave.
@@ -40,8 +40,8 @@ Ownership (reference: Ownership):
 - Run a `*-probe.mjs` only with `CONTINUOUS_CLAUDE_DB_URL` set to a scratch database. Stage `.claude/hooks/dist/*` only for your own hook build.
 
 Messages (reference: Messages and ids):
-- Lane DM: `L say "..." --to <name>`. Broadcast: `L say "..."`. Lane note: `L note <id>`. `SendMessage` goes to a session that `ListAgents` shows. A seat or builder word goes by lane DM and by `SendMessage`.
-- A lane DM never wakes an idle session. A builder that waits runs `node C:/Users/dkhay/continuous-claude/scripts/coordination/wake-watch.mjs [--total N]` with `run_in_background`, first after adopt, resume or compact. Wait on a background command, then send READY or the failure to the seat. Never end a turn in prose when you named a next step.
+- Lane DM: `L say "..." --to <name>`. Broadcast: `L say "..."`. `SendMessage` goes to a session that `ListAgents` shows. A seat or builder word goes by lane DM and by `SendMessage`.
+- A lane DM never wakes an idle session. A builder that waits runs `node C:/Users/dkhay/continuous-claude/scripts/coordination/wake-watch.mjs` with `run_in_background`, first after adopt, resume or compact. Wait on a background command, then send READY or the failure to the seat. Never end a turn in prose when you named a next step.
 - A held or unanswered message is not a reply. Do other work, not the shared resource. No reply after that: ask Dave.
 - Message form: plain text with names, SHAs and paths, the first sentence says what it is, at most 5 numbered items, the last sentence is "Reply once" or "No reply needed". Never put a holdout or gold PR id or a secret in a message.
 - Milestone DM: at a claim, adopt, write-set change, commit or PR others build on, decision, finding, block, done or park, send one DM to each holder of a RELATES TO lane. Write `.claudedocs/coordination/milestones/<lane-id>.md` only when the seat or Dave names a log; then keep `MS: <path>` last in your note.
