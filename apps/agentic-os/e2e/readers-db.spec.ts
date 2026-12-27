@@ -2,8 +2,10 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { expect, test, type APIRequestContext } from '@playwright/test';
+import pg from 'pg';
 
 import { TOKEN } from '../src/lib/listed-id-mask';
+import { assertScratchDatabase } from './db-guard';
 import { outsideLaneNotes } from './lane-notes-allowed';
 import { COMMENT, PR } from './listed-id-fixtures';
 import { clearStateDir, step, writeState } from './state-fixture';
@@ -41,7 +43,7 @@ test.beforeAll(() => {
   if (!database.startsWith('lanes_pr1_')) throw new Error(`AGENTIC_OS_DATABASE_URL names "${database}", not a lanes_pr1_ scratch database: no request is sent`);
 });
 
-type Stall = { kind: string; subject: string; ageMin: number | null; certainty: string; sentence: string };
+type Stall = { kind: string; subject: string; board: string | null; ageMin: number | null; certainty: string; sentence: string };
 type ClockEntry = { kind: string; label: string; atMs: number; inMin: number };
 type Source = { id: string; status: string; detail: string; readAtMs?: number; ageSec?: number };
 type Snapshot = {
@@ -62,6 +64,27 @@ async function snapshot(request: APIRequestContext): Promise<{ body: Snapshot; t
 }
 
 const NOTE_CANARY = 'RD_NOTE_CANARY_7f3a';
+const OTHER_BOARD = 'made-up-board';
+const OTHER_WAITS_LANE = 'rd-waits-other-board';
+
+/** Seeds a second waits-on-seat lane on another board in the scratch database and deletes it after. */
+async function withOtherBoardWait<T>(run: () => Promise<T>): Promise<T> {
+  assertScratchDatabase(process.env);
+  const client = new pg.Client({ connectionString: need('AGENTIC_OS_DATABASE_URL') });
+  await client.connect();
+  try {
+    await client.query(
+      `INSERT INTO agentic_os.lane (id, title, track, state, priority, owner_session_id, claimed_at, lease_expires_at, fence, note, project_key)
+       VALUES ($1, $2, 'harness', 'active', 50, $3::text, now(), now() + interval '60 minutes', 1, 'WAITS ON: seat GO', $4)`,
+      [OTHER_WAITS_LANE, `E2E scratch lane ${OTHER_WAITS_LANE}`, need('E2E_RD_OWNER_SID'), OTHER_BOARD],
+    );
+    await client.query(`UPDATE agentic_os.lane SET updated_at = now() - interval '30 minutes' WHERE id = $1`, [OTHER_WAITS_LANE]);
+    return await run();
+  } finally {
+    await client.query(`DELETE FROM agentic_os.lane WHERE id = $1`, [OTHER_WAITS_LANE]).catch(() => {});
+    await client.end().catch(() => {});
+  }
+}
 
 /** Save evidence to the file the harness names (a path in the evidence folder), when it names one. */
 function save(envName: string, value: unknown): void {
@@ -95,6 +118,15 @@ test.describe('stalls from the lane table (S)', () => {
     const rest = outsideLaneNotes((await snapshot(request)).text);
     expect(rest).not.toContain(NOTE_CANARY);
     expect(rest).not.toContain(need('E2E_RD_OWNER_SID'));
+  });
+
+  test('S13 two lanes on two boards that wait on the seat carry each lane board', async ({ request }) => {
+    // Breaks when readLaneRows omits l.project_key, stallLanes drops it, or laneStalls ignores StallLane.board.
+    await withOtherBoardWait(async () => {
+      const { body } = await snapshot(request);
+      const waits = body.stalls.filter((s) => s.kind === 'waits-on-seat').map((s) => [s.subject, s.board]).sort();
+      expect(waits).toEqual([[need('E2E_RD_WAITS_LANE'), 'continuous-claude'], [OTHER_WAITS_LANE, OTHER_BOARD]].sort());
+    });
   });
 });
 
