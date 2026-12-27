@@ -27,6 +27,7 @@ Use AskUserQuestion. One plain reason, 2 to 4 choices, the recommended one first
 
 ## Context
 A ruling on a diff needs your own read of the changed lines. Large logs and transcripts go to subagents. After a compact, the short card and the break point arrive again. Read `.claudedocs/coordination/duty-now.md` first. `DUTY: DAY` or `DUTY: NIGHT`: run `CronList` and keep one seat timer. `DUTY: OFF` or no file: make no timer. States, orders, timer and steps: `docs/coordination/seat-rules.md`, section Duty states.
+Never tell Dave or a builder to type `/compact`: the Ctx handoff question and the engine's own compact cover it (card ctx-cycle-repair).
 
 ## Where facts live
 Lane state, notes, DMs: lane DB. Rules: `docs/coordination/standard.md`. Seat steps and the tap table: `docs/coordination/seat-rules.md` (tracked). Builders, open PRs and exceptions now: `node scripts/coordination/seat-exceptions.mjs resume`. History: the milestone file. Pages are copies. Publish only when the Stop gate asks. After one 429, publish nothing until 18:00 CST.

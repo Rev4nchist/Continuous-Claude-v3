@@ -56,6 +56,7 @@ function laneEnv() {
   return Object.assign(cleanEnv(), {
     CONTINUOUS_CLAUDE_DB_URL: s.url, DATABASE_URL: s.url, OPC_POSTGRES_URL: s.url,
     LANE_REGISTRY_PATH: s.registry, CCV3_IDENTITY_DIR: s.idDir, CLAUDE_CODE_SESSION_ID: ME,
+    LANE_CLAUDE_PROCESSES: '[]',
   });
 }
 /**

@@ -349,6 +349,25 @@ function formsOf(top: string, cwd: string, filePath: string): string[] {
   return [...forms];
 }
 
+/**
+ * Lower case that does not depend on the neighbours. toLowerCase writes a capital sigma as one of two letters, by the
+ * characters around it, so a name alone and the same name inside a command (or inside the blanked text the classifier
+ * reads) can differ.
+ */
+const foldName = (s: string): string => s.toLowerCase().replace(/ς/g, 'σ');
+
+/**
+ * False when the command text cannot name this claim (card file-claims-fast). The classifier matches a claim only where
+ * one of its spellings stands as literal text, and a spelling ends in the file's base name. So a text without that name
+ * gets no deny and no mention from the claim, and its spellings are not built. `foldedText` is the whole command through
+ * foldName, before any data string is blanked. Blanking only turns characters into spaces, so a name that holds white
+ * space is always kept. A last segment of `.` or `..` is kept too: path.relative removes it from a spelling.
+ */
+function mayName(foldedText: string, filePath: string): boolean {
+  const name = foldName(filePath).split(/[\\/]/).pop() ?? '';
+  return name === '.' || name === '..' || /\s/.test(name) || foldedText.includes(name);
+}
+
 /** Group B: shell text against the claims other sessions hold. Never makes a claim. */
 async function mainShell(input: PreToolUseInput, cmd: ReturnType<typeof readShellCommand>): Promise<void> {
   const cont = { result: 'continue' };
@@ -376,8 +395,10 @@ async function mainShell(input: PreToolUseInput, cmd: ReturnType<typeof readShel
   claimInTime(input);
   // Database down: continue with NO text (a warning on every shell call would bury the banner).
   const { claims: allClaims, degraded } = await listBlockingClaims(sessionId, STALE_THRESHOLD_MS);
-  // An old row for a memory index (card coord-file-claims-memory-index) blocks no shell write.
-  const claims = allClaims.filter((c) => !isIndexRow(c));
+  // Only claims the text can name are spelled: each one costs a spelling under every checkout of its repo, and a long
+  // session holds hundreds. An old row for a memory index (card coord-file-claims-memory-index) blocks no shell write.
+  const folded = foldName(cmd.text);
+  const claims = allClaims.filter((c) => mayName(folded, c.filePath) && !isIndexRow(c));
   if (degraded || claims.length === 0) {
     console.log(JSON.stringify(cont));
     return;
@@ -389,7 +410,12 @@ async function mainShell(input: PreToolUseInput, cmd: ReturnType<typeof readShel
   const topsOf = (project: string): string[] => {
     let t = tops.get(project);
     if (!t) {
-      t = [...new Set([...(ctx && ctx.project === project ? [ctx.top] : []), ...listWorktreeTops(project)])];
+      // The key may name no folder where the file system keeps case. There the cwd repo's worktrees are also read from
+      // the real-case primary checkout. The list only grows, so no claim is spelled less.
+      const mine = ctx && ctx.project === project
+        ? [ctx.top, ...(FOLDS_CASE ? [] : listWorktreeTops(primaryTopOf(ctx.top)))]
+        : [];
+      t = [...new Set([...mine, ...listWorktreeTops(project)])];
       tops.set(project, t);
     }
     return t;
