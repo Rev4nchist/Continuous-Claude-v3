@@ -46,9 +46,9 @@ import { readIdList } from '../coordination/board-mask.mjs';
 import { primaryRoot } from '../lib/resolve-deps.mjs';
 import { matchGlob } from './lib/answer-paths.mjs';
 import { countIdsIn } from './lib/holdout-ids.mjs';
-import { ODD_CHAR, refusalCount, titleLine, tooLongProblem, writeLiveCard, writeRefusal } from './lib/live-card.mjs';
+import { MAX_CARD, ODD_CHAR, refusalCount, titleLine, tooLongProblem, writeLiveCard, writeRefusal } from './lib/live-card.mjs';
 import { readMainConfig } from './config-stricter.mjs';
-import { CODE_CLAIM, cardText, lintCard, mustHold, surfaceOf } from './pr-card-lint.mjs';
+import { CODE_CLAIM, bareOf, cardText, lintCard, mustHold, surfaceOf } from './pr-card-lint.mjs';
 import { DEFAULT_REPO, bandOf, changedPaths, classify, makeGh } from './review-router.mjs';
 import { REQUIRED_CHECK_RUNS, pullLabelNames } from './review-status.mjs';
 import { posesOnScreen } from './ship-ask.mjs';
@@ -275,7 +275,6 @@ function titleProblem(answer, title) {
 const PLAIN_TEXT = /^[\x20-\x5b\x5d-\x7e\u00c0-\u00c5\u00c7-\u00cf\u00d1-\u00d6\u00d9-\u00dd\u00e0-\u00e5\u00e7-\u00ef\u00f1-\u00f6\u00f9-\u00fd\u00ff·→…—–‘’“”≈✓]*$/;
 const PLAIN_NAME = /^[A-Za-z0-9._\-/@+]{1,120}$/;
 const MARKUP = /&(?:#|[a-z]{2})|<[a-z!/?]|\]\(|:\/\/|www\.|["“”'‘’`][*_~]+["“”'‘’`]/i;
-const bareOf = (text) => text.normalize('NFD').replace(/[\p{M}*_~`]/gu, '').replace(/\s+/g, ' ');
 function posing(card) {
   const odd = (text) => !PLAIN_TEXT.test(text) || MARKUP.test(text) || CODE_CLAIM.test(bareOf(text)) || [text, bareOf(text)].some(posesOnScreen);
   const lines = Object.entries({ title: card.title, Does: card.does, Effect: card.effect }).filter(([, text]) => odd(text)).map(([name]) => name);
@@ -297,10 +296,13 @@ function liveText(card, by) {
   return [...lines, `Card made by session ${by}.`].join('\n');
 }
 
+/** Characters that each card leaves free for the words about refused versions. */
+const REFUSED_ROOM = 60;
+
 /**
  * The text of one live card: { text }, or { rules, why } when an answer is not good. `rules` are the names for the refusal row. Throws when an answer has an odd shape or holds
- * a listed id. The number of refused versions goes on the card after the lint: its words must not take a good card over the word limit, because that would be one more
- * refusal. They do count for MAX_CARD, and no card of the test rounds came near it.
+ * a listed id. The number of refused versions goes on the card after the lint and after the length check: its words must not take a good card over a limit, because that
+ * would be one more refusal. So each card leaves REFUSED_ROOM free, also one that was never refused. The longest card of the test rounds had 1506 characters.
  */
 function liveTextOf({ facts, refused, writer, title, headNow, by }) {
   const no = (rules, ...why) => ({ rules, why });
@@ -313,9 +315,10 @@ function liveTextOf({ facts, refused, writer, title, headNow, by }) {
   if (!ok) return no(fails.map((f) => f.rule), ...fails.map((f) => `${f.rule}: ${f.msg}`));
   const pose = posing(card);
   if (pose) return no(['words'], pose);
-  const text = liveText({ ...card, notChecked: notCheckedOf(facts, refused) }, by);
+  const textWith = (count) => liveText({ ...card, notChecked: notCheckedOf(facts, count) }, by);
+  const text = textWith(refused);
   refuseListed(text, facts.listedIds);
-  const tooLong = tooLongProblem(text);
+  const tooLong = tooLongProblem(textWith(0), MAX_CARD - REFUSED_ROOM);
   return tooLong ? no(['long'], tooLong) : { text };
 }
 
@@ -468,10 +471,10 @@ const saveCommand = async ({ a, dir, live, out }) => {
   out(JSON.stringify(row));
   return row.lint === 'PASS' ? 0 : 1;
 };
-const saveLiveCommand = async ({ a, live, out, err }) => {
+const saveLiveCommand = async ({ a, live, now: clock, out, err }) => {
   const [writer, title] = [a.text, a.title].map((file) => readFileSync(file));
   const now = await live();
-  const saved = saveLive({ facts: { ...now, head: a.head }, writer, title, headNow: now.head, by: sessionNow() });
+  const saved = saveLive({ facts: { ...now, head: a.head }, writer, title, headNow: now.head, by: sessionNow(), now: clock });
   if (saved.ok) out(JSON.stringify(saved.row));
   else err(`pr-card: no card was saved, so Dave gets the old questions: ${saved.why.join(' | ')}`);
   return saved.ok ? 0 : 1;
@@ -510,7 +513,7 @@ export async function main(argv, deps = {}) {
       const run = deps.gh ? null : makeGh(); // the reader gets a path, so it can only GET
       return gatherFacts({ pr: Number(a.arg), repo: DEFAULT_REPO, gh: deps.gh ?? ((url) => run(['api', url])), config, listedIds: listedIds(), now: deps.now, live: on });
     };
-    return await (on ? RUN_ON : RUN)[a.cmd]({ a, dir, listedIds, live, out, err });
+    return await (on ? RUN_ON : RUN)[a.cmd]({ a, dir, listedIds, live, now: deps.now, out, err });
   } catch (e) {
     err(`pr-card: ${String(e?.message).split('\n')[0]}`);
     return 2;

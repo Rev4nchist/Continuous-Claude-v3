@@ -143,7 +143,7 @@ import { classify, matchGlob } from './review-router.mjs';
 import { appContractFromMain, parseProof, proofProblems } from './review-status.mjs';
 import { cliCapCheck, cliCapLine, cliCapOf, recordCliSpend, releaseCliReservation, reserveCliSpend } from './cr-paid.mjs';
 import { FLAG_USD, capFlagText, claimCapOverride, hasCapOverride, noTapText, takeCapFlags } from './lib/cap-override.mjs';
-import { claimCliRun2, hasRun2Tap, lastReviewedOf, noRun2TapText, run2Needed } from './lib/cli-run2.mjs';
+import { STANDING_TEXT, askRun2Line, claimCliRun2, hasRun2Tap, lastReviewedOf, noRun2TapText, run2Needed, standingCount, standingRun2, whyTapText } from './lib/cli-run2.mjs';
 import { defaultOpenPr, mergeBase, ownerRepo } from './lib/merge-base.mjs';
 import { loadStricterConfig } from './config-stricter.mjs';
 import { ANSWER_KEY_GLOBS, answerKeyGlobs, answerKeyCheck, slashLower } from './lib/answer-paths.mjs';
@@ -598,8 +598,8 @@ export const SURFACES = [
     // scripts/**/*-probe.mjs: probe-scratch-guard.test.mjs (T2, T3) scans every probe under scripts/, not only coordination.
     globs: ['scripts/coordination/**', 'scripts/**/*-probe.mjs', '.claude/scripts/lane.mjs', 'docker/init-schema.sql', 'apps/agentic-os/drizzle/**'],
     gates: [
-      // 10 min: alone at load 34-42 it took 321 s on clean main and 346.5 s on a card (gate-timing-2026-12-09.log), against the old 5 min.
-      { id: 'coordination-tests', cmd: 'node', args: ['--test', ...COORDINATION_TESTS.map(coordTest)], cwd: '.', timeoutMs: 10 * MIN },
+      // 25 min: it took 214-346 s on 12-09 to 12-23, then passed 10 min on 12-25 with one stopwatch row red (HB9). It waits on v710-check.test.mjs, row after row.
+      { id: 'coordination-tests', cmd: 'node', args: ['--test', ...COORDINATION_TESTS.map(coordTest)], cwd: '.', timeoutMs: 25 * MIN },
       // Step 2b. Their own gate ids: test CO1 compares the coordination-* gates with the plain file names of CI job coordination-db.
       { id: 'drill-tests', cmd: 'node', args: ['--test', ...COORD_DRILL_TESTS], cwd: '.', timeoutMs: 5 * MIN },
       { id: 'dash-export-db-test', cmd: 'node', args: ['--test', 'scripts/coordination/export-dash-data.db.test.mjs'], cwd: '.', timeoutMs: 5 * MIN },
@@ -869,6 +869,12 @@ export function fetchBase(root, base, { timeoutMs = FETCH_TIMEOUT_MS, remote = F
   if (r.status !== 0) return { state: 'failed', detail: clip((r.stderr || '').trim().split(/\r?\n/).pop() || `exit ${r.status}`, 100) };
   return { state: 'ok', detail: `fetched ${remote}/${base}` };
 }
+
+/**
+ * Did this run get main from GitHub? `fetched` is the answer of fetchBase. Only a good fetch of the base main from the fork renews refs/remotes/fork/main, and that ref says the
+ * value of oneTap. After a failed fetch, or with another base or remote, the value can be an old "on".
+ */
+const gotMain = ({ fetched, base, git }) => fetched?.state === 'ok' && base === 'main' && remoteOf(git) === FORK;
 
 /**
  * The env of the base fetch: no credential prompt, and a bounded batch ssh only when the user set no ssh transport.
@@ -1312,9 +1318,25 @@ function locationPath(raw, root) {
  * not failures of their own.
  */
 export function failingTestsOf(output, root) {
+  return failedRows(output, root).map((r) => r.name).filter((n, i, all) => all.indexOf(n) === i);
+}
+
+/** The first lines of the `error:` entry of a TAP block, or ''. */
+function errorOf(block) {
+  const at = block.findIndex((l) => /^\s*error:/.test(l));
+  if (at < 0) return '';
+  const first = block[at].replace(/^\s*error:\s*/, '');
+  if (!/^\|-?$/.test(first)) return first;
+  const indent = block[at].search(/\S/);
+  const end = block.findIndex((l, i) => i > at && l.trim() !== '' && l.search(/\S/) <= indent);
+  return block.slice(at + 1, end === -1 ? undefined : end).map((l) => l.trim()).filter(Boolean).slice(0, 5).join(' / ');
+}
+
+/** Each failed row of an output: its name, as failingTestsOf gives it, and the start of its error text ('' for vitest). */
+function failedRows(output, root) {
   const lines = String(output ?? '').split(/\r?\n/);
-  const names = [];
-  const add = (name) => { if (!names.includes(name)) names.push(name); };
+  const rows = [];
+  const add = (name, error = '') => { rows.push({ name, error }); };
   lines.forEach((line, i) => {
     const v = VITEST_FAIL.exec(line);
     if (v) return add(`${v[2]} (${v[1]})`);
@@ -1326,9 +1348,9 @@ export function failingTestsOf(output, root) {
     const block = lines.slice(i + 1, end === -1 ? undefined : end);
     if (block.some((l) => /failureType:\s*'subtestsFailed'/.test(l))) return undefined;
     const loc = block.map((l) => TAP_LOCATION.exec(l)).find(Boolean);
-    return add(loc ? `${t[1]} (${locationPath(loc[1], root)}:${loc[2]})` : t[1]);
+    return add(loc ? `${t[1]} (${locationPath(loc[1], root)}:${loc[2]})` : t[1], errorOf(block));
   });
-  return names;
+  return rows;
 }
 
 /** The notes of a FAIL gate: the failing tests (or the line that says none was found), then the last 12 output lines. */
@@ -1336,7 +1358,9 @@ export function failNotes(clean, root) {
   const names = failingTestsOf(clean, root);
   const more = names.length > FAILING_NAMES_CAP ? [`... ${names.length - FAILING_NAMES_CAP} more failing tests`] : [];
   const head = names.length === 0 ? ['no failing test line found', ...lastTestFileNote(clean, root)] : [...names.slice(0, FAILING_NAMES_CAP).map((n) => `failing: ${n}`), ...more];
-  return [...head, ...clean.split(/\r?\n/).filter(Boolean).slice(-12)];
+  // The run log keeps only the two ends of a long output, so the error text of a failed row stands here too.
+  const errors = failedRows(clean, root).filter((r) => r.error).slice(0, 3).map((r) => `error: ${r.name}: ${r.error}`.slice(0, 500));
+  return [...head, ...errors, ...clean.split(/\r?\n/).filter(Boolean).slice(-12)];
 }
 
 /** Card pre-pr-merge-main: a gate FAIL with no "not ok" line (the "1 of 1574" flake) still names the last test file its output mentions, if any. */
@@ -1662,7 +1686,8 @@ const MISSING = /ENOENT|EINVAL/;
 
 const skipped = (reason, detail) => ({ ...result('coderabbit', 'SKIP', detail), skipReason: reason });
 
-const safeName = (s) => `${String(s).replace(/[^A-Za-z0-9._-]/g, '_')}-${createHash('sha1').update(String(s)).digest('hex').slice(0, 8)}`;
+const safeText = (s) => String(s).replace(/[^A-Za-z0-9._-]/g, '_');
+const safeName = (s) => `${safeText(s)}-${createHash('sha1').update(String(s)).digest('hex').slice(0, 8)}`;
 /** The local calendar day, so a late-evening run is dated the day Dave sees (the stamp `at` stays UTC). */
 const dayOf = (now) => `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 /** The local time as HHMMSS, for a log name. */
@@ -1927,6 +1952,34 @@ export function crPaths(root, branch, base = 'main') {
 }
 
 /**
+ * May run 2 of this branch start with no tap? The `standing` of run2Needed, one answer for the peek, the claim and ship-ask. false: main does not say "on" (standingRun2).
+ * 'used': it does, but a run of this branch started that way before, so the tap is needed (standingRowsOf). 'stale': it does, but this run did not get main from GitHub
+ * (gotMain), so the tap is needed. A caller that does not say `mainFetched: true` is such a run. `counter` is the counter file that the caller read.
+ */
+export function standingFor({ counter, branch, git, mainFetched = false }) {
+  if (!standingRun2({ git })) return false;
+  if (standingRowsOf({ counter, branch }) > 0) return 'used';
+  return mainFetched === true ? true : 'stale';
+}
+
+/**
+ * How many runs of this branch started with no tap. All files of the branch name beside `counter` count, because a rebase, an amend or a local main that moves gives the
+ * branch another file (crPaths). Infinity when the folder cannot be read or a file that it lists cannot be opened: then the tap is needed. A name that is used again for new
+ * work needs the tap too.
+ */
+function standingRowsOf({ counter, branch }) {
+  const start = `cr-runs-${safeText(branch)}`;
+  const mine = (name) => name.startsWith(start) && /^(?:_[0-9a-f]{40})?-[0-9a-f]{8}\.json$/.test(name.slice(start.length)); // the two forms of crPaths, and no longer name
+  try {
+    const dir = path.dirname(counter);
+    const files = readdirSync(dir).filter(mine).map((name) => path.join(dir, name));
+    if (!files.every((file) => existsSync(file))) return Infinity; // readCounter takes such a file as a branch with no run
+    const docs = files.map((file) => readCounter(file, branch));
+    return standingCount(docs.filter((doc) => (doc.branch ?? branch) === branch).flatMap((doc) => doc.runs));
+  } catch { return Infinity; }
+}
+
+/**
  * How many CLI runs on this branch finished with a PASS (the cap counts only these for the hook). 0 when there is no counter. A run whose head failed a
  * test gate (gateFailed) is never counted: the pre-pr-gate hook accepts a cap skip on one finished run, and that run did not vouch for a head that passed.
  */
@@ -2076,6 +2129,9 @@ export function estimateCliCost(changedPaths) {
 
 const usdOf = (cents) => `$${(cents / 100).toFixed(2)}`;
 
+/** The most that a run can cost, for a line that comes before the usage is read. No estimate: the cost is unknown. `cap` is the daily cap in dollars, or null when none is set. */
+const mostCost = (estimate, cap) => `${estimate ? `${estimate.files} file(s) x $0.25 = up to ${usdOf(estimate.cents)}` : 'cost unknown, because the changes step failed'}; ${cap === null ? 'no daily cap is set' : `the daily cap is ${usdOf(Math.round(cap * 100))}`}`;
+
 /** One line for the run: the estimate and the included reviews left ("unknown" when the count could not be read). */
 export function estimateLine(estimate, remaining) {
   const left = remaining === null ? 'included reviews left: unknown' : `included reviews left: ${remaining}`;
@@ -2095,19 +2151,21 @@ const crSkipOf = ({ mode, app, skipCr }) => skipCr || (mode === 'app' && app?.co
 export const netHosts = (run) => ['https://github.com/', 'https://api.github.com/', ...(crSkipOf(run) ? [] : ['https://app.coderabbit.ai/'])];
 
 /**
- * Will this run ask for Dave's run-2 tap (card prepr-run2-peek)? It reads and writes nothing, and it never uses the tap. { needed, reason, tapped }.
+ * Will this run ask for Dave's run-2 tap (card prepr-run2-peek)? It reads and writes nothing, and it never uses the tap. { needed, reason, tapped }, and standing: true
+ * when run 2 starts with no tap because oneTap is on.
  * Needed is true only when every exit before the claim that it can read cheaply is ruled out; a read that throws gives 'unknown', and the claim in
  * reviewUnderLock stays the fail-closed check. Not read here: the usage call (a rate limit, or an estimate over the daily cap).
  */
-export function peekCliRun2({ root, branch, head, base = 'main', config = null, git = makeGit(root), skip = false, capOverride = null, now = new Date(), ledgerPath = null, guardPaths = undefined, bandDeps = {} }) {
+export function peekCliRun2({ root, branch, head, base = 'main', config = null, git = makeGit(root), skip = false, capOverride = null, now = new Date(), ledgerPath = null, guardPaths = undefined, bandDeps = {}, mainFetched = false }) {
   try {
     const paths = guardPaths === undefined ? bothSidePaths(git, `${resolveBaseCommit(git, base)}...HEAD`) : guardPaths;
     const changed = () => changedFiles(git, base, resolveBaseCommit(git, base)).paths;
     const noCli = skip
       || Boolean(answerKeyCheck({ root, paths }))
       || demotedDecision({ config, changedPaths: config ? changed() : [], head, branch, root, deps: bandDeps }).skip;
+    const { counter } = crPaths(root, branch, base);
     let runs = null;
-    try { runs = readCounter(crPaths(root, branch, base).counter, branch).runs; } catch { /* unknown */ }
+    try { runs = readCounter(counter, branch).runs; } catch { /* unknown */ }
     const needed = run2Needed({
       skip: noCli,
       savedHead: Boolean(savedReviewFor(path.join(root, '.claude', 'cache', 'e2e'), head.slice(0, 7))),
@@ -2117,6 +2175,7 @@ export function peekCliRun2({ root, branch, head, base = 'main', config = null, 
       limit: CR_RUN_LIMIT,
       extraRun: capOverride?.extraRun === true,
       usageBlocked: cliCapBlock(config ? cliCapOf(config, { override: capOverride?.usd }) : null, now, ledgerPath) !== null,
+      standing: standingFor({ counter, branch, git, mainFetched }),
     });
     return { ...needed, tapped: hasRun2Tap({ branch, head }) };
   } catch (err) {
@@ -2303,15 +2362,15 @@ function storeNote(store, before, { verdict, parsed, root }) {
  * preflight, a cap and a review_skipped result use none. Findings never fail the step. `log` gets a progress line each minute.
  * `runner` may be sync or async.
  */
-export async function runCodeRabbit({ root, branch, head, base, now, runner, skip = false, timeoutMs = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, cliCapUsd = null, ledgerPath = null, config = null, changedPaths = null, docsOnly = false, guardPaths = undefined, guardBase = undefined, headGit = null, baseCommit = undefined, crStore = liveCrStore(), onSpawned = undefined, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, early = false }) {
+export async function runCodeRabbit({ root, branch, head, base, now, runner, skip = false, timeoutMs = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, cliCapUsd = null, ledgerPath = null, config = null, changedPaths = null, docsOnly = false, guardPaths = undefined, guardBase = undefined, headGit = null, baseCommit = undefined, crStore = liveCrStore(), onSpawned = undefined, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, early = false, mainFetched = false }) {
   try {
-    return await codeRabbitStep({ root, branch, head, base, now, runner, skip, timeoutMs, log, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, guardPaths, guardBase, headGit, baseCommit, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps, early });
+    return await codeRabbitStep({ root, branch, head, base, now, runner, skip, timeoutMs, log, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, guardPaths, guardBase, headGit, baseCommit, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps, early, mainFetched });
   } finally {
     onSpawned?.(); // the step ended without a review (a skip, a reuse, a cap, a failed preflight): the caller must not wait for a spawn
   }
 }
 
-async function codeRabbitStep({ root, branch, head, base, now, runner, skip, timeoutMs, log, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, guardPaths, guardBase, headGit, baseCommit, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps, early }) {
+async function codeRabbitStep({ root, branch, head, base, now, runner, skip, timeoutMs, log, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, guardPaths, guardBase, headGit, baseCommit, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps, early, mainFetched }) {
   if (skip) return skipped('flag', '--skip-cr: no CLI review was run (the pre-pr-gate hook denies a stamp that skipped it by flag)');
   const keyCheck = answerKeyCheck({ root, paths: guardPaths === undefined ? changedPaths : guardPaths });
   if (keyCheck) return answerKeyStep(keyCheck, guardBase, base);
@@ -2331,7 +2390,7 @@ async function codeRabbitStep({ root, branch, head, base, now, runner, skip, tim
   const lock = acquireLock(paths.lock, { pid: process.pid, head, at: now.toISOString() }, { nowMs: now.getTime(), staleMs: timeoutMs + 10 * MIN });
   if (!lock.ok) return result('coderabbit', 'FAIL', `a CodeRabbit run is in progress (pid ${lock.pid ?? 'unknown'}${lock.head ? `, head ${String(lock.head).slice(0, 7)}` : ''}) on ${branch}: wait for it, then run pre-pr.mjs again. If no run is going, delete the lock file ${paths.lock}`);
   try {
-    return await reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit: pin, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps, early });
+    return await reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit: pin, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps, early, mainFetched });
   } finally {
     rmSync(paths.lock, { force: true });
   }
@@ -2376,9 +2435,9 @@ function cliCapBlock(cliCapUsd, now, ledgerPath, estimate = null) {
 }
 
 /** Logs the cost of a billed run in the paid ledger. Returns a note when the row could not be written (the run is already paid for), else null. */
-function logCliSpend({ branch, head, parsed, now, ledgerPath, capOverride }) {
+function logCliSpend({ branch, head, parsed, now, ledgerPath, capOverride, standing }) {
   if (!parsed.usageCost) return null;
-  try { recordCliSpend({ branch, head, usageCost: parsed.usageCost, ...(capOverride ? { capOverride } : {}) }, ledgerDeps(now, ledgerPath)); return null; } catch (err) {
+  try { recordCliSpend({ branch, head, usageCost: parsed.usageCost, standing, ...(capOverride ? { capOverride } : {}) }, ledgerDeps(now, ledgerPath)); return null; } catch (err) {
     return `could not log this run's cost (${billedText(parsed.usageCost).replace(/^, /, '')}) in the paid ledger: ${String(err.message).split('\n')[0]}. Add the row by hand`;
   }
 }
@@ -2404,7 +2463,7 @@ function removeRunningFiles(running) {
   for (const file of [running, `${running}.err`]) { try { rmSync(file, { force: true }); } catch { /* held by a process: harmless */ } }
 }
 
-async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit, crStore, onSpawned, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, early = false }) {
+async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit, crStore, onSpawned, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, early = false, mainFetched = false }) {
   const counterFile = paths.counter;
   let counter;
   try { counter = readCounter(counterFile, branch); } catch { return result('coderabbit', 'FAIL', `the run counter ${rel(root, counterFile)} is unreadable: repair the file, then re-run. A reset of the 2-run cap is for the seat or Dave to decide`); }
@@ -2459,7 +2518,8 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
   }
   try {
     const storeBefore = snapshotStore(crStore);
-    const run = { head, at: now.toISOString(), outcome: 'started', newCode, ...(extraRun ? { extraRun: true } : {}), ...(early ? { early: true } : {}) };
+    const run2 = run2Needed({ runs: counter.runs, newCode, counted, limit: CR_RUN_LIMIT, extraRun, standing: standingFor({ counter: counterFile, branch, git: makeGit(root), mainFetched }) });
+    const run = { head, at: now.toISOString(), outcome: 'started', newCode, ...(extraRun ? { extraRun: true } : {}), ...(early ? { early: true } : {}), ...(run2.standing ? { standing: true } : {}) };
     // Every write re-reads the counter and changes only this run's row: the copy read at the start of the step is old, and writing it back
     // would erase a gateFailed mark that another run of this branch wrote in the meantime (see markRunGateFailed).
     // The first write always appends (a fixed clock gives an older row of the same head the same time); later writes find the LAST row of this head and time.
@@ -2475,14 +2535,22 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     const onTick = (t) => log(`pre-pr: cr review still running (${t.elapsedSec}s${t.lastEvent ? `, last event: ${t.lastEvent}` : ''}); limit ${Math.round(timeoutMs / MIN)} min`);
     const moved = headMoved(headGit, { head });
     if (moved) { giveBack(); return moved; }
+    // Two runs of one branch can hold two locks (crPaths: another first commit gives other files). Each writes its mark first and counts the marks after that, so at most one of
+    // them goes on with no tap. When both see two marks, both stop. This holds for two runs 2: a run with a new, empty counter is a run 1, has no mark, and is not seen here.
+    if (run2.standing && standingRowsOf({ counter: counterFile, branch }) !== 1) {
+      giveBack();
+      return result('coderabbit', 'FAIL', 'CLI review run 2 was refused: another run of this branch started at the same time, or a run counter cannot be read. Wait for the end of that run, then run pre-pr again. No CLI review was started');
+    }
     // Dave's tap for CLI run 2 (card coord-seat-run2-ask): a run after a finished one with new code since, below the run limit, starts only with the tap of this branch
     // and head. Claimed once, here, after the head check and before the cap tap, so a refusal costs no other tap. A counted run that never finished asks nothing (planOf in
-    // ship-ask.mjs asks only after a finished run; the two agree). A refusal gives the slot back and starts no CLI.
-    if (run2Needed({ runs: counter.runs, newCode, counted, limit: CR_RUN_LIMIT, extraRun }).needed === true) {
+    // ship-ask.mjs asks only after a finished run; the two agree). A refusal gives the slot back and starts no CLI. With oneTap "on" on main no tap is read or used:
+    // the row says standing: true (one time for each branch, standingFor). The record is this line, the same words in the notes, and the mark in the paid ledger.
+    if (run2.standing) log(`pre-pr: ${STANDING_TEXT}`);
+    if (run2.needed === true) {
       const claim = claimRun2({ branch, head });
       if (!claim.ok) {
         giveBack();
-        return result('coderabbit', 'FAIL', `CLI review run 2 was refused (${claim.reason ?? 'no tap'}): ${noRun2TapText()}. No CLI review was started`);
+        return result('coderabbit', 'FAIL', `CLI review run 2 was refused (${claim.reason ?? 'no tap'}): ${noRun2TapText(run2)}. No CLI review was started`);
       }
     }
     // Dave's tap for the cap override: claimed once, as the very last step before the CLI starts (after every skip and the head check), so a stop
@@ -2530,10 +2598,12 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     // The same-head pair (card re-prepr-cli-consumer): a PASS output is copied beside the engine records. A copy problem prints one line and changes nothing.
     if (verdict.status === 'PASS' && !wasReused) { const pair = savePair({ file: out, head, recordsRoot: bandDeps?.recordsRoot, pr: bandDeps?.pr }); if (pair.status === 'failed') log(`pre-pr: the pair copy to cli-pairs was not saved (${pair.error}); the step result is not changed`); }
     removeRunningFiles(running);
-    const logNote = logCliSpend({ branch, head, parsed, now, ledgerPath, capOverride: capRecord });
+    const logNote = logCliSpend({ branch, head, parsed, now, ledgerPath, capOverride: capRecord, standing: run2.standing });
     const storeLine = storeNote(crStore, storeBefore, { verdict, parsed, root });
-    verdict.notes = [...(verdict.notes ?? []), estimateText.replace(/^pre-pr: /, ''), ...(logNote ? [logNote] : []), ...(storeLine ? [storeLine] : [])];
-    if (verdict.skipReason === 'no-changes' || verdict.skipReason === 'docs-only') giveBack();
+    verdict.notes = [...(verdict.notes ?? []), ...(run2.standing ? [STANDING_TEXT] : []), estimateText.replace(/^pre-pr: /, ''), ...(logNote ? [logNote] : []), ...(storeLine ? [storeLine] : [])];
+    // A skipped review that was billed all the same keeps the row of a run with no tap: its one start is used.
+    const billedStart = run2.standing === true && Boolean(parsed.usageCost);
+    if ((verdict.skipReason === 'no-changes' || verdict.skipReason === 'docs-only') && !billedStart) giveBack();
     else {
       // A reused result (wasReused, above) reviewed nothing new: the row is marked reused, is not complete, and uses no slot.
       run.outcome = wasReused ? 'reused' : verdict.status === 'PASS' ? 'finished' : 'failed';
@@ -2831,7 +2901,13 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   const envRes = envCheck({ root, gates: gateSet.gates, changed: changes.paths });
   if (envRes.fail) results.push(result('env', 'FAIL', envRes.fail, envRes.others));
   if (envRes.note) results.push(result('env', 'NOTE', envRes.note));
-  const crArgs = () => ({ root, branch, head: head ?? '', base, now, runner: crRunner, skip: skipCr, timeoutMs: crTimeout, log, cliCapUsd: cliCapOf(cfg, { override: capOverride?.usd }), capOverride, claimOverride, claimRun2, ledgerPath, config: cfg, changedPaths: changes.paths, docsOnly: docsVerified, guardPaths: bothSidePaths(git, `${baseCommit}...HEAD`), guardBase: guardBaseOf(git, base), headGit: git, baseCommit, crStore, bandDeps });
+  // With oneTap "on", a run 2 that did not get main needs the tap (gotMain). The check before the lock stands before the fetch and cannot know that. So such a run ends here, before
+  // its gates, and not at the claim beside them.
+  if (head && !appSkipsCr && !skipCr && !gotMain({ fetched, base, git }) && standingRun2({ git })) {
+    const run2 = peekCliRun2({ root, branch, head, base, config: cfg, git, capOverride, now, ledgerPath, bandDeps });
+    if (run2.stale && !run2.tapped) results.push(result('coderabbit:run2', 'FAIL', noRun2TapText(run2)));
+  }
+  const crArgs = () => ({ root, branch, head: head ?? '', base, now, runner: crRunner, skip: skipCr, timeoutMs: crTimeout, log, cliCapUsd: cliCapOf(cfg, { override: capOverride?.usd }), capOverride, claimOverride, claimRun2, ledgerPath, config: cfg, changedPaths: changes.paths, docsOnly: docsVerified, guardPaths: bothSidePaths(git, `${baseCommit}...HEAD`), guardBase: guardBaseOf(git, base), headGit: git, baseCommit, crStore, bandDeps, mainFetched: gotMain({ fetched, base, git }) });
   let warnedGate = false;
   const runOneGate = async (gate) => {
     const cause = stopCause();
@@ -3006,9 +3082,10 @@ export async function runPreflight({ root, appContract = undefined, mode = 'ccv3
       : cause ? result(`gate:${gate.id}`, 'SKIP', `not run: ${cause.step} failed, and a run stops at the first FAIL`)
         : await runGate(withBase(gate, base, baseCommit), { root, exec, git }));
   }
-  // A NOTE, never a FAIL (seat ruling 2026-12-10): preflight runs before the tap is asked.
-  const run2 = head ? peek({ root, branch, head, base, config: cfg, git, skip: crSkipOf({ mode, app, skipCr }), bandDeps: { recordsRoot: liveRecordsRoot() } }) : null;
-  if (run2?.needed === true && !run2.tapped) results.push(result('coderabbit:run2', 'NOTE', `CLI review run 2 will need Dave's tap: ask ship-ask cli-run2 before START (node scripts/github/ship-ask.mjs cli-run2 --branch ${branch} --json)`));
+  // A NOTE, never a FAIL (seat ruling 2026-12-10): preflight runs before the tap is asked. A run 2 with no question is named too, with the most that it can cost.
+  const run2 = head ? peek({ root, branch, head, base, config: cfg, git, skip: crSkipOf({ mode, app, skipCr }), bandDeps: { recordsRoot: liveRecordsRoot() }, mainFetched: gotMain({ fetched, base, git }) }) : null;
+  if (run2?.needed === true && !run2.tapped) results.push(result('coderabbit:run2', 'NOTE', `CLI review run 2 will need Dave's tap${whyTapText(run2)}: ask ship-ask cli-run2 before START (${askRun2Line(run2, branch)})`));
+  if (run2?.standing) results.push(result('coderabbit:run2', 'NOTE', `${STANDING_TEXT}: ${mostCost(estimateCliCost(changes.result.status === 'FAIL' ? null : changes.paths), cliCapOf(cfg))}`));
   // A CLI review that still runs on this branch (cr-early.mjs) would fail the run at its CLI step, after the gates spent the slot.
   const busy = branch && !crSkipOf({ mode, app, skipCr }) ? crLockHolder(root, branch, base) : null;
   if (busy) results.push(result('coderabbit', 'FAIL', `a CodeRabbit run is in progress (pid ${busy.pid}) on ${branch}: wait for it, then run pre-pr`));
@@ -3300,6 +3377,8 @@ export function summaryBeforeLock({ root, base = 'main', config, readFile = read
 /**
  * The run-2 tap check before the run lock (card prepr-run2-peek): a run that the claim would refuse must not hold a slot for its whole length.
  * Returns the FAIL result, or null. It writes nothing: no counter row, no gate-log row. A refusal removes the old stamp. Only a certain need with no tap stops.
+ * The value of oneTap comes from the last fetched fork/main, because this check stands before the fetch of the run. So after a change back from "on" an old ref can pass here,
+ * and the run stops it: it reads the value again after its fetch, and with no good fetch of main it needs the tap (gotMain). Only another --base or remote is known here.
  */
 export function run2BeforeLock({ root, base = 'main', mode = 'ccv3', appContract = undefined, config, git = makeGit(root), skipCr = false, capOverride = null, bandDeps = {}, peek = peekCliRun2 }) {
   let cfg;
@@ -3310,12 +3389,12 @@ export function run2BeforeLock({ root, base = 'main', mode = 'ccv3', appContract
   if (!head || !branch) return null;
   const app = mode === 'app' ? appContract ?? appRunOf(git) : null;
   const runGit = app?.contract ? onRemote(git, app.contract.remote) : git;
-  const run2 = peek({ root, branch, head, base, config: cfg, git: runGit, skip: crSkipOf({ mode, app, skipCr }), capOverride, bandDeps });
+  const run2 = peek({ root, branch, head, base, config: cfg, git: runGit, skip: crSkipOf({ mode, app, skipCr }), capOverride, bandDeps, mainFetched: gotMain({ fetched: { state: 'ok' }, base, git: runGit }) });
   if (run2.needed !== true || run2.tapped) return null;
   // A run that is refused removes the stamp, and so does this stop before the lock (seat carry from PR 1032): an old stamp never stands for a refused head.
   const info = {};
   const removed = removeStampLocked(path.join(root, STAMP_REL), info);
-  return result('coderabbit', 'FAIL', `${noRun2TapText()}${removed ? '' : ` (${stampNotRemovedText(info)})`}`);
+  return result('coderabbit', 'FAIL', `${noRun2TapText(run2)}${removed ? '' : ` (${stampNotRemovedText(info)})`}`);
 }
 
 /**

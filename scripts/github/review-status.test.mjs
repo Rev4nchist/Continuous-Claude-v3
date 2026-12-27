@@ -4921,9 +4921,13 @@ test('AM3: the CCv3 repo never takes the app rule, even when main lists it', () 
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
-test('AM4: the committed review-router.config.json records none for the scratch repo and nothing else (Dave tap 2026-12-02; breaks if the entry is dropped or widened)', () => {
+test('AM4: the committed review-router.config.json lists the scratch repo and logtally and nothing else, and records none for the scratch repo only (Dave tap 2026-12-02, card logtally-contract; breaks if an entry is dropped, added or widened)', () => {
   const cfg = JSON.parse(readFileSync(new URL('../../review-router.config.json', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(cfg.appRepos), ['rev4nchist/factory-scratch-check'], 'only the scratch repo is listed');
+  assert.deepEqual(Object.keys(cfg.appRepos), ['rev4nchist/factory-scratch-check', 'rev4nchist/logtally'], 'the two app repos and no other');
+  assert.deepEqual(RS.appContractOf(cfg, 'Rev4nchist/logtally'), {
+    contract: { remote: 'origin', required_checks: ['checks', 'gitleaks'], reviewers: 'greptile', cli_review: false, migrations: 'none' },
+    problem: null,
+  });
   assert.equal(RS.appReviewersOf(cfg, 'Rev4nchist/Factory-Scratch-Check'), 'none');
   assert.equal(RS.appReviewersOf(cfg, 'Rev4nchist/Continuous-Claude-v3'), 'greptile', 'the CCv3 repo keeps Greptile');
   assert.equal(RS.appReviewersOf(cfg, 'someone/else'), 'greptile', 'an unlisted repo keeps Greptile');

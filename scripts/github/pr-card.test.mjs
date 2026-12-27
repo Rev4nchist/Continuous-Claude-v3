@@ -368,11 +368,11 @@ test('PC18: a later change to the card check or the card writer is HIGH by name 
 // ---- the command line: main(argv, deps) gives the exit code; 0 done, 1 a FAIL card or no pass, 2 an error, 3 the flag is off ----
 
 /** `dir` null: no --dir. */
-async function run(argv, { dir = makeTempDir('pr-card-'), gh = fakeGh(), oneTap = 'shadow' } = {}) {
+async function run(argv, { dir = makeTempDir('pr-card-'), gh = fakeGh(), oneTap = 'shadow', now = NOW } = {}) {
   const { main } = await card();
   const lines = [];
   const say = (s) => lines.push(String(s));
-  const code = await main([...argv, ...(dir === null ? [] : ['--dir', dir])], { gh, config: { ...CONFIG, oneTap }, listedIds: [LISTED, LISTED_PR], now: NOW, out: say, err: say });
+  const code = await main([...argv, ...(dir === null ? [] : ['--dir', dir])], { gh, config: { ...CONFIG, oneTap }, listedIds: [LISTED, LISTED_PR], now, out: say, err: say });
   return { code, dir, text: lines.join('\n') };
 }
 function textFile(text = TEXT) {
@@ -460,7 +460,8 @@ test('PC23: the saved text holds the counts, and neither the text nor the file n
 const GATE = path.join(HERE, '..', '..', '.claude', 'hooks', 'dist', 'decision-gate.mjs');
 /**
  * Why the built decision-gate at `hook` is not good enough for "on", or null. Only land-pr.ps1 compares the card of a tap, so the gate must refuse a raw merge on a tap whose
- * question showed a card. The control is the same tap with no card: a gate that refuses each merge proves nothing.
+ * question showed a card. The control is the same tap with no card: a gate that refuses each merge proves nothing. The CCv3 gate refuses a
+ * merge by `gh api` with or without a tap (card guard-older-gaps), so for that way a refusal is enough and only `gh pr merge` has a control.
  */
 async function rawMergeProblem(hook) {
   const D = await import('./lib/decisions.mjs');
@@ -476,16 +477,19 @@ async function rawMergeProblem(hook) {
     assert.equal(D.offerWrite({ ...at, spec: { header: 'Land', question: 'q', options: [{ label: 'Keep open' }, { label: 'Land now' }] }, tree }).ok, true);
     assert.equal(D.decisionRecord({ ...at, label: 'Land now', entry: 'cli' }).ok, true);
     const payload = { session_id: SESSION, cwd, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command } };
-    return spawnSync(process.execPath, [hook], { cwd, input: JSON.stringify(payload), encoding: 'utf8', env: { ...env, CCV3_DECISIONS_FILE: process.env.CCV3_DECISIONS_FILE } });
+    // The deny rows of this check go to a temp log, never to the live guard log.
+    const log = path.join(cwd, 'guard-decisions.jsonl');
+    return spawnSync(process.execPath, [hook], { cwd, input: JSON.stringify(payload), encoding: 'utf8', env: { ...env, CCV3_DECISIONS_FILE: process.env.CCV3_DECISIONS_FILE, CCV3_GUARD_DECISIONS_LOG: log } });
   };
   const before = process.env.CCV3_DECISIONS_FILE;
   try {
     for (const way of [['Bash', viaApi], ['PowerShell', viaApi], ['Bash', viaPr]]) {
-      const [plain, onCard] = [answerOn(null, ...way), answerOn(`card:${'c'.repeat(64)}`, ...way)];
-      if ([plain, onCard].some((r) => r.error || r.status !== 0)) return 'the gate did not run';
+      const controlled = way[1] === viaPr;
+      const [plain, onCard] = [controlled ? answerOn(null, ...way) : null, answerOn(`card:${'c'.repeat(64)}`, ...way)];
+      if ([plain, onCard].some((r) => r !== null && (r.error || r.status !== 0))) return 'the gate did not run';
       const denies = (r) => /"permissionDecision":\s*"deny"/.test(r.stdout);
-      if (denies(plain)) return `the gate refuses the raw merge on a tap with no card too, so this check proves nothing: ${way.join(' ')}`;
-      if (!denies(onCard) || !/a card tap licenses the land script only/.test(onCard.stdout)) return `a raw merge can use a card tap: tap-spend-flag-hardening must be on main first: ${way.join(' ')}`;
+      if (plain !== null && denies(plain)) return `the gate refuses the raw merge on a tap with no card too, so this check proves nothing: ${way.join(' ')}`;
+      if (!denies(onCard) || (controlled && !/a card tap licenses the land script only/.test(onCard.stdout))) return `a raw merge can use a card tap: tap-spend-flag-hardening must be on main first: ${way.join(' ')}`;
     }
     return null;
   } finally { if (before === undefined) delete process.env.CCV3_DECISIONS_FILE; else process.env.CCV3_DECISIONS_FILE = before; }
@@ -504,6 +508,12 @@ test('PC24b: the check behind "on" finds a gate that lets a card tap through, on
   const onCard = (why, but = 'false') => gate(`import { readFileSync } from 'node:fs'; const call = readFileSync(0, 'utf8'); if (readFileSync(process.env.CCV3_DECISIONS_FILE, 'utf8').includes('card:') && !(${but})) ${deny(why)}`);
   const right = 'PR 349: a card tap licenses the land script only, because';
   assert.equal(await rawMergeProblem(onCard(right)), null);
+  // A gate that refuses each `gh api` merge, with or without a card, is right when its `gh pr merge` answers are right.
+  const refusesApi = gate(`import { readFileSync } from 'node:fs'; const call = readFileSync(0, 'utf8'); if (call.includes('gh api')) ${deny('no tap path for a merge by gh api')} else if (readFileSync(process.env.CCV3_DECISIONS_FILE, 'utf8').includes('card:')) ${deny(right)}`);
+  assert.equal(await rawMergeProblem(refusesApi), null);
+  // ... and one that refuses each `gh api` merge but lets a card tap through on `gh pr merge` is found.
+  const onlyApi = gate(`import { readFileSync } from 'node:fs'; const call = readFileSync(0, 'utf8'); if (call.includes('gh api')) ${deny('no tap path for a merge by gh api')}`);
+  assert.match(await rawMergeProblem(onlyApi), /can use a card tap.*: Bash gh pr/);
   assert.match(await rawMergeProblem(onCard(right, "call.includes('PowerShell')")), /can use a card tap.*: PowerShell gh api/);
   assert.match(await rawMergeProblem(onCard(right, "call.includes('gh pr ')")), /can use a card tap.*: Bash gh pr/);
   assert.match(await rawMergeProblem(gate('')), /can use a card tap/);
@@ -653,10 +663,13 @@ test('PC35: a wrong title of the builder has its own count beside the pass: it d
 // can give a word of its own; PC40 a long card is cut; PC41 the shadow log changes; PC42 the draft rule is dropped for all; PC43 a card does not name its session; PC44 a listed id
 // is printed before it is found; PC45 old answers make a card for a new head; PC46 a line of the card poses as a line of the question; PC47 a PR on another branch gets a card;
 // PC48 a branch switches the value on for itself; PC49 Dave cannot see where a text of the builder or of the agent ends; PC50 a refused card leaves no trace, so the card before
-// it still shows; PC51 the prompts ask for another answer than the script takes.
+// it still shows; PC51 the prompts ask for another answer than the script takes; PC53 the words about refused versions make a good card too long.
 
 const TITLE = { wrong: 0, unsure: 0, title: 'ship-ask says why it asks', note: 'none' };
 const SESSION = '3917a095-745d-4dad-b733-9cb5b0bda490';
+/** Each save comes one second after the one before it, so no row depends on the speed of the computer. */
+let saves = 0;
+const nextSave = () => new Date(NOW.getTime() + (saves += 1) * 1000);
 /** save with the value on. Each answer names the commit that its agent read (`read`); an answer that is no object goes in as it is. `given`: two answer files as they are. */
 async function saveOn({ text = TEXT, title = TITLE, head = HEAD, read = head, gh = {}, argv = [], oneTap = 'on', session = SESSION, dir = path.join(makeTempDir('pr-card-live-'), 'pr-cards'), given = null } = {}) {
   const named = (answer) => textFile(answer !== null && typeof answer === 'object' && !Array.isArray(answer) ? { head: read, ...answer } : answer);
@@ -667,7 +680,7 @@ async function saveOn({ text = TEXT, title = TITLE, head = HEAD, read = head, gh
   const set = (env) => { for (const [key, value] of Object.entries(env)) if (value === null) delete process.env[key]; else process.env[key] = value; };
   set(wanted);
   try {
-    return { files, ...(await run(['save', '42', '--head', head, '--text', files.text, '--title', files.title, ...argv], { oneTap, gh: fakeGh(gh), dir: oneTap === 'on' ? null : makeTempDir('pr-card-') })), dir };
+    return { files, ...(await run(['save', '42', '--head', head, '--text', files.text, '--title', files.title, ...argv], { oneTap, gh: fakeGh(gh), now: nextSave(), dir: oneTap === 'on' ? null : makeTempDir('pr-card-') })), dir };
   } finally { set(before); }
 }
 const liveCard = async (dir, head = HEAD) => (await import('./lib/live-card.mjs')).liveCardFor({ dir, pr: 42, head });
@@ -728,8 +741,37 @@ test('PC39: the caller has no way to add a word or to try in another folder: ano
 test('PC40: a card over 1600 characters is refused, never cut', async () => {
   const long = 'x'.repeat(1700);
   const r = await saveOn({ title: { ...TITLE, title: long }, gh: { pull: { title: long } } });
-  noCard(r, 1, /the limit is 1600: it was not saved and not cut/);
+  noCard(r, 1, /the limit is 1540: it was not saved and not cut/);
   assert.deepEqual(rulesIn(r.dir), ['long']);
+});
+
+test('PC53: the words about refused versions never make a good card too long: the longest card that can be saved can also be saved after a refusal, and its text stays inside 1600 characters', async () => {
+  const lengthOf = async (dir) => [...(await liveCard(dir)).text].length;
+  const saveTitle = (dir, title, over = {}) => saveOn({ dir, title: { ...TITLE, title, ...over }, gh: { pull: { title } } });
+  const small = await saveTitle(undefined, 'x');
+  assert.equal(small.code, 0, small.text);
+  const base = await lengthOf(small.dir) - 1;
+  const good = 1600 - base;
+  /** The longest title that gives a card, found from above. */
+  let long = '';
+  for (let n = good; n > good - 120 && long === ''; n -= 1) if ((await saveTitle(undefined, 'x'.repeat(n))).code === 0) long = 'x'.repeat(n);
+  assert.notEqual(long, '', 'a card near the limit can be saved');
+  const dir = path.join(makeTempDir('pr-card-live-'), 'pr-cards');
+  for (let i = 0; i < 12; i += 1) assert.equal((await saveTitle(dir, long, { wrong: 1 })).code, 1);
+  const again = await saveTitle(dir, long);
+  assert.equal(again.code, 0, again.text);
+  assert.match((await liveCard(dir)).text, /; 12 earlier versions of this card were refused\.\n/);
+  assert.ok(await lengthOf(dir) <= 1600, `${await lengthOf(dir)} characters`);
+});
+
+test('PC54: the time of a live card and of a refusal comes from the caller of the command, so the order of two saves can be tested', async () => {
+  const dir = path.join(makeTempDir('pr-card-live-'), 'pr-cards');
+  const first = await saveOn({ dir, title: { ...TITLE, wrong: 1 } });
+  assert.equal(first.code, 1);
+  const refused = JSON.parse(readFileSync(path.join(dir, refusalsIn(dir)[0]), 'utf8')).at;
+  assert.equal((await saveOn({ dir })).code, 0);
+  const saved = (await liveCard(dir)).row.at;
+  assert.deepEqual([refused, saved].map((at) => Date.parse(at) - NOW.getTime()), [(saves - 1) * 1000, saves * 1000]);
 });
 
 test('PC41: the shadow log stays as it was: one row in cards.jsonl, one text with its Options line, and no live card', async () => {

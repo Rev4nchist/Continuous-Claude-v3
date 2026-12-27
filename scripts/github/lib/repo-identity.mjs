@@ -268,6 +268,27 @@ export function openPrKey({ repo, branch, base = null } = {}) {
 const UNSAFE_CHARS = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}]/gu;
 
 /**
+ * The local registry file of app boards (`lane.mjs project register` writes it), by the rule of shared/lane-board.ts localRegistryFile:
+ * an explicit path, else LANE_REGISTRY_LOCAL, else none ('') when the tracked file is named (argument or LANE_REGISTRY_PATH), else `fallback`.
+ */
+export function localRegistryPath({ env, localPath, registryPath, fallback }) {
+  if (localPath) return localPath;
+  if (env.LANE_REGISTRY_LOCAL) return env.LANE_REGISTRY_LOCAL;
+  return registryPath || env.LANE_REGISTRY_PATH ? '' : fallback;
+}
+
+/**
+ * Tracked and local registry entries ({ key, status }) as one list, by the rule of shared/lane-board.ts loadRegistry: a key in both is the
+ * tracked entry, unless that one is inactive (a tombstone): then the local entry replaces it.
+ */
+export function mergeRegistry(tracked, local) {
+  const localKeys = new Set(local.map((e) => e.key));
+  const kept = tracked.filter((e) => !(localKeys.has(e.key) && String(e.status ?? '').toLowerCase() === 'inactive'));
+  const seen = new Set(kept.map((e) => e.key));
+  return [...kept, ...local.filter((e) => !seen.has(e.key))];
+}
+
+/**
  * One plain line (seat condition G2): NFKC, every unsafe character to a space, runs of white space to one space, trimmed.
  * A text longer than max code points is cut to max - 1 points plus an ellipsis, so the result never passes max and never
  * splits a surrogate pair. max must be a whole number above 0.

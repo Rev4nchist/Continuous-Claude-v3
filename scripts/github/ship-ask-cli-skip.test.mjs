@@ -308,7 +308,8 @@ test('R6: gatherCliRun2 reads a real temp checkout: new code asks, a docs-only c
   const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-run2-repo-'));
   const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8', windowsHide: true }).trim();
   git('init', '-q', '-b', 'main');
-  writeFileSync(path.join(dir, 'review-router.config.json'), execFileSync('git', ['show', 'HEAD:review-router.config.json'], { cwd: repoRoot, encoding: 'utf8', windowsHide: true }));
+  const config = JSON.parse(execFileSync('git', ['show', 'HEAD:review-router.config.json'], { cwd: repoRoot, encoding: 'utf8', windowsHide: true }));
+  writeFileSync(path.join(dir, 'review-router.config.json'), JSON.stringify({ ...config, oneTap: 'shadow' })); // with "on" no question comes, and RN23 tests that
   writeFileSync(path.join(dir, 'a.txt'), 'a\n');
   git('add', '.'); git('commit', '-q', '-m', 'base');
   git('update-ref', 'refs/remotes/fork/main', 'HEAD');

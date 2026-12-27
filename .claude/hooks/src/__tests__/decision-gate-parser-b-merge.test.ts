@@ -74,7 +74,8 @@ describe('port step 2: merge PR and head from the parser words', () => {
       const r = await both(c);
       expect(r.parsed, c).toBe(true);
       expect(r.newP, c).toBe(r.oldP);
-      expect(r.newP, c).toBe('allow');
+      // Card guard-older-gaps: a REST merge of CCv3 has no tap path. merge-raw, not merge-no-head, shows the head was read.
+      expect(r.newP, c).toBe(c.startsWith('gh api') ? 'merge-raw' : 'allow');
     }
   });
   it('M2: a head the reader cannot know denies merge-no-head both ways', async () => {

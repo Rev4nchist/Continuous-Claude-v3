@@ -3,6 +3,9 @@
 // is recorded. The tap is a ship-ask cli-run2 question, stored as step `cli-skip` with the key `<branch key>!run2` and the head, and is used once.
 // The plain branch key of the step cli-skip is the flag skip of pre-pr-gate: a run-2 tap must never read as one, and the other way round.
 // The cap override (lib/cap-override.mjs) is a different tap with its own key suffix; this file never reads or changes it.
+// With oneTap "on" on main (card prflow-one-tap) run 2 needs no tap, one time for each branch: Dave's word for that value covers it (standingRun2 here, standingFor in
+// pre-pr.mjs). The run limit, the daily cap and the cap override stay.
+import { readMainConfig } from '../config-stricter.mjs';
 import { decisionKey, decisionRead, decisionUse } from './decisions.mjs';
 
 export const CLI_RUN2_LABEL = 'Run CLI review 2';
@@ -37,6 +40,33 @@ export function claimCliRun2({ branch, head }, deps = {}) {
   }
 }
 
+/** What a run and preflight say when run 2 starts on that value. */
+export const STANDING_TEXT = 'CLI review run 2 starts with no question (oneTap is on)';
+/** Why run 2 needs the tap although the value is "on". */
+export const USED_TEXT = 'oneTap is on, but this branch already had its one run 2 with no question, or a run counter of it cannot be read';
+export const STALE_TEXT = 'oneTap is on, but this run did not get main from GitHub, so that value can be old. With a good fetch and the base main the next run needs no tap';
+/** The reason of these two that holds for this answer of run2Needed, in brackets, or ''. */
+export const whyTapText = (run2) => (run2?.used ? ` (${USED_TEXT})` : run2?.stale ? ` (${STALE_TEXT})` : '');
+/** The command that gets the question. ship-ask cannot know that the run found an old main, so after such a refusal the flag asks although main says "on". */
+export const askRun2Line = (run2, branch = '<branch>') => `node scripts/github/ship-ask.mjs cli-run2 --branch ${branch}${run2?.stale ? ' --gate-denied' : ''} --json`;
+
+/**
+ * True when the router config committed on refs/remotes/fork/main says oneTap "on". Never the file of a branch: a branch must not free itself from the tap. Never the local
+ * main of a clone with no fork: a session can write that one. A config that cannot be read, or no main at all, is not "on", so the tap is needed as before.
+ * It reads the ref as it is and does not know its age: standingFor in pre-pr.mjs asks for a good fetch by the same run.
+ * `git(args)` gives { status, stdout }.
+ */
+export function standingRun2({ git }) {
+  const main = readMainConfig({ git });
+  return main.source === 'fork-main' && main.config?.oneTap === 'on';
+}
+
+/**
+ * How many of these counter rows are runs that started with no tap: such a row says standing: true, written before the CLI starts. A run that died uses no slot of the run
+ * limit, so without this rule paid runs could start again and again with no question. The next run needs the tap.
+ */
+export const standingCount = (runs) => runs.filter((r) => r?.standing === true).length;
+
 /** The head the CLI last reviewed to the end, or null. */
 export const lastReviewedOf = (runs) => [...runs].reverse().find((r) => r?.complete === true)?.head ?? null;
 
@@ -44,9 +74,10 @@ export const lastReviewedOf = (runs) => [...runs].reverse().find((r) => r?.compl
  * Will this pre-pr run ask for the run-2 tap? One rule for the claim in pre-pr.mjs and the read-only peek (card prepr-run2-peek), in the
  * run's own order. { needed: true | false | 'unknown', reason }. `runs` is the run counter, null when it cannot be read. `limit` and `counted`
  * come from the caller (this file never imports pre-pr.mjs). A stop before the lock or in preflight needs `true`: 'unknown' goes on, and the
- * claim still fails closed.
+ * claim still fails closed. `standing` (standingFor in pre-pr.mjs) is read last, so every other reason keeps its words: true gives no tap and standing: true in the answer,
+ * 'used' gives the tap and used: true, 'stale' gives the tap and stale: true.
  */
-export function run2Needed({ skip = false, savedHead = false, runs, newCode, counted, limit, extraRun = false, usageBlocked = false }) {
+export function run2Needed({ skip = false, savedHead = false, runs, newCode, counted, limit, extraRun = false, usageBlocked = false, standing = false }) {
   const no = (reason) => ({ needed: false, reason });
   if (skip) return no('this run starts no CLI review');
   if (savedHead) return no('a saved review of this head is reused');
@@ -57,6 +88,9 @@ export function run2Needed({ skip = false, savedHead = false, runs, newCode, cou
   if (counted >= limit) return no('both counted runs are used');
   if (extraRun) return no('the extra-run flag is refused below the limit before the claim');
   if (usageBlocked) return no('the usage read stops the run before the claim');
+  if (standing === true) return { ...no(STANDING_TEXT), standing: true };
+  if (standing === 'used') return { needed: true, used: true, reason: USED_TEXT };
+  if (standing === 'stale') return { needed: true, stale: true, reason: STALE_TEXT };
   return { needed: true, reason: 'run 2: new code since the last reviewed head' };
 }
 
@@ -68,5 +102,5 @@ export function hasRun2Tap({ branch, head }) {
   } catch { return false; }
 }
 
-/** The text of a refusal, for the step detail. */
-export const noRun2TapText = () => 'no Dave tap for CLI review run 2 on this branch and head. Ask him first: node scripts/github/ship-ask.mjs cli-run2 --branch <branch> --json, pass its JSON to AskUserQuestion word for word, then run pre-pr again. The tap is single use and a push voids it.';
+/** The text of a refusal, for the step detail. `run2` is the answer of run2Needed: `used` or `stale` names why the value "on" did not help. */
+export const noRun2TapText = (run2) => `no Dave tap for CLI review run 2 on this branch and head${whyTapText(run2)}. Ask him first: ${askRun2Line(run2)}, pass its JSON to AskUserQuestion word for word, then run pre-pr again. The tap is single use and a push voids it.`;

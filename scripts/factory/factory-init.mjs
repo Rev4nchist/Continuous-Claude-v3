@@ -58,6 +58,38 @@ export function gateRefusal(text) {
   return bad ? `refusing --gate "${s}": the shell character '${bad}' is not allowed (no shell runs a gate, so put arguments in plain words)` : null;
 }
 
+/** Every bash builtin with no program of the same name, and `time` and `coproc`: CI would run them, pre-pr (no shell) cannot. */
+const SHELL_WORDS = new Set(('. : alias bg bind break builtin caller cd command compgen complete compopt continue coproc declare dirs disown enable eval exec exit export '
+  + 'fc fg getopts hash help history jobs let local logout mapfile popd pushd read readarray readonly return set shift shopt source suspend time times trap type '
+  + 'typeset ulimit umask unalias unset wait').split(' '));
+
+/** A program name as a shell reads it unchanged: no quote, backslash or `=`, which would hide a shell word or assign a variable. */
+const PROGRAM = /^[A-Za-z0-9_@+.:/-]+$/;
+
+/** Why the command of a gate is refused, or null. */
+const shellWordRefusal = (cmd) => (PROGRAM.test(cmd) && !SHELL_WORDS.has(cmd) ? null
+  : `refusing the gate command '${cmd}': a shell would not run it as a program, so CI could pass with no test run and pre-pr cannot start it. Use a program name`);
+
+/** A word that the shell, YAML and pre-pr (no shell) all read the same way. */
+const PLAIN_WORD = /^[A-Za-z0-9_@%+,./:=-]+$/;
+
+/** Why the words of a --gate text are refused, or null: the config written from them must pass keptGateRefusal on the next run. */
+const plainRefusal = (text) => (String(text).trim().split(/\s+/).every((w) => PLAIN_WORD.test(w)) ? null
+  : `refusing --gate "${text}": CI would not read it as pre-pr does. Use plain words`);
+
+/** Why a gate of a config that stays is refused, or null. Its id, command and arguments go into the CI file as written. */
+function keptGateRefusal(gate) {
+  const args = gate.args ?? [];
+  if (!Array.isArray(args) || args.some((a) => typeof a !== 'string')) return 'refusing the existing review-router.config.json: the args of a gate are not a list of texts. Nothing was written.';
+  const bad = [gate.id, gate.cmd, ...args].map(gateRefusal).find((r) => r !== null);
+  if (bad) return `${bad.replace('refusing --gate', 'refusing a gate of the existing review-router.config.json')}. Nothing was written.`;
+  const shellWord = shellWordRefusal(gate.cmd);
+  if (shellWord) return `${shellWord}. The gate is in the existing review-router.config.json. Nothing was written.`;
+  const plain = (w) => typeof w === 'string' && PLAIN_WORD.test(w);
+  if (/^[\w-]+$/.test(typeof gate.id === 'string' ? gate.id : '') && plain(gate.cmd) && !gate.cmd.includes('=') && args.every(plain)) return null;
+  return `refusing a gate of the existing review-router.config.json: CI would not read ${JSON.stringify([gate.id, gate.cmd, ...args])} as pre-pr does. Use plain words. Nothing was written.`;
+}
+
 /** "node --test" -> { id, cmd, args }. The command is one program, as pre-pr app mode wants (no shell runs it). */
 function gateFromText(text, i) {
   const [cmd, ...args] = String(text).trim().split(/\s+/);
@@ -71,7 +103,8 @@ export function detectGates(root, given = []) {
   try { pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')); } catch { /* no package.json */ }
   const test = pkg?.scripts?.test;
   if (typeof test !== 'string' || !test.trim()) return [];
-  if (/^node\s/.test(test) && !/[&|;<>$`"']/.test(test)) return [gateFromText(test, 0)];
+  // A script with other than plain words (a quote, a glob) goes through npm, which reads it the same way everywhere.
+  if (/^node\s/.test(test) && test.trim().split(/\s+/).every((w) => PLAIN_WORD.test(w))) return [gateFromText(test, 0)];
   return [{ id: 'tests', cmd: 'npm', args: ['test'], timeoutMs: 600000 }];
 }
 
@@ -303,7 +336,9 @@ function printOnlySteps({ root, name, key, checks }) {
 export function planInit({ root, name, gates: given = [], git = realGit, force = false }) {
   const base = path.resolve(root);
   const pnpm = pnpmOf(base);
-  const refusal = refusalFor(base, git) ?? given.map(gateRefusal).find((r) => r !== null) ?? null;
+  const refusal = refusalFor(base, git) ?? given.map(gateRefusal).find((r) => r !== null)
+    ?? given.map((text) => shellWordRefusal(gateFromText(text, 0).cmd)).find((r) => r !== null)
+    ?? given.map(plainRefusal).find((r) => r !== null) ?? null;
   const out = { root: base, name: name ?? 'OWNER/NAME', key: '', gates: [], notes: [], refusal, writes: [], gitConfig: [], printOnly: [] };
   if (refusal) return out;
   const slug = (out.name.split('/').pop() || path.basename(base)).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -324,6 +359,8 @@ export function planInit({ root, name, gates: given = [], git = realGit, force =
       out.refusal = 'the existing review-router.config.json has no usable pre_pr.app_gates, so the CI file cannot match it. Fix the file or pass --force to replace it. Nothing was written.';
       return out;
     }
+    out.refusal = kept.map(keptGateRefusal).find((r) => r !== null) ?? null;
+    if (out.refusal) return out;
     ciGates = kept.map((g) => ({ id: g.id, cmd: g.cmd, args: g.args ?? [], timeoutMs: g.timeoutMs }));
     out.gates = ciGates;
     out.notes.push('the existing review-router.config.json stays (no --force): CI follows its pre_pr.app_gates');

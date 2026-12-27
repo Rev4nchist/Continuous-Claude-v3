@@ -239,8 +239,9 @@ export function recordPaid({ pr, head, files, via = 'manual', full = false }, de
  * Appends one paid CLI run to the ledger and returns the row. `usageCost` is { files, costCents } (usageCostOf in pre-pr.mjs).
  * Returns null and writes nothing when the cost is not above 0 (a free run). Throws on a bad head or a write error.
  * `capOverride` ({ usd, extraRun, tapAt }, PART B) is written into the row of a run that used a cap flag; a row of a run with no flag has no such key.
+ * `standing` true marks a run 2 that started with no tap, because oneTap is on (lib/cli-run2.mjs); every other row has no such key.
  */
-export function recordCliSpend({ branch, head, usageCost, capOverride }, deps) {
+export function recordCliSpend({ branch, head, usageCost, capOverride, standing }, deps) {
   if (!usageCost || !Number.isFinite(usageCost.costCents) || usageCost.costCents <= 0) return null;
   const d = withDefaults(deps);
   if (!/^[0-9a-f]{7,40}$/i.test(String(head))) throw new Error('the head must be a commit sha');
@@ -248,6 +249,7 @@ export function recordCliSpend({ branch, head, usageCost, capOverride }, deps) {
   const files = Number.isInteger(usageCost.files) && usageCost.files >= 0 ? usageCost.files : 0;
   const row = { ts: now.toISOString(), date: chicagoDay(now), kind: 'cli', branch: String(branch || 'unknown'), head: String(head).toLowerCase(), files, cost: usageCost.costCents / 100, session: d.env.CLAUDE_CODE_SESSION_ID || d.env.CLAUDE_SESSION_ID || 'unknown' };
   if (capOverride) row.capOverride = { usd: capOverride.usd ?? null, extraRun: capOverride.extraRun === true, tapAt: capOverride.tapAt ?? null };
+  if (standing === true) row.standing = true;
   mkdirSync(path.dirname(d.ledgerPath), { recursive: true });
   appendFileSync(d.ledgerPath, `${JSON.stringify(row)}
 `);

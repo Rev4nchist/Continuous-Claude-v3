@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { expect, test, type Page } from '@playwright/test';
 
+import { holderViews, outsideLaneNotes, withoutHolder } from './lane-notes-allowed';
 import { clearStateDir, IDENTITY_DIR, writeState } from './state-fixture';
 
 /**
@@ -160,16 +161,19 @@ test.describe('Seat page (SP)', () => {
     });
   });
 
-  test('SP6 no console error, no message text, no sender or seat session id on the page', async ({ page }) => {
+  test('SP6 no console error, no message text, no sender id, and the seat session id only in the lane notes', async ({ page, request }) => {
     // Breaks when the view hydrates with a mismatch, or the page carries a body, a detail text or a full session id.
     const errors = watchErrors(page);
     await withSeatFiles(async () => {
       await openSeat(page);
       const html = await page.content();
+      const sid = need('E2E_RD_OWNER_SID');
+      const answer = await (await request.get('/api/mission-control')).text();
+      expect(outsideLaneNotes(answer)).not.toContain(sid);
       expect(html).not.toContain(need('E2E_RD_INBOX_CANARY'));
       expect(html).not.toContain(need('E2E_RD_HANDOFF_CANARY'));
       expect(html).not.toContain(need('E2E_RD_INBOX_SENDER_SID'));
-      expect(html).not.toContain(need('E2E_RD_OWNER_SID'));
+      expect(withoutHolder(html, sid, holderViews(answer, sid))).not.toContain(sid);
     });
     expect(errors, errors.join('\n')).toEqual([]);
   });

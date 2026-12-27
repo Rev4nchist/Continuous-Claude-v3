@@ -239,11 +239,12 @@ describe('C2: the merge head is read from one known place, once', () => {
     expect(verdictOf(`${MERGE} 5 -sd --match-head-commit ${HEAD}`).action).toBe('allow');
     expect(verdictOf(`${MERGE} 5 -sdR ${REPO} --match-head-commit ${HEAD}`).action).toBe('allow');
   });
-  it('C2-C3 (cost): the api sha field forms still pass with the tap', () => {
+  it('C2-C3 (cost): the api sha field forms are still read with the tap; only the raw merge rule refuses them', () => {
+    // Card guard-older-gaps: a REST merge of CCv3 has no tap path. merge-raw, not merge-no-head, shows that each form's head was read.
     landTap(5);
     for (const f of [`-f sha=${HEAD}`, `-F sha=${HEAD}`, `--raw-field sha=${HEAD}`, `--raw-field=sha=${HEAD}`, `--field sha=${HEAD}`, `-f "sha=${HEAD}"`, `-fsha=${HEAD}`]) {
       const c = `gh api repos/${REPO}/pulls/5/merge -X PUT ${f} -f merge_method=squash`;
-      expect(verdictOf(c).action, c).toBe('allow');
+      expect(patternIn(bash(c)), c).toBe('merge-raw');
     }
   });
 });
@@ -277,10 +278,10 @@ describe('C2 seat findings: a character the merge reader does not model makes th
       expect(patternIn(bash(`gh api repos/${REPO}/pulls/5/merge -X PUT -f sha=${HEAD} ${extra}`)), extra).toBe('merge-no-head');
     }
   });
-  it('C2-C8 (cost): the gh placeholders {owner}/{repo} in the api path still pass with the tap', () => {
+  it('C2-C8 (cost): the gh placeholders {owner}/{repo} in the api path are read; only the raw merge rule refuses them', () => {
     // Breaks when: the rule reads gh's own placeholders (no comma: bash does not expand them) as a brace expansion.
     landTap(5);
-    expect(patternIn(bash(`gh api repos/{owner}/{repo}/pulls/5/merge -X PUT -f sha=${HEAD}`))).toBe('allow');
+    expect(patternIn(bash(`gh api repos/{owner}/{repo}/pulls/5/merge -X PUT -f sha=${HEAD}`))).toBe('merge-raw');
   });
   it('C2-8 (b): a PowerShell backtick quote or a backslash before a quote denies merge-no-head', () => {
     // Breaks when: the reader pairs quotes by bash rules only. PowerShell: `" is a literal quote and \ escapes nothing, so a second head
@@ -395,7 +396,8 @@ describe('C2 seat findings: a character the merge reader does not model makes th
   });
   it('C2-C7b (cost): a $ or a glob inside single quotes is literal in both shells (api form)', () => {
     landTap(5);
-    expect(patternIn(bash(`gh api repos/${REPO}/pulls/5/merge -X PUT -f sha=${HEAD} -f commit_message='costs $5 (*)'`))).toBe('allow');
+    // Card guard-older-gaps: merge-raw and not merge-no-head, so the head was read.
+    expect(patternIn(bash(`gh api repos/${REPO}/pulls/5/merge -X PUT -f sha=${HEAD} -f commit_message='costs $5 (*)'`))).toBe('merge-raw');
   });
   it('C2-C7 (cost): a $ or a glob inside single quotes is literal in both shells and still passes', () => {
     // Breaks when: the rule reads characters inside single quotes as expandable.

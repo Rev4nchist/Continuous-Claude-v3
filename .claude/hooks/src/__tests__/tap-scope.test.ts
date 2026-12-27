@@ -23,6 +23,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { loadRegistry } from '../shared/lane-board.js';
 import { coverageOf, keyRepo, normPath, oneLine, readRegistry, repoSlug, underLiveRoot, type Registry } from '../shared/tap-scope.js';
 // @ts-ignore TS7016: repo-identity.mjs has no declaration file.
 import * as identityModule from '../../../../scripts/github/lib/repo-identity.mjs';
@@ -41,9 +42,10 @@ const APP = { name: 'App', key: 'app', path: 'D:/Work/App', status: 'active' };
 
 describe('readRegistry path order', () => {
   const seen = (opts: Parameters<typeof readRegistry>[0]): string => {
-    let read = '';
-    readRegistry({ ...opts, deps: { ...opts?.deps, readFile: (p) => { read = p; throw errno('ENOENT'); } } });
-    return slash(read);
+    // The first read is the tracked file. The local file of app boards may be read after it.
+    const reads: string[] = [];
+    readRegistry({ ...opts, deps: { ...opts?.deps, readFile: (p) => { reads.push(p); throw errno('ENOENT'); } } });
+    return slash(reads[0] ?? '');
   };
   it('P1 the argument wins over LANE_REGISTRY_PATH', () => {
     expect(seen({ path: '/a/reg.json', env: { LANE_REGISTRY_PATH: '/b/reg.json', HOME: '/h' } })).toBe('/a/reg.json');
@@ -95,6 +97,67 @@ describe('readRegistry state', () => {
       writeFileSync(file, regJson([APP]));
       expect(readRegistry({ path: file }).state).toBe('ok');
       expect(readRegistry({ path: join(dir, 'none.json') }).state).toBe('missing');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+/**
+ * The local registry file (card guard-older-gaps): app boards that `lane.mjs project register` writes. The rules are those of
+ * shared/lane-board.ts: explicit path, then LANE_REGISTRY_LOCAL, no local file when the tracked file is named; the tracked entry wins a
+ * double key; an inactive tracked entry is a tombstone. L1 to L5 turn red when the reader skips the file or one of these rules.
+ */
+describe('readRegistry local file', () => {
+  const TRACKED = '/h/.claude/project-registry.json';
+  const LOCAL = '/h/.claude/state/project-registry.local.json';
+  const HOME = { HOME: '/h' };
+  const files = (map: Record<string, string>) => (p: string): string => {
+    const text = map[slash(p)];
+    if (text === undefined) throw errno('ENOENT');
+    return text;
+  };
+  const roots = (map: Record<string, string>, env: NodeJS.ProcessEnv = HOME, extra: { path?: string; localPath?: string } = {}) => {
+    const r = readRegistry({ ...extra, env, deps: { readFile: files(map), realpath: identity } });
+    return [r.state, ...r.entries.map((e) => `${e.key}=${e.root}`)];
+  };
+  const other = { key: 'other', path: 'D:/Work/Other' };
+
+  it('L1 the entries of the local file are read after the tracked ones', () => {
+    expect(roots({ [TRACKED]: regJson([other]), [LOCAL]: regJson([APP]) })).toEqual(['ok', 'other=d:/work/other', 'app=d:/work/app']);
+  });
+  it('L2 localPath, then LANE_REGISTRY_LOCAL; no local file when the tracked file is named', () => {
+    const map = { [TRACKED]: regJson([]), [LOCAL]: regJson([APP]), '/x/local.json': regJson([other]) };
+    expect(roots(map, HOME, { localPath: '/x/local.json' })).toEqual(['ok', 'other=d:/work/other']);
+    expect(roots(map, { ...HOME, LANE_REGISTRY_LOCAL: '/x/local.json' })).toEqual(['ok', 'other=d:/work/other']);
+    expect(roots(map, { ...HOME, LANE_REGISTRY_PATH: TRACKED })).toEqual(['ok']);
+    expect(roots(map, HOME, { path: TRACKED })).toEqual(['ok']);
+    expect(roots(map, { ...HOME, LANE_REGISTRY_PATH: TRACKED, LANE_REGISTRY_LOCAL: LOCAL })).toEqual(['ok', 'app=d:/work/app']);
+  });
+  it('L3 the tracked entry wins a double key; an inactive tracked entry is a tombstone', () => {
+    const moved = { ...APP, path: 'D:/Work/Moved' };
+    expect(roots({ [TRACKED]: regJson([APP]), [LOCAL]: regJson([moved]) })).toEqual(['ok', 'app=d:/work/app']);
+    expect(roots({ [TRACKED]: regJson([{ ...APP, status: 'inactive' }]), [LOCAL]: regJson([moved]) })).toEqual(['ok', 'app=d:/work/moved']);
+  });
+  it('L4 a corrupt local file is corrupt and is named; a missing one is silent', () => {
+    const r = readRegistry({ env: HOME, deps: { readFile: files({ [TRACKED]: regJson([APP]), [LOCAL]: '{' }), realpath: identity } });
+    expect([r.state, slash(r.file), r.entries]).toEqual(['corrupt', LOCAL, []]);
+    expect(roots({ [TRACKED]: regJson([APP]) })).toEqual(['ok', 'app=d:/work/app']);
+  });
+  it('L5 with no tracked file the local entries still count', () => {
+    expect(roots({ [LOCAL]: regJson([APP]) })).toEqual(['ok', 'app=d:/work/app']);
+    expect(roots({})).toEqual(['missing']);
+  });
+  it('L6 the merged keys and roots equal those of loadRegistry (shared/lane-board.ts)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tap-scope-local-'));
+    try {
+      const tracked = join(dir, 'tracked.json');
+      const local = join(dir, 'local.json');
+      writeFileSync(tracked, regJson([APP, other, { key: 'gone', path: 'D:/Work/Gone', status: 'inactive' }]));
+      writeFileSync(local, regJson([{ key: 'gone', path: 'D:/Work/Back' }, { key: 'app', path: 'D:/Work/Moved' }, { key: 'new', path: 'D:/Work/New' }]));
+      const mine = readRegistry({ path: tracked, localPath: local }).entries.map((e) => `${e.key}=${e.root}`);
+      const board = loadRegistry({ registryPath: tracked, localPath: local }).map((e) => `${e.key}=${e.root.toLowerCase()}`);
+      expect(mine).toEqual(board);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

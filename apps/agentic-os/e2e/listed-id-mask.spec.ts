@@ -111,6 +111,17 @@ test.describe('loadListedIds: an unreadable or empty list is never "all clear"',
     expect(load('excluded-all')).toEqual({ ok: false, reason: 'empty' });
   });
 
+  test('L6 a list with a wrong shape is "bad": no findings, or a comment id field with another name', () => {
+    // Breaks when the list is used with no shape check: it is then short and passes ids unseen.
+    expect(load('no-findings')).toEqual({ ok: false, reason: 'bad' });
+    expect(load('renamed-id')).toEqual({ ok: false, reason: 'bad' });
+  });
+
+  test('M8 a key that follows another number and a colon is masked as a whole', () => {
+    // Breaks when the keys are paired from left to right.
+    expect(maskListed(`ref:7:${KEY} open`, IDS).text).toBe(`ref:7:${TOKEN} open`);
+  });
+
   test('L3 a missing gold folder adds no id; a broken or wrongly shaped gold file is "bad"', () => {
     const missing = load('gold-missing');
     expect(missing.ok).toBe(true);

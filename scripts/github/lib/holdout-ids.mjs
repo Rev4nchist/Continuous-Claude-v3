@@ -144,7 +144,7 @@ function digitHit(s, id) {
 /** `low` is the text in lower case, made once by the caller (seat read 2, item 7: not once per id on 8 MB). */
 function tokenHit(low, id) {
   const want = id.toLowerCase();
-  const word = /[0-9a-f:]/;
+  const word = /[0-9a-f]/; // no colon: "see:<id>" and "<id>:" hold the id
   let from = 0;
   for (;;) {
     const at = low.indexOf(want, from);

@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 
 import { TOKEN } from '../src/lib/listed-id-mask';
+import { outsideLaneNotes } from './lane-notes-allowed';
 import { COMMENT, PR } from './listed-id-fixtures';
 import { clearStateDir, step, writeState } from './state-fixture';
 
@@ -89,11 +90,11 @@ test.describe('stalls from the lane table (S)', () => {
     expect(byKind['start-no-end'].certainty).toBe('guessed');
   });
 
-  test('S10b the note canary and the full owner session id never reach the snapshot', async ({ request }) => {
-    // Breaks when the new server-only query lets note text or the owner id into any field of the response.
-    const { text } = await snapshot(request);
-    expect(text).not.toContain(NOTE_CANARY);
-    expect(text).not.toContain(need('E2E_RD_OWNER_SID'));
+  test('S10b the note canary and the full owner session id reach no field but the lane notes', async ({ request }) => {
+    // Breaks when a server-only query lets note text or the owner id into any field outside laneNotes holder, waitsOn and next.
+    const rest = outsideLaneNotes((await snapshot(request)).text);
+    expect(rest).not.toContain(NOTE_CANARY);
+    expect(rest).not.toContain(need('E2E_RD_OWNER_SID'));
   });
 });
 

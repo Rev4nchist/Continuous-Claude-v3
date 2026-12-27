@@ -15,6 +15,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { UNREADABLE_MAIN } from '../config-stricter.mjs';
 import { CARD_PREFIX, decisionsPath, isCardTree } from './decisions.mjs';
 
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -44,9 +45,9 @@ const isPr = (pr) => Number.isInteger(pr) && pr >= 1;
 const isText = (v) => typeof v === 'string' && v.trim() !== '';
 
 /** Why this text is too long for a card, or null. */
-export function tooLongProblem(text) {
+export function tooLongProblem(text, limit = MAX_CARD) {
   const length = [...text].length;
-  return length > MAX_CARD ? `the card has ${length} characters, the limit is ${MAX_CARD}: it was not saved and not cut` : null;
+  return length > limit ? `the card has ${length} characters, the limit is ${limit}: it was not saved and not cut` : null;
 }
 
 /**
@@ -145,9 +146,11 @@ function misfitOf(card, { band, titleNow }) {
 /**
  * The card that a question may show, or null for the question with no card. `config` is the router config committed on main, never the one of a branch: a branch that sets
  * oneTap to `on` must not show a card before Dave approved that change. `titleNow()` gives the title of the PR from GitHub; it is called only when a card is there.
- * `say(line)` gets the reason when oneTap is `on` and no card is shown.
+ * `say(line)` gets the reason when oneTap is `on` and no card is shown, and when the config on main cannot be read: then nobody knows the value, and Dave gets the plain
+ * question.
  */
 export function cardForQuestion({ config, pr, head, band, titleNow, say = () => {}, dir }) {
+  if (config === UNREADABLE_MAIN) say(`the card of PR #${pr} is not shown: the value of oneTap on main cannot be read`);
   if (config?.oneTap !== 'on') return null;
   const card = liveCardFor({ dir, pr, head });
   const misfit = misfitOf(card, { band, titleNow });

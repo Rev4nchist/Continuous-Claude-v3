@@ -110,7 +110,7 @@ before(async () => {
   state.idRoot = path.join(state.tmp, 'idroot');
   fs.mkdirSync(path.join(state.idRoot, '.claudedocs'), { recursive: true });
   fs.mkdirSync(path.join(state.idRoot, 'scripts', 'eval', 'review-eval'), { recursive: true });
-  fs.writeFileSync(path.join(state.idRoot, '.claudedocs', '2026-11-01-pr-review-dataset.json'), JSON.stringify({ findings: [{ pr: 4242, round: 'abcdef1' }] }));
+  fs.writeFileSync(path.join(state.idRoot, '.claudedocs', '2026-11-01-pr-review-dataset.json'), JSON.stringify({ prs: [{ pr: 4242 }], findings: [{ pr: 4242, comment_id: 9000000123, round: 'abcdef1' }] }));
   fs.writeFileSync(path.join(state.idRoot, 'scripts', 'eval', 'review-eval', 'config.json'), '{}');
   // A map root with its own `main`: a CI checkout has no local main, and the blocked split needs the map from that ref.
   state.mapRoot = path.join(state.tmp, 'maproot');

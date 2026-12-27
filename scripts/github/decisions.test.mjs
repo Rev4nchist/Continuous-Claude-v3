@@ -16,10 +16,11 @@
 //   an offer older than a week still counts                                                                    -> D11
 //   the tree of a ship tap is read as a card, or the card of a tap is lost on the way                          -> D19
 //   the push gate takes the tap on a card for a ship tap, or the other way round                               -> D20
+//   the built gate of D20 writes its deny and crash rows into the guard log of the user                        -> D20
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -316,8 +317,10 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
   const card = `card:${'c'.repeat(64)}`;
   const label = 'Commit and push (Recommended)';
   const gate = path.join(HERE, '..', '..', '.claude', 'hooks', 'dist', 'decision-gate.mjs');
-  // A git read that runs out of time, as on a busy machine: call N of the gate takes longer than the limit of the gate.
+  // A git read that runs out of time, as on a busy machine: call N of the gate takes longer than its limit. The limit of that one call is its
+  // own (500 ms), and a marker file says that the call was made.
   const slowDir = makeTempDir('decisions-slow-');
+  const injected = (n) => path.join(slowDir, `slow-${n}.ran`);
   const slow = (n) => {
     const file = path.join(slowDir, `slow-${n}.cjs`);
     writeFileSync(file, [
@@ -325,7 +328,7 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
       'const real = cp.spawnSync;',
       'let n = 0;',
       'cp.spawnSync = function (cmd, args, opts) {',
-      `  if (cmd === 'git' && ++n === ${n}) return real.call(cp, process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], opts);`,
+      `  if (cmd === 'git' && ++n === ${n}) { require('node:fs').writeFileSync(${JSON.stringify(injected(n))}, ''); return real.call(cp, process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { ...opts, timeout: 500 }); }`,
       '  return real.apply(cp, arguments);',
       '};',
       "require('node:module').syncBuiltinESMExports();",
@@ -335,6 +338,26 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
   // The texts of the gate for a time limit: a read, the whole hook, or the start of a git call. Every other deny is a deny of a rule.
   const CLOCK = /the time of the hook ran out before its reads could run|did not finish inside its time limit of|passed before git .* could run|(could not verify Dave's tap|the push check could not run) \(spawnSync .* ETIMEDOUT\)/;
   const clocks = []; // the reason of each deny of the clock that a try ended on
+  // The gate runs with a scratch home, so the guard log it would use by default is a file of this test and never the one of the user.
+  const home = makeTempDir('decisions-home-');
+  const userLog = path.join(home, '.claude', 'logs', 'guard-decisions.jsonl');
+  const ownLog = path.join(makeTempDir('decisions-log-'), 'gate-rows.jsonl');
+  const logRows = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+  // The cases here test a rule, so the gate reads no real clock: its clock stands still, its reads have no limit and its long timers wait.
+  // The gate and its limits do not change. A deny of the clock then comes only from a stand-in of this test.
+  const calm = path.join(slowDir, 'calm.cjs');
+  writeFileSync(calm, [
+    "const cp = require('node:child_process');",
+    "for (const name of ['spawnSync', 'execFileSync']) {",
+    '  const real = cp[name];',
+    '  cp[name] = function (...a) { const last = a[a.length - 1]; if (last && last.timeout) a[a.length - 1] = { ...last, timeout: undefined }; return real.apply(cp, a); };',
+    '}',
+    "require('node:module').syncBuiltinESMExports();",
+    'const now = Number(process.env.D20_NOW);',
+    'Date.now = () => now;',
+    'const later = global.setTimeout;',
+    'global.setTimeout = (fn, ms, ...a) => later(fn, ms >= 1000 ? 600000 : ms, ...a);',
+  ].join('\n'));
   const denied = (rows, hook = gate, nodeArgs = () => [], tries = 1) => {
     fresh();
     for (const [step, value] of rows) {
@@ -343,9 +366,14 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
       assert.equal(d.decisionRecord({ step, key, head, label, entry: 'cli' }).ok, true);
     }
     const payload = { session_id: '45a61c13-7739-4f3e-b80f-55c082105b49', cwd: repo, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push fork feat/x' } };
-    const { CLAUDE_AGENT_ID: _agent, ...env } = process.env; // a push of a subagent is judged by another rule
-    const r = spawnSync(process.execPath, [...nodeArgs(tries), hook], { cwd: repo, input: JSON.stringify(payload), encoding: 'utf8', env });
+    const { CLAUDE_AGENT_ID: _agent, CCV3_GUARD_DECISIONS_LOG: _log, ...base } = process.env; // a push of a subagent is judged by another rule
+    const env = { ...base, HOME: home, USERPROFILE: home, CCV3_GUARD_DECISIONS_LOG: ownLog, D20_NOW: String(Date.now()) };
+    // `calm` loads last, so it also holds over a busy or slow stand-in. The limit of 2 minutes here is only for a gate that hangs.
+    const before = logRows(ownLog).length;
+    const r = spawnSync(process.execPath, [...nodeArgs(tries), '--require', calm, hook], { cwd: repo, input: JSON.stringify(payload), encoding: 'utf8', env, timeout: 120000 });
     assert.deepEqual([r.error, r.status], [undefined, 0], `the gate did not run: ${r.stderr}`); // a gate that stops gives no answer, and no answer reads as "allowed"
+    const broke = logRows(ownLog).slice(before).find((row) => /^gate-(worker|deadline):/.test(row.message ?? ''));
+    assert.equal(broke, undefined, `the gate broke: ${broke?.message}`); // it answers {} or a clock deny, and {} reads as "allowed"
     if (!/"permissionDecision":\s*"deny"/.test(r.stdout)) return false;
     if (!CLOCK.test(r.stdout)) return true;
     const why = /"permissionDecisionReason":\s*"((?:[^"\\]|\\.)*)"/.exec(r.stdout)?.[1] ?? r.stdout;
@@ -354,6 +382,14 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
     assert.ok(tries < 3, `3 tries ended on the clock: ${why}`);
     return denied(rows, hook, nodeArgs, tries + 1);
   };
+  // A busy computer, made: every read of the clock is 3 s later than the last one, so each budget of the gate is soon gone.
+  const busy = path.join(slowDir, 'busy.cjs');
+  writeFileSync(busy, 'const real = Date.now; let jump = 0;\nDate.now = () => real() + (jump += 3000);\n');
+  assert.equal(denied([['ship', tree]], gate, () => ['--require', busy]), false, 'the calm preload replaces a fast clock, so a busy computer decides no rule row');
+  // A gate whose worker breaks answers {} and logs one row. That answer is no "allowed" of a rule.
+  const crash = path.join(slowDir, 'crash.cjs');
+  writeFileSync(crash, "if (!require('node:worker_threads').isMainThread) throw new Error('made crash of the worker');\n");
+  assert.throws(() => denied([['ship', tree]], gate, () => ['--require', crash]), /the gate broke/, 'a gate that crashes is no "allowed"');
   assert.throws(() => denied([['ship', tree]], path.join(repo, 'no-gate.mjs')), /the gate did not run/, 'a gate that is not there is no "allowed"');
   assert.equal(denied([['ship', tree]]), false, 'control: a ship tap for this tree opens the push');
   assert.equal(denied([]), true, 'control: no tap');
@@ -364,7 +400,7 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
   const seen = [1, 2].map((n) => {
     clocks.length = 0;
     assert.equal(denied([['ship', tree]], gate, (tries) => (tries === 1 ? slow(n) : [])), false, `git call ${n} too slow once: the push is tried again`);
-    assert.equal(clocks.length, 1, `git call ${n} too slow once: the first try ended on the clock`);
+    assert.ok(existsSync(injected(n)) && clocks.length >= 1, `git call ${n} too slow once: the injected read ran and the first try ended on the clock`);
     return clocks[0];
   });
   assert.notEqual(seen[0], seen[1], 'the two slow calls end on two texts');
@@ -382,6 +418,11 @@ test('D20: the built push gate takes a ship tap for the tree of the push and not
     assert.equal(denied([], fake), false, `a deny of the clock is tried again: ${text}`);
     assert.equal(clocks.length, 1, `the stand-in gate denied the first try: ${text}`); // no deny at all also reads as false
   }
+  // Every run of the built gate is over. Its rows are in the named file, and the log of its home stays empty.
+  assert.deepEqual(logRows(userLog), [], 'the gate wrote to the guard log of its home, the live log of a user');
+  const own = logRows(ownLog);
+  assert.ok(own.some((row) => row.decision === 'deny') && own.some((row) => row.kind === 'error'), 'the named log holds the deny rows and the crash rows of this run');
+  assert.deepEqual(own.filter((row) => row.source === 'live'), [], 'no row of a test reads as live');
 });
 
 test('D11: an offer older than a week is dropped on the next write', async () => {

@@ -679,3 +679,42 @@ syncBuiltinESMExports();`;
     }
   });
 });
+
+describe('a colon beside a listed id, and a list with a wrong shape', () => {
+  const WORD_ID = 'IC_kwmade';
+  const ids = [...IDS, WORD_ID];
+
+  it('a text id with a colon before or after it is masked', () => {
+    // Breaks when the mask treats a colon as part of the word around the id.
+    assert.equal(maskListed(`see:${WORD_ID} now`, ids).text, `see:${TOKEN} now`);
+    assert.equal(maskListed(`${WORD_ID}: open`, ids).text, `${TOKEN}: open`);
+  });
+
+  it('a digit key that follows another number and a colon is masked as a whole', () => {
+    // Breaks when the keys are paired from left to right.
+    assert.equal(maskListed('ref:7:4242:9000000123 open', ids).text, `ref:7:${TOKEN} open`);
+  });
+
+  const files = (dataset) => (p) => {
+    const at = p.replace(/\\/g, '/');
+    if (at.endsWith(DATASET_REL)) return JSON.stringify(dataset);
+    if (at.endsWith(EVAL_CONFIG_REL)) return '{}';
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  };
+  const noGold = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
+  const kindOf = (dataset) => { try { readIdList('/some/root', files(dataset), noGold); } catch (e) { return e.kind; } return null; };
+
+  it('the same reader takes a good list (the two rows below fail for the shape only)', () => {
+    assert.equal(kindOf(DS), null);
+  });
+
+  it('a list with no findings is bad', () => {
+    // Breaks when the list is used with no shape check: it then holds the PR numbers only.
+    assert.equal(kindOf({ prs: DS.prs, findings: [] }), 'bad');
+  });
+
+  it('a list whose comment id field has another name is bad', () => {
+    // Breaks when the list is used with no shape check: every comment id is then lost.
+    assert.equal(kindOf({ prs: DS.prs, findings: [{ pr: 4242, commentId: 9000000123, round: SHA }] }), 'bad');
+  });
+});
