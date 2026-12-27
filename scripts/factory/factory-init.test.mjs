@@ -117,10 +117,10 @@ test('FI5: the CCv3 repo, a folder that is not a git repo and the home folder ar
   assert.equal(fs.existsSync(path.join(notGit, 'review-router.config.json')), false);
 });
 
-test('FI6: apply runs git config only. The steps for Dave (gh, lane.mjs register, a review install) are printed and never run', () => {
+test('FI6: apply runs git config only. The steps for Dave (gh, lane.mjs register, the contract, the land command) are printed and never run', () => {
   const dir = scratchRepo();
   const plan = planInit({ root: dir, name: 'rev4nchist/scratch-app' });
-  assert.ok(plan.printOnly.length >= 4, 'branch rule, register, land flags and the review install are printed');
+  assert.deepEqual(plan.printOnly.map((p) => p.id), ['branch-rule', 'register', 'contract', 'land-flags'], 'the steps for Dave, and no install of a review bot');
   for (const p of plan.printOnly) assert.ok(p.dave === true && typeof p.command === 'string', `${p.id} is marked for Dave's tap`);
   const calls = [];
   const runner = (cwd, ...args) => { calls.push(args); return { status: 0, stdout: '', stderr: '' }; };
@@ -228,14 +228,13 @@ test('FI-C7: a kept workflow with no pull_request trigger is left out with a not
   }
 });
 
-test('FI7: no step names CodeRabbit for an app repo, and the review routing line says Greptile with a tap per review', () => {
+test('FI7: a new app gets no review bot (Dave, typed 2026-12-27): no step and no written file asks for Greptile or CodeRabbit, and the printed contract says reviewers none', () => {
   const dir = scratchRepo();
   const out = cli(['--repo', dir, '--name', 'rev4nchist/scratch-app']).stdout;
-  assert.match(out, /Greptile/);
-  assert.match(out, /tap per review/);
-  assert.doesNotMatch(out.replace(/never CodeRabbit/gi, ''), /coderabbit/i);
+  assert.doesNotMatch(out, /greptile|coderabbit/i);
+  assert.match(out, /"reviewers":"none"/);
   const plan = planInit({ root: dir, name: 'rev4nchist/scratch-app' });
-  for (const w of plan.writes) assert.doesNotMatch(w.content, /\.coderabbit|coderabbitai/i, `${w.path} names CodeRabbit`);
+  for (const w of plan.writes) assert.doesNotMatch(w.content, /greptile|coderabbit/i, `${w.path} names a review bot`);
 });
 
 // ---- CLI run 1 findings of 5ca2c57f, one row each (seat ruling 19:50 CST) ----
