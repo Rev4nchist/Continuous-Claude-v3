@@ -1,5 +1,5 @@
 /**
- * board-mcp-probe-home -- checks T1 to T18 for the read tool `home` (card app-home-page, step 4).
+ * board-mcp-probe-home -- checks T1 to T20 for the read tool `home` (card app-home-page, step 4).
  *
  * Pure factory: importing this file does nothing. board-mcp-probe.mjs passes its helpers to homeChecks() and runs the returned checks with no database.
  * Every answer uses made-up texts and the made-up ids of fixtures/leak-corpus.mjs. Never calls port 3010.
@@ -204,7 +204,7 @@ syncBuiltinESMExports();
   return { env: { NODE_OPTIONS: `--import=${pathToFileURL(file).href}`, ZZ_PORT_TRACE: out }, out };
 }
 
-/** Build the checks T1 to T18 for board-mcp-probe.mjs. */
+/** Build the checks T1 to T20 for board-mcp-probe.mjs. */
 export function homeChecks(h) {
   const { withServer, Server, TOOLS, VERSIONS, MAX_ANSWER, asReader, sameList, leaksIn, hits } = h;
   const readTrace = (path) => readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
@@ -913,7 +913,7 @@ export function homeChecks(h) {
     return problems;
   }
 
-  /** T18: only a call with an offset above 0 is served from the kept read, and only for 120 seconds. The clock is made up. */
+  /** T18: a call with an offset above 0 is served from the kept read, and only for 120 seconds. T20 has the one other case. The clock is made up. */
   async function homeKeptRead(ctx) {
     const { createHomeTool } = await import(pathToFileURL(join(dirname(ctx.server), 'board-mcp-home.mjs')).href);
     const items = Array.from({ length: 3 }, (_, i) => makeItem(`ask:zz-kept-${i}`));
@@ -937,6 +937,83 @@ export function homeChecks(h) {
       await step('offset 1 in the 120 s of the third read', { group: 'question', offset: 1 }, 200_000, 3);
       await step('offset 1 after 121 s', { group: 'question', offset: 1 }, 119_600 + 121_000, 4);
     } finally { await app.close(); }
+    return problems;
+  }
+
+  /** The tool in this process, with a made-up clock. `answer(n)` is what the app sends to its request number n, from 0. */
+  async function homeHere(ctx, actor, answer) {
+    const { createHomeTool } = await import(pathToFileURL(join(dirname(ctx.server), 'board-mcp-home.mjs')).href);
+    const app = await makeApp((_req, res, r) => sendJson(res, 200, answer(r)));
+    const ids = readIdList(ctx.idRoot);
+    const clock = { ms: 0 };
+    return { app, clock, home: createHomeTool({ homeUrl: app.url, actor, getIds: () => ids, now: () => clock.ms }) };
+  }
+
+  /** T19: the app gives an id no limit. A long one is shortened, stays one id, opens nothing and stops no other item. No cut makes a listed number. */
+  async function homeLongId(ctx) {
+    const old = (id, sentence) => makeItem(id, { kind: 'old', section: 'projects', sentence });
+    const start = `finish:${'z'.repeat(900)}`;
+    const whole = `finish:${'z'.repeat(293)}`;
+    let items = {
+      question: [makeItem('ask:zz-short')],
+      old: [old(`${start}a`, 'zz one'), old(`${start}b`, 'zz two'), old(whole, 'zz whole'), old(`finish:${'😀'.repeat(400)}`, 'zz smile')],
+    };
+    const { app, home } = await homeHere(ctx, 'ext-code', () => makeAnswer({ items }));
+    const problems = [];
+    const points = (id) => [...id].length;
+    const readOld = async () => (await home({ group: 'old' })).data?.groups[0].items ?? [];
+    try {
+      const first = await home({});
+      if (!first.ok) return [`one long id stops the whole read: ${first.kind}/${first.rule}`];
+      const short = allItems(first.data).find((x) => x.id === 'ask:zz-short');
+      if (short?.address !== '/home?item=ask%3Azz-short') problems.push('the item beside the long ids changed');
+      const list = await readOld();
+      const again = await readOld();
+      if (list.length !== 4 || !sameList(list.map((x) => x.id), again.map((x) => x.id))) problems.push(`got ${list.length} old items, or other ids in the second read`);
+      if (new Set(list.map((x) => x.id)).size !== list.length) problems.push('two long ids became equal');
+      for (const x of list) {
+        const name = x.sentence.untrusted_text;
+        if (points(x.id) > 300 || !x.id.startsWith('finish:') || !x.id.isWellFormed()) problems.push(`${name}: id of ${points(x.id)} characters`);
+        if (name === 'zz whole' ? x.id !== whole || x.address === null : x.address !== null) problems.push(`${name}: address is ${x.address}`);
+      }
+      for (let n = 260; n < 300; n += 1) {
+        items = { old: [old(`finish:${'z'.repeat(n - 7)}#${PR}7${'z'.repeat(400)}`, 'zz cut')] };
+        const out = await home({ group: 'old' });
+        if (!out.ok) problems.push(`number at ${n}: ${out.kind}/${out.rule}`);
+        else if (hits(JSON.stringify(out))) problems.push(`number at ${n}: the cut made a listed number`);
+      }
+    } finally { await app.close(); }
+    return problems;
+  }
+
+  /** T20: a group whose first item did not fit in the overview goes on at offset 0, from the same read. Asked one more time it gives new data. */
+  async function homeFirstLeft(ctx) {
+    const big = '€'.repeat(900);
+    const item = (kind, section) => makeItem(`${kind}:zz-big`, { kind, section, sentence: big, recommend: big, detail: big, condition: big });
+    const items = { question: [item('question', 'sessions')], merge: [item('merge', 'pulls')], todo: [item('todo', 'lanes')], stall: [item('stall', 'lanes')] };
+    const problems = [];
+    for (const actor of ['ext-code', 'ext-t3cx']) {
+      const { app, clock, home } = await homeHere(ctx, actor, (r) => makeAnswer({ read_at: new Date(Date.parse(AT) + r * 1000).toISOString(), items }));
+      const asked = (label, want) => { if (app.requests.length !== want) problems.push(`${actor} ${label}: ${app.requests.length} requests, want ${want}`); };
+      try {
+        const first = await home({});
+        const left = (first.data?.groups ?? []).filter((g) => g.more && !g.items.length).map((g) => g.key);
+        if (!first.ok || !first.data.groups[0].items.length || left.length < 2) { problems.push(`${actor}: fixture: ${left.length} groups got no item`); continue; }
+        for (const [i, group] of left.entries()) {
+          const out = await home(i ? { group } : { group, offset: 0 });
+          if (!out.ok || out.data.groups[0].items.length !== 1) problems.push(`${actor} ${group}: ${out.ok ? 'no item' : `${out.kind}/${out.rule}`}`);
+          else if (out.data.read_at !== first.data.read_at) problems.push(`${actor} ${group}: another read than the overview`);
+        }
+        asked('the walk', 1);
+        await home({ group: left[0], offset: 0 });
+        asked('the same group again', 2);
+        await home({});
+        asked('a new overview', 3);
+        clock.ms += 121_000;
+        await home({ group: left[0] });
+        asked('121 s after the overview', 4);
+      } finally { await app.close(); }
+    }
     return problems;
   }
 
@@ -973,7 +1050,9 @@ export function homeChecks(h) {
     { name: 'home-too-large', from: 'step-4 T14', what: 'one item whose four-byte texts stay over the limit after cut gives refused/too_large with group', noDb: true, run: homeTooLarge },
     { name: 'home-list-change', from: 'step-4 T15', what: 'id list breaking during a slow answer gives denied and leaks no word of the answer', noDb: true, run: homeListChange },
     { name: 'home-cut', from: 'step-4 T16', what: 'a text of 1500 characters arrives with 1000 at most and cut: true; one of 1000 is whole', noDb: true, run: homeCut },
-    { name: 'home-kept-read', from: 'step-4 T18', what: 'only a call with an offset above 0 is served from the kept read, for 120 seconds; every other call asks the app', noDb: true, run: homeKeptRead },
+    { name: 'home-kept-read', from: 'step-4 T18', what: 'a call with an offset above 0 is served from the kept read, for 120 seconds; a call for new data asks the app', noDb: true, run: homeKeptRead },
+    { name: 'home-long-id', from: 'step-4 T19', what: 'an id over 300 characters is shortened, stays its own, opens nothing and stops no other item; no cut makes a listed number', noDb: true, run: homeLongId },
+    { name: 'home-first-left', from: 'step-4 T20', what: 'a group with no item in the overview goes on at offset 0 from the same read; asked again it gives new data', noDb: true, run: homeFirstLeft },
     { name: 'home-share', from: 'step-4 T17', what: '20 overlapping calls give 20 good answers and the app gets 1 request', noDb: true, run: homeShare },
   ];
 }
