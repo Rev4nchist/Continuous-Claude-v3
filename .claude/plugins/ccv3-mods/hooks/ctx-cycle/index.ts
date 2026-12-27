@@ -516,6 +516,24 @@ const compactByCommand = async ($: EngineInterface): Promise<CompactResult> => {
   }
 }
 
+/**
+ * A compact that did not happen goes back to ready and the poll starts again. A write can come between (a compact from outside marks the record):
+ * it reads and tries again while the record is still the one of this call.
+ */
+const backToReady = async ($: EngineInterface, sessionId: string, loadToken: string, from: Loaded, stillOurs: (r: CycleRecord | null) => r is CycleRecord, t: number): Promise<void> => {
+  let at = from
+  for (let tries = 0; tries < 3; tries++) {
+    if (tries > 0) at = await load($, sessionId)
+    const rec = at.rec
+    if (!stillOurs(rec)) return
+    if ((await save($, { ...rec, phase: 'ready', phaseAt: t }, at.version)) !== null) {
+      armDeadline($, sessionId, loadToken, 'ready', t, t)
+      startPoll($, sessionId, loadToken)
+      return
+    }
+  }
+}
+
 /** One compact per cycle. The compare-and-set to compacting comes before the call, so a second copy that lost the race stops here. */
 const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, loadToken: string): Promise<void> => {
   const sessionId = rec.sessionId
@@ -578,25 +596,19 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
   if (result.error !== undefined) {
     // A compact from outside did the work, or does it now: only the resume is left, and the poll sends it.
     if (cur.compactedOutside === true || outsideRunning > 0) {
-      if ((await save($, { ...cur, phase: 'ready', phaseAt: t }, after.version)) !== null) {
-        armDeadline($, sessionId, loadToken, 'ready', t, t)
-        startPoll($, sessionId, loadToken)
-      }
+      await backToReady($, sessionId, loadToken, after, stillOurs, t)
       return
     }
-    // The command route runs once: its own refusal ends the cycle.
+    // The command route runs once: its own refusal ends the cycle. A failure that loses the write to another one goes back to ready.
     if (byCommand || tries >= MAX_COMPACT_TRIES) {
-      await failCycle($, after, `the compact was rejected ${byCommand ? '' : `${tries} times `}(${result.error}); ${NOTHING_TO_TYPE}`, t)
+      if (!(await failCycle($, after, `the compact was rejected ${byCommand ? '' : `${tries} times `}(${result.error}); ${NOTHING_TO_TYPE}`, t))) await backToReady($, sessionId, loadToken, await load($, sessionId), stillOurs, t)
       return
     }
-    if ((await save($, { ...cur, phase: 'ready', phaseAt: t }, after.version)) !== null) {
-      armDeadline($, sessionId, loadToken, 'ready', t, t)
-      startPoll($, sessionId, loadToken)
-    }
+    await backToReady($, sessionId, loadToken, after, stillOurs, t)
     return
   }
   if (typeof result.skip === 'string') {
-    await failCycle($, after, `the compact was skipped (${result.skip}); ${NOTHING_TO_TYPE}`, t)
+    if (!(await failCycle($, after, `the compact was skipped (${result.skip}); ${NOTHING_TO_TYPE}`, t))) await backToReady($, sessionId, loadToken, await load($, sessionId), stillOurs, t)
     return
   }
   sayCompacted($, 'the mod', t)
