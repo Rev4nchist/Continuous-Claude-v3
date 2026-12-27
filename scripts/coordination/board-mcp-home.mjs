@@ -152,9 +152,9 @@ function itemId(id, ids) {
   const points = [...id];
   if (points.length <= ID_POINTS) return numbers(id);
   // The app gives an id no limit. A long one keeps its start and gets a hash, so it stays one id. The cut comes before the
-  // masks: it can make a listed number, and each number costs one mask call. The hash is made without numbers, so it
-  // proves none, and it has letters only.
-  const start = numbers(points.slice(0, ID_POINTS - 40).join(''));
+  // masks, because each number costs one mask call. The start ends before a number: a cut can make a listed one, or show
+  // half of one. The hash is made without numbers, so it proves none, and it has letters only.
+  const start = numbers(points.slice(0, ID_POINTS - 40).join('').replace(/\d+$/, ''));
   const hash = createHash('sha256').update(id.replace(/\d+/g, '0')).digest('hex').slice(0, 16);
   return `${maskText(start, ids).text}~${hash.replace(/\d/g, (d) => 'ghijklmnop'[d])}`;
 }
