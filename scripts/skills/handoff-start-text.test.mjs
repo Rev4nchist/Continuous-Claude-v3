@@ -20,7 +20,10 @@ test('Auto mode takes the text of the automatic compact only with the mark of it
   assert.match(rule, /do not read the ctx-cycle state file/);
   assert.match(rule, /handoff-due\/<this session id>\.json/);
   assert.match(rule, /token <word>/);
-  assert.match(rule, /no mark of the hook/);
+  // A mark counts once, and without a good mark the skill behaves as before this rule.
+  assert.match(rule, /`"used": true`/);
+  assert.match(rule, /Auto mode does not apply/);
+  assert.match(rule, /missing folder or file is no error/);
   assert.doesNotMatch(rule, /as the text says/);
   assert.match(rule, /not `WAITS ON: auto \/compact`/);
   const seat = lines.find((line) => line.startsWith('- Send the seat'));
