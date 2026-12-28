@@ -416,10 +416,10 @@ describe('injectionText', () => {
     expect(t).toMatch(/lane note/i);
     expect(t).toMatch(/live page/i);
   });
-  it('stays under 4,000 characters even for a file at its cap', () => {
+  it('stays under its cap of 4,800 even for a file at the file cap', () => {
     const big = 'y'.repeat(MAX_FILE_CHARS);
     expect(injectionText(big).length).toBeLessThanOrEqual(MAX_INJECT_CHARS);
-    expect(MAX_INJECT_CHARS).toBeLessThanOrEqual(4000);
+    expect(MAX_INJECT_CHARS).toBe(4800);
   });
 });
 

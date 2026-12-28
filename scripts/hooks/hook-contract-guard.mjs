@@ -134,7 +134,6 @@ const ALLOWED_DISCARD = new Map([
  */
 const KNOWN_DEBT = new Map([
   ['roadmap-reconcile', 'values.system output; fix in a follow-up hook PR'],
-  ['periodic-extract', 'values.system output; fix in a follow-up hook PR'],
 ]);
 
 const speakers = [];

@@ -396,6 +396,7 @@ var SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,79}$/;
 var OWN_FILE = /^[A-Za-z0-9][A-Za-z0-9-]{7,79}\.md$/;
 var isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 var oneLine = (s) => s.replace(/\s+/g, " ").trim();
+var proseHead = (s) => s.length <= 4096 ? s : s.slice(0, s.lastIndexOf(" ", 4096) + 1 || 4096);
 var cut = (s, n) => s.length > n ? `${s.slice(0, Math.max(0, n - 1))}\u2026` : s;
 function answersFromText(content, questions) {
   const out = {};
@@ -429,7 +430,7 @@ function noteFor(o, question) {
   const notes = isObj(entry) ? entry.notes : void 0;
   return typeof notes === "string" && notes.trim() ? oneLine(notes) : void 0;
 }
-function parseTranscriptTail(text) {
+function parseTranscriptTail(text, maxTyped = MAX_TYPED) {
   const decisions = [];
   const typed = [];
   const pending = /* @__PURE__ */ new Map();
@@ -468,10 +469,10 @@ function parseTranscriptTail(text) {
       const origin = isObj(o.origin) ? o.origin : null;
       const body = msg.content.trim();
       if (origin?.kind !== "human" || !body || body.startsWith("<")) continue;
-      typed.push({ at: typeof o.timestamp === "string" ? o.timestamp : "", text: cut(oneLine(body), TYPED_CUT) });
+      typed.push({ at: typeof o.timestamp === "string" ? o.timestamp : "", text: cut(maskSecrets(oneLine(proseHead(body))), TYPED_CUT) });
     }
   }
-  return { decisions, typed: typed.slice(-MAX_TYPED) };
+  return { decisions, typed: typed.slice(-maxTyped) };
 }
 function readTranscriptTail(file, maxBytes = TAIL_BYTES) {
   if (!file) return "";
@@ -562,6 +563,7 @@ function decisionLine(d) {
   const note = d.note ? ` (note: ${mask(d.note, NOTE_CUT)})` : "";
   return `- [${hhmm(d.at)}] ${head}${mask(d.question, QUESTION_CUT)} -> ${mask(d.answer, ANSWER_CUT)}${note}`;
 }
+var AUTO_RESUME = "Resume: go on with the same task. Run git status and git diff, check your run and land locks, and read your lane messages again. Do not re-ask a decision above.";
 function buildBreakpoint(input) {
   const head = [
     "# Session breakpoint",
@@ -569,7 +571,7 @@ function buildBreakpoint(input) {
     ...input.branch ? [`branch: ${mask(input.branch, 100)}`] : [],
     ...input.name ? [`name: ${mask(input.name, NAME_CUT)}`] : []
   ];
-  const resume = ["## Resume", "Resume: continue with the NEXT step of the lane note. Do not re-ask a decision above."];
+  const resume = ["## Resume", input.trigger === "auto" ? AUTO_RESUME : "Resume: continue with the NEXT step of the lane note. Do not re-ask a decision above."];
   const role = input.roleLines ?? [];
   let room = MAX_FILE_CHARS - size(head) - size(resume) - size(role) - 40;
   const fresh = input.decisions.map(decisionLine);

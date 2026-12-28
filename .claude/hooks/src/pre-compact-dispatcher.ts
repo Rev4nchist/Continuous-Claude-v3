@@ -8,8 +8,10 @@
  *   - an allow runs each of the four ONCE and prints one JSON line.
  * A blocked auto compact is tried again on every later model turn, so a side effect on a block would repeat every turn.
  *
- * Order of the decision: trigger is not auto (allow); subagent compact (allow, none of the four); no window known (allow);
- * context size unknown (allow); context at or above 0.85 x the window (allow); every safe signal holds (allow); else block.
+ * Order of the decision: subagent compact (allow, none of the four); trigger is not auto (allow); the handoff rule may stop
+ * (handoff-due-gate.ts); no window known (allow);
+ * context size unknown (allow); context at or above 0.85 x the window (allow); a ceiling, time or tokens pass of the handoff
+ * rule (allow); every safe signal holds (allow); else block.
  * The window comes from env CLAUDE_CODE_AUTO_COMPACT_WINDOW only: the transcript does not record it. No default.
  * Signals fail closed. The dispatcher, the window and the context size fail open: a fault here must not make compaction impossible.
  */
@@ -28,6 +30,7 @@ import {
   runLockStateFor,
   startWithoutEnd,
 } from './shared/precompact-signals.js';
+import { handoffClear, handoffGate } from './handoff-due-gate.js';
 
 export type Signal = 'safe' | 'unsafe' | 'unreadable';
 export interface Safety {
@@ -62,12 +65,16 @@ export interface DispatchDeps {
   readSafety: (input: DispatchInput) => Promise<Safety>;
   runHooks: (input: DispatchInput) => Promise<string[]>;
   logRow: (row: BlockRow) => void;
+  /** Card compact-auto-handoff: stops the compact until the handoff is written. `after` runs after the four hooks of an allow. */
+  handoffGate?: (input: DispatchInput) => Promise<{ stop: boolean; first: boolean; reason?: string; after?: () => void }>;
+  /** Ends the handoff mark at a compact that is not automatic. */
+  handoffClear?: (input: DispatchInput) => void;
 }
 export interface DispatchResult { exitCode: 0 | 2; stdout: string; stderr: string }
 
 export const CEILING_FRACTION = 0.85;
 const STDOUT_MAX = 600;
-const BACKGROUND_SCAN_BUDGET_MS = 6000; // the hook timeout in settings is 15 s
+const BACKGROUND_SCAN_BUDGET_MS = 6000; // well under the hook timeout of the settings (60 s)
 const ORDER = ['landLock', 'runLock', 'startWithoutEnd', 'pendingTap', 'backgroundAgent'] as const;
 
 /** The window from env only. Null when it is missing or not a positive number. */
@@ -89,13 +96,17 @@ export function allowLine(messages: string[]): string {
 export async function runDispatcher(input: DispatchInput, deps: DispatchDeps): Promise<DispatchResult> {
   const session = String(input.session_id || '').slice(0, 8);
   const trigger = typeof input.trigger === 'string' ? input.trigger : null;
-  const log = (decision: 'allow' | 'block', reasons: string[], ctx: number | null, win: number | null) => {
+  let gateReason: string | undefined;
+  const log = (decision: 'allow' | 'block', why: string[], ctx: number | null, win: number | null) => {
+    const reasons = gateReason ? [`handoff:${gateReason}`, ...why] : why;
     try { deps.logRow({ t: new Date(deps.now()).toISOString(), session, trigger, decision, reasons, ctx, window: win }); } catch { /* a log fault never changes the decision */ }
   };
+  let after: (() => void) | undefined;
   const allow = async (runFour: boolean): Promise<DispatchResult> => {
     let messages: string[] = [];
     if (runFour) {
       try { messages = await deps.runHooks(input); } catch { /* one hook fault must not stop the compact */ }
+      try { after?.(); } catch { /* the handoff texts never change the decision */ }
     }
     return { exitCode: 0, stdout: allowLine(messages), stderr: '' };
   };
@@ -104,13 +115,30 @@ export async function runDispatcher(input: DispatchInput, deps: DispatchDeps): P
       log('allow', ['subagent'], null, null);
       return await allow(false);
     }
-    if (input.trigger !== 'auto') return await allow(true);
+    if (input.trigger !== 'auto') {
+      try { deps.handoffClear?.(input); } catch { /* a mark left over expires after an hour */ }
+      return await allow(true);
+    }
+
+    if (deps.handoffGate) {
+      try {
+        const g = await deps.handoffGate(input);
+        if (g.stop) {
+          if (g.first) log('block', ['handoff'], null, null);
+          return { exitCode: 2, stdout: '', stderr: '[PreCompact] auto compact waits for the handoff of this session\n' };
+        }
+        gateReason = g.reason;
+        after = g.after;
+      } catch { /* a fault in the handoff rule never blocks */ }
+    }
 
     const win = windowOf(deps.env);
     if (win === null) { log('allow', ['no-window'], null, null); return await allow(true); }
     const ctx = deps.readContextTokens(input.transcript_path);
     if (ctx === null) { log('allow', ['no-context'], null, win); return await allow(true); }
     if (ctx >= CEILING_FRACTION * win) { log('allow', ['ceiling'], ctx, win); return await allow(true); }
+    // The handoff rule spent its mark for this pass, or the context is near the model limit: a block now would loop.
+    if (gateReason === 'ceiling' || gateReason === 'time' || gateReason === 'tokens') { log('allow', ['handoff-budget'], ctx, win); return await allow(true); }
 
     const safety = await deps.readSafety(input);
     const unsafe = ORDER.filter((k) => safety[k] !== 'safe');
@@ -236,6 +264,8 @@ function realDeps(home: string, env: NodeJS.ProcessEnv): DispatchDeps {
     readSafety,
     runHooks,
     logRow,
+    handoffGate: async (input) => handoffGate(input, { home, env, tail: tailOf(input.transcript_path) }),
+    handoffClear: (input) => handoffClear(input, home),
   };
 }
 
