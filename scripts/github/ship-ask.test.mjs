@@ -1007,6 +1007,57 @@ test('SL5: READY shows one suggestions line; no stamp reads "not read"; suggesti
   assert.deepEqual(m.landSpec({ ...LAND, band: BAND, summary: SUM, suggestions: ['a'] }).options, m.landSpec(LAND).options);
 });
 
+// Card one-tap-follow-up, point 1 (aegis M2 of PR 1219): with the app rule `reviewers: none` a label review:deep or review:coderabbit has no effect, and the question still named it.
+// Ways it can fail: the question of such an app names a review that does not count; an app that needs a review, or the CCv3 repo, loses the name of its review.
+test('SL6: the Land question of an app that no bot reviews says so, whatever its labels; every other question names the review as before', async () => {
+  const m = await load();
+  const dir = temp('sl6-');
+  const env = { ...process.env, SHIP_ASK_TEST: '1', CCV3_DECISIONS_FILE: path.join(dir, 'decisions.json') };
+  const reviewOf = (repo, source, label) => {
+    const stub = path.join(dir, `${source}-${label.slice(7)}.mjs`);
+    writeFileSync(stub, `console.log(JSON.stringify({ head: '${HEAD}', ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: ['${label}'], routing: { required: [], held: null, source: '${source}' } }));\n`);
+    const { question } = m.landSpec(m.gatherLand({ pr: 7, repo }, { ...env, SHIP_ASK_STATUS_SCRIPT: stub }, { config: null }));
+    return /Review: ([^.]+)\./.exec(question)?.[1];
+  };
+  for (const label of ['review:deep', 'review:coderabbit', 'review:none']) assert.equal(reviewOf('acme/app-x', 'app-config', label), 'no bot reviews this repo', label);
+  assert.equal(reviewOf('acme/app-x', 'labels', 'review:coderabbit'), 'review coderabbit');
+  assert.equal(reviewOf(DEFAULT_REPO, 'labels', 'review:coderabbit'), 'review coderabbit');
+  assert.equal(reviewOf(DEFAULT_REPO, 'app-config', 'review:coderabbit'), 'review coderabbit', 'the CCv3 repo never takes the app rule');
+});
+
+// Card one-tap-follow-up, critic of 2026-12-27: gatherLand reads the taps, and the write came later. A tap that the read did not see was deleted by the new question.
+test('SL8: the Land question names the tap that it saw, and a tap that it did not see stays: the command stops and says to run it again', async () => {
+  const d = await loadStore();
+  const m = await load();
+  const dir = temp('sl8-');
+  const storeFile = path.join(dir, 'decisions.json');
+  const saved = process.env.CCV3_DECISIONS_FILE;
+  process.env.CCV3_DECISIONS_FILE = storeFile;
+  const triple = { step: 'land', key: d.decisionKey({ pr: 349 }), head: HEAD };
+  try {
+    const stub = path.join(dir, 'status.mjs');
+    writeFileSync(stub, `console.log(JSON.stringify({ head: '${HEAD}', ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [] }));\n`);
+    const env = { ...process.env, SHIP_ASK_TEST: '1', SHIP_ASK_STATUS_SCRIPT: stub };
+    const seen = (repo) => m.gatherLand({ pr: 349, repo }, env, { config: null }).tapSeen;
+    assert.equal(seen(DEFAULT_REPO), null, 'no tap');
+    assert.equal(d.offerWrite({ ...triple, spec: { header: 'Land', question: 'q', options: [{ label: 'Land now' }, { label: 'Keep open' }] } }).ok, true);
+    assert.equal(d.decisionRecord({ ...triple, label: 'Land now' }).ok, true);
+    const tap = d.decisionRead(triple);
+    assert.deepEqual(seen(DEFAULT_REPO), tap);
+    assert.equal(seen('acme/app-x'), undefined, 'the taps of an app are not read here');
+    const late = run(['land', '--pr', '349', '--json'], { facts: { ...LAND, head: HEAD, tapSeen: null }, store: storeFile });
+    assert.equal(late.status, 1, late.stderr);
+    assert.match(late.stderr, /tap-changed.*[Rr]un this command again/s);
+    assert.equal(late.stdout, '');
+    assert.deepEqual(d.decisionRead(triple), tap, 'the tap stays');
+    const known = run(['land', '--pr', '349', '--json'], { facts: { ...LAND, head: HEAD, tapSeen: tap }, store: storeFile });
+    assert.equal(known.status, 0, known.stderr);
+    assert.equal(d.decisionRead(triple), null, 'a new question for a tap that the caller judged');
+  } finally {
+    if (saved === undefined) delete process.env.CCV3_DECISIONS_FILE; else process.env.CCV3_DECISIONS_FILE = saved;
+  }
+});
+
 /** A repo with main (A) and feat/land (A, B). Returns the commits and helpers. */
 function landRepo() {
   const repo = temp('shipask-landsum-');

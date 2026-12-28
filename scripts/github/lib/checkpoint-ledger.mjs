@@ -24,6 +24,8 @@ const NAMES = { none: 'No review, land on CI', coderabbit: 'CodeRabbit review', 
 // It is a row of the question, not a pathway of the engine: its value in the offer is `none`; pr-checkpoint.mjs reads the tapped label to see the row.
 const NONE_LAND = 'none-land';
 const LAND_ROW_LABEL = 'No review, land when READY ($0)';
+const LAND_ROW_LINE = 'Only "No review, land when READY" approves the merge. With another option you get the Land question later.';
+const NO_LAND_ROW_LINE = 'No option here approves the merge. You get the Land question later.';
 const LAND_BANDS = ['HIGH', 'CRITICAL'];
 const MAX_ROWS = 4;
 /** True when the tapped label is the row "No review, land when READY". */
@@ -108,15 +110,16 @@ function describe(pathway, result, first, slot) {
   return `${base}${spend}${drift}`.trim() || 'No details.';
 }
 
-function questionOf(pr, result, slotLine, block = [], card = false) {
+/** Below a card, `card` is true: the count is that of the card (every file), and one line says which option is the merge, because the card asks to approve and merge. */
+function questionOf(pr, result, slotLine, block = [], card = false, landRow = false) {
   const [why] = result.why.map((w) => w.replace(/[.\s]+$/, '')).filter(Boolean);
-  const files = result.size.files;
+  const files = card ? paidCountOf(result.size) : result.size.files;
   const rec = recommendedOf(result);
   const because = rec === result.recommended ? why : `${NAMES[result.recommended]} is held`;
   return [
     ...(Array.isArray(block) ? block.filter((l) => typeof l === 'string' && l) : []),
     `PR #${pr}, band ${result.auto?.band ?? 'unknown'}, ${files} ${files === 1 ? 'file' : 'files'}.`,
-    ...(card ? [] : [`Recommended: ${NAMES[rec]}${because ? `, because ${clip(because, 140)}` : ''}.`]),
+    card ? (landRow ? LAND_ROW_LINE : NO_LAND_ROW_LINE) : `Recommended: ${NAMES[rec]}${because ? `, because ${clip(because, 140)}` : ''}.`,
     `CodeRabbit slot: ${slotLine}`,
   ].join('\n');
 }
@@ -133,16 +136,21 @@ export function askSpecOf(pr, result, slotLine, now = Date.now(), repo = undefin
   const rec = card ? null : recommendedOf(result);
   const options = rows.map((p, i) => ({ label: `${labelOf(p, result, slot)}${p === rec ? RECOMMENDED : ''}`, description: describe(p, result, i === 0, slot) }));
   const values = Object.fromEntries(rows.map((p, i) => [options[i].label, p === NONE_LAND ? 'none' : p]));
-  return { header: clip(`PR #${pr}`, 12), question: questionOf(pr, result, slotLine, block, card), options, values };
+  return { header: clip(`PR #${pr}`, 12), question: questionOf(pr, result, slotLine, block, card, rows.includes(NONE_LAND)), options, values };
 }
 
 const printable = ({ header, question, options }) => ({ header, question, options });
 /** `repo` is the PR's own repo (a factory app PR, card pr-checkpoint-app-repo-ledger). Unset: the CCv3 key, as before. */
 const keyOf = (pr, repo) => store.prKeyOf(pr, repo);
-/** The pathway of a tap: the offer's value map read at the tap's label, or null. */
-const valueOf = (triple, d, tap = d.decisionRead(triple)) => d.offerRead(triple)?.spec?.values?.[tap?.label] ?? null;
-/** True when the question of the tap showed a PR card. Its labels have no " (Recommended)", so the tap is judged against labels built the same way. */
-const cardShown = (triple, d) => store.isCardTree(d.offerRead(triple)?.tree);
+/**
+ * What the question of a tap says: `pathway` is its value at the tapped label, or null. `card` is true when it showed a PR card: its labels have no " (Recommended)", so the tap is
+ * judged against labels built the same way, and the land row keeps the card. `asked` is false when no offer was read. All come from ONE read of the offer. A second read can find a store that another process writes at that
+ * moment, and a tap on a card then looked like a tap with no card (counsel T2 of the one-tap switch). Here such a read gives no pathway, and Dave is asked again.
+ */
+function questionTapped(triple, d, tap) {
+  const offer = d.offerRead(triple);
+  return { pathway: offer?.spec?.values?.[tap?.label] ?? null, card: store.isCardTree(offer?.tree), asked: Boolean(offer) };
+}
 
 /**
  * True when the tap was made before the PR went back to draft (`repickSince`, an ISO time: the mod's re-pick marker). No value means no marker, so
@@ -154,12 +162,14 @@ const isStale = (tap, repickSince) => repickSince !== null && repickSince !== un
  * Opens (or re-opens) the question. An open offer with no tap is a miss: count it, and stop after MAX_REASKS re-asks.
  * `note` says why Dave sees the question again (a tap that was not recorded). It leads the text for the model and is also its own field.
  * `tree` binds the tap to the PR card of the question ("card:<sha256>"), or is null when the question shows no card.
+ * `seen` is the tap that the caller judged, or null when it saw none (offerWrite): another tap in the store gives { state: 'unseen' } and nothing is written.
  */
-function askAgain(pr, triple, spec, d, tree, note = null) {
+function askAgain(pr, triple, spec, d, tree, seen, note = null) {
   const reopened = d.offerRead(triple)?.open === true;
   const missed = reopened ? d.missBump(triple) : d.missCount(triple);
   if (missed > d.MAX_REASKS) return { state: 'stop', text: `Stop. PR #${pr} stays a draft. Nothing was recorded. Tell Dave.` };
-  const w = d.offerWrite({ ...triple, spec, tree, cwd: process.cwd() });
+  const w = d.offerWrite({ ...triple, spec, tree, cwd: process.cwd(), seen });
+  if (w.reason === 'tap-changed') return { state: 'unseen' };
   if (!w.ok) return { state: 'stop', text: `Stop. The question could not be saved (${w.reason}). PR #${pr} stays a draft. Nothing was recorded. Tell Dave.` };
   const again = missed > 0 ? ` No tap was recorded for the last question. This is re-ask ${missed} of ${d.MAX_REASKS}.` : '';
   const lead = note ? `${note} ` : '';
@@ -211,8 +221,22 @@ export function ledgerStep(args) {
   const spec = askSpecOf(pr, result, slotLine, now, repo, card ? [card.text] : block, card !== null);
   const tree = card?.tree ?? null;
   const tapped = d.decisionRead(triple);
-  const pathway = valueOf(triple, d, tapped);
-  if (pathway === null) return askAgain(pr, triple, spec, d, tree);
+  const { pathway, card: cardTapped, asked } = questionTapped(triple, d, tapped);
+  /**
+   * The question again. When another tap stands in the store than the one this pass saw (Dave tapped meanwhile, or the store could not be read), that tap is judged: a new
+   * question would delete it (critic of 2026-12-27). After MAX_JUDGED passes the call stops and leaves it.
+   */
+  const again = (seen, note) => {
+    const out = askAgain(pr, triple, spec, d, tree, seen, note);
+    if (out.state !== 'unseen') return out;
+    if (judged < MAX_JUDGED) return ledgerStep({ ...args, judged: judged + 1 });
+    return { state: 'stop', text: `Stop. A tap of Dave's for PR #${pr} stands in the store, and it could not be read. PR #${pr} stays a draft. Nothing was asked or recorded. Call pr_checkpoint {pr} again in a moment.` };
+  };
+  if (pathway === null) {
+    // A tap with no question: the read of the question can have failed, so look again before the tap goes. A carried tap has none for good and ends in a new question.
+    if (tapped !== null && !asked && judged < MAX_JUDGED) return ledgerStep({ ...args, judged: judged + 1 });
+    return again(tapped);
+  }
   // A tap that is refused is used up and the question is asked again. The use names the tap it judged (label and time): when Dave tapped again meanwhile,
   // the newer tap stays and is judged on its own (a re-ask would reopen the offer and delete it).
   const refuse = (note) => {
@@ -221,12 +245,12 @@ export function ledgerStep(args) {
       if (judged >= MAX_JUDGED) return { state: 'stop', text: `Stop. Dave's tap on PR #${pr} changed ${MAX_JUDGED} times while it was judged. PR #${pr} stays a draft. Nothing was recorded. Call pr_checkpoint {pr} again.` };
       return ledgerStep({ ...args, judged: judged + 1 });
     }
-    return askAgain(pr, triple, spec, d, tree, note);
+    return again(used.ok === true ? null : tapped, note);
   };
   if (isStale(tapped, repickSince)) return refuse(REPICK_NOTE);
   if (pathway === 'wait') return kept(pr, d, [{ ...triple, label: tapped.label, at: tapped.at }]);
   // The labels of the question that Dave answered: a card can be saved, or go, between his tap and this call.
-  const rows = askSpecOf(pr, result, slotLine, now, repo, [], cardShown(triple, d)).values;
+  const rows = askSpecOf(pr, result, slotLine, now, repo, [], cardTapped).values;
   if (rows[tapped.label] !== pathway) return refuse(changedNote(result, tapped.label, pathway));
   return { state: 'record', pathway, by: 'dave', text: `Dave picked ${pathway}. Record it.` };
 }
@@ -247,9 +271,9 @@ export function ledgerConfirmCheck({ pr, repo, head, pathway, by, result = null,
   if (pr === null) return no('checkpoint.ledger is on: --confirm needs --pr <number>, the PR whose question Dave answered.');
   const triple = { step: 'review', key: keyOf(pr, repo), head };
   const tapped = d.decisionRead(triple);
-  if (valueOf(triple, d, tapped) !== pathway) return no(`No tap of Dave's for ${pathway} on PR #${pr} at ${String(head).slice(0, 7)}. Call pr_checkpoint {pr}: it asks Dave.`);
+  const { pathway: tappedPathway, card } = questionTapped(triple, d, tapped);
+  if (tappedPathway !== pathway) return no(`No tap of Dave's for ${pathway} on PR #${pr} at ${String(head).slice(0, 7)}. Call pr_checkpoint {pr}: it asks Dave.`);
   if (isStale(tapped, repickSince)) return no(`${REPICK_NOTE} Call pr_checkpoint {pr}: it asks Dave again.`);
-  const card = cardShown(triple, d);
   const yes = { problem: null, label: tapped.label, at: tapped.at, ...(card ? { card } : {}) };
   if (result === null) return yes;
   const row = askSpecOf(pr, result, '', now, repo, [], card).values[tapped.label];

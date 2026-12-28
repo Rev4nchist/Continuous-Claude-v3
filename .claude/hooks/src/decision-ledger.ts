@@ -25,7 +25,7 @@ import { spawnSync } from 'child_process';
 import { readFileSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
-import { MAX_REASKS, decisionRecord, missBump, missCount, offerList, type Offer, type TapAudit } from './shared/decisions-store.js';
+import { MAX_REASKS, decisionRecord, missBump, missCount, openOffers, type Offer, type TapAudit } from './shared/decisions-store.js';
 
 const TOOL = 'AskUserQuestion';
 
@@ -139,11 +139,28 @@ function noteFor(q: Question, answers: Record<string, string>, offers: Offer[], 
   // The entry point is the hook's own environment: the model cannot change it. The store stamps it with the tap time (a paid post reads both).
   // `session` is the full id of THIS hook run (the payload id, else the environment id; '' when neither is an id): the row keeps it as sessionId, so the
   // accept script of a T3 brief can prove the tap came from the holder of re-program (design counsel T1). No id: no key on the row.
-  const r = decisionRecord({ step: o.step, key: o.key, head: o.head, label: answer, entry: process.env.CLAUDE_CODE_ENTRYPOINT ?? null, audit: getAudit(), session: sessionId === '' ? null : sessionId });
+  // `nonce` names the question that was read above: getAudit can take 2 s, and a question that is written in that time must not take this tap.
+  let r: ReturnType<typeof decisionRecord>;
+  try {
+    r = decisionRecord({ step: o.step, key: o.key, head: o.head, label: answer, entry: process.env.CLAUDE_CODE_ENTRYPOINT ?? null, audit: getAudit(), session: sessionId === '' ? null : sessionId, nonce: o.nonce });
+  } catch (err) { return `Not recorded: the tap could not be saved (${String((err as Error)?.message ?? err).split('\n')[0]}). Ask the same question again.`; }
   // The tap is recorded even when the decision log could not be written (fail open): say so, so Dave and the seat know the audit line is missing.
   if (r.ok) return `Recorded "${answer}" for the ${o.step} question (${o.key}).${r.log?.ok === false ? ` The decision log was NOT written (${r.log.reason}): the tap is recorded, the audit line is missing. Tell Dave.` : ''}`;
-  return r.reason === 'lock' ? `Not recorded: the decision store was busy. Ask the same question again.` : null;
+  // The question was open when it was read above. A question for a newer head, or the end of the question, closed it since.
+  const gone = r.reason === 'question-changed' ? 'changed' : r.reason === 'no-open-offer' ? 'was closed' : null;
+  if (gone) return `Not recorded: the ${o.step} question ${gone} while Dave answered it (${o.key}). ${engineOwned(o) ? `Call pr_checkpoint with pr: ${prOf(o)}` : 'Run the script again'} and ask the question that it returns.`;
+  // A store that no try could read (another program holds the file) refuses the tap, as a held lock does: say it, or Dave's click is lost with no word.
+  return r.reason === 'lock' || r.reason === 'unreadable-store' ? `Not recorded: the decision store was busy. Ask the same question again.` : null;
 }
+
+/**
+ * The note when the store says nothing about the open questions, by the cause that openOffers gives. A busy store still holds the question. A broken text does not: the next write
+ * of any session drops it, and "ask it again" would then end in a tap that is lost with no word. Only the script writes the question again.
+ */
+const UNREADABLE = {
+  read: 'Not recorded: the decision store could not be read. When a script gave you this question, ask it again, word for word.',
+  text: 'Not recorded: the text of the decision store is broken. When a script gave you this question, run that script again, or call pr_checkpoint again, and ask the question that it returns.',
+};
 
 /** The whole hook: stdin text in, stdout text out. Never throws. */
 export function handle(raw: string, getAuditFor: (sessionId: string) => TapAudit = (id) => auditFacts(process.env, undefined, id)): string {
@@ -155,8 +172,9 @@ export function handle(raw: string, getAuditFor: (sessionId: string) => TapAudit
     const asked = input.tool_input?.questions;
     const questions = (Array.isArray(asked) ? asked : []) as Question[];
     const answers = parseAnswers(input.tool_response, questions);
-    const offers = offerList();
-    const notes = questions.map((q) => noteFor(q, answers, offers, getAudit, sessionId)).filter(isText);
+    const { offers, unreadable } = openOffers();
+    // When the store could not be read, nobody knows if this question is ours: say it, or Dave's tap is lost with no word.
+    const notes = unreadable && questions.length > 0 ? [UNREADABLE[unreadable]] : questions.map((q) => noteFor(q, answers, offers, getAudit, sessionId)).filter(isText);
     if (notes.length === 0) return '{}';
     return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: notes.join('\n') } });
   } catch {
