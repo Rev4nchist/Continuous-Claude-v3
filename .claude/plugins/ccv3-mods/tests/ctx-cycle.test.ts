@@ -62,6 +62,9 @@ type Opts = {
   infoThrowOnce?: boolean
   throwResume?: boolean
   // The work summary on the ask: what the files atom, the brief atom, session.turns and git log answer.
+  // The compact stays open until the test calls host.finish(): 'manual' then ends well, 'own' (the mod's direct call) is rejected.
+  holdCompact?: 'manual' | 'own'
+  onUsage?: () => void
   sum?: { files?: Array<{ path: string; state: 'read' | 'edited' | 'committed'; added: number; removed: number }>; turns?: number | null; goal?: string; gitOut?: string; startedAt?: number; hang?: boolean; throwFacts?: boolean }
 }
 
@@ -75,7 +78,7 @@ const yamlOf = (o: { sid?: string; status?: string; outcome?: string; url?: stri
 const world = (on: On, o: Opts = {}) => {
   const clock = mock.clock(on, { now: NOW })
   const env: Record<string, string> = { USERPROFILE: 'C:/home', ...(o.env ?? {}) }
-  const seen = { envSet: [] as Array<[string, string]>, asks: [] as string[], submits: [] as Array<{ text: string; consent?: string }>, toasts: [] as string[], logs: [] as string[], writes: [] as Array<{ path: string; data: string }>, guardRuns: 0, events: [] as string[], order: [] as string[], guardArgv: [] as string[][], gitArgv: [] as string[][] }
+  const seen = { envSet: [] as Array<[string, string]>, asks: [] as string[], submits: [] as Array<{ text: string; consent?: string }>, toasts: [] as string[], logs: [] as string[], writes: [] as Array<{ path: string; data: string }>, guardRuns: 0, events: [] as string[], order: [] as string[], guardArgv: [] as string[][], gitArgv: [] as string[][], manifestReads: 0 }
   on('env.get', (_$, e) => {
     if (o.entrypointDown === true && e.name === 'CLAUDE_CODE_ENTRYPOINT' && seen.events.includes('compact')) return { deny: 'env down' } as never
     return { value: env[e.name] }
@@ -110,7 +113,10 @@ const world = (on: On, o: Opts = {}) => {
     if (sum?.turns === null) throw new Error('no turns')
     return { value: sum?.turns ?? 0 } as never
   })
-  on('session.usage', () => ({ value: { startedAt: sum?.startedAt ?? 0, context: { window: 1_000_000, ...(o.tokens === null ? {} : { tokens: o.tokens ?? 520_000 }) }, rateLimits: [] } as never }))
+  on('session.usage', () => {
+    o.onUsage?.()
+    return { value: { startedAt: sum?.startedAt ?? 0, context: { window: 1_000_000, ...(o.tokens === null ? {} : { tokens: o.tokens ?? 520_000 }) }, rateLimits: [] } as never }
+  })
   const live = { status: o.status ?? 'idle', compact: o.compact ?? 'ok', guard: o.guard ?? 'clear', infoThrow: o.infoThrowOnce === true }
   // session.info is newer than the repo's copy of the types, so the call is typed loosely here.
   let stalled = false
@@ -129,7 +135,7 @@ const world = (on: On, o: Opts = {}) => {
     return { value: (status === 'absent' ? {} : { state: { status } }) as never }
   })
   // The /compact the mod runs raises session.compact with trigger manual: the test hands in the call that raises it.
-  const host: { manual: (() => Promise<unknown>) | null; release: (() => void) | null; answer: (() => void) | null } = { manual: null, release: null, answer: null }
+  const host: { manual: (() => Promise<unknown>) | null; release: (() => void) | null; answer: (() => void) | null; finish: (() => void) | null } = { manual: null, release: null, answer: null, finish: null }
   ;(on as unknown as (name: string, h: (_$: unknown, e: { command: string }) => unknown) => void)('command.run', async (_$, e) => {
     seen.events.push(`command:${e.command}`)
     if (o.command !== 'silent') await host.manual?.()
@@ -138,6 +144,11 @@ const world = (on: On, o: Opts = {}) => {
   on('session.compact', async (_$, e) => {
     const manual = (e as { trigger?: string }).trigger === 'manual'
     seen.events.push(manual ? 'compact:manual' : 'compact')
+    if (o.holdCompact === 'manual' && manual) await new Promise<void>(done => { host.finish = done })
+    if (o.holdCompact === 'own' && !manual && (e as { trigger?: string }).trigger !== 'auto') {
+      await new Promise<void>(done => { host.finish = done })
+      throw new Error('compact rejected')
+    }
     if (!manual && o.refuse !== undefined) {
       if (o.refuse === 'busy') live.status = 'busy'
       if (o.refuse === 'info-throws') live.infoThrow = true
@@ -194,6 +205,10 @@ const world = (on: On, o: Opts = {}) => {
     return { value: [...seen2.entries()].map(([name, kind]) => ({ name, kind, size: 1, mtimeMs: 0 })) } as never
   })
   on('fs.read', (_$, e) => {
+    if (slash(e.path).endsWith('.claude-plugin/plugin.json')) {
+      seen.manifestReads += 1
+      return { value: '{"version":"9.9.9"}' } as never
+    }
     const f = disk.get(slash(e.path))
     if (f === undefined) throw new Error('ENOENT')
     return { value: f.text } as never
@@ -613,6 +628,8 @@ const pollOnce = async (w: ReturnType<typeof world>) => {
   await w.clock.advance(1)
 }
 const resumes = (w: ReturnType<typeof world>) => w.seen.submits.filter(s => s.text.startsWith('Context resume'))
+/** The turn of the newest resume text starts. */
+const startResumeTurn = ($: Engine, w: ReturnType<typeof world>, turnId = 't1') => startTurn($, turnId, framed(resumes(w).at(-1)?.text ?? ''))
 
 describe('ctx-cycle compact and resume (engine)', () => {
   test('S1 ready and idle with a clear guard: one compact, then one resume with consent, in that order', async ($, on) => {
@@ -687,6 +704,7 @@ describe('ctx-cycle compact and resume (engine)', () => {
     await toReady($, w)
     await pollOnce(w)
     o.tokens = 100_000
+    await startResumeTurn($, w)
     await turn($)
     expect(phaseOf(w)).toBe('done')
     await turn($)
@@ -734,10 +752,11 @@ describe('ctx-cycle compact and resume (engine)', () => {
     expect(phaseOf(w)).toBe('failed')
   })
 
-  test('C15 a refused turn after the resume was sent fails the cycle', async ($, on) => {
+  test('C15 a refused resume turn fails the cycle', async ($, on) => {
     const w = world(on)
     await toReady($, w)
     await pollOnce(w)
+    await startResumeTurn($, w)
     await turn($, { reason: 'refusal' })
     expect(phaseOf(w)).toBe('failed')
   })
@@ -960,6 +979,7 @@ describe('ctx-cycle failures are shown to Dave (engine)', () => {
     const w = world(on)
     await toReady($, w)
     await pollOnce(w)
+    await startResumeTurn($, w)
     await turn($, { reason: 'refusal' })
     expectTold(w, /resume-handoff/)
   })
@@ -1219,10 +1239,11 @@ describe('ctx-cycle resume turn (engine)', () => {
     expect(phaseOf(w)).toBe('done')
   })
 
-  test('Z2 a resume text whose turn never starts still fails after 5 minutes', async ($, on) => {
+  // 30 minutes since card ctx-cycle-repair: the text can wait behind a long turn.
+  test('Z2 a resume text whose turn never starts still fails after 30 minutes', async ($, on) => {
     const w = world(on)
     await toResuming($, w)
-    await w.clock.advance(5 * 60_000 + 1000)
+    await w.clock.advance(30 * 60_000 + 1000)
     expectTold(w, /resume command/)
   })
 
@@ -1819,6 +1840,9 @@ describe('ctx-cycle desktop compact through the command (engine)', () => {
     const w = await desktop($, on, {})
     expect(w.seen.events).toEqual(['compact', 'command:compact', 'compact:manual', 'resume'])
     expect(phaseOf(w)).toBe('resuming')
+    const lines = w.seen.logs.filter(t => t.startsWith('Compacted at '))
+    expect(lines.length).toBe(1)
+    expect(lines[0]).toContain('by the mod')
   })
 
   test('DC2 a /compact that a hook skips fails the cycle: no resume', async ($, on) => {
@@ -1902,6 +1926,8 @@ describe('ctx-cycle desktop compact through the command (engine)', () => {
     expect(rows.length).toBe(1)
     expect(rows[0]).toContain('"phase":"ready"')
     expect(rows[0]).toContain('"reason":"the session did not go idle')
+    // RW1: one row for one event.
+    expect(log.split('\n').filter(l => l.includes('"outcome":"failed"'))).toEqual([])
   })
 
   test('DC14 a copy that never booted sends no /compact, even with a ready record in the store', async ($, on) => {
@@ -1933,6 +1959,7 @@ describe('ctx-cycle asks again after a compact (engine)', () => {
     expect(levelOf(w)).toBe(60)
     o.answer = then
     o.tokens = rest
+    await startResumeTurn($, w)
     await turn($)
     expect(phaseOf(w)).toBe('done')
     return { o, w }
@@ -2004,13 +2031,15 @@ describe('ctx-cycle asks again after a compact (engine)', () => {
     expect(await asksAt($, w, o, 700_000)).toBe(0)
   })
 
-  for (const phase of ['handoff', 'ready', 'compacting', 'resuming']) {
-    test(`RC8 a compact by hand in phase ${phase} moves nothing of the record`, async ($, on) => {
+  // The other three phases of a cycle move since card ctx-cycle-repair (rows CR1 to CR6); compacting is the mod's own compact.
+  for (const phase of ['compacting']) {
+    test(`RC8 a compact by hand in phase ${phase} moves no phase: it only marks the record`, async ($, on) => {
       const { w } = await idle60($, on)
       w.kv.set(`ctx-cycle:${SID}`, { value: { ...(w.kv.get(`ctx-cycle:${SID}`)?.value as object), phase, tapAt: NOW }, version: 9 })
-      const before = JSON.stringify(w.kv.get(`ctx-cycle:${SID}`))
+      const before = w.kv.get(`ctx-cycle:${SID}`)?.value as { level: number; phaseAt: number }
       await compactBy($)
-      expect(JSON.stringify(w.kv.get(`ctx-cycle:${SID}`))).toBe(before)
+      // The mark stops a second compact when the own one of the mod is then refused (row OC2).
+      expect(w.kv.get(`ctx-cycle:${SID}`)?.value).toMatchObject({ phase, level: before.level, phaseAt: before.phaseAt, compactedOutside: true })
     })
   }
 
@@ -2124,7 +2153,6 @@ describe('ctx-cycle one question for each level (engine)', () => {
     for (let i = 0; i < 3; i++) {
       await type($, 'scheduled-trigger', 'Seat tick.')
       expect(await asksAt($, w, o, 450_000 + i * 1000)).toBe(1)
-      await w.clock.advance(TEN)
     }
   })
 
@@ -2294,5 +2322,428 @@ describe('compactReason', () => {
   test('DC9 ids and paths leave the reason; an empty error still says something', () => {
     expect(model.compactReason('refused for 45a61c13-0000-4000-8000-000000000000 at C:/Users/x/y.json')).toBe('refused for <id> at <path>')
     expect(model.compactReason(new Error(''))).toBe('no reason given')
+  })
+})
+
+// Card ctx-cycle-repair (12-27): 66 compacts by hand in under 5 days. A compact from outside the mod must not be followed by a second one, a late resume
+// is not a failure, no text asks Dave to type /compact, and each compact and each failed cycle leaves a trace.
+// CR1  a compact before the handoff turn starts is followed by the mod's own compact
+// CR2  a compact while the handoff is written is followed by a second compact
+// CR3  a compact of a ready record is followed by a second compact
+// CR4  the engine's compact (trigger auto) is treated differently from a compact by hand
+// CR5  a compact before the resume turn starts leaves a cycle that later fails
+// CR6  a compact inside the resume turn ends the cycle early
+// LR1  a resume that waits behind a long turn fails after 5 minutes
+// LR2  a resume that never starts keeps the record open for ever
+// LR3  the resume turn starts late and the skill's age check refuses it
+// NT   a text tells Dave to type /compact
+// NL   no line says that a compact ran, or the line shows the old size
+// LG   a failed cycle leaves no row, or a row does not name the copy of the mod
+describe('ctx-cycle one compact per cycle and no typed compact (engine)', () => {
+  const compactBy = ($: Engine, trigger = 'manual'): Promise<unknown> =>
+    $.session.compact({ trigger, messages: [{ role: 'user', text: 'x', toolUses: [] }] } as never) as Promise<unknown>
+  const toResuming = async ($: Engine, w: ReturnType<typeof world>) => {
+    await toReady($, w)
+    await pollOnce(w)
+    expect(phaseOf(w)).toBe('resuming')
+  }
+  const startResume = ($: Engine, w: ReturnType<typeof world>) => startTurn($, 'r1', framed(resumes(w)[0]?.text ?? ''))
+  const logText = (w: ReturnType<typeof world>): string => w.seen.writes.filter(x => x.path.endsWith('.log.jsonl')).at(-1)?.data ?? ''
+  const phaseAtOf = (w: ReturnType<typeof world>): number => (w.kv.get(`ctx-cycle:${SID}`)?.value as { phaseAt: number }).phaseAt
+  const compactLines = (w: ReturnType<typeof world>): string[] => w.seen.logs.filter(t => t.startsWith('Compacted at '))
+
+  test('CR1 a compact before the handoff turn starts: idle at level 0, and the late handoff turn compacts nothing', async ($, on) => {
+    const w = world(on)
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(phaseOf(w)).toBe('handoff')
+    await compactBy($)
+    expect(phaseOf(w)).toBe('idle')
+    expect(levelOf(w)).toBe(0)
+    await startHandoff($, w)
+    w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+    await turn($)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact:manual'])
+  })
+
+  test('CR2 a compact while the handoff is written: the turn finishes the file, no second compact, one resume', async ($, on) => {
+    const w = world(on)
+    await tapped($, w)
+    await compactBy($)
+    expect(phaseOf(w)).toBe('handoff')
+    w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+    await turn($)
+    await settle(w)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact:manual', 'resume'])
+    expect(phaseOf(w)).toBe('resuming')
+  })
+
+  for (const [trigger, seen] of [['manual', 'compact:manual'], ['auto', 'compact']] as const) {
+    test(`CR3 CR4 a ${trigger} compact of a ready record: one resume, no second compact`, async ($, on) => {
+      const w = world(on)
+      await toReady($, w)
+      await compactBy($, trigger)
+      await settle(w)
+      await pollOnce(w)
+      expect(w.seen.events).toEqual([seen, 'resume'])
+      expect(phaseOf(w)).toBe('resuming')
+    })
+  }
+
+  test('CR5 a compact before the resume turn starts: idle at level 0', async ($, on) => {
+    const w = world(on)
+    await toResuming($, w)
+    await compactBy($)
+    expect(phaseOf(w)).toBe('idle')
+    expect(levelOf(w)).toBe(0)
+  })
+
+  test('CR6 a compact inside the resume turn moves nothing: the end of that turn closes the cycle', async ($, on) => {
+    const w = world(on)
+    await toResuming($, w)
+    await startResume($, w)
+    await compactBy($, 'auto')
+    expect(phaseOf(w)).toBe('resuming')
+    await turn($, { turnId: 'r1' })
+    expect(phaseOf(w)).toBe('done')
+  })
+
+  test('LR1 a resume that waits 20 minutes is not failed and leaves no deadline row', async ($, on) => {
+    const w = world(on)
+    await toResuming($, w)
+    await w.clock.advance(20 * 60_000)
+    expect(phaseOf(w)).toBe('resuming')
+    expect(logText(w)).toContain('"outcome":"yes"')
+    expect(logText(w)).not.toContain('"outcome":"deadline"')
+  })
+
+  test('LR2 a resume that never starts still fails, after 30 minutes', async ($, on) => {
+    const w = world(on)
+    await toResuming($, w)
+    await w.clock.advance(31 * 60_000)
+    expect(phaseOf(w)).toBe('failed')
+  })
+
+  test('LR3 the start of the resume turn renews phaseAt', async ($, on) => {
+    const w = world(on)
+    await toResuming($, w)
+    const sentAt = phaseAtOf(w)
+    await w.clock.advance(12 * 60_000)
+    await startResume($, w)
+    expect(phaseAtOf(w)).toBeGreaterThanOrEqual(sentAt + 12 * 60_000)
+  })
+
+  for (const [name, o, wait] of [
+    ['a compact that never answers', { compact: 'hang' }, 6 * 60_000],
+    ['a skipped compact', { compact: 'skip' }, 0],
+    ['a compact rejected three times', { compact: 'throw' }, 0],
+    ['a session that stays busy', { status: 'busy' }, 11 * 60_000],
+  ] as const) {
+    test(`NT ${name}: the failure does not tell Dave to type /compact`, async ($, on) => {
+      const w = world(on, { ...o })
+      await toReady($, w)
+      await pollOnce(w)
+      await pollOnce(w)
+      await pollOnce(w)
+      if (wait > 0) await w.clock.advance(wait)
+      expect(phaseOf(w)).toBe('failed')
+      const texts = [...w.seen.toasts, ...w.seen.logs, recOf(w)?.failReason ?? '']
+      expect(texts.filter(t => /run \/compact|\/compact yourself|type \/compact/i.test(t))).toEqual([])
+    })
+  }
+
+  for (const [who, trigger] of [['you', 'manual'], ['the engine', 'auto']] as const) {
+    test(`NL a compact by ${who} writes one line, with no size`, async ($, on) => {
+      const w = world(on)
+      await start($)
+      await compactBy($, trigger)
+      expect(compactLines(w).length).toBe(1)
+      expect(compactLines(w)[0]).toMatch(new RegExp(`^Compacted at \\d\\d:\\d\\d by ${who}\\.$`))
+      expect(compactLines(w)[0]).not.toMatch(/30[ ,.]?000|30k/)
+    })
+  }
+
+  test('NL the compact of the mod writes one line that names the mod', async ($, on) => {
+    const w = world(on)
+    await toResuming($, w)
+    expect(compactLines(w).length).toBe(1)
+    expect(compactLines(w)[0]).toContain('by the mod')
+  })
+
+  test('LG a failed handoff leaves a row with its reason, the version and the load time of the copy', async ($, on) => {
+    const w = world(on, { drop: true })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(phaseOf(w)).toBe('failed')
+    const row = logText(w).split('\n').find(l => l.includes('"outcome":"failed"')) ?? ''
+    expect(row).toContain('"reason":"the handoff request was refused')
+    expect(row).toContain('"version":"9.9.9"')
+    expect(row).toMatch(/"loaded":"\d{4}-\d\d-\d\dT/)
+  })
+})
+
+// Second review round of card ctx-cycle-repair (critic and aegis on ef84f63fc).
+// TK1  a turn that only quotes the resume mark is taken as the resume turn
+// TK2  the resume text and the state file share no token and no ref
+// OT1  another turn between the resume send and its start closes or fails the cycle
+// RL1  a reload drops a resume that was sent and has not started
+// BZ1  the resume of an outside compact goes into a busy session
+// BZ2  the ready deadline ends a resume that waits for an idle session, and says nothing was compacted
+// OC1  the mod compacts while a compact from outside still runs
+// OC2  a compact from outside during the mod's own is lost, and the retry compacts again
+// LW1  a lost write at the resume send leaves the cycle hanging
+// LW2  a mark that arrives while the guard runs leaves no resume
+// LW3  a lost write at the start of the resume turn leaves the cycle open
+// DR1  a compact that drops a sent resume says nothing
+// VR1  each log row reads plugin.json again
+// SC1  a failed row holds folder paths
+// OC3  a compact from outside lands during the refused direct call, and /compact compacts a second time
+// OC4  a marked record on the third refusal fails the cycle and sends no resume
+// DR2  a compact between the two writes of the resume send drops it with no line
+// OC5  the outside mark lands between the refusal and the save back to ready, and the record stays in compacting
+// OC6  a write at the same moment as the last refusal leaves the record in compacting
+describe('ctx-cycle the resume has one owner (engine)', () => {
+  type World = ReturnType<typeof world>
+  const compactBy = ($: Engine, trigger = 'manual'): Promise<unknown> =>
+    $.session.compact({ trigger, messages: [{ role: 'user', text: 'x', toolUses: [] }] } as never) as Promise<unknown>
+  const toResuming = async ($: Engine, w: World) => {
+    await toReady($, w)
+    await pollOnce(w)
+    expect(phaseOf(w)).toBe('resuming')
+  }
+  const key = `ctx-cycle:${SID}`
+  const recordOf = (w: World) => w.kv.get(key)?.value as { resumeTurnId?: string; failReason?: string }
+  /** Another writer: the record changes and its version moves. */
+  const bump = (w: World, patch: Record<string, unknown> = {}): void => {
+    const row = w.kv.get(key)
+    if (row !== undefined) w.kv.set(key, { value: { ...(row.value as object), ...patch }, version: row.version + 1 })
+  }
+  const mirrorOf = (w: World) =>
+    JSON.parse(w.seen.writes.filter(x => x.path.includes('ctx-cycle') && x.path.endsWith('.json')).at(-1)?.data ?? '{}') as { ref?: string; token?: string }
+  const logText = (w: World): string => w.seen.writes.filter(x => x.path.endsWith('.log.jsonl')).at(-1)?.data ?? ''
+  const compactLines = (w: World): string[] => w.seen.logs.filter(t => t.startsWith('Compacted at '))
+  const quoted = framed('Context resume (code-sent by ctx-cycle after the compact). Run /resume-handoff --same-session https://app.notion.com/p/other now')
+
+  test('TK1 a turn that only quotes the resume mark is not the resume turn', async ($, on) => {
+    const w = world(on)
+    await toResuming($, w)
+    await startTurn($, 'x', quoted)
+    expect(recordOf(w).resumeTurnId).toBeUndefined()
+    await turn($, { turnId: 'x' })
+    expect(phaseOf(w)).toBe('resuming')
+    await startResumeTurn($, w, 'r1')
+    expect(recordOf(w).resumeTurnId).toBe('r1')
+  })
+
+  test('TK2 the resume text carries the token that the state file holds beside the ref', async ($, on) => {
+    const w = world(on)
+    await toResuming($, w)
+    const m = mirrorOf(w)
+    expect(m.ref).toBe('https://app.notion.com/p/abc')
+    expect(m.token).toMatch(/^[a-z0-9]{6,}$/)
+    expect(resumes(w)[0]?.text).toContain(`token ${m.token}`)
+  })
+
+  test('OT1 a turn that ends between the resume send and its start neither closes nor fails the cycle', async ($, on) => {
+    const w = world(on)
+    await toResuming($, w)
+    await turn($, { turnId: 'other' })
+    expect(phaseOf(w)).toBe('resuming')
+    await turn($, { turnId: 'other2', reason: 'aborted', isAborted: true })
+    expect(phaseOf(w)).toBe('resuming')
+    await startResumeTurn($, w, 'r1')
+    await turn($, { turnId: 'r1' })
+    expect(phaseOf(w)).toBe('done')
+  })
+
+  test('RL1 a reload keeps a sent resume that has not started, and it still fails after 30 minutes', async ($, on) => {
+    const sent = { v: 2, sessionId: SID, lane: null, phase: 'resuming', level: 40, phaseAt: NOW, loadToken: 'old', tapAt: NOW, compactAt: NOW, resumeSentAt: NOW, resumeToken: 'abc123' }
+    const w = world(on, { store: { [`ctx-cycle:${SID}`]: sent } })
+    await start($)
+    expect(phaseOf(w)).toBe('resuming')
+    await w.clock.advance(31 * 60_000)
+    expect(phaseOf(w)).toBe('failed')
+  })
+
+  test('BZ1 the resume after an outside compact waits for an idle session', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    w.live.status = 'busy'
+    await compactBy($)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact:manual'])
+    w.live.status = 'idle'
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact:manual', 'resume'])
+  })
+
+  test('BZ2 a resume that waits 15 minutes for an idle session is not ended; after 30 it is, with a true reason', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    w.live.status = 'busy'
+    await compactBy($)
+    // The deadline alone is checked here (BZ1 checks that a busy poll sends nothing): a poll every 2 s for 31 minutes passes the 5 s limit of a row.
+    w.env.CCV3_MOD_CTX_CYCLE_OFF = '1'
+    await w.clock.advance(15 * 60_000)
+    expect(phaseOf(w)).toBe('ready')
+    await w.clock.advance(16 * 60_000)
+    expect(phaseOf(w)).toBe('failed')
+    expect(recordOf(w).failReason).toContain('the resume was not sent')
+    expect(recordOf(w).failReason).not.toContain('nothing was compacted')
+  })
+
+  test('OC1 the poll compacts nothing while a compact from outside still runs', async ($, on) => {
+    const w = world(on, { holdCompact: 'manual' })
+    await toReady($, w)
+    const running = compactBy($)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact:manual'])
+    w.host.finish?.()
+    await running
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact:manual', 'resume'])
+  })
+
+  test('OC2 a compact from outside during the mod own one: the retry compacts nothing and the resume goes out', async ($, on) => {
+    const w = world(on, { holdCompact: 'own' })
+    await toReady($, w)
+    await pollOnce(w)
+    expect(phaseOf(w)).toBe('compacting')
+    await compactBy($)
+    w.host.finish?.()
+    await settle(w)
+    await settle(w)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'compact:manual', 'resume'])
+    expect(compactLines(w).length).toBe(1)
+    expect(compactLines(w)[0]).toContain('by you')
+  })
+
+  test('OC3 desktop: a compact from outside before the /compact command: no second compact, the resume goes out', async ($, on) => {
+    const w = world(on, { surfaces: [], env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }, refuse: 'headless', stallInfo: true })
+    w.host.manual = () => compactBy($)
+    await toReady($, w)
+    await pollOnce(w)
+    await compactBy($)
+    w.host.release?.()
+    await settle(w)
+    await settle(w)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'compact:manual', 'resume'])
+  })
+
+  test('OC4 a compact from outside during the third try: the cycle does not fail, the resume goes out', async ($, on) => {
+    const w = world(on, { holdCompact: 'own' })
+    await toReady($, w)
+    bump(w, { compactTries: 2 })
+    await pollOnce(w)
+    await compactBy($)
+    w.host.finish?.()
+    await settle(w)
+    await settle(w)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'compact:manual', 'resume'])
+    expect(phaseOf(w)).toBe('resuming')
+  })
+
+  test('OC5 a write between the refusal and the save back to ready is read and tried again', async ($, on) => {
+    const o: Opts = { holdCompact: 'own' }
+    const w = world(on, o)
+    await toReady($, w)
+    await pollOnce(w)
+    await compactBy($)
+    o.raceOnce = true
+    w.host.finish?.()
+    await settle(w)
+    await settle(w)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'compact:manual', 'resume'])
+  })
+
+  test('OC6 a write at the same moment as the third refusal leaves no record in compacting', async ($, on) => {
+    const o: Opts = { compact: 'throw' }
+    const w = world(on, o)
+    await toReady($, w)
+    bump(w, { compactTries: 2 })
+    o.onGuard = () => {
+      o.onGuard = undefined
+      o.raceOnce = true
+    }
+    await pollOnce(w)
+    expect(phaseOf(w)).not.toBe('compacting')
+  })
+
+  test('DR2 a compact after the resuming write and before the sent mark still says that the resume stops', async ($, on) => {
+    const w = world(on)
+    await toResuming($, w)
+    bump(w, { resumeSentAt: undefined })
+    await compactBy($)
+    expect(w.seen.logs.filter(t => t.includes('the resume stops')).length).toBe(1)
+  })
+
+  test('LW1 a lost write at the resume send is tried again', async ($, on) => {
+    const o: Opts = {}
+    const w = world(on, o)
+    await toReady($, w)
+    o.onUsage = () => {
+      o.onUsage = undefined
+      bump(w)
+    }
+    await pollOnce(w)
+    expect(phaseOf(w)).toBe('resuming')
+    expect(resumes(w).length).toBe(1)
+  })
+
+  test('LW2 a mark that arrives while the guard runs: no compact, the resume goes out', async ($, on) => {
+    const o: Opts = {}
+    const w = world(on, o)
+    await toReady($, w)
+    o.onGuard = () => {
+      o.onGuard = undefined
+      bump(w, { compactedOutside: true })
+    }
+    await pollOnce(w)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['resume'])
+  })
+
+  test('LW3 a lost write at the start of the resume turn is tried again', async ($, on) => {
+    const o: Opts = {}
+    const w = world(on, o)
+    await toResuming($, w)
+    o.raceOnce = true
+    await startResumeTurn($, w, 'r1')
+    expect(recordOf(w).resumeTurnId).toBe('r1')
+  })
+
+  test('DR1 a compact that drops a sent resume says so in one line with the ref', async ($, on) => {
+    const w = world(on)
+    await toResuming($, w)
+    await compactBy($)
+    expect(phaseOf(w)).toBe('idle')
+    expect(w.seen.logs.filter(t => t.includes('the resume stops'))).toEqual(['Ctx cycle: a second compact came before the resume started, so the resume stops. The handoff is https://app.notion.com/p/abc.'])
+  })
+
+  test('VR1 a copy reads its manifest once, whatever the number of rows', async ($, on) => {
+    const w = world(on, { answer: 'Not now' })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(logText(w).trim().split('\n').length).toBe(2)
+    expect(w.seen.manifestReads).toBe(1)
+  })
+
+  test('SC1 a failed row holds no folder path', async ($, on) => {
+    const w = world(on)
+    await tapped($, w)
+    await turn($)
+    await retryTurn($, w)
+    const row = logText(w).split('\n').find(l => l.includes('"outcome":"failed"')) ?? ''
+    expect(row).toContain('<path>')
+    expect(row).not.toContain('C:/r')
   })
 })

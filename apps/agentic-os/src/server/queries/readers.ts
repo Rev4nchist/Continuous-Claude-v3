@@ -81,6 +81,7 @@ export type ReadersSnapshot = {
 
 type LaneRaw = {
   id: string;
+  project_key: string | null;
   state: string;
   owner_held: boolean;
   updated_ms: string | number | null;
@@ -102,7 +103,7 @@ const epoch = (v: string | number | null): number | null => {
  */
 async function readLaneRows(): Promise<{ rows: LaneRaw[]; truncated: boolean }> {
   const { rows } = await db.execute<LaneRaw>(sql`
-    SELECT l.id, l.state, (l.owner_session_id IS NOT NULL) AS owner_held,
+    SELECT l.id, l.project_key, l.state, (l.owner_session_id IS NOT NULL) AS owner_held,
            EXTRACT(EPOCH FROM l.updated_at) * 1000 AS updated_ms,
            EXTRACT(EPOCH FROM l.lease_expires_at) * 1000 AS lease_ms,
            EXTRACT(EPOCH FROM l.due_at) * 1000 AS due_ms,
@@ -206,6 +207,7 @@ function stallLanes(rows: LaneRaw[]): StallLane[] {
     .filter((r) => r.state === 'active' || r.state === 'review')
     .map((r) => ({
       id: r.id,
+      board: r.project_key ?? null,
       state: r.state,
       updatedAtMs: epoch(r.updated_ms) ?? Number.NaN,
       ownerHeld: r.owner_held === true,
