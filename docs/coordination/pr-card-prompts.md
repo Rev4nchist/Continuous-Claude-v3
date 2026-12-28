@@ -29,14 +29,14 @@ When: after the checks of the head are green, and before the question. Below HIG
 1. Do step 1 and step 2 of "The steps". A draft at HIGH or CRITICAL gets facts too.
 2. Call the writer and the title checker, each with its prompt below. In place of its last line, each prompt gets the line that stands here. The two calls can run at the same time.
 3. Save each answer in its own file with the Write tool, outside the folder.
-4. A card with no Recommended option needs the recommendation of the builder (Dave, 2026-12-27): at HIGH and CRITICAL, with a critical file, or with a check that is not green. Write it with the Write tool in its own file: `{"head": "<the full 40-character sha>", "recommend": "merge", "why": "<one sentence, at most 25 words>"}`. The value of `recommend` is "merge" or "keep open". Say what you really think: "keep open" is a good answer. The reason says why, not what the checks say, because only code may name a check, a test count or a risk. Then run `save <pr> --head <head sha> --text <writer answer> --title <title answer> --recommend <file>`.
+4. A card with no Recommended option needs the recommendation of the builder (Dave, 2026-12-27): at HIGH and CRITICAL, with a critical file, or with a check that is not green. Write it with the Write tool in its own file: `{"head": "<the full 40-character sha>", "recommend": "merge", "why": "<one sentence, at most 25 words>"}`. The value of `recommend` is "merge" or "keep open". Say what you really think: "keep open" is a good answer. The reason says why. It names no check, no test, no review, no risk, no approval, no person, no file and no pull request: the other lines hold those, and no agent checks yours. Then run `save <pr> --head <head sha> --text <writer answer> --title <title answer> --recommend <file>`.
    A card with a Recommended option takes no recommendation. Then run `save` with no `--recommend`.
 5. Exit 0: ask the question as always. The script puts the card on it.
 6. Exit 1 is a refusal, and so is an exit 2 about an answer. Read the reason.
    - The title is wrong or unsure: "The title check" says what to do. Then start at step 1 again, because the card must hold the new title.
    - The lint: "A card that fails its lint" says what to do.
    - A line that reads like a line or an option of the question, or holds markup: ask the writer one time for a new text. When it is the title, the builder rewords it. For a file name there is no card.
-   - The card is too long: ask the writer one time for two shorter lines.
+   - The card is too long: make your own reason shorter first. Then ask the writer one time for two shorter lines.
    - An answer has another shape or names another commit: call that agent one more time. Do not repair its answer.
    - Your recommendation: write a new reason and run `save` again with the same two answers.
    - A listed id: there is no card. Delete the folder, as "Rules for the calls" says.

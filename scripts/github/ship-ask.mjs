@@ -944,13 +944,15 @@ export function gatherLand({ pr, repo }, env = process.env, { config = mainConfi
   // A pick whose card does not hold any more is no pick: the land step refuses it and sends the model here, so the question must come back.
   const pick = repoName === DEFAULT_REPO ? decisionRowRead({ step: 'land', key: decisionKey({ pr }), head: s.head }) : null;
   const pickLand = pick?.label === LAND_PICK_LABEL && cardTapProblem({ pr, tree: pick.tree }) === null;
+  // The tap that this read saw, for the write of the question (offerWrite `seen`). The taps of an app are not read here, so nothing is said about them.
+  const tapSeen = repoName !== DEFAULT_REPO ? undefined : pick ? { label: pick.label, at: pick.at } : null;
   // The band and the stamp rows are CCv3 facts: another repo has no config or stamp here, so its screen says "Band unknown." and "not read".
   const labelNames = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean);
   const band = repoName === DEFAULT_REPO && isCcv3Folder() ? readBandFor(s.head, labelNames) : null;
   const suggestions = repoName === DEFAULT_REPO ? readSuggestionsFor(s.head, s.branch) : null;
   // After a review pick, and for a draft, planOf asks no Land question: then no card is read and Dave has nothing to hear about one.
   const card = repoName === DEFAULT_REPO && !pickLand && s.isDraft !== true ? cardForQuestion({ config, pr: Number(pr), head: s.head, band: band?.band, titleNow, say: (line) => console.error(`ship-ask: tell Dave before the question: ${line}`) }) : null;
-  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: noBot ? null : mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, ...(noBot ? { noBot } : {}), ...summaryOf(s.head, s.branch), band, suggestions, pickLand, ...(card ? { card } : {}), ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
+  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: noBot ? null : mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, ...(noBot ? { noBot } : {}), ...summaryOf(s.head, s.branch), band, suggestions, pickLand, ...(tapSeen === undefined ? {} : { tapSeen }), ...(card ? { card } : {}), ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
 }
 
 function readJson(file) {
@@ -1069,12 +1071,13 @@ async function main() {
   // Before any read and before the offer is written: an ask built from the text form records no tap (PR 759).
   if (!o.json && !o.text) { console.error('ship-ask: pass --json: an answer is recorded only from the JSON text (--text prints a view, and no tap can be recorded from it).'); process.exit(2); }
   try {
-    const plan = planOf(o.step, await dataOf(o), o);
+    const data = await dataOf(o);
+    const plan = planOf(o.step, data, o);
     if (plan.refuse) { console.error(`ship-ask: no question: ${plan.refuse}`); process.exit(1); }
     if (!plan.head || !plan.key) { console.error('ship-ask: no question: the head or the branch could not be read.'); process.exit(1); }
     if (o.text) { if (plan.why) console.error(`ship-ask: asked because: ${plan.why}`); console.log(`${textOf(plan.spec)}\nship-ask: no offer was written and no tap can be recorded from this text. Ask with --json.`); return; }
-    const w = offerWrite({ step: STORE_STEP[o.step], key: plan.key, head: plan.head, spec: plan.spec, tree: plan.tree, cwd: process.cwd() });
-    if (!w.ok) { console.error(`ship-ask: the offer was not written (${w.reason}). Do not ask.`); process.exit(1); }
+    const w = offerWrite({ step: STORE_STEP[o.step], key: plan.key, head: plan.head, spec: plan.spec, tree: plan.tree, cwd: process.cwd(), ...(o.step === 'land' && data.tapSeen !== undefined ? { seen: data.tapSeen } : {}) });
+    if (!w.ok) { console.error(`ship-ask: the offer was not written (${w.reason}). Do not ask.${['tap-changed', 'unreadable-store'].includes(w.reason) ? ' Dave tapped meanwhile, or the store could not be read. Run this command again.' : ''}`); process.exit(1); }
     if (plan.why) console.error(`ship-ask: asked because: ${plan.why}`);
     console.log(JSON.stringify(plan.spec));
   } catch (err) {

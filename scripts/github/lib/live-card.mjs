@@ -21,8 +21,11 @@ import { CARD_PREFIX, decisionsPath, isCardTree } from './decisions.mjs';
 const SHA256 = /^[0-9a-f]{64}$/;
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const RULE_NAME = /^[A-Za-z0-9]{1,12}$/;
-/** The longest card of the three test rounds had 1506 characters. A longer card than this is refused, never cut: a cut card hides a fact. */
-export const MAX_CARD = 1600;
+/**
+ * The longest card of the three test rounds had 1506 characters, and the recommendation of the builder adds up to about 230. A longer card than this is refused, never cut: a cut card
+ * hides a fact.
+ */
+export const MAX_CARD = 1800;
 /** A line break, another control character or an invisible one: it could make one line look like two, or hide a letter. */
 export const ODD_CHAR = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 /** The title of a PR as one plain line. The card and the check of the title now use this one form. */

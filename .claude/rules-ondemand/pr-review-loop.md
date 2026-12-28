@@ -701,7 +701,7 @@ After Gate C, `land-pr.ps1` runs `node scripts/github/land-none-check.mjs <pr> -
 - It needs a record only for a PR whose labels ask for no bot (`review:none`, or a lone `risk:docs`) at band HIGH or CRITICAL. The band comes from the live files and the base-branch config.
   `review:none` next to `review:coderabbit` asks for a CodeRabbit review, so it needs no record. A no-bot PR whose band cannot be computed (a config with no `matrix` block) is refused.
 - A PR of an app repo with `reviewers` "none": no bot reviews it, and the check says so. At HIGH and CRITICAL it prints one warning with the band and the gate files. The warning stops nothing.
-- The first land of an app: its `main` has no `review-router.config.json` yet, so the band is not known. The check warns and the land goes on. A PR with the label `review:none` is refused then: remove the label.
+- The first land of an app: its `main` has no `review-router.config.json` yet, so the band is not known. The check warns and the land goes on, also for a config that gives no band. A config that was deleted from `main`, or a base that is another branch, stops it. A PR whose labels ask for no bot (`review:none`, or a lone `risk:docs`) is refused then: remove the label.
 - The record must be Dave's: `pathway none`, `label review:none`, `decided_by dave`, and `via` `dialog` or `composer`.
   A `bridge` pick (a typed word from Remote Control), an `auto` pick and an old record with no `via` are refused.
 - The record's head must equal the PR head. A push after the pick makes it stale: Dave picks again for the new head (return the PR to draft, then call `pr_checkpoint {pr}`).

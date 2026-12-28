@@ -338,13 +338,17 @@ function specProblem(spec) {
  *   review, land  "card:<sha256 of the card text>" when the question showed a card (lib/live-card.mjs; land-decision.mjs compares the full hash), else null
  *   other steps   null
  * The prefix keeps the two apart: a git tree id has no colon.
+ * `seen` (optional) is the tap that the caller judged, { label, at }, or null when it saw none. When another tap stands in the store, nothing changes: { ok: false, reason:
+ * 'tap-changed' }. The caller read without a lock, so its read can have failed, or Dave tapped since. With no `seen` the new question replaces any tap, as before.
  */
-export function offerWrite({ step, key, head, spec, tree, cwd }) {
+export function offerWrite({ step, key, head, spec, tree, cwd, seen }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: 'bad-offer: step, key and head are needed' };
   const bad = specProblem(spec);
   if (bad) return { ok: false, reason: `bad-offer: ${bad}` };
   return update((store) => {
     const id = idOf({ step, key, head });
+    const tap = store.decisions[id];
+    if (seen !== undefined && tap && (tap.label !== seen?.label || tap.at !== seen?.at)) return { ok: false, reason: 'tap-changed' };
     const nonce = randomUUID();
     // An older head's offer of the same step and key must not take a later tap: close it (the stale tap then records nothing).
     for (const other of Object.values(store.offers)) {
@@ -776,6 +780,9 @@ export function decisionDropCarried({ head, lockWaitMs = null } = {}) {
 export function offerList() {
   return Object.values(readStore(decisionsPath()).offers).filter((o) => o?.open === true);
 }
+
+/** True when the store file is there and no try could read it: an empty offerList then says nothing about the open questions (the hook tells Dave that his tap was not recorded). */
+export const storeBusy = () => readStoreStrict(decisionsPath()).unreadable === 'read';
 
 /** The newest offer of the triple, open or closed, or null. The engine reads its spec.values to map a label to a pathway. */
 export function offerRead({ step, key, head }) {

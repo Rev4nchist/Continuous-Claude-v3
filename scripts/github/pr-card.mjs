@@ -50,7 +50,7 @@ import { countIdsIn } from './lib/holdout-ids.mjs';
 import { MAX_CARD, ODD_CHAR, refusalCount, titleLine, tooLongProblem, writeLiveCard, writeRefusal } from './lib/live-card.mjs';
 import { readMainConfig } from './config-stricter.mjs';
 import { BAND_CODE_FILES, baseCodeProblem } from './land-none-check.mjs';
-import { CODE_CLAIM, MAX_LINE_WORDS, bareOf, cardText, lintCard, mustHold, surfaceOf, wordsIn } from './pr-card-lint.mjs';
+import { CODE_CLAIM, MAX_LINE_WORDS, bareOf, cardText, lintCard, mustHold, reasonClaims, surfaceOf, wordsIn } from './pr-card-lint.mjs';
 import { DEFAULT_REPO, bandOf, changedPaths, classify, makeGh } from './review-router.mjs';
 import { REQUIRED_CHECK_RUNS, pullLabelNames } from './review-status.mjs';
 import { posesOnScreen } from './ship-ask.mjs';
@@ -59,7 +59,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..');
 const SHADOW_DIR = ['.claudedocs', 'e2e-prflow-one-tap', 'shadow'];
 /** The code that decides what stands on a live card: the band and the card itself. An old checkout has an old rule, so it makes no card that Dave reads. */
-const CARD_CODE_FILES = [...BAND_CODE_FILES, 'scripts/github/pr-card.mjs', 'scripts/github/pr-card-lint.mjs', 'scripts/github/lib/live-card.mjs'];
+const CARD_CODE_FILES = [...BAND_CODE_FILES, 'scripts/github/pr-card.mjs', 'scripts/github/pr-card-lint.mjs', 'scripts/github/lib/live-card.mjs', 'scripts/github/ship-ask.mjs', 'scripts/github/lib/holdout-ids.mjs',
+  'scripts/github/config-stricter.mjs'];
 const CARDS = 'cards.jsonl';
 const VERDICTS = 'verdicts.jsonl';
 const NEED = 20;
@@ -302,7 +303,8 @@ function recommendOf(answer) {
 /** Why the reason may not stand on the card, as { rule, why }, or null. The rules are those of the other lines that code did not write. */
 function reasonProblem({ why }) {
   if (wordsIn(why) > MAX_LINE_WORDS) return { rule: 'long', why: `the reason has ${wordsIn(why)} words, the limit is ${MAX_LINE_WORDS}` };
-  return odd(why) ? { rule: 'words', why: 'reads like a line or an option of the question, or holds an odd character or markup: the reason of the recommendation' } : null;
+  if (odd(why)) return { rule: 'words', why: 'reads like a line or an option of the question, or holds an odd character or markup: the reason of the recommendation' };
+  return reasonClaims(why) ? { rule: 'words', why: 'the reason may not name a check, a test, a review, a risk, an approval, a person, a file or a pull request: the other lines of the card hold those' } : null;
 }
 
 /**
@@ -546,8 +548,11 @@ export async function main(argv, deps = {}) {
     const listedIds = () => deps.listedIds ?? readIdList(primaryRoot(REPO_ROOT));
     const live = () => {
       if (on) refuseOldCode(deps.codeProblem ?? ((files) => baseCodeProblem({ root: REPO_ROOT, baseRef: 'main', files })));
+      // The check above fetched main, so its config can be newer than the one that was read before it.
+      const rules = on && !deps.config ? mainConfig(root) : config;
+      if (on && modeOf(rules) !== 'on') throw new Error('the value of oneTap on main is not "on" any more: no live card is made');
       const run = deps.gh ? null : makeGh(); // the reader gets a path, so it can only GET
-      return gatherFacts({ pr: Number(a.arg), repo: DEFAULT_REPO, gh: deps.gh ?? ((url) => run(['api', url])), config, listedIds: listedIds(), now: deps.now, live: on });
+      return gatherFacts({ pr: Number(a.arg), repo: DEFAULT_REPO, gh: deps.gh ?? ((url) => run(['api', url])), config: rules, listedIds: listedIds(), now: deps.now, live: on });
     };
     return await (on ? RUN_ON : RUN)[a.cmd]({ a, dir, listedIds, live, now: deps.now, out, err });
   } catch (e) {

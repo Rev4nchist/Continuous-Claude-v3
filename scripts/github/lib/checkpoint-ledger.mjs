@@ -144,12 +144,12 @@ const printable = ({ header, question, options }) => ({ header, question, option
 const keyOf = (pr, repo) => store.prKeyOf(pr, repo);
 /**
  * What the question of a tap says: `pathway` is its value at the tapped label, or null. `card` is true when it showed a PR card: its labels have no " (Recommended)", so the tap is
- * judged against labels built the same way, and the land row keeps the card. Both come from ONE read of the offer. A second read can find a store that another process writes at that
+ * judged against labels built the same way, and the land row keeps the card. `asked` is false when no offer was read. All come from ONE read of the offer. A second read can find a store that another process writes at that
  * moment, and a tap on a card then looked like a tap with no card (counsel T2 of the one-tap switch). Here such a read gives no pathway, and Dave is asked again.
  */
 function questionTapped(triple, d, tap) {
   const offer = d.offerRead(triple);
-  return { pathway: offer?.spec?.values?.[tap?.label] ?? null, card: store.isCardTree(offer?.tree) };
+  return { pathway: offer?.spec?.values?.[tap?.label] ?? null, card: store.isCardTree(offer?.tree), asked: Boolean(offer) };
 }
 
 /**
@@ -162,12 +162,14 @@ const isStale = (tap, repickSince) => repickSince !== null && repickSince !== un
  * Opens (or re-opens) the question. An open offer with no tap is a miss: count it, and stop after MAX_REASKS re-asks.
  * `note` says why Dave sees the question again (a tap that was not recorded). It leads the text for the model and is also its own field.
  * `tree` binds the tap to the PR card of the question ("card:<sha256>"), or is null when the question shows no card.
+ * `seen` is the tap that the caller judged, or null when it saw none (offerWrite): another tap in the store gives { state: 'unseen' } and nothing is written.
  */
-function askAgain(pr, triple, spec, d, tree, note = null) {
+function askAgain(pr, triple, spec, d, tree, seen, note = null) {
   const reopened = d.offerRead(triple)?.open === true;
   const missed = reopened ? d.missBump(triple) : d.missCount(triple);
   if (missed > d.MAX_REASKS) return { state: 'stop', text: `Stop. PR #${pr} stays a draft. Nothing was recorded. Tell Dave.` };
-  const w = d.offerWrite({ ...triple, spec, tree, cwd: process.cwd() });
+  const w = d.offerWrite({ ...triple, spec, tree, cwd: process.cwd(), seen });
+  if (w.reason === 'tap-changed') return { state: 'unseen' };
   if (!w.ok) return { state: 'stop', text: `Stop. The question could not be saved (${w.reason}). PR #${pr} stays a draft. Nothing was recorded. Tell Dave.` };
   const again = missed > 0 ? ` No tap was recorded for the last question. This is re-ask ${missed} of ${d.MAX_REASKS}.` : '';
   const lead = note ? `${note} ` : '';
@@ -219,8 +221,22 @@ export function ledgerStep(args) {
   const spec = askSpecOf(pr, result, slotLine, now, repo, card ? [card.text] : block, card !== null);
   const tree = card?.tree ?? null;
   const tapped = d.decisionRead(triple);
-  const { pathway, card: cardTapped } = questionTapped(triple, d, tapped);
-  if (pathway === null) return askAgain(pr, triple, spec, d, tree);
+  const { pathway, card: cardTapped, asked } = questionTapped(triple, d, tapped);
+  /**
+   * The question again. When another tap stands in the store than the one this pass saw (Dave tapped meanwhile, or the store could not be read), that tap is judged: a new
+   * question would delete it (critic of 2026-12-27). After MAX_JUDGED passes the call stops and leaves it.
+   */
+  const again = (seen, note) => {
+    const out = askAgain(pr, triple, spec, d, tree, seen, note);
+    if (out.state !== 'unseen') return out;
+    if (judged < MAX_JUDGED) return ledgerStep({ ...args, judged: judged + 1 });
+    return { state: 'stop', text: `Stop. A tap of Dave's for PR #${pr} stands in the store, and it could not be read. PR #${pr} stays a draft. Nothing was asked or recorded. Call pr_checkpoint {pr} again in a moment.` };
+  };
+  if (pathway === null) {
+    // A tap with no question: the read of the question can have failed, so look again before the tap goes. A carried tap has none for good and ends in a new question.
+    if (tapped !== null && !asked && judged < MAX_JUDGED) return ledgerStep({ ...args, judged: judged + 1 });
+    return again(tapped);
+  }
   // A tap that is refused is used up and the question is asked again. The use names the tap it judged (label and time): when Dave tapped again meanwhile,
   // the newer tap stays and is judged on its own (a re-ask would reopen the offer and delete it).
   const refuse = (note) => {
@@ -229,7 +245,7 @@ export function ledgerStep(args) {
       if (judged >= MAX_JUDGED) return { state: 'stop', text: `Stop. Dave's tap on PR #${pr} changed ${MAX_JUDGED} times while it was judged. PR #${pr} stays a draft. Nothing was recorded. Call pr_checkpoint {pr} again.` };
       return ledgerStep({ ...args, judged: judged + 1 });
     }
-    return askAgain(pr, triple, spec, d, tree, note);
+    return again(used.ok === true ? null : tapped, note);
   };
   if (isStale(tapped, repickSince)) return refuse(REPICK_NOTE);
   if (pathway === 'wait') return kept(pr, d, [{ ...triple, label: tapped.label, at: tapped.at }]);

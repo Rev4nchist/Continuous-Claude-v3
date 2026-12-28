@@ -102,8 +102,17 @@ const PATH_TOKEN = /[\w.@-]+(?:\/[\w.@-]+)+\.[A-Za-z0-9]+/g;
 const WORD = /[\w.-]*\w/g;
 const FILE_NAME = /\.(?:mjs|cjs|ts|tsx|ps1|py|sh|bat|json|jsonl|md|ya?ml|sql|toml)(?:\.template)?$/;
 /** What only code may say on a card: the risk, the state of the checks or tests, an option, and the start of the line with the recommendation of the builder. The judge reads for other wordings. */
-export const CODE_CLAIM = /\brisk(?:\s+is|:)?\s+(?:low|mid|elevated|high|critical)\b|\b\d+\s*(?:(?:out\s+)?of|\/)\s*\d+\s+(?:checks|tests)\b|\bdid\s+not\s+run\s*:|\ball\s+(?:checks|tests)\s+(?:are|pass|passed)\b|\bapprove\s+and\s+merge\b|\(recommended\)|\brecommended:|\brecommends\s*:/i;
+export const CODE_CLAIM = /\brisk(?:\s+is|:)?\s+(?:low|mid|elevated|high|critical)\b|\b\d+\s*(?:(?:out\s+)?of|\/)\s*\d+\s+(?:checks|tests)\b|\bdid\s+not\s+run\s*:|\ball\s+(?:checks|tests)\s+(?:are|pass|passed)\b|\bapprove\s+and\s+merge\b|\(recommended\)|\brecommended:|\brecommend(?:s|ation)\s*:|\bbuilder(?:.s)?\s+recommend(?:s|ation)\s+(?:merge|keep\s+open)\b/i;
 const PR_REFERENCE = /(?:#|\bPR\s*[:#]?\s*|\bpulls?\/|\bpull\s+request\s*#?)(\d+)/gi;
+/**
+ * What the reason of the builder may not name: what the checks, the tests or a review say, the risk, an approval, a person, a file or a pull request. The other lines of the card hold
+ * those, from the facts, and no agent checks the reason. So "low risk, CI is green and the seat approved it" is no reason.
+ */
+const REASON_CLAIM = /\b(?:checks?|checked|tests?|tested|ci|green|pass(?:es|ed)?|risks?|risky|safe|reviews?|reviewed|reviewers?|approv(?:e|es|ed|al)|seat|dave|critic|aegis|coderabbit)\b/i;
+export function reasonClaims(text) {
+  const plain = bareOf(text);
+  return REASON_CLAIM.test(plain) || plain.search(PR_REFERENCE) >= 0 || /[\w-]\/[\w-]/.test(plain) || (plain.match(WORD) ?? []).some((word) => FILE_NAME.test(word));
+}
 /** The text without accents and without the signs of Markdown, as a screen can draw it: "PR **12**" is "PR 12". */
 export const bareOf = (text) => text.normalize('NFD').replace(/[\p{M}*_~`]/gu, '').replace(/\s+/g, ' ');
 
