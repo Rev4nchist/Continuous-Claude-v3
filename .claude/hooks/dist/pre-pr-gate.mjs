@@ -1184,16 +1184,37 @@ ${key}
 ${String(head).toLowerCase()}`;
 var isText = (v) => typeof v === "string" && v !== "";
 var isPlain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-function readStore(file) {
-  try {
-    const s = JSON.parse(readFileSync3(file, "utf8"));
-    if (!isPlain(s)) return empty();
-    const store = { ...empty(), ...s };
-    return [store.offers, store.decisions, store.misses].every(isPlain) ? store : empty();
-  } catch {
-    return empty();
+var READ_TRIES = 3;
+var READ_WAIT_MS = 40;
+var sleepSync2 = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function readText(file) {
+  for (let n = 1; ; n += 1) {
+    try {
+      return readFileSync3(file, "utf8");
+    } catch (err) {
+      if (err?.code === "ENOENT") return null;
+      if (n >= READ_TRIES) throw err;
+    }
+    sleepSync2(READ_WAIT_MS * n);
   }
 }
+function readStoreStrict(file) {
+  let text;
+  try {
+    text = readText(file);
+  } catch {
+    return { unreadable: "read" };
+  }
+  if (text === null) return { store: empty() };
+  try {
+    const s = JSON.parse(text);
+    const store = isPlain(s) ? { ...empty(), ...s } : null;
+    return store && [store.offers, store.decisions, store.misses].every(isPlain) ? { store } : { unreadable: "text" };
+  } catch {
+    return { unreadable: "text" };
+  }
+}
+var readStore = (file) => readStoreStrict(file).store ?? empty();
 function writeStore(file, store) {
   const tmp = `${file}.${process.pid}.${randomUUID2()}.tmp`;
   const text = `${JSON.stringify(store, null, 2)}
@@ -1222,32 +1243,18 @@ function prune(store, now) {
     if (Object.keys(store.carries).length === 0) delete store.carries;
   }
 }
-function readStoreStrict(file) {
-  let text;
-  try {
-    text = readFileSync3(file, "utf8");
-  } catch (err) {
-    return err?.code === "ENOENT" ? { store: empty() } : { unreadable: true };
-  }
-  try {
-    const s = JSON.parse(text);
-    if (!isPlain(s)) return { unreadable: true };
-    const store = { ...empty(), ...s };
-    return [store.offers, store.decisions, store.misses].every(isPlain) ? { store } : { unreadable: true };
-  } catch {
-    return { unreadable: true };
-  }
-}
+var refusedStore = (file, why) => ({
+  ok: false,
+  reason: "unreadable-store",
+  detail: why === "read" ? `the decision store ${file} could not be read (${READ_TRIES} tries), so nothing was written: another program may hold it, try again in a moment. When it stays so, the seat or Dave decides` : `the decision store ${file} exists but cannot be read or parsed: repair the file or move it aside; the seat or Dave decides`
+});
 function update(fn, { strict = false, lockWaitMs = null } = {}) {
   const file = decisionsPath();
   mkdirSync3(path2.dirname(file), { recursive: true });
   const locked = withLock(file, lockWaitMs ? { lockWaitMs } : {}, () => {
-    let store;
-    if (strict) {
-      const read = readStoreStrict(file);
-      if (read.unreadable) return { ok: false, reason: "unreadable-store", detail: `the decision store ${file} exists but cannot be read or parsed: repair the file or move it aside; the seat or Dave decides` };
-      store = read.store;
-    } else store = readStore(file);
+    const read = readStoreStrict(file);
+    if (read.unreadable === "read" || read.unreadable && strict) return refusedStore(file, read.unreadable);
+    const store = read.store ?? empty();
     prune(store, Date.now());
     const out = fn(store);
     writeStore(file, store);

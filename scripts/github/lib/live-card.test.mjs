@@ -61,7 +61,7 @@ test('LV2: null, a git tree and an empty value are no card; each value that star
 
 test('LV3: a card one character over the limit is refused and leaves no file; one at the limit is saved whole', () => {
   const dir = folder();
-  assert.throws(() => save(dir, { text: 'x'.repeat(MAX_CARD + 1) }), /limit is 1600: it was not saved and not cut/);
+  assert.throws(() => save(dir, { text: 'x'.repeat(MAX_CARD + 1) }), /limit is 1800: it was not saved and not cut/);
   assert.equal(existsSync(dir), false);
   const row = save(dir, { text: 'x'.repeat(MAX_CARD) });
   assert.equal(readFileSync(fileOf(dir, row, '.txt'), 'utf8').length, MAX_CARD);

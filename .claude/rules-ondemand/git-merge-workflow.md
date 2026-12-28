@@ -13,7 +13,7 @@ Best-practice flow for merging a feature branch into `main` (fork workflow) plus
    - `git rev-list --left-right --count fork/main...HEAD` → *behind ahead*. `behind 0` = conflict-free / fast-forwardable.
    - **Working-tree churn is orthogonal to a PR merge** — the merge uses committed history, not your working tree. Uncommitted files never block or contaminate a PR merge.
    - PR mergeability: `gh api repos/<O>/<R>/pulls/<N>` → look for `mergeable_state=clean`.
-   - CI/checks + the bot review (Greptile). No CI configured here → *your* local test suites + `/review` ARE the gate.
+   - CI/checks + the review that Dave picked for the PR (CCv3: `review-status.mjs` says READY; an app repo has no review bot). No CI in the repo → *your* local test suites + `/review` ARE the gate.
 2. **Sync.** If `behind > 0`, integrate `main` into your branch FIRST (merge or rebase) so conflicts surface locally, not inside the merge.
 3. **Choose the strategy.**
    - **merge-commit** (`--merge`): keeps all commits + adds a merge commit marking the feature boundary. Best when the commits are well-structured/conventional and the granular history has audit value.

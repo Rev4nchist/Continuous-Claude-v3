@@ -145,7 +145,7 @@ function labelBots(labels) {
 
 /**
  * The reviewer rule of a repo that is not the CCv3 repo (lane app-pr-ready-land, seat ruling 2026-11-30). 'none' only when the CCv3
- * checkout's review-router.config.json lists the repo in appRepos with the literal reviewers value "none" (Dave's tap records it).
+ * checkout's review-router.config.json lists the repo in appRepos with the literal reviewers value "none" (every new app: Dave, 2026-12-27).
  * Everything else is 'greptile', the rule every PR had: no config, a bad shape, another value, two spellings of the repo, the CCv3 repo.
  */
 export function appReviewersOf(config, repoName) {
