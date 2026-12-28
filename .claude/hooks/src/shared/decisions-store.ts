@@ -20,6 +20,8 @@ export interface Offer extends Triple {
 
 export const MAX_REASKS: number = store.MAX_REASKS;
 export const offerList: () => Offer[] = store.offerList;
+/** True when the store file is there and cannot be read: an empty offerList then says nothing. */
+export const storeBusy: () => boolean = store.storeBusy;
 export const offerWrite: (a: Triple & { spec: object; tree?: string | null; cwd?: string }) => { ok: true; nonce: string } | { ok: false; reason: string } = store.offerWrite;
 export const decisionRead:(t: Triple) => { label: string; at: string } | null = store.decisionRead;
 /** The audit facts for the decision log: the recording session's label and the lane ids it holds (null = unknown, [] = holds none). */
@@ -29,7 +31,7 @@ export interface TapAudit { session?: string | null; lane?: string[] | null }
  * The store also appends one line to the decision log (card decision-append-log). A good append leaves the result `{ ok: true }`; a failed one is `{ ok: true, log: { ok: false, reason } }`: the tap is recorded all the same (fail open).
  * `session` is the FULL id of the recording session; the store keeps it as `sessionId` on the row (design counsel T1: the accept script of a T3 brief checks it).
  */
-export const decisionRecord: (t: Triple & { label: string; entry?: string | null; audit?: TapAudit; session?: string | null }) => { ok: true; log?: { ok: false; reason: string } } | { ok: false; reason: string } = store.decisionRecord;
+export const decisionRecord: (t: Triple & { label: string; entry?: string | null; audit?: TapAudit; session?: string | null; nonce?: string }) => { ok: true; log?: { ok: false; reason: string } } | { ok: false; reason: string } = store.decisionRecord;
 /** The stamp of a stored decision: the tap time and the entry point it was recorded under (null when the row has none). */
 export interface DecisionStamp { label: string; at: string; tapAt: string | null; entry: string | null }
 /** The label, the row time and the stamp of a decision, or null. */

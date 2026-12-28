@@ -579,16 +579,37 @@ ${key}
 ${String(head).toLowerCase()}`;
 var isText = (v) => typeof v === "string" && v !== "";
 var isPlain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-function readStore(file) {
-  try {
-    const s = JSON.parse(readFileSync2(file, "utf8"));
-    if (!isPlain(s)) return empty();
-    const store = { ...empty(), ...s };
-    return [store.offers, store.decisions, store.misses].every(isPlain) ? store : empty();
-  } catch {
-    return empty();
+var READ_TRIES = 3;
+var READ_WAIT_MS = 40;
+var sleepSync2 = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function readText(file) {
+  for (let n = 1; ; n += 1) {
+    try {
+      return readFileSync2(file, "utf8");
+    } catch (err) {
+      if (err?.code === "ENOENT") return null;
+      if (n >= READ_TRIES) throw err;
+    }
+    sleepSync2(READ_WAIT_MS * n);
   }
 }
+function readStoreStrict(file) {
+  let text;
+  try {
+    text = readText(file);
+  } catch {
+    return { unreadable: "read" };
+  }
+  if (text === null) return { store: empty() };
+  try {
+    const s = JSON.parse(text);
+    const store = isPlain(s) ? { ...empty(), ...s } : null;
+    return store && [store.offers, store.decisions, store.misses].every(isPlain) ? { store } : { unreadable: "text" };
+  } catch {
+    return { unreadable: "text" };
+  }
+}
+var readStore = (file) => readStoreStrict(file).store ?? empty();
 function writeStore(file, store) {
   const tmp = `${file}.${process.pid}.${randomUUID2()}.tmp`;
   const text = `${JSON.stringify(store, null, 2)}
@@ -617,32 +638,18 @@ function prune(store, now) {
     if (Object.keys(store.carries).length === 0) delete store.carries;
   }
 }
-function readStoreStrict(file) {
-  let text;
-  try {
-    text = readFileSync2(file, "utf8");
-  } catch (err) {
-    return err?.code === "ENOENT" ? { store: empty() } : { unreadable: true };
-  }
-  try {
-    const s = JSON.parse(text);
-    if (!isPlain(s)) return { unreadable: true };
-    const store = { ...empty(), ...s };
-    return [store.offers, store.decisions, store.misses].every(isPlain) ? { store } : { unreadable: true };
-  } catch {
-    return { unreadable: true };
-  }
-}
+var refusedStore = (file, why) => ({
+  ok: false,
+  reason: "unreadable-store",
+  detail: why === "read" ? `the decision store ${file} could not be read (${READ_TRIES} tries), so nothing was written: another program may hold it, try again in a moment. When it stays so, the seat or Dave decides` : `the decision store ${file} exists but cannot be read or parsed: repair the file or move it aside; the seat or Dave decides`
+});
 function update(fn, { strict = false, lockWaitMs = null } = {}) {
   const file = decisionsPath();
   mkdirSync(path2.dirname(file), { recursive: true });
   const locked = withLock(file, lockWaitMs ? { lockWaitMs } : {}, () => {
-    let store;
-    if (strict) {
-      const read = readStoreStrict(file);
-      if (read.unreadable) return { ok: false, reason: "unreadable-store", detail: `the decision store ${file} exists but cannot be read or parsed: repair the file or move it aside; the seat or Dave decides` };
-      store = read.store;
-    } else store = readStore(file);
+    const read = readStoreStrict(file);
+    if (read.unreadable === "read" || read.unreadable && strict) return refusedStore(file, read.unreadable);
+    const store = read.store ?? empty();
     prune(store, Date.now());
     const out = fn(store);
     writeStore(file, store);
@@ -650,13 +657,14 @@ function update(fn, { strict = false, lockWaitMs = null } = {}) {
   });
   return locked;
 }
-function decisionRecord({ step, key, head, label, entry, audit, session }) {
+function decisionRecord({ step, key, head, label, entry, audit, session, nonce }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: "no-open-offer" };
   let logged = { ok: true };
   const result = update((store) => {
     const id = idOf({ step, key, head });
     const offer = store.offers[id];
     if (!offer || offer.open !== true) return { ok: false, reason: "no-open-offer" };
+    if (nonce !== void 0 && offer.nonce !== nonce) return { ok: false, reason: "question-changed" };
     if (typeof label !== "string" || !offer.labels.includes(label)) return { ok: false, reason: "no-match" };
     const at = (/* @__PURE__ */ new Date()).toISOString();
     const headLower = String(head).toLowerCase();
@@ -702,10 +710,12 @@ var CARRY_MAX_AGE_MS = 24 * 3600 * 1e3;
 function offerList() {
   return Object.values(readStore(decisionsPath()).offers).filter((o) => o?.open === true);
 }
+var storeBusy = () => readStoreStrict(decisionsPath()).unreadable === "read";
 
 // src/shared/decisions-store.ts
 var MAX_REASKS2 = MAX_REASKS;
 var offerList2 = offerList;
+var storeBusy2 = storeBusy;
 var decisionRecord2 = decisionRecord;
 var missCount2 = missCount;
 var missBump2 = missBump;
@@ -799,10 +809,17 @@ function noteFor(q, answers, offers, getAudit, sessionId) {
   const o = hits[0];
   const answer = answers[q.question];
   if (!isText2(answer) || !o.labels.includes(answer)) return missText(o);
-  const r = decisionRecord2({ step: o.step, key: o.key, head: o.head, label: answer, entry: process.env.CLAUDE_CODE_ENTRYPOINT ?? null, audit: getAudit(), session: sessionId === "" ? null : sessionId });
+  let r;
+  try {
+    r = decisionRecord2({ step: o.step, key: o.key, head: o.head, label: answer, entry: process.env.CLAUDE_CODE_ENTRYPOINT ?? null, audit: getAudit(), session: sessionId === "" ? null : sessionId, nonce: o.nonce });
+  } catch (err) {
+    return `Not recorded: the tap could not be saved (${String(err?.message ?? err).split("\n")[0]}). Ask the same question again.`;
+  }
   if (r.ok) return `Recorded "${answer}" for the ${o.step} question (${o.key}).${r.log?.ok === false ? ` The decision log was NOT written (${r.log.reason}): the tap is recorded, the audit line is missing. Tell Dave.` : ""}`;
-  return r.reason === "lock" ? `Not recorded: the decision store was busy. Ask the same question again.` : null;
+  if (r.reason === "question-changed") return `Not recorded: the ${o.step} question changed while Dave answered it (${o.key}). ${engineOwned(o) ? `Call pr_checkpoint with pr: ${prOf(o)}` : "Run the script again"} and ask the question that it returns.`;
+  return r.reason === "lock" || r.reason === "unreadable-store" ? `Not recorded: the decision store was busy. Ask the same question again.` : null;
 }
+var STORE_BUSY = "Not recorded: the decision store could not be read. When a script gave you this question, ask it again, word for word.";
 function handle(raw, getAuditFor = (id) => auditFacts(process.env, void 0, id)) {
   try {
     const input = JSON.parse(raw.trim() || "{}");
@@ -813,7 +830,8 @@ function handle(raw, getAuditFor = (id) => auditFacts(process.env, void 0, id)) 
     const questions = Array.isArray(asked) ? asked : [];
     const answers = parseAnswers(input.tool_response, questions);
     const offers = offerList2();
-    const notes = questions.map((q) => noteFor(q, answers, offers, getAudit, sessionId)).filter(isText2);
+    const busy = offers.length === 0 && questions.length > 0 && storeBusy2();
+    const notes = busy ? [STORE_BUSY] : questions.map((q) => noteFor(q, answers, offers, getAudit, sessionId)).filter(isText2);
     if (notes.length === 0) return "{}";
     return JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: notes.join("\n") } });
   } catch {
