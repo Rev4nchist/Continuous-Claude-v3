@@ -133,7 +133,7 @@ function withTranscript(fill, then) {
     try { fill((line) => writeSync(fd, `${line}\n`)); } finally { closeSync(fd); }
     return then(home);
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 /** The mark of one call at one time. */
@@ -158,8 +158,9 @@ test('H12: marks and results in many read blocks do not keep those blocks in mem
     const code = `import { cancelledSince } from ${JSON.stringify(new URL('./cancelled-hooks.mjs', import.meta.url).href)};
       const rows = cancelledSince(${JSON.stringify(home)}, ${now - 3_600_000}, []);
       console.log(rows.length, rows.filter((r) => r.ran === true).length);`;
-    const { NODE_OPTIONS: _, ...env } = process.env;
-    const r = spawnSync(process.execPath, ['--max-old-space-size=64', '--input-type=module', '-e', code], { encoding: 'utf8', env, windowsHide: true });
+    // Only what a node start needs: no key of the caller, and no NODE_OPTIONS that sets another heap.
+    const env = Object.fromEntries(['PATH', 'SystemRoot', 'TEMP', 'TMP'].flatMap((k) => (process.env[k] === undefined ? [] : [[k, process.env[k]]])));
+    const r = spawnSync(process.execPath, ['--max-old-space-size=64', '--input-type=module', '-e', code], { encoding: 'utf8', env, timeout: 60_000, windowsHide: true });
     assert.equal(r.status, 0, `exit ${r.status} ${r.signal ?? ''} ${/heap out of memory/.exec(r.stderr)?.[0] ?? r.stderr.slice(0, 300)}`);
     assert.equal(r.stdout.trim(), `${calls} ${calls}`, 'every mark, each with its result');
   });
