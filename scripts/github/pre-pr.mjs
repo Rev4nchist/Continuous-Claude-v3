@@ -1696,9 +1696,11 @@ const dayOf = (now) => `${now.getFullYear()}-${String(now.getMonth() + 1).padSta
 const clockOf = (now) => [now.getHours(), now.getMinutes(), now.getSeconds()].map((n) => String(n).padStart(2, '0')).join('');
 const rel = (root, p) => path.relative(root, p).replace(/\\/g, '/');
 
+/** The counter of a branch: { branch, runs }. Only a file that is not there is an empty one. Any other read error is thrown: a counter that cannot be read says nothing about the paid runs. */
 function readCounter(file, branch) {
-  if (!existsSync(file)) return { branch, runs: [] };
-  const doc = JSON.parse(readFileSync(file, 'utf8'));
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch (err) { if (err?.code === 'ENOENT') return { branch, runs: [] }; throw err; }
+  const doc = JSON.parse(text);
   if (!doc || !Array.isArray(doc.runs)) throw new Error('shape');
   return doc;
 }
@@ -2032,20 +2034,37 @@ export function countedRuns(rows) {
 
 /** Mark the counter row of this run (same head and time) gateFailed. Returns false when there is no such row. Only that row changes. */
 export function markGateFailed(counterFile, { head, at }) {
-  const doc = readCounter(counterFile, '');
-  const row = doc.runs.find((r) => r.head === head && r.at === at);
-  if (!row) return false;
-  row.gateFailed = true;
-  writeFileSync(counterFile, JSON.stringify(doc, null, 2));
-  return true;
+  return underCounterLock(counterFile, () => {
+    const doc = readCounter(counterFile, '');
+    const row = doc.runs.find((r) => r.head === head && r.at === at);
+    if (!row) return false;
+    row.gateFailed = true;
+    writeFileSync(counterFile, JSON.stringify(doc, null, 2));
+    return true;
+  });
+}
+
+/**
+ * Runs `fn` (one read, change and write of the counter) under the file lock of the counter, so two runs that write at the same time lose no change (counsel T3 of the one-tap
+ * switch). It is not the run lock of acquireLock: a run holds that one for its whole review, and this one for some milliseconds. A lock that stays held is a write that failed: it throws.
+ * The lock of a process that is gone counts as dead after COUNTER_STALE_MS, inside the wait of 5 seconds. With the limit of 30 seconds a run that died lost the write of the next one.
+ */
+const COUNTER_STALE_MS = 2000;
+function underCounterLock(file, fn) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  let value;
+  const got = withLock(file, { lockStaleMs: COUNTER_STALE_MS }, () => { value = fn(); return { ok: true }; });
+  if (got.ok !== true) throw new Error(`the run counter was not written: ${got.detail}`);
+  return value;
 }
 
 /** Change the counter from its CURRENT text: read, let `change` edit the document, write. The caller names the one row it changes. */
 function updateCounter(file, branch, change) {
-  const doc = readCounter(file, branch);
-  change(doc);
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(doc, null, 2));
+  underCounterLock(file, () => {
+    const doc = readCounter(file, branch);
+    change(doc);
+    writeFileSync(file, JSON.stringify(doc, null, 2));
+  });
 }
 
 /** An empty or half-written lock younger than this may still be in its writer's hands (wx creates, then writes). */
@@ -2056,12 +2075,39 @@ const pidAlive = (pid) => {
 };
 
 /**
- * Takes the run lock: a file made with flag wx that holds { pid, head, at }. { ok: true } when it is ours. { ok: false, pid, head }
- * when a live process holds it. A lock is stale, and replaced, when its pid is not alive, its body cannot be read, or it is older than
- * `staleMs` (pids are reused on Windows, so a live pid alone does not prove the run is still going).
+ * What stands at the path of the run lock: 'gone', 'dead', or { pid, head } of its holder (both null while its body is not written yet). A lock is dead when its pid is not alive, its
+ * body cannot be read, or it is older than `staleMs` (pids are reused on Windows, so a live pid alone does not prove the run is still going).
+ */
+function lockState(file, { nowMs, staleMs, stat }) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch (err) {
+    if (err.code === 'ENOENT') return 'gone'; // the holder just released it
+    throw err; // another read error: never remove a lock we cannot read
+  }
+  let held = null;
+  try { held = JSON.parse(text); } catch { held = null; }
+  if (!held) {
+    // Empty or half-written: wx creates the file before its body is written. It is dead only when it is old enough that no live writer can
+    // still be between those two steps (LOCK_GRACE_MS), else it is held.
+    let mtimeMs;
+    try { mtimeMs = stat(file).mtimeMs; } catch (err) {
+      if (err.code === 'ENOENT') return 'gone'; // the next create can win (L6)
+      throw err; // another stat error: never guess the lock's age
+    }
+    return Date.now() - mtimeMs < LOCK_GRACE_MS ? { pid: null, head: null } : 'dead';
+  }
+  const age = nowMs - Date.parse(held.at);
+  return Number.isInteger(held.pid) && pidAlive(held.pid) && !(age > staleMs) ? { pid: held.pid, head: held.head } : 'dead';
+}
+
+/**
+ * Takes the run lock: a file made with flag wx that holds { pid, head, at }. { ok: true } when it is ours. { ok: false, pid, head } when a live process holds it.
+ * A dead lock (lockState) is removed under its own short lock, and it is judged again there: two runs can find the same dead lock, and the slower one must not remove the new lock of
+ * the faster one (counsel T3 of the one-tap switch: both runs then had the lock). Only this step removes a lock of another run (releaseLock removes the own one), so the wx create picks one winner.
  */
 export function acquireLock(file, info, { nowMs, staleMs, stat = statSync }) {
   mkdirSync(path.dirname(file), { recursive: true });
+  const look = () => lockState(file, { nowMs, staleMs, stat });
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       writeFileSync(file, JSON.stringify(info), { flag: 'wx' });
@@ -2069,30 +2115,20 @@ export function acquireLock(file, info, { nowMs, staleMs, stat = statSync }) {
     } catch (err) {
       if (err.code !== 'EEXIST') throw err;
     }
-    let held = null;
-    let text;
-    try { text = readFileSync(file, 'utf8'); } catch (err) {
-      if (err.code === 'ENOENT') continue; // the holder just released it: try again
-      throw err; // another read error: never remove a lock we cannot read
-    }
-    try { held = JSON.parse(text); } catch { held = null; }
-    if (!held) {
-      // Empty or half-written: wx creates the file before its body is written. Remove it only when it is old enough
-      // that no live writer can still be between those two steps (LOCK_GRACE_MS), else report it as held.
-      let mtimeMs;
-      try { mtimeMs = stat(file).mtimeMs; } catch (err) {
-        if (err.code === 'ENOENT') continue; // the holder just released it: the next create can win (L6)
-        throw err; // another stat error: never guess the lock's age
-      }
-      if (Date.now() - mtimeMs < LOCK_GRACE_MS) return { ok: false, pid: null, head: null };
-      rmSync(file, { force: true });
-      continue;
-    }
-    const age = nowMs - Date.parse(held.at);
-    if (Number.isInteger(held.pid) && pidAlive(held.pid) && !(age > staleMs)) return { ok: false, pid: held.pid, head: held.head };
-    rmSync(file, { force: true });
+    const state = look();
+    if (state === 'gone') continue;
+    if (state !== 'dead') return { ok: false, ...state };
+    withLock(`${file}.takeover`, {}, () => { if (look() === 'dead') rmSync(file, { force: true }); });
   }
   return { ok: false, pid: null, head: null };
+}
+
+/**
+ * Removes the run lock of `info`, and only that one. A run that went on longer than `staleMs` (a PC that slept) lost its lock to another run, and that one still needs it. A lock that
+ * cannot be read stays: the next run judges it (lockState).
+ */
+function releaseLock(file, info) {
+  try { if (readFileSync(file, 'utf8') === JSON.stringify(info)) rmSync(file, { force: true }); } catch { /* it is gone, or it cannot be read */ }
 }
 
 /**
@@ -2389,12 +2425,13 @@ async function codeRabbitStep({ root, branch, head, base, now, runner, skip, tim
   const pin = baseCommit === undefined ? resolveBaseCommit(makeGit(root), base) : baseCommit;
   if (!COMMIT_ID.test(pin ?? '')) return result('coderabbit', 'FAIL', `no pinned base commit (${pin || 'none'}): the CLI reads a pinned diff, so no CLI review starts without one`);
   const paths = crPaths(root, branch, base);
-  const lock = acquireLock(paths.lock, { pid: process.pid, head, at: now.toISOString() }, { nowMs: now.getTime(), staleMs: timeoutMs + 10 * MIN });
+  const mine = { pid: process.pid, head, at: now.toISOString() };
+  const lock = acquireLock(paths.lock, mine, { nowMs: now.getTime(), staleMs: timeoutMs + 10 * MIN });
   if (!lock.ok) return result('coderabbit', 'FAIL', `a CodeRabbit run is in progress (pid ${lock.pid ?? 'unknown'}${lock.head ? `, head ${String(lock.head).slice(0, 7)}` : ''}) on ${branch}: wait for it, then run pre-pr.mjs again. If no run is going, delete the lock file ${paths.lock}`);
   try {
     return await reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit: pin, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps, early, mainFetched });
   } finally {
-    rmSync(paths.lock, { force: true });
+    releaseLock(paths.lock, mine);
   }
 }
 
@@ -2411,9 +2448,10 @@ export function markEarlyGateFail(counterFile, branch, gate, lockFile = null) {
   try {
     if (!readCounter(counterFile, branch).runs.some((r) => r.early === true)) return;
     const t = new Date();
-    const lock = lockFile ? acquireLock(lockFile, { pid: process.pid, at: t.toISOString() }, { nowMs: t.getTime(), staleMs: 40 * MIN }) : null;
+    const mine = { pid: process.pid, at: t.toISOString() };
+    const lock = lockFile ? acquireLock(lockFile, mine, { nowMs: t.getTime(), staleMs: 40 * MIN }) : null;
     if (lock && !lock.ok) return; // another run holds the counter: the mark is information only, so it is dropped, never raced
-    try { updateCounter(counterFile, branch, (doc) => { for (const row of doc.runs) if (row.early === true) row.failedGate = gate; }); } finally { if (lock?.ok) rmSync(lockFile, { force: true }); }
+    try { updateCounter(counterFile, branch, (doc) => { for (const row of doc.runs) if (row.early === true) row.failedGate = gate; }); } finally { if (lock?.ok) releaseLock(lockFile, mine); }
   } catch { /* a counter that cannot be written never stops the run */ }
 }
 
@@ -2830,8 +2868,9 @@ function markRunGateFailed(root, branch, base, head, at, staleMs) {
   try {
     const paths = crPaths(root, branch, base);
     const t = new Date(); // the lock holds the present time: the start time of this run could be older than the stale limit, and another run would replace the lock
-    const lock = acquireLock(paths.lock, { pid: process.pid, head, at: t.toISOString() }, { nowMs: t.getTime(), staleMs });
-    try { markGateFailed(paths.counter, { head, at }); } finally { if (lock.ok) rmSync(paths.lock, { force: true }); }
+    const mine = { pid: process.pid, head, at: t.toISOString() };
+    const lock = acquireLock(paths.lock, mine, { nowMs: t.getTime(), staleMs });
+    try { markGateFailed(paths.counter, { head, at }); } finally { if (lock.ok) releaseLock(paths.lock, mine); }
   } catch { /* the row stays a normal slot */ }
 }
 

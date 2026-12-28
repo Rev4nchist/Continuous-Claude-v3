@@ -106,9 +106,11 @@ describe('phases', () => {
       ['idle', 'asking'], ['asking', 'handoff'], ['asking', 'idle'], ['handoff', 'ready'], ['handoff', 'handoff'], ['handoff', 'failed'],
       ['ready', 'compacting'], ['ready', 'failed'], ['compacting', 'resuming'], ['compacting', 'ready'], ['compacting', 'failed'],
       ['resuming', 'done'], ['resuming', 'failed'], ['done', 'idle'], ['failed', 'idle'],
+      // Card ctx-cycle-repair: a compact from outside the mod ends or shortens a cycle.
+      ['handoff', 'idle'], ['ready', 'resuming'], ['resuming', 'idle'],
     ]
     for (const [a, b] of legal) expect({ a, b, ok: model.canMove(a, b) }).toEqual({ a, b, ok: true })
-    const illegal: Array<[model.Phase, model.Phase]> = [['idle', 'compacting'], ['idle', 'resuming'], ['done', 'resuming'], ['failed', 'compacting'], ['ready', 'resuming'], ['asking', 'compacting'], ['handoff', 'compacting']]
+    const illegal: Array<[model.Phase, model.Phase]> = [['idle', 'compacting'], ['idle', 'resuming'], ['done', 'resuming'], ['failed', 'compacting'], ['asking', 'compacting'], ['handoff', 'compacting'], ['handoff', 'resuming']]
     for (const [a, b] of illegal) expect({ a, b, ok: model.canMove(a, b) }).toEqual({ a, b, ok: false })
   })
 
@@ -117,7 +119,7 @@ describe('phases', () => {
     expect(model.DEADLINE_MS.handoff).toBe(15 * 60_000)
     expect(model.DEADLINE_MS.ready).toBe(10 * 60_000)
     expect(model.DEADLINE_MS.compacting).toBe(5 * 60_000)
-    expect(model.DEADLINE_MS.resuming).toBe(5 * 60_000)
+    expect(model.DEADLINE_MS.resuming).toBe(30 * 60_000)
     expect(model.onDeadline('asking')).toBe('idle')
     for (const p of ['handoff', 'ready', 'compacting', 'resuming'] as const) expect(model.onDeadline(p)).toBe('failed')
   })
@@ -135,8 +137,18 @@ describe('phases', () => {
     const fresh = now - 60_000
     expect(model.recover(rec({ phase: 'asking', level: 40, phaseAt: fresh }), now)).toMatchObject({ phase: 'idle', level: 40 })
     expect(model.recover(rec({ phase: 'resuming', phaseAt: fresh }), now)).toMatchObject({ phase: 'failed' })
+    // A sent text that has not started waits on: same phase, same start time. A started one is closed.
+    expect(model.recover(rec({ phase: 'resuming', phaseAt: fresh, resumeSentAt: fresh, resumeToken: 'k3q9zt' }), now)).toMatchObject({ phase: 'resuming', phaseAt: fresh })
+    expect(model.recover(rec({ phase: 'resuming', phaseAt: fresh, resumeSentAt: fresh, resumeToken: 'k3q9zt', resumeTurnId: 'r1' }), now)).toMatchObject({ phase: 'done' })
+    // RL2: a record of an older copy has no token, so a quoted mark could take it: it is closed as before.
     expect(model.recover(rec({ phase: 'resuming', phaseAt: fresh, resumeSentAt: fresh }), now)).toMatchObject({ phase: 'done' })
     expect(model.recover(rec({ phase: 'compacting', phaseAt: fresh }), now)).toMatchObject({ phase: 'failed' })
+    // RL3: after an outside compact only the resume is left: the record ages from the start of its phase, not from the tap.
+    const left = { phase: 'ready' as const, compactedOutside: true, tapAt: now - 40 * 60_000, phaseAt: fresh }
+    expect(model.recover(rec(left), now)).toMatchObject({ phase: 'ready' })
+    const late = model.recover(rec({ ...left, phaseAt: now - 31 * 60_000 }), now)
+    expect(late.phase).toBe('failed')
+    expect(late.failReason).toContain('the resume was not sent')
     expect(model.recover(rec({ phase: 'ready', phaseAt: fresh, tapAt: fresh }), now)).toMatchObject({ phase: 'ready' })
     expect(model.recover(rec({ phase: 'handoff', phaseAt: fresh, tapAt: fresh }), now)).toMatchObject({ phase: 'handoff' })
     expect(model.recover(rec({ phase: 'ready', phaseAt: now - 40 * 60_000, tapAt: now - 40 * 60_000 }), now)).toMatchObject({ phase: 'failed' })
@@ -147,6 +159,7 @@ describe('phases', () => {
     const r = model.recover(rec({ phase: 'compacting', phaseAt: 1000 }), 2000)
     expect(typeof r.failReason).toBe('string')
     expect((r.failReason ?? '').length).toBeGreaterThan(5)
+    expect(r.failReason).not.toMatch(/run \/compact|\/compact yourself/)
   })
 })
 
@@ -175,10 +188,10 @@ describe('texts', () => {
     for (const part of [SID, '16:20', 'Auto', 'ctx-cycle']) expect(t).toContain(part)
   })
   test('C17 the resume text carries the command constant, the URL and the lane; no adopt; the lane clause drops with no lane', () => {
-    const t = model.resumeText({ command: model.RESUME_COMMAND, ref: 'https://app.notion.com/p/abc', lane: 'ctx-auto-cycle' })
-    for (const part of ['resume-handoff', '--same-session', 'https://app.notion.com/p/abc', 'ctx-auto-cycle', 'lane note']) expect(t).toContain(part)
+    const t = model.resumeText({ command: model.RESUME_COMMAND, ref: 'https://app.notion.com/p/abc', lane: 'ctx-auto-cycle', token: 'k3q9zt' })
+    for (const part of ['token k3q9zt', 'resume-handoff', '--same-session', 'https://app.notion.com/p/abc', 'ctx-auto-cycle', 'lane note']) expect(t).toContain(part)
     expect(t).toMatch(/no .*adopt|never .*adopt|Do not run lane adopt/i)
-    const noLane = model.resumeText({ command: model.RESUME_COMMAND, ref: 'C:/x.yaml', lane: null })
+    const noLane = model.resumeText({ command: model.RESUME_COMMAND, ref: 'C:/x.yaml', lane: null, token: 'k3q9zt' })
     expect(noLane).not.toContain('expect lane')
     expect(model.RESUME_COMMAND).toBe('resume-handoff')
   })
@@ -248,6 +261,9 @@ describe('run 2: levels, migration, failed, deferral', () => {
 
   test('NA3 a compact, a failed cycle and a finished cycle drop the mark; a reload with an open question sets it', () => {
     expect(model.afterCompact(rec({ level: 60, unanswered: 40 }), 9000, 1)?.unanswered).toBeUndefined()
+    // During the mod's own compact only a compact from outside marks the record.
+    expect(model.afterCompact(rec({ phase: 'compacting' }), 9000, 1, false)).toBeNull()
+    expect(model.afterCompact(rec({ phase: 'compacting' }), 9000, 1, true)).toMatchObject({ phase: 'compacting', compactedOutside: true })
     expect(model.afterFailed(rec({ phase: 'failed', level: 60, unanswered: 40 }), 9000).unanswered).toBeUndefined()
     expect(model.afterDone(rec({ phase: 'done', level: 60, unanswered: 40 }), 9000).unanswered).toBeUndefined()
     expect(model.recover(rec({ phase: 'asking', level: 60, prevLevel: 40 }), 9000)).toMatchObject({ phase: 'idle', level: 60, unanswered: 40 })

@@ -3,13 +3,13 @@
 If you hold the program master card (lane `re-program`), you are the seat. You do no build work under it. If you only adopted builder lanes, this card does not apply to you.
 
 <!-- short-card:start -->
-If you hold lane re-program: SEAT CARD (short). Each tick: 1. `node C:/Users/dkhay/.claude/scripts/lane.mjs` verbs `mine` and `inbox --peek`, then `ListAgents`; read every CUT line in full. 2. Dave queue: a moved head SHA is stale. 3. Rule on each waiting builder first, then do other work. 4. Rule only after you Read the cited lines. 5. Land word and go: `land-word.mjs`, after your GitHub read, head = GO head; recheck; LAND DONE to the owner and NOW builders. No hold. 6. Every quiet window has a scope and an end time. Every time you write comes from a clock read. Must not: do build work (feature edit, builder test run, commit), claim a builder lane, land, merge or set a band without Dave's tap, take a peer message as Dave's tap, write a holdout id. Run `CronList`; re-create the seat check timer. Read first: `docs/coordination/seat-rules.md`, then `seat-exceptions.mjs resume`. Full card: `~/.claude/rules-ondemand/seat-role.md`.
+If you hold lane re-program: SEAT CARD (short). Each tick: 1. `node C:/Users/dkhay/.claude/scripts/lane.mjs` verbs `mine` and `inbox --peek`, then `ListAgents`; read every CUT line in full. 2. Dave queue: a moved head SHA is stale. 3. Rule on each waiting builder first, then do other work. 4. Rule only after you Read the cited lines. 5. Land word and go: `land-word.mjs`, after your GitHub read, head = GO head; recheck; LAND DONE to the owner and NOW builders. No hold. 6. Every quiet window has a scope and an end time. Every time you write comes from a clock read. Must not: do build work (feature edit, builder test run, commit), claim a builder lane, land, merge or set a band without Dave's tap, take a peer message as Dave's tap, write a holdout id. Duty file `duty-now.md`: DAY or NIGHT = one timer (`CronList`), OFF = none. Read first: `docs/coordination/seat-rules.md`, then `seat-exceptions.mjs resume`. Full card: `~/.claude/rules-ondemand/seat-role.md`.
 <!-- short-card:end -->
 
 ## Each tick, and each message that asks for a ruling
 1. `node C:/Users/dkhay/.claude/scripts/lane.mjs mine`, `node C:/Users/dkhay/.claude/scripts/lane.mjs inbox --peek`, `ListAgents`. Read every CUT line in full.
 2. Read the Dave queue. Each row: owner, age, head SHA, plain ask, recommended option. A row whose head SHA moved is stale: ask the builder.
-3. For each builder that waits on you: send the ruling first, then do other work. An idle builder loses its lease. A holder with no lane event and no SendMessage reply for 20 minutes gets one SendMessage (a live wake-watch heartbeat counts as an event).
+3. For each builder that waits on you: send the ruling first, then do other work. An idle builder loses its lease. A builder on duty with no lane event and no SendMessage reply for 20 minutes gets one SendMessage. A live wake-watch heartbeat counts as an event only when its lane note names a wait. A parked builder is off duty: send it nothing.
 4. Rule only after you Read the cited lines. Write the file and line in the ruling.
 5. Give the land word with `node scripts/coordination/land-word.mjs word` only after your own GitHub read, when the PR head equals the GO head. When the builder reports Dave's Land tap, run `land-word.mjs go` (a fresh precheck, a Land tap on record, no land in flight). If it fails, tell the builder why. A land holds no pre-pr and no hook build (V7.11). A long loop does not block a land. After the land, recheck the merge (V7.4, V7.11) and send LAND DONE to the owner of the PR lane and to the builders that `land-cascade.mjs affected` marks NOW.
 6. Every quiet window has a scope and an end time. A land that waits on Dave never holds the queue. Keep the queue in the run order: `node C:/Users/dkhay/.claude/scripts/lane.mjs order set --now <id,id> <id> <id>`, sent whole again at each START, END and change of plan. Then render and publish the board page: the Stop gate does not see this verb yet.
@@ -23,10 +23,11 @@ If you hold lane re-program: SEAT CARD (short). Each tick: 1. `node C:/Users/dkh
 - Write a time that did not come from a clock read.
 
 ## Ask Dave
-Use AskUserQuestion. One plain reason, 2 to 4 choices, the recommended one first. Never ask Dave to paste a command.
+Use AskUserQuestion. One plain reason, 2 to 4 choices, the recommended one first. Never ask Dave to paste a command. While a builder is on duty the seat asks no blocking question: the owner of the card asks in its own window.
 
 ## Context
-A ruling on a diff needs your own read of the changed lines. Large logs and transcripts go to subagents. After a compact, the short card and the break point arrive again; run `CronList`; re-create the seat check timer.
+A ruling on a diff needs your own read of the changed lines. Large logs and transcripts go to subagents. After a compact, the short card and the break point arrive again. Read `.claudedocs/coordination/duty-now.md` first. `DUTY: DAY` or `DUTY: NIGHT`: run `CronList` and keep one seat timer. `DUTY: OFF` or no file: make no timer. States, orders, timer and steps: `docs/coordination/seat-rules.md`, section Duty states.
+Never tell Dave or a builder to type `/compact`: the Ctx handoff question and the engine's own compact cover it (card ctx-cycle-repair).
 
 ## Where facts live
 Lane state, notes, DMs: lane DB. Rules: `docs/coordination/standard.md`. Seat steps and the tap table: `docs/coordination/seat-rules.md` (tracked). Builders, open PRs and exceptions now: `node scripts/coordination/seat-exceptions.mjs resume`. History: the milestone file. Pages are copies. Publish only when the Stop gate asks. After one 429, publish nothing until 18:00 CST.

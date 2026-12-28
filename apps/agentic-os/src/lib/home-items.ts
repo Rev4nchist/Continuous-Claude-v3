@@ -41,7 +41,10 @@ function cutWords(text: string): string {
   return `${head.trimEnd()}…`;
 }
 
-/** What every row needs: the text rules for one mask, and one way to make an item. */
+/**
+ * What every row needs: the text rules for one mask, and one way to make an item. `words_of` is null until a row names the one board whose words it holds.
+ * The question and the dialog of a session never do: a session of one project can ask about another one, and nothing here can prove that it does not.
+ */
 function rowMaker(sources: HomeSources, mask: Mask) {
   const orNull = (text: string | null): string | null => {
     // Masked twice: the redaction can join what stood apart.
@@ -66,7 +69,7 @@ function rowMaker(sources: HomeSources, mask: Mask) {
       const sentence = cutWords(text);
       const detail = [...(sentence === text ? [] : [text]), ...notes].join('\n');
       return {
-        id, kind, section, project: null, sentence, typed: false, since: isoOf(rest.sinceMs ?? null), since_at_least: false, certainty: 'sure', detail: detail || null,
+        id, kind, section, project: null, words_of: null, sentence, typed: false, since: isoOf(rest.sinceMs ?? null), since_at_least: false, certainty: 'sure', detail: detail || null,
         recommend: null, answer_in: null, when: null, condition: null, source: SOURCE_NAMES[source], source_at: read.ok ? isoOf(read.atMs) : null,
         opens: hidden ? null : { section, ref }, sinceMs: null, ...rest,
       };
@@ -115,10 +118,13 @@ const askRow = (ask: HomeAsk, old: boolean, notes: string[], make: Maker): Row =
 
 const isOldMark = (mark: HomeLaneAsk, nowMs: number): boolean => mark.sinceMs !== null && nowMs - mark.sinceMs > LANE_OLD_MS;
 /** Guessed: the rule reads the words of a note. */
-const markRow = (mark: HomeLaneAsk, old: boolean, make: Maker): Row => make.row({
-  ...make.idOf('lane', [mark.board, mark.lane], '/'), kind: old ? 'old' : 'question', section: 'lanes', source: 'laneAsks', text: `${make.write(mark.title)}: ${make.write(mark.ask)}`,
-  ref: `${mark.board}/${mark.lane}`, typed: true, project: make.write(mark.board), sinceMs: mark.sinceMs, since_at_least: mark.atLeast, certainty: 'guessed',
-});
+const markRow = (mark: HomeLaneAsk, old: boolean, make: Maker): Row => {
+  const board = make.write(mark.board);
+  return make.row({
+    ...make.idOf('lane', [mark.board, mark.lane], '/'), kind: old ? 'old' : 'question', section: 'lanes', source: 'laneAsks', text: `${make.write(mark.title)}: ${make.write(mark.ask)}`,
+    ref: `${mark.board}/${mark.lane}`, typed: true, project: board, words_of: board, sinceMs: mark.sinceMs, since_at_least: mark.atLeast, certainty: 'guessed',
+  });
+};
 
 // ---------------------------------------------------------------- pull requests and the list of the seat
 
@@ -148,9 +154,10 @@ function pullAndTypedRows(sources: HomeSources, make: Maker): Row[] {
 function mergeRow(pull: HomePull, typed: HomeTyped[], oldNotes: string[], { feedRepo }: HomeSources, make: Maker): Row {
   const number = make.numberOf(pull.pr);
   const name = make.orNull(pull.lane?.title ?? null) ?? make.orNull(pull.branch) ?? `Pull request ${number}`;
+  const board = make.orNull(FEED_BOARDS[feedRepo.toLowerCase()] ?? null);
   return make.row({
     id: `land:${number}`, kind: 'merge', section: 'pulls', source: 'pulls', text: `${name}: ready to merge`, notes: [...typed.map(({ text }) => make.write(text)), ...oldNotes],
-    ref: number, hidden: number !== String(pull.pr), project: FEED_BOARDS[feedRepo.toLowerCase()] ?? null,
+    ref: number, hidden: number !== String(pull.pr), project: board, words_of: typed.length === 0 && oldNotes.length === 0 ? board : null,
     recommend: make.orNull(typed.find(({ recommend }) => recommend !== null)?.recommend ?? null), condition: make.orNull(typed.find(({ condition }) => condition !== null)?.condition ?? null),
   });
 }
@@ -203,19 +210,23 @@ function isStall(stall: HomeStall, sources: HomeSources): boolean {
 
 function stallRow(stall: HomeStall, feedRepo: string, make: Maker): Row {
   const ofPull = stall.kind === 'ci-failed' || stall.kind === 'pr-green';
+  const board = make.orNull(ofPull ? (FEED_BOARDS[feedRepo.toLowerCase()] ?? null) : stall.board);
   return make.row({
     ...make.idOf(`stall:${stall.kind}`, [stall.subject]), kind: 'stall', section: ofPull ? 'pulls' : stall.kind === 'waits-on-seat' ? 'seat' : 'lanes', source: 'stalls',
     text: `${make.write(stall.subject)}: ${make.write(stall.sentence)}`, ref: ofPull ? pullNumber(stall) : null, sinceMs: stall.sinceMs, certainty: stall.certainty,
-    project: ofPull ? (FEED_BOARDS[feedRepo.toLowerCase()] ?? null) : null,
+    project: board, words_of: board,
   });
 }
 
 function otherRows(sources: HomeSources, make: Maker): Row[] {
   return [
-    ...valueOf(sources.reminders).map(({ board, lane, title, dueMs }) => make.row({
-      ...make.idOf('remind', [board, lane], '/'), kind: 'todo', section: 'lanes', source: 'reminders', text: `Reminder: ${make.write(title)}`, ref: `${board}/${lane}`,
-      project: make.write(board), sinceMs: dueMs, when: 'now',
-    })),
+    ...valueOf(sources.reminders).map(({ board, lane, title, dueMs }) => {
+      const project = make.write(board);
+      return make.row({
+        ...make.idOf('remind', [board, lane], '/'), kind: 'todo', section: 'lanes', source: 'reminders', text: `Reminder: ${make.write(title)}`, ref: `${board}/${lane}`,
+        project, words_of: project, sinceMs: dueMs, when: 'now',
+      });
+    }),
     ...valueOf(sources.stalls).filter((stall) => isStall(stall, sources)).map((stall) => stallRow(stall, sources.feedRepo, make)),
     ...valueOf(sources.finish).map(({ id, question, recommend }) => make.row({
       ...make.idOf('finish', [id]), kind: 'old', section: 'projects', source: 'finish', text: make.write(question), typed: true, recommend: make.orNull(recommend),
@@ -255,7 +266,7 @@ function finished(rows: Row[], mask: Mask): Map<HomeGroupKey, HomeItem[]> {
     let id = item.id;
     for (let n = 2; taken.has(id); n += 1) id = `${item.id}:${n}`;
     taken.add(id);
-    return { ...item, id };
+    return { ...item, id, words_of: id === item.id ? item.words_of : null };
   })]));
 }
 

@@ -8,6 +8,7 @@
 //   a decision is read for another head, key or step than the one it was recorded for                           -> D3
 //   decisionUse leaves the decision, so one tap pays twice                                                     -> D4
 //   the offer stays open after a record, so a second answer overwrites the first tap                           -> D5
+//   a tap on a question that was replaced meanwhile counts for the new question                                -> D23
 //   a new offer keeps an old decision (no fresh tap), or resets the miss counter (the 2 re-asks never end)     -> D6
 //   the miss counter stops at the wrong count, or survives a record                                            -> D7
 //   two processes write at once and one update is lost                                                         -> D8
@@ -20,7 +21,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -94,6 +96,22 @@ test('D5: a record closes the offer, so a second answer cannot replace the first
   assert.equal(d.decisionRecord({ ...triple(), label: 'Land now (Recommended)' }).ok, true);
   assert.equal(d.decisionRecord({ ...triple(), label: 'Keep open' }).ok, false);
   assert.equal(d.decisionRead(triple()).label, 'Land now (Recommended)');
+});
+
+test('D23: a tap that names the question it answers is refused when another question took its place, and the new question stays open; with no name the tap records as before', async () => {
+  fresh();
+  const d = await load();
+  const first = offer(d, { tree: `card:${'1'.repeat(64)}` });
+  const second = offer(d, { tree: `card:${'2'.repeat(64)}` });
+  const label = 'Land now (Recommended)';
+  assert.deepEqual(d.decisionRecord({ ...triple(), label, nonce: first.nonce }), { ok: false, reason: 'question-changed' });
+  assert.equal(d.decisionRead(triple()), null, 'the tap on the first card is no tap on the second one');
+  assert.equal(d.decisionLogRead().rows.length, 0, 'a refused tap is not in the log');
+  assert.equal(d.offerRead(triple()).open, true);
+  assert.deepEqual(d.decisionRecord({ ...triple(), label, nonce: second.nonce }), { ok: true });
+  assert.equal(d.decisionRowRead(triple()).tree, `card:${'2'.repeat(64)}`);
+  offer(d);
+  assert.deepEqual(d.decisionRecord({ ...triple(), label }), { ok: true }, 'a caller that names no question');
 });
 
 test('D6: a new offer clears an old decision and keeps the miss count', async () => {
@@ -672,6 +690,106 @@ test('DK4c (control): the other writers still repair a corrupt store (an offer o
   writeFileSync(file, '{"version":1,"decisions":');
   assert.equal(offer(d).ok, true);
   assert.equal(d.offerRead(triple())?.open, true);
+});
+
+// ---- a read error is no empty store (card one-tap-follow-up, point 2, 2026-12-27) ------------------------------------------------------------
+// A scanner or a backup can hold the file for a moment: the read then throws EBUSY or EPERM, and the text of the file is good. How it can fail:
+//   a writer takes one failed read for an empty store and saves that: the taps of every other PR are gone      -> D24
+//   a writer gives up on the retry and saves an empty store after all, or says nothing about the refusal        -> D25
+//   a reader takes one failed read for "no tap", so Dave gets a question that he answered already               -> D26
+//   a caller that saw no tap (a failed read, or a tap made since) writes a new question and deletes the tap     -> D27
+//   the hook asks "could it be read?" in a second read, which is good again, so a failed list looks like none    -> D28
+/** Makes the next `times` reads of `file` throw `code`, for this process only. Returns the count of reads that failed and the way back. */
+function failReads(file, times, code) {
+  const real = fs.readFileSync;
+  const state = { failed: 0, back: () => { fs.readFileSync = real; syncBuiltinESMExports(); } };
+  fs.readFileSync = (target, ...rest) => {
+    if (target === file && state.failed < times) { state.failed += 1; throw Object.assign(new Error(`${code}: resource busy or locked, open`), { code }); }
+    return real(target, ...rest);
+  };
+  syncBuiltinESMExports();
+  return state;
+}
+const OTHER = 'Rev4nchist/Continuous-Claude-v3#350';
+/** A store with one tap of another PR: { d, file }. */
+async function withOtherTap() {
+  const file = fresh();
+  const d = await load();
+  assert.equal(offer(d, { key: OTHER }).ok, true);
+  assert.equal(d.decisionRecord({ ...triple({ key: OTHER }), label: 'Keep open' }).ok, true);
+  return { d, file };
+}
+
+test('D24: a writer whose first read fails tries again, and the tap of another PR stays', async () => {
+  for (const code of ['EBUSY', 'EPERM', 'EACCES']) {
+    const { d, file } = await withOtherTap();
+    const reads = failReads(file, 1, code);
+    let wrote;
+    try { wrote = offer(d); } finally { reads.back(); }
+    assert.equal(reads.failed, 1, `${code}: the read failed one time`);
+    assert.equal(wrote.ok, true, code);
+    assert.equal(d.decisionRead(triple({ key: OTHER }))?.label, 'Keep open', `${code}: the tap of the other PR stays`);
+    assert.equal(d.offerRead(triple())?.open, true, `${code}: the new question is open`);
+  }
+});
+
+test('D25: a writer whose reads all fail writes nothing and says why; a miss count then stops the re-asks', async () => {
+  const { d, file } = await withOtherTap();
+  const before = readFileSync(file, 'utf8');
+  const reads = failReads(file, Infinity, 'EPERM');
+  let wrote; let misses;
+  try { wrote = offer(d); misses = d.missBump(triple()); } finally { reads.back(); }
+  assert.equal(wrote.ok, false);
+  assert.equal(wrote.reason, 'unreadable-store');
+  assert.match(wrote.detail, /could not be read/);
+  assert.match(wrote.detail, /try again/i, 'a lock is over in a moment');
+  assert.equal(misses, d.MAX_REASKS + 1, 'fail closed');
+  assert.equal(readFileSync(file, 'utf8'), before, 'the file is byte for byte the same');
+});
+
+test('D26: a reader whose first read fails tries again and finds the tap; when every read fails there is no tap and no error', async () => {
+  const { d, file } = await withOtherTap();
+  let reads = failReads(file, 1, 'EBUSY');
+  try { assert.equal(d.decisionRead(triple({ key: OTHER }))?.label, 'Keep open'); } finally { reads.back(); }
+  reads = failReads(file, Infinity, 'EBUSY');
+  try {
+    assert.equal(d.decisionRead(triple({ key: OTHER })), null);
+    assert.deepEqual(d.offerList(), []);
+  } finally { reads.back(); }
+  assert.ok(reads.failed <= 6, `two readers try at most three times each, and they tried ${reads.failed} times`);
+});
+
+test('D27: a new question that names the tap its caller saw never deletes another tap; a call that names none replaces the tap as before', async () => {
+  const file = fresh();
+  const d = await load();
+  offer(d);
+  assert.equal(d.decisionRecord({ ...triple(), label: 'Keep open' }).ok, true);
+  const tap = d.decisionRead(triple());
+  const before = readFileSync(file, 'utf8');
+  for (const seen of [null, { label: tap.label, at: '2026-01-01T00:00:00.000Z' }, { label: 'Land now (Recommended)', at: tap.at }]) {
+    assert.deepEqual(offer(d, { seen }), { ok: false, reason: 'tap-changed' }, JSON.stringify(seen));
+    assert.equal(readFileSync(file, 'utf8'), before, 'the tap and its closed question stay');
+  }
+  assert.equal(offer(d, { seen: tap }).ok, true, 'the caller judged this tap');
+  assert.equal(d.decisionRead(triple()), null);
+  assert.equal(offer(d, { seen: null }).ok, true, 'no tap was seen and none is there');
+  assert.equal(d.decisionRecord({ ...triple(), label: 'Keep open' }).ok, true);
+  assert.equal(offer(d).ok, true, 'control: the old call');
+  assert.equal(d.decisionRead(triple()), null);
+});
+
+test('D28: one read gives the open questions and the reason why there are none', async () => {
+  const file = fresh();
+  const d = await load();
+  assert.deepEqual(d.openOffers(), { offers: [], unreadable: null }, 'no store is no error');
+  offer(d);
+  const reads = failReads(file, 3, 'EBUSY');
+  let busy; let next;
+  try { busy = d.openOffers(); next = d.openOffers(); } finally { reads.back(); }
+  assert.deepEqual([reads.failed, busy], [3, { offers: [], unreadable: 'read' }], 'each of the three tries failed');
+  assert.deepEqual([next.offers.length, next.unreadable], [1, null], 'control: the next read is good');
+  writeFileSync(file, '{"version":1,"offers":{');
+  assert.deepEqual(d.openOffers(), { offers: [], unreadable: 'text' });
 });
 
 test('DU3: the old call shapes work as before: no label, a label only, a changed label', async () => {

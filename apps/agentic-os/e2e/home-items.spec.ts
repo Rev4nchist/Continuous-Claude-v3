@@ -9,6 +9,8 @@ import {
   type HomeReminder, type HomeSectionKey, type HomeSources, type HomeStall, type HomeTyped, type HomeView, type TapAnswer,
 } from '../src/lib/home-types';
 import { countListed, maskString } from '../src/lib/listed-id-mask';
+import { noteFlags } from '../src/lib/note-flags';
+import { computeStalls } from '../src/lib/stalls';
 import { buildWaitingList } from '../src/lib/waiting-list';
 import { askSince, type NoteEvent } from '../src/server/queries/home-lane-asks';
 import { cleanText } from '../src/server/queries/lane-coord';
@@ -83,7 +85,7 @@ const pull = (pr: number, patch: Partial<HomePull> = {}): HomePull => ({ pr, hea
 const answer = (patch: Partial<TapAnswer> = {}): TapAnswer => ({ step: 'review', repo: REPO, pr: 23, head: HEAD, label: 'Free review', atMs: NOW - HOUR, ...patch });
 const reminder = (patch: Partial<HomeReminder> = {}): HomeReminder => ({ board: 'made-up-board', lane: 'renew-pass', title: 'Renew the pass', dueMs: NOW - HOUR, ...patch });
 const stall = (patch: Partial<HomeStall> = {}): HomeStall =>
-  ({ kind: 'lease-ran-out', subject: 'chart-colors', sentence: 'The lease ended and the lane is still held.', certainty: 'sure', sinceMs: NOW - HOUR, ...patch });
+  ({ kind: 'lease-ran-out', subject: 'chart-colors', board: 'made-up-board', sentence: 'The lease ended and the lane is still held.', certainty: 'sure', sinceMs: NOW - HOUR, ...patch });
 
 const group = (view: HomeView, key: HomeGroupKey) => {
   const found = view.groups.find((g) => g.key === key);
@@ -455,4 +457,91 @@ test('F4 a Finish Line entry with no decision is old, and nothing counts it as d
     id: 'finish:aos-1', kind: 'old', section: 'projects', sentence: 'Start the app at logon?', typed: true, certainty: 'sure', when: null, recommend: 'Yes', answer_in: null,
   }]);
   expect(sentenceOf(view)).toBe('Nothing waits for you.');
+});
+
+// ---------------------------------------------------------------- step 4: words_of and lane stall board (rows A1 to A6)
+
+const CC = 'continuous-claude';
+const CC_REPO = 'rev4nchist/continuous-claude-v3';
+const OTHER_BOARD = 'other-board';
+
+test('A1 the question and the dialog of a session name no board in words_of, a lane mark and a reminder name theirs', () => {
+  // Breaks when an ask or a dialog takes the project of its session as the board of its words, or when a mark or a reminder loses its board.
+  const own = laneAsk({ board: CC, lane: 'own-lane', holderSid8: SID });
+  const other = laneAsk({ board: OTHER_BOARD, lane: 'other-lane', holderSid8: SID });
+  for (const [label, marks] of Object.entries({ 'no mark': [], 'a mark of its own board': [own], 'marks of two boards': [other, own] })) {
+    const [item] = group(home({ asks: read([ask({ project: CC })]), laneAsks: read(marks) }), 'question').items;
+    expect([item.project, item.words_of], label).toEqual([CC, null]);
+  }
+  const rest = home({ dialogs: read([dialog({ project: CC })]), laneAsks: read([laneAsk({ board: CC })]), reminders: read([reminder({ board: OTHER_BOARD })]) });
+  expect(Object.fromEntries(allItems(rest).map((i) => [i.id, [i.project, i.words_of]]))).toEqual({
+    [`dialog:${SID}`]: [CC, null], [`lane:${CC}/chart-colors`]: [CC, CC], [`remind:${OTHER_BOARD}/renew-pass`]: [OTHER_BOARD, OTHER_BOARD],
+  });
+});
+
+test('A2 a merge item carries the feed board in words_of only when no seat row joined it', () => {
+  // Breaks when mergeRow keeps words_of after a typed row of today or an earlier day joins it, or drops the feed board with none.
+  const one = (patch: Partial<HomeSources> = {}) => group(home({ feedRepo: CC_REPO, pulls: read([pull(17)]), ...patch }), 'merge').items[0];
+  const seat = typed({ id: 'land:17', text: 'Land the chart card' });
+  expect([one().project, one().words_of], 'no seat row').toEqual([CC, CC]);
+  expect([one({ typed: read([seat]) }).project, one({ typed: read([seat]) }).words_of], 'typed row of today').toEqual([CC, null]);
+  const old = one({ typed: failed(null), olderTyped: { day: '2026-12-23', rows: [seat] } });
+  expect([old.project, old.words_of], 'row of an earlier day only').toEqual([CC, null]);
+  const unknown = group(home({ feedRepo: REPO, pulls: read([pull(17)]) }), 'merge').items[0];
+  expect([unknown.project, unknown.words_of], 'unknown feed repo').toEqual([null, null]);
+});
+
+test('A3 a typed row, an older row and a Finish Line row have words_of null', () => {
+  // Breaks when typedRow, olderRow or the Finish Line builder sets words_of to a board instead of null.
+  const today = home({ typed: read([typed({ id: 'seat-today', kind: 'question' })]), finish: read([finish()]) });
+  const earlier = home({ typed: failed(null), olderTyped: { day: '2026-12-23', rows: [typed({ id: 'seat-old', kind: 'todo' })] } });
+  const byId = Object.fromEntries([...allItems(today), ...allItems(earlier)].map((i) => [i.id, i.words_of]));
+  expect(byId).toEqual({ 'seat-today': null, 'finish:aos-1': null, 'seat-old': null });
+});
+
+test('A4 a lane stall carries its lane board in project and words_of, also through computeStalls; a pull stall carries the feed board', () => {
+  // Breaks when computeStalls drops the lane board, stallRow leaves project or words_of null on a lane stall, or a pull stall misses the feed board.
+  const computed = computeStalls({
+    lanes: [
+      { id: 'wait-cc', board: CC, state: 'active', updatedAtMs: NOW - HOUR, ownerHeld: true, leaseExpiresAtMs: NOW + HOUR, flags: noteFlags('WAITS ON: seat GO') },
+      { id: 'lease-other', board: OTHER_BOARD, state: 'active', updatedAtMs: NOW - HOUR, ownerHeld: true, leaseExpiresAtMs: NOW - HOUR, flags: noteFlags(null) },
+      { id: 'start-none', board: null, state: 'active', updatedAtMs: NOW - HOUR, ownerHeld: true, leaseExpiresAtMs: NOW + HOUR, flags: noteFlags('PRE-PR START 06:47') },
+    ],
+    prs: [{ pr: 23, head: HEAD, draft: false, ready: false, ci: ['check-failure'], greenSinceMs: null }],
+    nowMs: NOW,
+  }).map(({ kind, subject, board, sentence, certainty, ageMin }): HomeStall => ({ kind, subject, board, sentence, certainty, sinceMs: ageMin === null ? null : NOW - ageMin * 60_000 }));
+  const view = home({ feedRepo: CC_REPO, stalls: read(computed) });
+  const fields = Object.fromEntries(group(view, 'stall').items.map((i) => [i.id, [i.project, i.words_of]]));
+  expect(fields).toEqual({
+    'stall:waits-on-seat:wait-cc': [CC, CC],
+    'stall:lease-ran-out:lease-other': [OTHER_BOARD, OTHER_BOARD],
+    'stall:start-no-end:start-none': [null, null],
+    'stall:ci-failed:PR 23': [CC, CC],
+  });
+});
+
+test('A5 a duplicate id gets :2 and words_of null while the first keeps its board', () => {
+  // Breaks when finished keeps words_of on a suffixed item, or clears words_of on the first item too.
+  const marks = [
+    laneAsk({ board: CC, lane: `fix-${COMMENT}`, title: 'First', sinceMs: NOW - 2 * DAY }),
+    laneAsk({ board: CC, lane: `fix-${SHA.slice(0, 10)}`, title: 'Second', sinceMs: NOW - DAY }),
+  ];
+  const items = group(home({ laneAsks: read(marks) }), 'question').items;
+  expect(items.map((i) => [i.id, i.project, i.words_of])).toEqual([
+    [`lane:${CC}/fix-masked-id`, CC, CC],
+    [`lane:${CC}/fix-masked-id:2`, CC, null],
+  ]);
+});
+
+test('A6 a listed word in a board name is masked in words_of as in project', () => {
+  // Breaks when words_of skips make.orNull, make.write or the final mask pass.
+  const view = home({
+    laneAsks: read([laneAsk({ board: WORD_ID })]),
+    reminders: read([reminder({ board: WORD_ID })]),
+    stalls: read([stall({ board: WORD_ID })]),
+  });
+  const items = allItems(view);
+  expect(items).toHaveLength(3);
+  for (const item of items) expect([item.project, item.words_of], item.id).toEqual(['masked-id', 'masked-id']);
+  expect(countListed(JSON.stringify(view), IDS_WITH_WORD)).toBe(0);
 });

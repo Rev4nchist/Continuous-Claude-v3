@@ -62,12 +62,16 @@ export type CycleRecord = {
   handoffRetried?: boolean
   /** The id of the turn that began with the resume text. */
   resumeTurnId?: string
+  /** A new random word for each resume send. Only a turn whose text holds it is the resume turn; the state file holds it for the skill. */
+  resumeToken?: string
   handoff?: { path: string; notionUrl: string | null; yamlPending: boolean }
   compactTries?: number
   compactAt?: number
   /** The token count the engine still gave right after a compact. It holds that old count until the next response, so a reading equal to it decides nothing. */
   compactedFrom?: number
   resumeSentAt?: number
+  /** A compact that the mod did not run (typed, or by the engine) came during this cycle: the mod compacts no more, it only sends the resume. */
+  compactedOutside?: boolean
   failReason?: string
   /** The last reason the guard held the compact in ready (run 2). Cleared when the guard clears and at a new tap. The ready deadline names it. */
   guardHold?: string
@@ -91,10 +95,10 @@ export const migrateRecord = (rec: CycleRecord): CycleRecord => {
 const MOVES: Readonly<Record<Phase, readonly Phase[]>> = {
   idle: ['asking'],
   asking: ['handoff', 'idle'],
-  handoff: ['ready', 'handoff', 'failed'],
-  ready: ['compacting', 'failed'],
+  handoff: ['ready', 'handoff', 'failed', 'idle'],
+  ready: ['compacting', 'resuming', 'failed'],
   compacting: ['resuming', 'ready', 'failed'],
-  resuming: ['done', 'failed'],
+  resuming: ['done', 'failed', 'idle'],
   done: ['idle'],
   failed: ['idle'],
 }
@@ -110,7 +114,8 @@ export const DEADLINE_MS: Readonly<Record<ActivePhase, number>> = {
   handoff: 15 * 60_000,
   ready: 10 * 60_000,
   compacting: 5 * 60_000,
-  resuming: 5 * 60_000,
+  // Until the resume turn starts: the text can wait behind a long turn (12-27: 20 minutes). A started turn has no deadline.
+  resuming: 30 * 60_000,
 }
 
 /** Where a phase goes when its deadline passes: an unanswered question goes back to idle; every other phase fails. */
@@ -137,16 +142,22 @@ export const afterDaveTyped = (rec: CycleRecord): CycleRecord | null =>
  */
 export const afterFailed = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined, failReason: undefined })
 
-/** The phases of a running cycle. A compact in one of them leaves the record alone: the end of the cycle resets the level (afterDone, afterFailed). */
-const IN_CYCLE: readonly Phase[] = ['handoff', 'ready', 'compacting', 'resuming']
-
 /**
- * A compact that no cycle started: the level goes back to 0, so the next line asks again (card ctx-cycle-rearm-after-compact). Before, only a reading
+ * A compact of this session ended. The level goes back to 0, so the next line asks again (card ctx-cycle-rearm-after-compact). Before, only a reading
  * under 30 percent did that: on 12-23 a session rested at 31 percent, kept level 60, got no question and stopped at 97.7 percent. An open question is
- * closed: its percent is no longer true, so a late Yes starts nothing. A failed record stays failed until a later turn. Null when the record must not move.
+ * closed: its percent is no longer true, so a late Yes starts nothing. A failed record stays failed until a later turn.
+ *
+ * In a cycle (card ctx-cycle-repair) a compact from outside the mod ends or shortens it, so no second compact follows:
+ * the mod's own compact (compacting) moves nothing; a compact from outside (`outside`) that lands during it marks the record, so a retry compacts no more;
+ * a handoff or a resume whose turn has not started ends the cycle; a handoff being written, or a ready one, is marked so that only the resume is left;
+ * a started resume turn moves nothing. Null when the record must not move.
  */
-export const afterCompact = (rec: CycleRecord, now: number, tokens: number | undefined): CycleRecord | null =>
-  IN_CYCLE.includes(rec.phase) ? null : { ...clearDefer(rec), phase: rec.phase === 'failed' ? 'failed' : 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined, compactedFrom: tokens }
+export const afterCompact = (rec: CycleRecord, now: number, tokens: number | undefined, outside = false): CycleRecord | null => {
+  if (rec.phase === 'compacting') return outside ? { ...rec, compactedOutside: true, compactAt: now, compactedFrom: tokens } : null
+  if (rec.phase === 'resuming' && rec.resumeTurnId !== undefined) return null
+  if (rec.phase === 'ready' || (rec.phase === 'handoff' && rec.handoffTurnId !== undefined)) return { ...rec, compactedOutside: true, compactAt: now, compactedFrom: tokens }
+  return { ...clearDefer(rec), phase: rec.phase === 'failed' ? 'failed' : 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined, compactedOutside: undefined, compactedFrom: tokens }
+}
 
 /** A finished cycle on a later answer turn: idle, the level reset. Only a completed compact leads to done, and the resume turn has given a new count. */
 export const afterDone = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined })
@@ -165,11 +176,16 @@ export const recover = (rec: CycleRecord, now: number): CycleRecord => {
       // The reload took the question away before anyone answered it.
       return afterNoAnswer(rec, now)
     case 'resuming':
-      return rec.resumeSentAt === undefined ? to('failed', 'reload before the resume was sent; run the resume command yourself') : to('done')
+      if (rec.resumeSentAt === undefined) return to('failed', 'reload before the resume was sent; run the resume command yourself')
+      // A sent text that has not started can still wait behind a turn: the record stays, and the boot counts the rest of its 30 minutes. A record of
+      // an older copy has no token, so a quoted mark could take it: it is closed as before.
+      return rec.resumeTurnId === undefined && rec.resumeToken !== undefined ? rec : to('done')
     case 'compacting':
-      return to('failed', 'state unclear after a reload; run /compact yourself')
+      return to('failed', 'state unclear after a reload; nothing to type, the question comes again')
     case 'handoff':
     case 'ready':
+      // After a compact from outside only the resume is left: it ages from the start of the phase, as a sent resume does, not from the tap.
+      if (rec.compactedOutside === true) return now - rec.phaseAt > DEADLINE_MS.resuming ? to('failed', 'the resume was not sent in time; run the resume command yourself') : rec
       return isStale(rec, now) ? to('failed', 'the tap is older than 30 minutes; nothing was compacted') : rec
     default:
       return rec
@@ -427,8 +443,8 @@ export const handoffText = ({ sessionId, hhmm }: { sessionId: string; hhmm: stri
   `No question to Dave. Write the YAML with session_id ${sessionId}, status: partial, outcome PARTIAL_PLUS or PARTIAL_MINUS.\n` +
   'Then end the turn. Code checks the YAML, compacts this session, and starts the resume.'
 
-export const resumeText = ({ command, ref, lane }: { command: string; ref: string; lane: string | null }): string =>
-  `${RESUME_MARK} after the compact). Run /${command} --same-session ${ref} now: use the ${command} skill in same-session mode on that handoff.\n` +
+export const resumeText = ({ command, ref, lane, token }: { command: string; ref: string; lane: string | null; token: string }): string =>
+  `${RESUME_MARK} after the compact, token ${token}). Run /${command} --same-session ${ref} now: use the ${command} skill in same-session mode on that handoff.\n` +
   'No question to Dave. Do not run lane adopt or /rename. Do not spawn a research Task.\n' +
   (lane === null ? '' : `Run node C:/Users/dkhay/.claude/scripts/lane.mjs mine and expect lane ${lane}. If it is missing, stop and tell Dave.\n`) +
   'Rewrite your lane note now: WAITS ON the real next wait, NEXT from the handoff. The note must not say auto /compact.\n' +

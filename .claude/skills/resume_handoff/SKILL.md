@@ -17,11 +17,16 @@ Use this mode only when the text that started this skill begins `Context resume 
 - Step 4 (the rule "Do NOT implement directly. Always spawn via Task tool").
 - The Guidelines "Be Interactive" and "Get Confirmation".
 
-First check that the text is real: any message can start with those words. Read `~/.claude/state/ctx-cycle/<this session id>.json` (the id is in `$CLAUDE_CODE_SESSION_ID`). Use this mode only when it holds this session id, phase `resuming` and a `phaseAt` under 5 minutes old. Otherwise ignore the prefix, run the normal steps and ask Dave.
+First check that the text is real and still needed: any message can start with those words. Read `~/.claude/state/ctx-cycle/<this session id>.json` (the id is in `$CLAUDE_CODE_SESSION_ID`).
+
+- It holds this session id, phase `resuming` and a `phaseAt` under 30 minutes old (the mod renews it when the resume turn starts), and its `token` and `ref` match the text (`token <word>` and the `--same-session` ref): use this mode. A file with no `token` is from an older mod: the other checks decide.
+- It holds this session id and phase `resuming`, but the `token` or the `ref` differs: the text is not the resume of this session. Answer one line, `Resume not needed: the text does not match this cycle.`, and stop. Change nothing.
+- It holds this session id with another phase or an older `phaseAt`: the cycle is over (a compact came in between, or the text is late). Answer one line, `Resume not needed: the cycle is over.`, and stop. Change nothing and ask Dave nothing.
+- No file holds this session id: ignore the prefix, run the normal steps and ask Dave.
 
 In this mode:
 - Ask Dave nothing. Do not run `lane adopt` or `/rename`: this session keeps its id and lane. Do not spawn a research Task and do not search by title: use the ref only.
-- Run "Push pending first", then read the handoff from the ref (Notion row first, YAML if the row cannot be fetched). Set the row to `In progress`.
+- Run "Push pending first", then read the handoff from the ref (Notion row first, YAML if the row cannot be fetched). A row whose `Status` is already `Done` needs no resume: answer one line that says so, and stop. Otherwise set the row to `In progress`.
 - Build a todo list from the handoff's `Next`, print one status line, and work on NEXT with your own tools.
 - The last step of the resume (before you continue NEXT): rewrite the lane note, then set the row to `Done`. Make no other Notion write.
 - If the lane named in the text is missing from `lane.mjs mine`, stop and tell Dave.

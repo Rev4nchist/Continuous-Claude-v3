@@ -14,8 +14,14 @@
  *   L9  the text form of the tool result is not read
  *   L10 a multi-select array or an empty answer records
  *   L11 a question with the offer's header but other options (a forged spec) records
+ *   L12 a tap on a question that was replaced meanwhile records for the new question (counsel T1 of the one-tap switch)
+ *   L13 a tap is lost with no word when the store cannot be read (card one-tap-follow-up, point 2)
+ *   L14 the same when the store cannot be read from the start, or when the record throws
+ *   L15 the same when the store holds a broken text at the start: the next write drops the open question, so "ask it again" ends in a tap that is lost with no word
+ *   L16 a tap is lost with no word when its question is closed meanwhile (a question for a newer head)
+ *   L17 a store that is only busy gets the advice for a broken one: a new question then takes the place of a good one
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -194,6 +200,74 @@ describe('decision-ledger', () => {
     const out = handle(payload(forged, 'Land now (Recommended)'));
     expect(decisionRead(landTriple(12))).toBeNull();
     expect(contextOf(out)).toMatch(/does not match/);
+  });
+
+  it('L12 a question that is replaced while the hook reads the lane ids does not take the tap, and the note says so', () => {
+    offer('land', landKey(12), landSpec(12));
+    const newer = { ...landSpec(12), question: 'Approve and merge PR 12 at aaaaaaa?\nAnother card.' };
+    // getAuditFor runs between the read of the open questions and the record: in a live run this is the lane CLI (up to 2 s).
+    const out = handle(payload(landSpec(12), 'Land now (Recommended)'), () => { offer('land', landKey(12), newer); return { session: null, lane: null }; });
+    expect(decisionRead(landTriple(12))).toBeNull();
+    expect(contextOf(out)).toMatch(/^Not recorded: .*question changed/);
+    // The new question is still open, and a tap on it records.
+    handle(payload(newer, 'Keep open'));
+    expect(decisionRead(landTriple(12))?.label).toBe('Keep open');
+  });
+
+  it('L13 a tap on a store that cannot be read says that nothing was recorded', () => {
+    offer('land', landKey(13), landSpec(13));
+    const file = join(dir, 'decisions.json');
+    // A folder in the place of the file: every read throws, and the error is not "no such file".
+    const out = handle(payload(landSpec(13), 'Land now (Recommended)'), () => { renameSync(file, `${file}.aside`); mkdirSync(file); return { session: null, lane: null }; });
+    expect(contextOf(out)).toMatch(/^Not recorded: the decision store was busy\. Ask the same question again\./);
+  });
+
+  it('L14 a store that cannot be read at the start, and a record that throws, say that nothing was recorded; a question with no store says nothing', () => {
+    const file = join(dir, 'decisions.json');
+    expect(contextOf(handle(payload(landSpec(14), 'Land now (Recommended)')))).toBe('');
+    offer('land', landKey(14), landSpec(14));
+    const threw = handle(payload(landSpec(14), 'Land now (Recommended)'), () => { throw new Error('disk full'); });
+    expect(contextOf(threw)).toMatch(/^Not recorded: .*disk full.*Ask the same question again\./);
+    renameSync(file, `${file}.aside`);
+    mkdirSync(file);
+    expect(contextOf(handle(payload(landSpec(14), 'Land now (Recommended)')))).toMatch(/^Not recorded: the decision store could not be read\./);
+  });
+
+  it('L15 a store with a broken text says that nothing was recorded, and to run the script again; the tap on the new question records', () => {
+    offer('land', landKey(15), landSpec(15));
+    writeFileSync(join(dir, 'decisions.json'), '{"version":1,"offers":{');
+    const text = contextOf(handle(payload(landSpec(15), 'Land now (Recommended)')));
+    expect(text).toMatch(/^Not recorded: the text of the decision store is broken\. .*run that script again, or call pr_checkpoint again, and ask the question that it returns\.$/);
+    expect(text).not.toMatch(/word for word/);
+    // Why not "word for word": another session writes a question, and the open one is gone.
+    offer('land', landKey(99), landSpec(99));
+    expect(contextOf(handle(payload(landSpec(15), 'Land now (Recommended)')))).not.toMatch(/^Recorded/);
+    expect(decisionRead(landTriple(15))).toBeNull();
+    // The advice: the script writes its question again, and the tap records.
+    offer('land', landKey(15), landSpec(15));
+    expect(contextOf(handle(payload(landSpec(15), 'Land now (Recommended)')))).toMatch(/^Recorded/);
+  });
+
+  it('L17 a store that is only busy says to ask the same question again, and then the tap records', () => {
+    const file = join(dir, 'decisions.json');
+    offer('land', landKey(17), landSpec(17));
+    renameSync(file, `${file}.aside`);
+    mkdirSync(file);
+    const text = contextOf(handle(payload(landSpec(17), 'Land now (Recommended)')));
+    expect(text).toMatch(/^Not recorded: the decision store could not be read\. .*ask it again, word for word\.$/);
+    expect(text).not.toMatch(/run that script again/);
+    rmSync(file, { recursive: true });
+    renameSync(`${file}.aside`, file);
+    expect(contextOf(handle(payload(landSpec(17), 'Land now (Recommended)')))).toMatch(/^Recorded/);
+  });
+
+  it('L16 a question that is closed while the hook reads the lane ids does not take the tap, and the note says so', () => {
+    offer('land', landKey(16), landSpec(16));
+    // A question for a newer head closes the older one of the same step and key.
+    const out = handle(payload(landSpec(16), 'Land now (Recommended)'), () => { offer('land', landKey(16), landSpec(16), 'b'.repeat(40)); return { session: null, lane: null }; });
+    expect(decisionRead(landTriple(16))).toBeNull();
+    expect(decisionRead({ ...landTriple(16), head: 'b'.repeat(40) })).toBeNull();
+    expect(contextOf(out)).toMatch(/^Not recorded: the land question was closed while Dave answered it/);
   });
 
   // Lane app-pr-ready-land (seat ruling 2026-11-30): the step `ready` is the tap for marking an app PR ready (app-ask.mjs ready).

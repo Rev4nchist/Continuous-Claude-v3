@@ -38,7 +38,7 @@ const WORDS: Record<Named, [string, string]> = {
 // ---------------------------------------------------------------- the groups
 
 const item = (kind: HomeGroupKey, n: number, patch: Partial<HomeItem> = {}): HomeItem => ({
-  id: `${kind}-${n}`, kind, section: 'lanes', project: null, sentence: `Row ${n}`, typed: false, since: null, since_at_least: false, certainty: 'sure', detail: null,
+  id: `${kind}-${n}`, kind, section: 'lanes', project: null, words_of: null, sentence: `Row ${n}`, typed: false, since: null, since_at_least: false, certainty: 'sure', detail: null,
   recommend: null, answer_in: null, when: null, condition: null, source: 'made up', source_at: null, opens: null, ...patch,
 });
 const items = (kind: HomeGroupKey, count: number, patch: Partial<HomeItem> = {}) => Array.from({ length: count }, (_, n) => item(kind, n, patch));
