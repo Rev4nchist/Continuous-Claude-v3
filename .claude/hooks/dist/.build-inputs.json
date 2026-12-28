@@ -17,7 +17,7 @@
     "ctx-cycle-guard.ts": "14944c1c378cb495633648f3638ba3b16a9cce8e791b3f0bbdb6be522891a3c4",
     "dc-config-guard.ts": "20486ff691a6ba7340eedecd464b8b367dd3157d9f1ce9f2c52d49091b69ec0a",
     "decision-gate.ts": "51427eb2fdd877319a0a594dcf90a6ea2460d2068f7e7c64d10d964e10a5f474",
-    "decision-ledger.ts": "4f5007e67d35de05c9aced824174213a13170407225179d1a022e0b16acb4ddf",
+    "decision-ledger.ts": "0b941199effecda24d40f21d4b386f71068f3b237a89d0fb3fccd81b175ec9a8",
     "destructive-command-guard.ts": "d50dc17a3bf97e1bf2c8de5cb16c8314446df4a46f032d47842060255aa17f0c",
     "epistemic-reminder.ts": "8f17424db2cfebe548bcca4400512f2565947f2b090fab337495de0ffb4aa311",
     "explore-to-scout.ts": "54d199d3d0d4e069ce4b22fa11d007ba4e955543e186148105b83ed22db3f343",

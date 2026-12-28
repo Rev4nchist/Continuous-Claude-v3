@@ -819,7 +819,10 @@ function noteFor(q, answers, offers, getAudit, sessionId) {
   if (gone) return `Not recorded: the ${o.step} question ${gone} while Dave answered it (${o.key}). ${engineOwned(o) ? `Call pr_checkpoint with pr: ${prOf(o)}` : "Run the script again"} and ask the question that it returns.`;
   return r.reason === "lock" || r.reason === "unreadable-store" ? `Not recorded: the decision store was busy. Ask the same question again.` : null;
 }
-var STORE_BUSY = "Not recorded: the decision store could not be read. When a script gave you this question, ask it again, word for word.";
+var UNREADABLE = {
+  read: "Not recorded: the decision store could not be read. When a script gave you this question, ask it again, word for word.",
+  text: "Not recorded: the text of the decision store is broken. When a script gave you this question, run that script again, or call pr_checkpoint again, and ask the question that it returns."
+};
 function handle(raw, getAuditFor = (id) => auditFacts(process.env, void 0, id)) {
   try {
     const input = JSON.parse(raw.trim() || "{}");
@@ -830,7 +833,7 @@ function handle(raw, getAuditFor = (id) => auditFacts(process.env, void 0, id)) 
     const questions = Array.isArray(asked) ? asked : [];
     const answers = parseAnswers(input.tool_response, questions);
     const { offers, unreadable } = openOffers2();
-    const notes = unreadable && questions.length > 0 ? [STORE_BUSY] : questions.map((q) => noteFor(q, answers, offers, getAudit, sessionId)).filter(isText2);
+    const notes = unreadable && questions.length > 0 ? [UNREADABLE[unreadable]] : questions.map((q) => noteFor(q, answers, offers, getAudit, sessionId)).filter(isText2);
     if (notes.length === 0) return "{}";
     return JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: notes.join("\n") } });
   } catch {

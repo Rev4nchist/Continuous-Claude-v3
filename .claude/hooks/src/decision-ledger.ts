@@ -153,7 +153,14 @@ function noteFor(q: Question, answers: Record<string, string>, offers: Offer[], 
   return r.reason === 'lock' || r.reason === 'unreadable-store' ? `Not recorded: the decision store was busy. Ask the same question again.` : null;
 }
 
-const STORE_BUSY = 'Not recorded: the decision store could not be read. When a script gave you this question, ask it again, word for word.';
+/**
+ * The note when the store says nothing about the open questions, by the cause that openOffers gives. A busy store still holds the question. A broken text does not: the next write
+ * of any session drops it, and "ask it again" would then end in a tap that is lost with no word. Only the script writes the question again.
+ */
+const UNREADABLE = {
+  read: 'Not recorded: the decision store could not be read. When a script gave you this question, ask it again, word for word.',
+  text: 'Not recorded: the text of the decision store is broken. When a script gave you this question, run that script again, or call pr_checkpoint again, and ask the question that it returns.',
+};
 
 /** The whole hook: stdin text in, stdout text out. Never throws. */
 export function handle(raw: string, getAuditFor: (sessionId: string) => TapAudit = (id) => auditFacts(process.env, undefined, id)): string {
@@ -167,7 +174,7 @@ export function handle(raw: string, getAuditFor: (sessionId: string) => TapAudit
     const answers = parseAnswers(input.tool_response, questions);
     const { offers, unreadable } = openOffers();
     // When the store could not be read, nobody knows if this question is ours: say it, or Dave's tap is lost with no word.
-    const notes = unreadable && questions.length > 0 ? [STORE_BUSY] : questions.map((q) => noteFor(q, answers, offers, getAudit, sessionId)).filter(isText);
+    const notes = unreadable && questions.length > 0 ? [UNREADABLE[unreadable]] : questions.map((q) => noteFor(q, answers, offers, getAudit, sessionId)).filter(isText);
     if (notes.length === 0) return '{}';
     return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: notes.join('\n') } });
   } catch {
