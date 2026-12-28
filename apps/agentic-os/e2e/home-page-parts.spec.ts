@@ -26,7 +26,7 @@ import type { HomeGroup, HomeGroupKey, HomeItem } from '../src/lib/home-types';
 const READ = '2026-12-25T15:49:00.000Z';
 
 const item = (id: string, kind: HomeGroupKey, more: Partial<HomeItem> = {}): HomeItem => ({
-  id, kind, section: 'sessions', project: null, sentence: id, typed: false, since: null, since_at_least: false, certainty: 'sure', detail: null, recommend: null,
+  id, kind, section: 'sessions', project: null, words_of: null, sentence: id, typed: false, since: null, since_at_least: false, certainty: 'sure', detail: null, recommend: null,
   answer_in: null, when: null, condition: null, source: 'Open questions', source_at: null, opens: null, ...more,
 });
 const group = (key: HomeGroupKey, items: HomeItem[] = [], state: HomeGroup['state'] = 'ok'): HomeGroup =>

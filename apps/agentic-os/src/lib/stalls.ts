@@ -20,6 +20,7 @@ const MIN = 60_000;
 export type StallKind = 'ci-failed' | 'lease-ran-out' | 'waits-on-seat' | 'start-no-end' | 'pr-green';
 export type StallLane = {
   id: string;
+  board: string | null;
   state: string;
   updatedAtMs: number;
   ownerHeld: boolean;
@@ -35,11 +36,12 @@ export type StallPr = {
   /** When the app first saw this head ready (createGreenTracker); null when it is not ready now. */
   greenSinceMs: number | null;
 };
-export type Stall = { kind: StallKind; subject: string; ageMin: number | null; certainty: 'sure' | 'guessed'; sentence: string };
+export type Stall = { kind: StallKind; subject: string; board: string | null; ageMin: number | null; certainty: 'sure' | 'guessed'; sentence: string };
 
 const KIND_ORDER: readonly StallKind[] = ['ci-failed', 'lease-ran-out', 'waits-on-seat', 'start-no-end', 'pr-green'];
 
 const subjectOf = (id: string): string => cleanText(id, 80) ?? 'unknown lane';
+const boardOf = (board: string | null): string | null => cleanText(board, 80);
 const minutes = (fromMs: number, nowMs: number): number => Math.floor((nowMs - fromMs) / MIN);
 
 function startSentence(kind: StartKind): string {
@@ -49,22 +51,23 @@ function startSentence(kind: StartKind): string {
 function laneStalls(lane: StallLane, nowMs: number): Stall[] {
   const out: Stall[] = [];
   const subject = subjectOf(lane.id);
+  const board = boardOf(lane.board);
   const open = lane.state === 'active' || lane.state === 'review'; // stall-watch.mjs:79
   if (!open) return out;
   // lease ran out: lane.lease_expires_at is in the past while a session still holds the lane.
   if (lane.ownerHeld && lane.leaseExpiresAtMs !== null && lane.leaseExpiresAtMs < nowMs) {
-    out.push({ kind: 'lease-ran-out', subject, ageMin: minutes(lane.leaseExpiresAtMs, nowMs), certainty: 'sure', sentence: 'The lease ended and the lane is still held.' });
+    out.push({ kind: 'lease-ran-out', subject, board, ageMin: minutes(lane.leaseExpiresAtMs, nowMs), certainty: 'sure', sentence: 'The lease ended and the lane is still held.' });
   }
   if (lane.id === 're-program' || lane.flags.parked) return out; // stall-watch.mjs:79-81
   const age = minutes(lane.updatedAtMs, nowMs);
   if (!Number.isFinite(age)) return out; // stall-watch.mjs:83
   // waits-on-seat: state active only (stall-watch.mjs:88, a review lane is parked work); :92 threshold.
   if (lane.state === 'active' && lane.flags.waitsOnSeat && age >= STALL_MIN.waitsOnSeat) {
-    out.push({ kind: 'waits-on-seat', subject, ageMin: age, certainty: 'guessed', sentence: 'The lane note says it waits on the seat. Guessed from the note.' });
+    out.push({ kind: 'waits-on-seat', subject, board, ageMin: age, certainty: 'guessed', sentence: 'The lane note says it waits on the seat. Guessed from the note.' });
   }
   // start-no-end: stall-watch.mjs:96.
   if (age >= STALL_MIN.startNoEnd) {
-    for (const kind of lane.flags.startNoEnd) out.push({ kind: 'start-no-end', subject, ageMin: age, certainty: 'guessed', sentence: startSentence(kind) });
+    for (const kind of lane.flags.startNoEnd) out.push({ kind: 'start-no-end', subject, board, ageMin: age, certainty: 'guessed', sentence: startSentence(kind) });
   }
   return out;
 }
@@ -73,13 +76,13 @@ function prStalls(row: StallPr, nowMs: number): Stall[] {
   const subject = `PR ${row.pr}`;
   // ci-failed: stall-watch.mjs:63-65, at once, and the PR then skips the green test (:65 continue).
   if (row.ci.some((code) => FAILED_CI.has(code))) {
-    return [{ kind: 'ci-failed', subject, ageMin: null, certainty: 'sure', sentence: 'A check failed on the head of this pull request.' }];
+    return [{ kind: 'ci-failed', subject, board: null, ageMin: null, certainty: 'sure', sentence: 'A check failed on the head of this pull request.' }];
   }
   // pr-green: stall-watch.mjs:66-70, with `ready` for the test and the app's own first-seen time.
   if (row.ready === true && !row.draft && row.greenSinceMs !== null) {
     const age = minutes(row.greenSinceMs, nowMs);
     if (age >= STALL_MIN.prGreen) {
-      return [{ kind: 'pr-green', subject, ageMin: age, certainty: 'guessed', sentence: 'Ready to merge by review-status and not landed, since the app saw it.' }];
+      return [{ kind: 'pr-green', subject, board: null, ageMin: age, certainty: 'guessed', sentence: 'Ready to merge by review-status and not landed, since the app saw it.' }];
     }
   }
   return [];

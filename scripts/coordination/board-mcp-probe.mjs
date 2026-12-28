@@ -13,7 +13,8 @@
  * temp folders for the id list, the guides and the session names. The database variables of lane.mjs name a dead port, so a server that falls back to
  * them fails and never reaches the live database.
  *
- * DATABASE. The address must name a scratch database on this machine (lanes_pr1_...). Any other address, or none, is refused before the first
+ * DATABASE. A run that names only rows with `noDb` (the rows of the tool `home`) needs none. For every other run the
+ * address must name a scratch database on this machine (lanes_pr1_...). Any other address, or none, is refused before the first
  * connection. The probe never writes to the database it is given: it makes its own on the same server through scratch-db.mjs (migration 0006) and
  * drops it at the end, also when a check throws.
  *
@@ -31,6 +32,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TOKEN, countListed, maskLaneRows, readerView } from './board-mask.mjs';
+import { homeChecks } from './board-mcp-probe-home.mjs';
 import { CAPS } from './board-read.mjs';
 import { COMMENT, DM_TEXT, GOLD_PR, IDS, KNOWN_NUMBERS, PR, SHA, VARIANTS, WORD, listFiles, numberFields } from './fixtures/leak-corpus.mjs';
 import { DEAD_LIVE, makeStandInHome, redact, removeStandInHome } from './run-probes.mjs';
@@ -47,7 +49,8 @@ const USAGE = `usage: node scripts/coordination/${ME}.mjs [--only name,name] [--
   + 'Needs CONTINUOUS_CLAUDE_DB_URL: a scratch database on this machine. Exit 0 only when every check is built and passes.\n';
 
 const BOARD = 'continuous-claude';
-const TOOLS = ['board_whoami', 'board_list', 'board_next', 'board_card', 'board_activity', 'guide_list', 'guide_read'];
+const TOOLS = ['board_whoami', 'board_list', 'board_next', 'board_card', 'board_activity', 'guide_list', 'guide_read', 'home'];
+const NO_DB_URL = 'postgresql://unused:unused@127.0.0.1:1/lanes_pr1_none';
 const MODERN = '2026-07-28';
 const OLD = '2025-11-25';
 /** The first line of every tool answer (contract K6). */
@@ -74,7 +77,7 @@ const CHECKS = [
 
   { name: 'modern-client', from: 'section 5', what: 'a 2026-07-28 client gets server/discover, tools/list and tools/call with no handshake', run: modernClient },
   { name: 'old-client', from: 'section 5', what: 'a 2025-11-25 client gets tools/list and tools/call after initialize', run: oldClient },
-  { name: 'seven-tools', from: 'section 5, R5', what: 'both versions list board_whoami, board_list, board_next, board_card, board_activity, guide_list and guide_read, each once, and no other tool', run: sevenTools },
+  { name: 'seven-tools', from: 'section 5, R5', what: 'both versions list board_whoami, board_list, board_next, board_card, board_activity, guide_list, guide_read and home, each once, and no other tool', run: sevenTools },
   { name: 'annotations', from: 'R5', what: 'each tool sets all four annotations, and says that it only reads', run: annotations },
   { name: 'instructions', from: 'R6', what: 'the first 512 characters name guide_list, untrusted_text and that only Dave approves', run: instructions },
   { name: 'late-database', from: 'R2', what: 'the server opens no database connection before the first tool call, and with no database it still answers server/discover', run: lateDatabase },
@@ -87,7 +90,7 @@ const CHECKS = [
   { name: 'next-order', from: 'J16', what: 'board_next gives the Next column in run order, with claimable on each card', run: nextOrder },
   { name: 'card-texts', from: 'R9', what: 'board_card gives scope, note, rationale, done_when and column_why as untrusted text; board_list and board_next do not', run: cardTexts },
   { name: 'null-counts', from: 'J1', what: 'with no 0007 tables each note, proposal and comment count is null, also notes_total, and never 0', run: nullCounts },
-  { name: 'one-board', from: 'section 7 C', what: 'with a second board in the database, no answer or error of the seven tools names that board or a card of it', run: oneBoard },
+  { name: 'one-board', from: 'section 7 C', what: 'with a second board in the database, no answer or error of the eight tools names that board or a card of it', run: oneBoard },
   { name: 'card-other-board', from: 'seat, R9', what: 'board_card gives a card of a second board exactly the answer of a card that does not exist, and neither names the board or the card', run: cardOtherBoard },
 
   { name: 'planted-answers', from: 'section 5, review 9', what: 'each text field that holds a listed id arrives in a successful answer with the token in its place, a clean text arrives unchanged, and the full transcript holds 0 listed ids, in both versions', run: plantedAnswers },
@@ -98,7 +101,7 @@ const CHECKS = [
   { name: 'masked-lane-id', from: 'lead', what: 'two card ids that mask to one text: both cards stay in the lists with the masked id, nothing else changes, and board_card with the masked id answers as for a card that does not exist', run: maskedLaneId },
   { name: 'answer-cap', from: 'K6, lead', what: 'no answer line is over 32768 bytes; a cut answer says more: true, holds no half id, and paging by the returned count reaches each card once', run: answerCap },
   { name: 'known-numbers', from: 'seat 09:29', what: 'the answers of the five board tools hold no number field outside KNOWN_NUMBERS of fixtures/leak-corpus.mjs', run: knownNumbers },
-  { name: 'no-id-list', from: 'section 5', what: 'a missing, an empty and a broken id list each refuse all seven tools, and the refusal holds no board data', run: noIdList },
+  { name: 'no-id-list', from: 'section 5', what: 'a missing, an empty and a broken id list each refuse all eight tools, and the refusal holds no board data', run: noIdList },
   { name: 'no-direct-message', from: 'section 5, S1', what: 'the text of a direct message between sessions is in no answer, and a broadcast is (the control)', run: noDirectMessage },
 
   { name: 'read-only-role', from: 'section 5, J11', what: 'the server connects as agentic_os_app, and an insert as that role is denied', run: readOnlyRole },
@@ -107,7 +110,7 @@ const CHECKS = [
   { name: 'shared-read', from: 'lead', what: 'three board tools called at once all answer when the first connection of their shared read meets the connection limit, or never comes up', run: sharedRead },
   { name: 'address', from: 'J10', what: 'no address stops the server; test mode stops at a live name or another host, and never opens an env file', run: address },
 
-  { name: 'shim-start', from: 'lead', what: 'the server starts through .claude/scripts/board-mcp.mjs from another folder and lists the seven tools; a start that serves nothing never ends with exit 0', run: shimStart },
+  { name: 'shim-start', from: 'lead', what: 'the server starts through .claude/scripts/board-mcp.mjs from another folder and lists the eight tools; a start that serves nothing never ends with exit 0', run: shimStart },
   { name: 'normal-mode', from: 'lead, 3b', what: 'boardConfig without AGENTIC_OS_E2E=1 takes the address from .env.local only, and ignores the address, id root and guide folder of the environment', run: normalMode },
 
   { name: 'cut-ids', from: 'review F1', what: 'an id that stands across a cut of the column reason, of its list of dependencies or of a session name leaves no part of it; a whole id before the cut is masked', run: cutIds },
@@ -137,8 +140,8 @@ const CHECKS = [
 
 /** Proofs that need a signed-in client. Save each one in .claudedocs/e2e-board-mcp-p1-read-core/. */
 const BY_HAND = [
-  { name: 'claude-code-tools', from: 'section 5', what: 'Claude Code lists the seven tools once' },
-  { name: 'claude-desktop-tools', from: 'section 5', what: 'Claude Desktop lists the seven tools once' },
+  { name: 'claude-code-tools', from: 'section 5', what: 'Claude Code lists the eight tools once' },
+  { name: 'claude-desktop-tools', from: 'section 5', what: 'Claude Desktop lists the eight tools once' },
   { name: 'claude-code-skill', from: '3b extra proof', what: 'one signed-in Claude Code session loads /board:board-guide' },
 ];
 
@@ -186,14 +189,15 @@ const started = new Set();
 
 /** One server process and a small JSON-RPC client: one message a line. `out` and `err` keep everything that the process wrote. */
 class Server {
-  constructor(ctx, { version = MODERN, env = {}, cwd = REPO } = {}) {
+  constructor(ctx, { version = MODERN, env = {}, cwd = REPO, actor = 'ext-code' } = {}) {
     this.version = version;
     this.out = '';
     this.err = '';
     this.messages = [];
     this.waiting = new Map();
     this.nextId = 1;
-    this.child = spawn(process.execPath, [ctx.server, '--actor', 'ext-code'], { cwd, env: serverEnv(ctx, env), stdio: 'pipe', windowsHide: true });
+    const args = actor === null ? [ctx.server] : [ctx.server, '--actor', actor];
+    this.child = spawn(process.execPath, args, { cwd, env: serverEnv(ctx, env), stdio: 'pipe', windowsHide: true });
     this.child.stdout.setEncoding('utf8').on('data', (text) => this.read(text));
     this.child.stderr.setEncoding('utf8').on('data', (text) => { this.err += text; });
     started.add(this.child);
@@ -489,13 +493,15 @@ async function oneBoard(ctx) {
     const { guides } = await server.data('guide_list');
     await server.data('guide_read', { uri: guides[0].uri });
     const asked = await server.tool('board_list', { board: 'yy-other-board' });
-    return { me, list, next, card, activity, asked };
+    const home = await server.tool('home');
+    return { me, list, next, card, activity, asked, home };
   });
   const problems = [];
   if (!sameList(value.me.boards, [BOARD])) problems.push('board_whoami does not give exactly one board');
   if (!sameList(value.list.items.map((l) => l.id), ['zz-mine']) || !sameList(value.next.items.map((l) => l.id), ['zz-mine'])) problems.push('a list does not give exactly the card of this board');
   if (!JSON.stringify(value.card).includes('zz own text') || !JSON.stringify(value.activity).includes('zz own text')) problems.push('the event of this board did not arrive');
   if (value.asked.ok) problems.push('board_list accepts the key of the other board');
+  if (value.home.ok || value.home.rule !== 'app-off') problems.push(`home answers ${value.home.ok ? 'with data' : `with rule ${value.home.rule}`} and no app runs`);
   if (marksIn(server.out)) problems.push('an answer or an error names the other board or something of it');
   if (marksIn(server.err)) problems.push('stderr names the other board or something of it');
   return problems;
@@ -1196,7 +1202,7 @@ async function shimStart(ctx) {
   const problems = [];
   try {
     const { value } = await withServer({ ...ctx, server: shim }, (server) => server.request('tools/list'), { cwd: tmpdir(), env: { CCV3_USER_HOME: folder } });
-    if (!sameList((value.result?.tools ?? []).map((t) => t.name).sort(), [...TOOLS].sort())) problems.push('through the shim tools/list does not give the seven tools');
+    if (!sameList((value.result?.tools ?? []).map((t) => t.name).sort(), [...TOOLS].sort())) problems.push('through the shim tools/list does not give the eight tools');
   } catch (e) { problems.push(`through the shim: ${e.message}`); } finally {
     if (home) { const gone = removeStandInHome(home); if (!gone.ok) problems.push(gone.line); }
   }
@@ -1753,6 +1759,8 @@ async function runCheck(check, ctx) {
   return 'failed';
 }
 
+CHECKS.push(...homeChecks({ withServer, Server, TOOLS, MODERN, OLD, VERSIONS, MAX_ANSWER, BOARD, WARNING, asReader, sameList, leaksIn, hits, relay }));
+
 async function main() {
   const { list, only, server, shim } = parseArgs(process.argv.slice(2));
   if (list) {
@@ -1760,11 +1768,17 @@ async function main() {
     for (const c of BY_HAND) process.stdout.write(`by hand   ${c.name.padEnd(20)} [${c.from}] ${c.what}\n`);
     return 0;
   }
-  const base = scratchAddress();
-  let ctx;
-  try { ctx = scratchDb(base, 'create', '--through', THROUGH); } catch (e) { return stop(`${ME}: ENV: no scratch database: ${e.message}\n`); }
   // server-file always runs: `--only` must not give exit 0 while there is no server.
   const checks = CHECKS.filter((c) => !only || only.includes(c.name) || c.name === 'server-file');
+  // Only a run that names nothing but `noDb` rows makes no database. `--only server-file` alone keeps the old way.
+  const needsDb = !only || CHECKS.some((c) => only.includes(c.name) && !c.noDb);
+  const base = needsDb ? scratchAddress() : null;
+  let ctx;
+  if (needsDb) {
+    try { ctx = scratchDb(base, 'create', '--through', THROUGH); } catch (e) { return stop(`${ME}: ENV: no scratch database: ${e.message}\n`); }
+  } else {
+    ctx = { url: NO_DB_URL, name: 'lanes_pr1_none' };
+  }
   const count = { passed: 0, failed: 0, 'not built': 0 };
   let dropped = false;
   try {
@@ -1773,7 +1787,9 @@ async function main() {
     for (const c of checks) count[await runCheck(c, ctx)] += 1;
   } finally {
     for (const child of started) child.kill('SIGKILL'); // nothing happens to one that has ended
-    try { scratchDb(base, 'drop', ctx.url); dropped = true; } catch (e) { process.stdout.write(`FAIL      the scratch database ${ctx.name} was not dropped -- ${e.message}\n`); }
+    if (needsDb) {
+      try { scratchDb(base, 'drop', ctx.url); dropped = true; } catch (e) { process.stdout.write(`FAIL      the scratch database ${ctx.name} was not dropped -- ${e.message}\n`); }
+    }
     // On Windows a file that is still in use stops the removal. So the drop stands before it, and a folder that stays is named.
     try { if (ctx.tmp) rmSync(ctx.tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { process.stdout.write(`LEFT      the temp folder ${ctx.tmp} -- ${e.code}\n`); }
   }
@@ -1782,7 +1798,7 @@ async function main() {
   process.stdout.write(`${ME}: ${checks.length} of ${CHECKS.length} checks: ${count.passed} passed, ${count.failed} failed, ${count['not built']} not built. `
     + `${BY_HAND.length} proofs by hand are not counted.${lateEnds.length ? ` Late ends of a process: ${lateEnds.join(', ')} ms.` : ''}${dropped ? ` Dropped ${ctx.name}.` : ''}\n`);
   if (server || shim) process.stdout.write(`${ME}: this run used a stand-in server. It proves the checks and says nothing about board-mcp.mjs.\n`);
-  return !server && !shim && dropped && count.passed === checks.length ? 0 : 1;
+  return !server && !shim && (!needsDb || dropped) && count.passed === checks.length ? 0 : 1;
 }
 
 process.exitCode = await main();
