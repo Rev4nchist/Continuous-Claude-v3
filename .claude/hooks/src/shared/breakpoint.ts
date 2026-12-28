@@ -396,6 +396,16 @@ const injectHead = (source: 'compact' | 'clear', auto: boolean): string => [
   '---',
 ].join('\n');
 
+/** How much of a state file the injected text holds. The head of a compact is the longer one. */
+export function injectRoom(fileText: string): number {
+  return MAX_INJECT_CHARS - injectHead('compact', /^session: .*\| trigger: auto \|/m.test(fileText)).length - 1;
+}
+
+/** A file of a manual compact that an automatic one reuses: the task is running, so its header and last line must say so. */
+export function asAuto(fileText: string): string {
+  return fileText.replace(/^(session: .*\| trigger: )[^|]*( \|)/m, '$1auto$2').replace(/^Resume: .*$/m, () => AUTO_RESUME);
+}
+
 /** The text SessionStart injects after a compact or a clear. Under MAX_INJECT_CHARS. */
 export function injectionText(fileText: string, source: 'compact' | 'clear' = 'compact'): string {
   const head = injectHead(source, /^session: .*\| trigger: auto \|/m.test(fileText));

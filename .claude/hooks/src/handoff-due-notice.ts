@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * PostToolUse and UserPromptSubmit hook, card compact-auto-handoff. After the dispatcher stopped an automatic compact,
- * this tells the model one time to write the handoff. It says nothing in a subagent, and nothing when there is no mark.
+ * UserPromptSubmit hook, card compact-auto-handoff. After the dispatcher stopped an automatic compact, this tells the
+ * model one time to write the handoff. After a tool call periodic-extract gives the same notice. It says nothing in a
+ * subagent, and nothing when there is no mark.
  */
 import * as fs from 'fs';
 import * as os from 'os';

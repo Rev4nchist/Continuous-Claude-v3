@@ -5,7 +5,7 @@
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { FRESH_MS, breakpointPath, buildBreakpoint, carriedDecisionLines, parseTranscriptTail } from './shared/breakpoint.js';
+import { FRESH_MS, asAuto, breakpointPath, buildBreakpoint, carriedDecisionLines, parseTranscriptTail } from './shared/breakpoint.js';
 import {
   clearDue, cycleOpen, duePath, fallbackYaml, freshHandoff, freshSince, handoffVerdict, isHeadless, limitFor, readDue, windowFrom, withHandoff, writeDue, yamlList,
 } from './shared/handoff-due.js';
@@ -128,14 +128,23 @@ function lanesOf(home: string, sid: string): string[] {
 }
 
 /** The breakpoint hook of this compact runs after the YAML is written, so its lanes go in now. */
-function fillLanes(file: string, home: string, sid: string): void {
+function fillLanes(file: string, home: string, sid: string, gateStart: number): void {
   const bp = breakpointPath(home, sid);
-  // A file that the breakpoint hook kept from an earlier compact holds lanes the session may have released.
-  if (!bp || !fs.existsSync(bp) || Date.now() - fs.statSync(bp).mtimeMs >= FRESH_MS - 60_000) return;
+  // Only a file written by this compact: an older one holds lanes the session may have released.
+  if (!bp || !fs.existsSync(bp) || fs.statSync(bp).mtimeMs < gateStart - 2000) return;
   const lanes = lanesOf(home, sid);
   if (!lanes.length) return;
   const text = fs.readFileSync(file, 'utf8');
   fs.writeFileSync(file, text.replace(/^lanes_context:.*(\r?\n {2}- .*)*/m, () => yamlList('lanes_context', lanes)));
+}
+
+/** The newest typed line that is a sentence: "yes" or "continue" says nothing about the goal. */
+const goalOf = (typed: { text: string }[]): string | undefined =>
+  ([...typed].reverse().find((t) => t.text.split(' ').length >= 4) ?? typed[typed.length - 1])?.text;
+
+/** A mark that stays must not cost the reason of the pass. */
+function spend(home: string, sid: string): void {
+  try { clearDue(home, sid); } catch { /* the mark ages out after an hour */ }
 }
 
 /** Code writes the YAML from the transcript, git and the breakpoint file. Returns its path. */
@@ -157,7 +166,7 @@ function writeFallback(input: GateInput, deps: GateDeps, nowMs: number): string 
     date: day,
     repo: top ?? cwd,
     branch: gitLines(cwd, ['branch', '--show-current'])[0] ?? '',
-    goal: typed.typed[0]?.text ?? 'See the transcript: no typed line in its tail',
+    goal: goalOf(typed.typed) ?? 'See the transcript: no typed line in its tail',
     now: work.last || 'Go on with the running task',
     done: work.done,
     next: work.open,
@@ -182,7 +191,7 @@ function nameHandoff(home: string, sid: string, handoff: string, nowMs: number):
     sessionId: sid, branch: null, now: new Date(nowMs), trigger: 'auto', lanes: [], decisions: [], typed: [], carried: carriedDecisionLines(old),
   });
   fs.mkdirSync(path.dirname(bp), { recursive: true });
-  fs.writeFileSync(bp, withHandoff(base, handoff.split(path.sep).join('/')));
+  fs.writeFileSync(bp, withHandoff(asAuto(base), handoff.split(path.sep).join('/')));
   if (recent && stat) fs.utimesSync(bp, stat.atime, stat.mtime);
 }
 
@@ -223,11 +232,11 @@ export function handoffGate(input: GateInput, deps: GateDeps): GateResult {
     return { stop: true, first: !due, reason: verdict.reason };
   }
   if (['headless', 'cycle-open', 'no-window', 'no-context'].includes(verdict.reason)) {
-    clearDue(deps.home, sid);
+    spend(deps.home, sid);
     return { stop: false, first: false, reason: verdict.reason };
   }
   // Now, not after the four hooks: a timeout of this hook must not leave the mark or lose the YAML.
-  clearDue(deps.home, sid);
+  spend(deps.home, sid);
   const written = freshHandoff(roots, sid, since);
   let handoff: string;
   // The mark is spent: a failed write must still tell the dispatcher why the compact passes.
@@ -237,8 +246,8 @@ export function handoffGate(input: GateInput, deps: GateDeps): GateResult {
     first: false,
     reason: verdict.reason,
     after: () => {
-      if (!written) fillLanes(handoff, deps.home, sid);
-      nameHandoff(deps.home, sid, handoff, now);
+      try { if (!written) fillLanes(handoff, deps.home, sid, now); } catch { /* the YAML keeps no lanes */ }
+      try { nameHandoff(deps.home, sid, handoff, now); } catch { /* the YAML is on disk */ }
     },
   };
 }

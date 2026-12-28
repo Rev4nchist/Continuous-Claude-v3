@@ -9,6 +9,9 @@
  *
  * State file: $TEMP/claude-periodic-extract-{sessionId}.json
  *
+ * Card compact-auto-handoff: after the dispatcher stopped an automatic compact, the next call of the main session
+ * returns the handoff notice instead, and that call is not counted.
+ *
  * On checkpoint (every 50th call):
  *   - Returns a small system message noting the checkpoint
  *

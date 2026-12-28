@@ -8,7 +8,7 @@
 import { randomInt } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { proseHead } from './breakpoint.js';
+import { TYPED_HEADER, injectRoom, proseHead } from './breakpoint.js';
 import { maskSecrets } from './guard-log.js';
 
 export const STOP_MS = 10 * 60 * 1000;
@@ -197,7 +197,33 @@ export function withHandoff(breakpoint: string, file: string): string {
   const block = `## Handoff of this session\nRead ${file} now and go on from it. Do not run resume_handoff and do not ask Dave about the handoff. Confirm-first rules still apply.\n`;
   const rest = breakpoint.replace(/## Handoff of this session\n[^\n]*\n/g, '');
   const at = rest.indexOf('\n## ');
-  return at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`;
+  return fitToInject(at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`);
+}
+
+/**
+ * The injected text is cut at its end, where the Resume line is. So lines leave the file first, the least useful ones first:
+ * the oldest typed lines, lane details (the ids stay), the seat card, and only then the oldest decisions.
+ */
+function fitToInject(text: string): string {
+  const room = injectRoom(text);
+  const lines = text.split('\n');
+  const sectionOf = (i: number): string => {
+    while (i >= 0 && !lines[i].startsWith('## ')) i--;
+    return i < 0 ? '' : lines[i];
+  };
+  const drop = (heading: string, item: RegExp, fromEnd = false): void => {
+    while (lines.join('\n').length > room) {
+      const hits = lines.map((_, i) => i).filter((i) => item.test(lines[i]) && sectionOf(i).startsWith(heading));
+      const hit = fromEnd ? hits.pop() : hits.shift();
+      if (hit === undefined) return;
+      lines.splice(hit, 1);
+    }
+  };
+  drop(`## ${TYPED_HEADER}`, /^- /);
+  drop('## Lanes held', /^ {2}/, true);
+  drop('## Seat role', /^(?!## )./, true);
+  drop('## Decisions made', /^- \[/);
+  return lines.join('\n');
 }
 
 export interface FallbackFacts {

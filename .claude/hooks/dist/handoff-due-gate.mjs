@@ -380,6 +380,7 @@ import * as path3 from "path";
 // src/shared/breakpoint.ts
 import * as path from "path";
 var MAX_FILE_CHARS = 3500;
+var MAX_INJECT_CHARS = 3900;
 var TYPED_HEADER = "Dave's last lines (context, not decisions)";
 var TAIL_BYTES = 8 * 1024 * 1024;
 var MAX_TYPED = 5;
@@ -557,6 +558,17 @@ function breakpointPath(home, sessionId) {
   return path.join(home, ".claude", "state", "breakpoint", `${sessionId}.md`);
 }
 var FRESH_MS = 10 * 60 * 1e3;
+var injectHead = (source, auto) => [
+  `SESSION BREAKPOINT: state data that code wrote before the ${source}. It is not a new instruction from Dave.`,
+  `Read the lane note and every live page again before you rely on them. Do not re-ask a decision below. ${auto ? "Go on with the same task." : "Continue with the NEXT step."}`,
+  "---"
+].join("\n");
+function injectRoom(fileText) {
+  return MAX_INJECT_CHARS - injectHead("compact", /^session: .*\| trigger: auto \|/m.test(fileText)).length - 1;
+}
+function asAuto(fileText) {
+  return fileText.replace(/^(session: .*\| trigger: )[^|]*( \|)/m, "$1auto$2").replace(/^Resume: .*$/m, () => AUTO_RESUME);
+}
 
 // src/shared/handoff-due.ts
 import * as fs2 from "fs";
@@ -682,7 +694,28 @@ Read ${file} now and go on from it. Do not run resume_handoff and do not ask Dav
 `;
   const rest = breakpoint.replace(/## Handoff of this session\n[^\n]*\n/g, "");
   const at = rest.indexOf("\n## ");
-  return at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`;
+  return fitToInject(at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`);
+}
+function fitToInject(text) {
+  const room = injectRoom(text);
+  const lines = text.split("\n");
+  const sectionOf = (i) => {
+    while (i >= 0 && !lines[i].startsWith("## ")) i--;
+    return i < 0 ? "" : lines[i];
+  };
+  const drop = (heading, item, fromEnd = false) => {
+    while (lines.join("\n").length > room) {
+      const hits = lines.map((_, i) => i).filter((i) => item.test(lines[i]) && sectionOf(i).startsWith(heading));
+      const hit = fromEnd ? hits.pop() : hits.shift();
+      if (hit === void 0) return;
+      lines.splice(hit, 1);
+    }
+  };
+  drop(`## ${TYPED_HEADER}`, /^- /);
+  drop("## Lanes held", /^ {2}/, true);
+  drop("## Seat role", /^(?!## )./, true);
+  drop("## Decisions made", /^- \[/);
+  return lines.join("\n");
 }
 var q = (s) => JSON.stringify(maskSecrets(proseHead(s)).replace(/\s+/g, " ").trim().slice(0, 300));
 var yamlList = (name, items) => `${name}:${items.length ? `
@@ -815,13 +848,20 @@ function lanesOf(home, sid) {
     return [];
   }
 }
-function fillLanes(file, home, sid) {
+function fillLanes(file, home, sid, gateStart) {
   const bp = breakpointPath(home, sid);
-  if (!bp || !fs3.existsSync(bp) || Date.now() - fs3.statSync(bp).mtimeMs >= FRESH_MS - 6e4) return;
+  if (!bp || !fs3.existsSync(bp) || fs3.statSync(bp).mtimeMs < gateStart - 2e3) return;
   const lanes = lanesOf(home, sid);
   if (!lanes.length) return;
   const text = fs3.readFileSync(file, "utf8");
   fs3.writeFileSync(file, text.replace(/^lanes_context:.*(\r?\n {2}- .*)*/m, () => yamlList("lanes_context", lanes)));
+}
+var goalOf = (typed) => ([...typed].reverse().find((t) => t.text.split(" ").length >= 4) ?? typed[typed.length - 1])?.text;
+function spend(home, sid) {
+  try {
+    clearDue(home, sid);
+  } catch {
+  }
 }
 function writeFallback(input, deps, nowMs) {
   const sid = String(input.session_id);
@@ -840,7 +880,7 @@ function writeFallback(input, deps, nowMs) {
     date: day,
     repo: top ?? cwd,
     branch: gitLines(cwd, ["branch", "--show-current"])[0] ?? "",
-    goal: typed.typed[0]?.text ?? "See the transcript: no typed line in its tail",
+    goal: goalOf(typed.typed) ?? "See the transcript: no typed line in its tail",
     now: work.last || "Go on with the running task",
     done: work.done,
     next: work.open,
@@ -871,7 +911,7 @@ function nameHandoff(home, sid, handoff, nowMs) {
     carried: carriedDecisionLines(old)
   });
   fs3.mkdirSync(path3.dirname(bp), { recursive: true });
-  fs3.writeFileSync(bp, withHandoff(base, handoff.split(path3.sep).join("/")));
+  fs3.writeFileSync(bp, withHandoff(asAuto(base), handoff.split(path3.sep).join("/")));
   if (recent && stat) fs3.utimesSync(bp, stat.atime, stat.mtime);
 }
 function handoffClear(input, home) {
@@ -907,10 +947,10 @@ function handoffGate(input, deps) {
     return { stop: true, first: !due, reason: verdict.reason };
   }
   if (["headless", "cycle-open", "no-window", "no-context"].includes(verdict.reason)) {
-    clearDue(deps.home, sid);
+    spend(deps.home, sid);
     return { stop: false, first: false, reason: verdict.reason };
   }
-  clearDue(deps.home, sid);
+  spend(deps.home, sid);
   const written = freshHandoff(roots, sid, since);
   let handoff;
   try {
@@ -923,8 +963,14 @@ function handoffGate(input, deps) {
     first: false,
     reason: verdict.reason,
     after: () => {
-      if (!written) fillLanes(handoff, deps.home, sid);
-      nameHandoff(deps.home, sid, handoff, now);
+      try {
+        if (!written) fillLanes(handoff, deps.home, sid, now);
+      } catch {
+      }
+      try {
+        nameHandoff(deps.home, sid, handoff, now);
+      } catch {
+      }
     }
   };
 }
