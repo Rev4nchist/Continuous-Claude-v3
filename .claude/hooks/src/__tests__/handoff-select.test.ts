@@ -2,16 +2,23 @@
  * Handoff selection by session id (package A2).
  * On compact the hook must pick only the handoff its own session wrote.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import {
   POINTER_MAX,
+  STALE_THRESHOLD_MS,
   buildHandoffPointer,
   handoffSkipReason,
   selectSessionHandoff,
 } from '../shared/handoff-select.js';
+
+// The real functions, with the reads counted.
+vi.mock('fs', async (importOriginal) => {
+  const real = (await importOriginal()) as typeof import('fs');
+  return { ...real, readFileSync: vi.fn(real.readFileSync) };
+});
 
 const SID_A = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
 const SID_B = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb';
@@ -113,6 +120,21 @@ describe('selectSessionHandoff', () => {
     expect(selectSessionHandoff(base, [SID_A])).toBeNull();
     const fresh = put('general', 'ok.yaml', handoff(SID_A), 6 * DAY);
     expect(selectSessionHandoff(base, [SID_A])?.path).toBe(fresh);
+  });
+
+  it('does not open a file that is older than 7 days', () => {
+    const old = put('general', 'old.yaml', handoff(SID_A), 8 * DAY);
+    const fresh = put('general', 'fresh.yaml', handoff(SID_B));
+    vi.mocked(fs.readFileSync).mockClear();
+    expect(selectSessionHandoff(base, [SID_A])).toBeNull();
+    const opened = vi.mocked(fs.readFileSync).mock.calls.map((c) => String(c[0]));
+    expect(opened).toContain(fresh);
+    expect(opened).not.toContain(old);
+  });
+
+  it('keeps a file that is exactly 7 days old', () => {
+    const p = put('general', 'week.yaml', handoff(SID_A), 7 * DAY);
+    expect(selectSessionHandoff(base, [SID_A], fs.statSync(p).mtimeMs + STALE_THRESHOLD_MS)?.path).toBe(p);
   });
 
   it('returns null when the handoffs folder does not exist or the id list is empty', () => {

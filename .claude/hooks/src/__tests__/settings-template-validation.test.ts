@@ -95,7 +95,7 @@ function templateHookRegistrations(): Map<string, Set<string>> {
 }
 
 describe('settings.json.template', () => {
-  it('16: UserPromptSubmit holds prompt-submit alone: none of the 5 merged hooks is registered there', () => {
+  it('16: UserPromptSubmit holds prompt-submit for the 5 merged hooks: none of them is registered there', () => {
     const reg = templateHookRegistrations();
     const onUps = (name: string) => [...(reg.get(name) ?? [])].filter((k) => k.startsWith('UserPromptSubmit::'));
     for (const name of ['heartbeat', 'memory-awareness', 'user-confirmation-detector', 'bus-session-populator', 'lane-context']) {
@@ -274,7 +274,11 @@ describe('settings.json.template', () => {
       // Card compact-session-breakpoint (CodeRabbit CLI, 11-14): apply-registrations carries hooks FROM the template and refuses
       // a name the template does not register, so the template must name the hook before Dave applies it to the live settings.
       // No matcher: it runs for a manual and an automatic compact.
-      ['pre-compact-breakpoint', 'PreCompact::'],
+      // Card compact-auto-handoff: the dispatcher runs the breakpoint and the three other PreCompact hooks itself.
+      ['pre-compact-dispatcher', 'PreCompact::'],
+      // The notice after a tool call comes through periodic-extract: no second program on every tool call.
+      ['periodic-extract', 'PostToolUse::'],
+      ['handoff-due-notice', 'UserPromptSubmit::'],
     ];
     for (const [name, expected] of contract) {
       const got = reg.get(name);

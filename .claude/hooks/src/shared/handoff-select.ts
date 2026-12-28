@@ -75,7 +75,8 @@ export function selectSessionHandoff(
         let content: string;
         try {
           st = fs.statSync(filePath);
-          if (!st.isFile() || (best && st.mtimeMs <= best.mtime)) continue;
+          // A match older than the limit gives no handoff, so it is not opened: most files of a repo are old.
+          if (!st.isFile() || now - st.mtimeMs > STALE_THRESHOLD_MS || (best && st.mtimeMs <= best.mtime)) continue;
           content = fs.readFileSync(filePath, 'utf-8');
         } catch {
           continue;

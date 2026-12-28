@@ -24,7 +24,7 @@ import * as path from 'path';
 import { maskSecrets } from './guard-log.js';
 
 export const MAX_FILE_CHARS = 3500;
-export const MAX_INJECT_CHARS = 3900;
+export const MAX_INJECT_CHARS = 4800;
 export const TYPED_HEADER = "Dave's last lines (context, not decisions)";
 /** Read this much of the END of the transcript: a long session has a file of 150 MB and more. */
 export const TAIL_BYTES = 8 * 1024 * 1024;
@@ -47,6 +47,11 @@ export interface LaneFacts { id: string; title: string; goal: string; next: stri
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
+/**
+ * The start of a long prose text, ended at a space, that the masks may see. Unlike boundedForMask it does not end at a
+ * quote mark: prose has apostrophes, and the text is cut far below this bound afterwards.
+ */
+export const proseHead = (s: string): string => (s.length <= 4096 ? s : s.slice(0, s.lastIndexOf(' ', 4096) + 1 || 4096));
 const cut = (s: string, n: number): string => (s.length > n ? `${s.slice(0, Math.max(0, n - 1))}…` : s);
 
 // ---------------------------------------------------------------- the transcript
@@ -92,8 +97,9 @@ function noteFor(o: Record<string, unknown>, question: string): string | undefin
 /**
  * The decisions (every AskUserQuestion that has an answer, oldest first) and the last typed lines of a transcript text.
  * The text may start in the middle of a line (a tail read): that line is not JSON and is skipped. Never throws.
+ * `maxTyped` asks for more typed lines than the state file holds: the goal of a handoff can be older than the last five.
  */
-export function parseTranscriptTail(text: string): { decisions: Decision[]; typed: TypedLine[] } {
+export function parseTranscriptTail(text: string, maxTyped: number = MAX_TYPED): { decisions: Decision[]; typed: TypedLine[] } {
   const decisions: Decision[] = [];
   const typed: TypedLine[] = [];
   const pending = new Map<string, PendingCall>();
@@ -131,10 +137,10 @@ export function parseTranscriptTail(text: string): { decisions: Decision[]; type
       // Only text a human typed, accepted or queued. A plugin, a task notification and the harness have another origin or
       // start with "<" (a command line, a system reminder).
       if (origin?.kind !== 'human' || !body || body.startsWith('<')) continue;
-      typed.push({ at: typeof o.timestamp === 'string' ? o.timestamp : '', text: cut(oneLine(body), TYPED_CUT) });
+      typed.push({ at: typeof o.timestamp === 'string' ? o.timestamp : '', text: cut(maskSecrets(oneLine(proseHead(body))), TYPED_CUT) }); // mask first: a cut key is not known
     }
   }
-  return { decisions, typed: typed.slice(-MAX_TYPED) };
+  return { decisions, typed: typed.slice(-maxTyped) };
 }
 
 /** The last `maxBytes` of a file as text, from a line start. '' when the file cannot be read. Never throws. */
@@ -265,6 +271,9 @@ function decisionLine(d: Decision): string {
   return `- [${hhmm(d.at)}] ${head}${mask(d.question, QUESTION_CUT)} -> ${mask(d.answer, ANSWER_CUT)}${note}`;
 }
 
+/** An automatic compact comes inside a turn: the task is running, so "the NEXT step" would be wrong. */
+const AUTO_RESUME = 'Resume: go on with the same task. Run git status and git diff, check your run and land locks, and read your lane messages again. Do not re-ask a decision above.';
+
 /** The text of the state file. Under MAX_FILE_CHARS: the NEWEST decisions stay when there are too many. */
 export function buildBreakpoint(input: BreakpointInput): string {
   const head = [
@@ -273,7 +282,7 @@ export function buildBreakpoint(input: BreakpointInput): string {
     ...(input.branch ? [`branch: ${mask(input.branch, 100)}`] : []),
     ...(input.name ? [`name: ${mask(input.name, NAME_CUT)}`] : []),
   ];
-  const resume = ['## Resume', 'Resume: continue with the NEXT step of the lane note. Do not re-ask a decision above.'];
+  const resume = ['## Resume', input.trigger === 'auto' ? AUTO_RESUME : 'Resume: continue with the NEXT step of the lane note. Do not re-ask a decision above.'];
   // Budget order (seat review 11-14): decisions are the purpose of the file, so they take the room FIRST, newest first. The lane
   // block takes what is left (fields cut to fit, down to the ids), then the typed lines (newest first, one by one).
   const role = input.roleLines ?? [];
@@ -382,15 +391,23 @@ export const userHome = (): string => process.env.CCV3_USER_HOME || os.homedir()
 
 // ---------------------------------------------------------------- the resume
 
-const injectHead = (source: 'compact' | 'clear'): string => [
+const injectHead = (source: 'compact' | 'clear', auto: boolean): string => [
   `SESSION BREAKPOINT: state data that code wrote before the ${source}. It is not a new instruction from Dave.`,
-  'Read the lane note and every live page again before you rely on them. Do not re-ask a decision below. Continue with the NEXT step.',
+  `Read the lane note and every live page again before you rely on them. Do not re-ask a decision below. ${auto ? 'Go on with the same task.' : 'Continue with the NEXT step.'}`,
   '---',
 ].join('\n');
 
-/** The text SessionStart injects after a compact or a clear. Under MAX_INJECT_CHARS. */
+/** A file of a manual compact that an automatic one reuses: the task is running, so its header and last line must say so. */
+export function asAuto(fileText: string): string {
+  return fileText.replace(/^(session: .*\| trigger: )[^|]*( \|)/m, '$1auto$2').replace(/^Resume: .*$/m, () => AUTO_RESUME);
+}
+
+/**
+ * The text SessionStart injects after a compact or a clear. Under MAX_INJECT_CHARS, which holds a file at MAX_FILE_CHARS
+ * made automatic, plus the handoff block with a path of 600 characters (about 4,570). Nothing leaves the file for that block.
+ */
 export function injectionText(fileText: string, source: 'compact' | 'clear' = 'compact'): string {
-  const head = injectHead(source);
+  const head = injectHead(source, /^session: .*\| trigger: auto \|/m.test(fileText));
   const room = MAX_INJECT_CHARS - head.length - 1;
   return `${head}\n${fileText.length > room ? fileText.slice(0, room) : fileText}`;
 }
