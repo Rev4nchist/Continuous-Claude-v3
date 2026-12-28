@@ -21,7 +21,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -620,6 +621,71 @@ test('DK4c (control): the other writers still repair a corrupt store (an offer o
   writeFileSync(file, '{"version":1,"decisions":');
   assert.equal(offer(d).ok, true);
   assert.equal(d.offerRead(triple())?.open, true);
+});
+
+// ---- a read error is no empty store (card one-tap-follow-up, point 2, 2026-12-27) ------------------------------------------------------------
+// A scanner or a backup can hold the file for a moment: the read then throws EBUSY or EPERM, and the text of the file is good. How it can fail:
+//   a writer takes one failed read for an empty store and saves that: the taps of every other PR are gone      -> D24
+//   a writer gives up on the retry and saves an empty store after all, or says nothing about the refusal        -> D25
+//   a reader takes one failed read for "no tap", so Dave gets a question that he answered already               -> D26
+/** Makes the next `times` reads of `file` throw `code`, for this process only. Returns the count of reads that failed and the way back. */
+function failReads(file, times, code) {
+  const real = fs.readFileSync;
+  const state = { failed: 0, back: () => { fs.readFileSync = real; syncBuiltinESMExports(); } };
+  fs.readFileSync = (target, ...rest) => {
+    if (target === file && state.failed < times) { state.failed += 1; throw Object.assign(new Error(`${code}: resource busy or locked, open`), { code }); }
+    return real(target, ...rest);
+  };
+  syncBuiltinESMExports();
+  return state;
+}
+const OTHER = 'Rev4nchist/Continuous-Claude-v3#350';
+/** A store with one tap of another PR: { d, file }. */
+async function withOtherTap() {
+  const file = fresh();
+  const d = await load();
+  assert.equal(offer(d, { key: OTHER }).ok, true);
+  assert.equal(d.decisionRecord({ ...triple({ key: OTHER }), label: 'Keep open' }).ok, true);
+  return { d, file };
+}
+
+test('D24: a writer whose first read fails tries again, and the tap of another PR stays', async () => {
+  for (const code of ['EBUSY', 'EPERM', 'EACCES']) {
+    const { d, file } = await withOtherTap();
+    const reads = failReads(file, 1, code);
+    let wrote;
+    try { wrote = offer(d); } finally { reads.back(); }
+    assert.equal(reads.failed, 1, `${code}: the read failed one time`);
+    assert.equal(wrote.ok, true, code);
+    assert.equal(d.decisionRead(triple({ key: OTHER }))?.label, 'Keep open', `${code}: the tap of the other PR stays`);
+    assert.equal(d.offerRead(triple())?.open, true, `${code}: the new question is open`);
+  }
+});
+
+test('D25: a writer whose reads all fail writes nothing and says why; a miss count then stops the re-asks', async () => {
+  const { d, file } = await withOtherTap();
+  const before = readFileSync(file, 'utf8');
+  const reads = failReads(file, Infinity, 'EPERM');
+  let wrote; let misses;
+  try { wrote = offer(d); misses = d.missBump(triple()); } finally { reads.back(); }
+  assert.equal(wrote.ok, false);
+  assert.equal(wrote.reason, 'unreadable-store');
+  assert.match(wrote.detail, /could not be read/);
+  assert.match(wrote.detail, /try again/i, 'a lock is over in a moment');
+  assert.equal(misses, d.MAX_REASKS + 1, 'fail closed');
+  assert.equal(readFileSync(file, 'utf8'), before, 'the file is byte for byte the same');
+});
+
+test('D26: a reader whose first read fails tries again and finds the tap; when every read fails there is no tap and no error', async () => {
+  const { d, file } = await withOtherTap();
+  let reads = failReads(file, 1, 'EBUSY');
+  try { assert.equal(d.decisionRead(triple({ key: OTHER }))?.label, 'Keep open'); } finally { reads.back(); }
+  reads = failReads(file, Infinity, 'EBUSY');
+  try {
+    assert.equal(d.decisionRead(triple({ key: OTHER })), null);
+    assert.deepEqual(d.offerList(), []);
+  } finally { reads.back(); }
+  assert.ok(reads.failed <= 6, `two readers try at most three times each, and they tried ${reads.failed} times`);
 });
 
 test('DU3: the old call shapes work as before: no label, a label only, a changed label', async () => {
