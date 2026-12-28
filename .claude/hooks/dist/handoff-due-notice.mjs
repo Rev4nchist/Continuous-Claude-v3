@@ -378,6 +378,12 @@ import * as os from "os";
 import { randomInt } from "crypto";
 import * as fs2 from "fs";
 import * as path from "path";
+
+// src/shared/breakpoint.ts
+var TAIL_BYTES = 8 * 1024 * 1024;
+var FRESH_MS = 10 * 60 * 1e3;
+
+// src/shared/handoff-due.ts
 var STOP_MS = 10 * 60 * 1e3;
 var HARD_MS = 30 * 60 * 1e3;
 var CYCLE_FRESH_MS = 15 * 60 * 1e3;
@@ -398,11 +404,20 @@ function readDue(home, sid, nowMs) {
   const d = file ? readJson(file) : null;
   if (!d || typeof d.since !== "number" || typeof d.ctx !== "number") return null;
   const age = nowMs - (typeof d.at === "number" ? d.at : d.since);
-  return age < 60 * 60 * 1e3 && d.since <= nowMs + 6e4 ? d : null;
+  const latest = Math.max(d.since, typeof d.at === "number" ? d.at : d.since);
+  return age < 60 * 60 * 1e3 && latest <= nowMs + 6e4 ? d : null;
 }
 function writeMark(file, mark) {
   fs2.writeFileSync(`${file}.tmp`, JSON.stringify(mark));
-  fs2.renameSync(`${file}.tmp`, file);
+  for (let tries = 1; ; tries++) {
+    try {
+      fs2.renameSync(`${file}.tmp`, file);
+      return;
+    } catch (err) {
+      if (tries >= 4) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
 }
 var toldPath = (file) => `${file}.told`;
 function cycleOpen(home, sid, nowMs) {
@@ -426,7 +441,17 @@ function takeNotice(home, sid, nowMs = Date.now()) {
   }
   const token = Array.from({ length: 8 }, () => TOKEN_CHARS[randomInt(TOKEN_CHARS.length)]).join("");
   if (!fs2.existsSync(file)) return null;
-  writeMark(file, { since: due.since, ctx: due.ctx, sessionId: sid, token, at: nowMs });
+  try {
+    writeMark(file, { since: due.since, ctx: due.ctx, sessionId: sid, token, at: nowMs });
+  } catch {
+    for (const left of [toldPath(file), `${file}.tmp`]) {
+      try {
+        fs2.rmSync(left, { force: true });
+      } catch {
+      }
+    }
+    return null;
+  }
   return noticeText(token);
 }
 

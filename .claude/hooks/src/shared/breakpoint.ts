@@ -47,6 +47,11 @@ export interface LaneFacts { id: string; title: string; goal: string; next: stri
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
+/**
+ * The start of a long prose text, ended at a space, that the masks may see. Unlike boundedForMask it does not end at a
+ * quote mark: prose has apostrophes, and the text is cut far below this bound afterwards.
+ */
+export const proseHead = (s: string): string => (s.length <= 4096 ? s : s.slice(0, s.lastIndexOf(' ', 4096) + 1 || 4096));
 const cut = (s: string, n: number): string => (s.length > n ? `${s.slice(0, Math.max(0, n - 1))}…` : s);
 
 // ---------------------------------------------------------------- the transcript
@@ -131,7 +136,7 @@ export function parseTranscriptTail(text: string): { decisions: Decision[]; type
       // Only text a human typed, accepted or queued. A plugin, a task notification and the harness have another origin or
       // start with "<" (a command line, a system reminder).
       if (origin?.kind !== 'human' || !body || body.startsWith('<')) continue;
-      typed.push({ at: typeof o.timestamp === 'string' ? o.timestamp : '', text: cut(oneLine(body), TYPED_CUT) });
+      typed.push({ at: typeof o.timestamp === 'string' ? o.timestamp : '', text: cut(maskSecrets(oneLine(proseHead(body))), TYPED_CUT) }); // mask first: a cut key is not known
     }
   }
   return { decisions, typed: typed.slice(-MAX_TYPED) };

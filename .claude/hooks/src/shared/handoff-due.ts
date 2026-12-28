@@ -8,7 +8,8 @@
 import { randomInt } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { boundedForMask, maskSecrets } from './guard-log.js';
+import { proseHead } from './breakpoint.js';
+import { maskSecrets } from './guard-log.js';
 
 export const STOP_MS = 10 * 60 * 1000;
 /** The limit from the stop, when no tool result or prompt could carry the notice. */
@@ -91,7 +92,8 @@ export function readDue(home: string, sid: string, nowMs: number): Due | null {
   if (!d || typeof d.since !== 'number' || typeof d.ctx !== 'number') return null;
   // A mark older than an hour belongs to an earlier compact; one from the future is a clock that moved.
   const age = nowMs - (typeof d.at === 'number' ? d.at : d.since);
-  return age < 60 * 60 * 1000 && d.since <= nowMs + 60_000 ? d : null;
+  const latest = Math.max(d.since, typeof d.at === 'number' ? d.at : d.since);
+  return age < 60 * 60 * 1000 && latest <= nowMs + 60_000 ? d : null;
 }
 
 export function writeDue(home: string, sid: string, due: Due): void {
@@ -105,7 +107,12 @@ export function writeDue(home: string, sid: string, due: Due): void {
 /** A reader never sees half a mark. */
 function writeMark(file: string, mark: unknown): void {
   fs.writeFileSync(`${file}.tmp`, JSON.stringify(mark));
-  fs.renameSync(`${file}.tmp`, file);
+  for (let tries = 1; ; tries++) {
+    try { fs.renameSync(`${file}.tmp`, file); return; } catch (err) {
+      if (tries >= 4) throw err; // Windows refuses a rename while a reader holds the mark
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
 }
 
 /** The marker that says the notice of a mark was given. */
@@ -175,7 +182,13 @@ export function takeNotice(home: string, sid: string, nowMs: number = Date.now()
   try { fs.writeFileSync(toldPath(file), '', { flag: 'wx' }); } catch { return null; }
   const token = Array.from({ length: 8 }, () => TOKEN_CHARS[randomInt(TOKEN_CHARS.length)]).join('');
   if (!fs.existsSync(file)) return null; // the compact passed while we wrote the marker
-  writeMark(file, { since: due.since, ctx: due.ctx, sessionId: sid, token, at: nowMs });
+  try {
+    writeMark(file, { since: due.since, ctx: due.ctx, sessionId: sid, token, at: nowMs });
+  } catch {
+    // Give the notice at the next tool result: without the marker it is not lost.
+    for (const left of [toldPath(file), `${file}.tmp`]) { try { fs.rmSync(left, { force: true }); } catch { /* stays */ } }
+    return null;
+  }
   return noticeText(token);
 }
 
@@ -184,7 +197,9 @@ export function withHandoff(breakpoint: string, file: string): string {
   const block = `## Handoff of this session\nRead ${file} now and go on from it. Do not run resume_handoff and do not ask Dave about the handoff. Confirm-first rules still apply.\n`;
   const rest = breakpoint.replace(/## Handoff of this session\n[^\n]*\n/g, '');
   const at = rest.indexOf('\n## ');
-  return at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`;
+  const named = at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`;
+  // The model mostly went on from the summary and did not read the file (pilot: 1 of 5), so the last line says it first.
+  return named.replace(/^Resume: (?!first read)/m, 'Resume: first read the handoff file named above with the Read tool, then ');
 }
 
 export interface FallbackFacts {
@@ -202,8 +217,8 @@ export interface FallbackFacts {
 }
 
 // Mask before the cut: a cut can leave half a key that no pattern knows. The YAML goes on to Notion.
-const q = (s: string): string => JSON.stringify(maskSecrets(boundedForMask(s)).replace(/\s+/g, ' ').trim().slice(0, 300));
-const list = (name: string, items: string[]): string => `${name}:${items.length ? `\n${items.map((i) => `  - ${q(i)}`).join('\n')}` : ' []'}`;
+const q = (s: string): string => JSON.stringify(maskSecrets(proseHead(s)).replace(/\s+/g, ' ').trim().slice(0, 300));
+export const yamlList = (name: string, items: string[]): string => `${name}:${items.length ? `\n${items.map((i) => `  - ${q(i)}`).join('\n')}` : ' []'}`;
 
 /** The YAML that code writes when the compact passes with no handoff of the model. */
 export function fallbackYaml(f: FallbackFacts): string {
@@ -225,11 +240,11 @@ export function fallbackYaml(f: FallbackFacts): string {
     '',
     `goal: ${q(f.goal)}`,
     `now: ${q(f.now)}`,
-    list('done_this_session', f.done),
-    list('decisions', f.decisions),
-    list('next', f.next),
-    list('lanes_context', f.lanes ?? []),
-    list('files', f.files),
+    yamlList('done_this_session', f.done),
+    yamlList('decisions', f.decisions),
+    yamlList('next', f.next),
+    yamlList('lanes_context', f.lanes ?? []),
+    yamlList('files', f.files),
     '',
   ].join('\n');
 }

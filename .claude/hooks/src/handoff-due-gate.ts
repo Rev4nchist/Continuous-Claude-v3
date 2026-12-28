@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { FRESH_MS, breakpointPath, buildBreakpoint, carriedDecisionLines, parseTranscriptTail } from './shared/breakpoint.js';
 import {
-  clearDue, cycleOpen, duePath, fallbackYaml, freshHandoff, freshSince, handoffVerdict, isHeadless, limitFor, readDue, windowFrom, withHandoff, writeDue,
+  clearDue, cycleOpen, duePath, fallbackYaml, freshHandoff, freshSince, handoffVerdict, isHeadless, limitFor, readDue, windowFrom, withHandoff, writeDue, yamlList,
 } from './shared/handoff-due.js';
 
 export interface GateInput { session_id?: string; transcript_path?: string; cwd?: string }
@@ -57,7 +57,25 @@ function workOf(tail: string): Work {
   return work;
 }
 
-interface Line { type?: string; subtype?: string; isSidechain?: boolean; timestamp?: string; message?: { model?: string; usage?: Record<string, unknown> } }
+interface Line { type?: string; subtype?: string; isSidechain?: boolean; timestamp?: string; message?: { model?: string; usage?: Record<string, unknown>; content?: unknown } }
+
+/**
+ * What came after the newest answer: a "too long" error means the limit is passed, and tool results count at about four
+ * characters a token. Base64 data (images) is left out: its length says nothing about its tokens.
+ */
+function addedAfter(lines: string[]): number {
+  let chars = 0;
+  for (const line of lines) {
+    try {
+      const e = JSON.parse(line) as Line;
+      if (e.isSidechain) continue;
+      const text = JSON.stringify(e.message?.content ?? '', (k, v: unknown) => (k === 'data' ? undefined : v));
+      if (e.type === 'assistant' && e.message?.model?.startsWith('<') && /too long/i.test(text)) return Number.MAX_SAFE_INTEGER;
+      if (e.type === 'user') chars += text.length;
+    } catch { /* a partial line */ }
+  }
+  return Math.round(chars / 4);
+}
 
 /**
  * The size of the next request as far as the transcript shows it: input, cache and output of the newest real answer of the
@@ -73,7 +91,7 @@ function sizeOf(tail: string): number | null {
       if (e.type !== 'assistant' || e.isSidechain || !u || e.message?.model?.startsWith('<')) continue;
       const parts = ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'].map((k) => u[k]);
       if (!parts.some((n) => typeof n === 'number')) return null;
-      return [...parts, u.output_tokens].reduce<number>((sum, n) => sum + (typeof n === 'number' ? n : 0), 0);
+      return [...parts, u.output_tokens].reduce<number>((sum, n) => sum + (typeof n === 'number' ? n : 0), addedAfter(lines.slice(i + 1)));
     } catch { /* a partial line */ }
   }
   return null;
@@ -101,17 +119,29 @@ const gitLines = (cwd: string, args: string[]): string[] => {
   return r.status === 0 ? r.stdout.split('\n').map((l) => l.trim()).filter(Boolean) : [];
 };
 
+/** The lane lines of the breakpoint file of this session. */
+function lanesOf(home: string, sid: string): string[] {
+  const bp = breakpointPath(home, sid);
+  try {
+    return bp ? (fs.readFileSync(bp, 'utf8').split('## Lanes held\n')[1]?.split('\n## ')[0] ?? '').split('\n').filter(Boolean) : [];
+  } catch { return []; /* no breakpoint file */ }
+}
+
+/** The breakpoint hook of this compact runs after the YAML is written, so its lanes go in now. */
+function fillLanes(file: string, home: string, sid: string): void {
+  const lanes = lanesOf(home, sid);
+  if (!lanes.length) return;
+  const text = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, text.replace(/^lanes_context:.*(\r?\n {2}- .*)*/m, () => yamlList('lanes_context', lanes)));
+}
+
 /** Code writes the YAML from the transcript, git and the breakpoint file. Returns its path. */
 function writeFallback(input: GateInput, deps: GateDeps, nowMs: number): string {
   const sid = String(input.session_id);
   const cwd = input.cwd || process.cwd();
   const work = workOf(deps.tail ?? '');
   const typed = deps.tail ? parseTranscriptTail(deps.tail) : { decisions: [], typed: [] };
-  const bp = breakpointPath(deps.home, sid);
-  let lanes: string[] = [];
-  try {
-    lanes = bp ? (fs.readFileSync(bp, 'utf8').split('## Lanes held\n')[1]?.split('\n## ')[0] ?? '').split('\n').filter(Boolean) : [];
-  } catch { /* no breakpoint file */ }
+  const lanes = lanesOf(deps.home, sid);
   const d = new Date(nowMs);
   const two = (n: number): string => String(n).padStart(2, '0');
   const day = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
@@ -173,6 +203,8 @@ export function handoffGate(input: GateInput, deps: GateDeps): GateResult {
     readSettings(path.join(projectDir, '.claude', 'settings.json')),
     readSettings(path.join(deps.home, '.claude', 'settings.json')),
   ], model);
+  // The model can write at the top of its checkout while the shell is in a subfolder.
+  const roots = [cwd, projectDir, ...gitLines(cwd, ['rev-parse', '--show-toplevel']).slice(0, 1)];
   const due = readDue(deps.home, sid, now);
   const since = freshSince(due, now, lastCompactOf(deps.tail ?? ''));
   const verdict = handoffVerdict({
@@ -182,7 +214,7 @@ export function handoffGate(input: GateInput, deps: GateDeps): GateResult {
     ctx: deps.tail ? sizeOf(deps.tail) : null,
     limit: limitFor(model),
     due,
-    fresh: freshHandoff([cwd, projectDir], sid, since),
+    fresh: freshHandoff(roots, sid, since),
     now,
   });
   if (verdict.stop) {
@@ -195,6 +227,15 @@ export function handoffGate(input: GateInput, deps: GateDeps): GateResult {
   }
   // Now, not after the four hooks: a timeout of this hook must not leave the mark or lose the YAML.
   clearDue(deps.home, sid);
-  const handoff = freshHandoff([cwd, projectDir], sid, since) ?? writeFallback(input, deps, now);
-  return { stop: false, first: false, reason: verdict.reason, after: () => nameHandoff(deps.home, sid, handoff, now) };
+  const written = freshHandoff(roots, sid, since);
+  const handoff = written ?? writeFallback(input, deps, now);
+  return {
+    stop: false,
+    first: false,
+    reason: verdict.reason,
+    after: () => {
+      if (!written) fillLanes(handoff, deps.home, sid);
+      nameHandoff(deps.home, sid, handoff, now);
+    },
+  };
 }

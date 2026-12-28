@@ -41,16 +41,6 @@ var MASKS = [
 function maskSecrets(text) {
   return MASKS.reduce((acc, [re, to]) => acc.replace(re, to), text);
 }
-var MASK_INPUT_CHARS = 4096;
-function boundedForMask(text) {
-  if (text.length <= MASK_INPUT_CHARS) return text;
-  let head = text.slice(0, MASK_INPUT_CHARS);
-  const quote = head.search(/["']/);
-  if (quote >= 0) head = head.slice(0, quote);
-  let end = head.length;
-  while (end > 0 && !/\s/.test(head[end - 1])) end -= 1;
-  return `${head.slice(0, end)}***`;
-}
 function guardSource(env) {
   const named = env.CCV3_GUARD_SOURCE;
   if (named === "test" || named === "probe") return named;
@@ -402,6 +392,7 @@ var LANE_FIELD_CUT = 200;
 var SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,79}$/;
 var isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 var oneLine = (s) => s.replace(/\s+/g, " ").trim();
+var proseHead = (s) => s.length <= 4096 ? s : s.slice(0, s.lastIndexOf(" ", 4096) + 1 || 4096);
 var cut = (s, n) => s.length > n ? `${s.slice(0, Math.max(0, n - 1))}\u2026` : s;
 function answersFromText(content, questions) {
   const out = {};
@@ -474,7 +465,7 @@ function parseTranscriptTail(text) {
       const origin = isObj(o.origin) ? o.origin : null;
       const body = msg.content.trim();
       if (origin?.kind !== "human" || !body || body.startsWith("<")) continue;
-      typed.push({ at: typeof o.timestamp === "string" ? o.timestamp : "", text: cut(oneLine(body), TYPED_CUT) });
+      typed.push({ at: typeof o.timestamp === "string" ? o.timestamp : "", text: cut(maskSecrets(oneLine(proseHead(body))), TYPED_CUT) });
     }
   }
   return { decisions, typed: typed.slice(-MAX_TYPED) };
@@ -622,7 +613,8 @@ function readDue(home, sid, nowMs) {
   const d = file ? readJson(file) : null;
   if (!d || typeof d.since !== "number" || typeof d.ctx !== "number") return null;
   const age = nowMs - (typeof d.at === "number" ? d.at : d.since);
-  return age < 60 * 60 * 1e3 && d.since <= nowMs + 6e4 ? d : null;
+  const latest = Math.max(d.since, typeof d.at === "number" ? d.at : d.since);
+  return age < 60 * 60 * 1e3 && latest <= nowMs + 6e4 ? d : null;
 }
 function writeDue(home, sid, due) {
   const file = duePath(home, sid);
@@ -633,7 +625,15 @@ function writeDue(home, sid, due) {
 }
 function writeMark(file, mark) {
   fs2.writeFileSync(`${file}.tmp`, JSON.stringify(mark));
-  fs2.renameSync(`${file}.tmp`, file);
+  for (let tries = 1; ; tries++) {
+    try {
+      fs2.renameSync(`${file}.tmp`, file);
+      return;
+    } catch (err) {
+      if (tries >= 4) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
 }
 var toldPath = (file) => `${file}.told`;
 function clearDue(home, sid) {
@@ -682,10 +682,11 @@ Read ${file} now and go on from it. Do not run resume_handoff and do not ask Dav
 `;
   const rest = breakpoint.replace(/## Handoff of this session\n[^\n]*\n/g, "");
   const at = rest.indexOf("\n## ");
-  return at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`;
+  const named = at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`;
+  return named.replace(/^Resume: (?!first read)/m, "Resume: first read the handoff file named above with the Read tool, then ");
 }
-var q = (s) => JSON.stringify(maskSecrets(boundedForMask(s)).replace(/\s+/g, " ").trim().slice(0, 300));
-var list = (name, items) => `${name}:${items.length ? `
+var q = (s) => JSON.stringify(maskSecrets(proseHead(s)).replace(/\s+/g, " ").trim().slice(0, 300));
+var yamlList = (name, items) => `${name}:${items.length ? `
 ${items.map((i) => `  - ${q(i)}`).join("\n")}` : " []"}`;
 function fallbackYaml(f) {
   return [
@@ -706,11 +707,11 @@ function fallbackYaml(f) {
     "",
     `goal: ${q(f.goal)}`,
     `now: ${q(f.now)}`,
-    list("done_this_session", f.done),
-    list("decisions", f.decisions),
-    list("next", f.next),
-    list("lanes_context", f.lanes ?? []),
-    list("files", f.files),
+    yamlList("done_this_session", f.done),
+    yamlList("decisions", f.decisions),
+    yamlList("next", f.next),
+    yamlList("lanes_context", f.lanes ?? []),
+    yamlList("files", f.files),
     ""
   ].join("\n");
 }
@@ -742,9 +743,9 @@ function workOf(tail) {
         if (b.type === "text" && b.text?.trim()) work.last = b.text;
         if (b.type !== "tool_use") continue;
         if (/^(Edit|Write|NotebookEdit)$/.test(b.name ?? "") && b.input?.file_path) files.add(b.input.file_path);
-        const list2 = /TodoWrite|update_plan/.test(b.name ?? "") ? b.input?.todos ?? b.input?.items : null;
-        if (!Array.isArray(list2)) continue;
-        const items = list2;
+        const list = /TodoWrite|update_plan/.test(b.name ?? "") ? b.input?.todos ?? b.input?.items : null;
+        if (!Array.isArray(list)) continue;
+        const items = list;
         work.done = items.filter((t) => t.status === "completed").map((t) => String(t.content));
         work.open = items.filter((t) => t.status !== "completed").map((t) => String(t.content));
       }
@@ -753,6 +754,20 @@ function workOf(tail) {
   }
   work.files = [...files];
   return work;
+}
+function addedAfter(lines) {
+  let chars = 0;
+  for (const line of lines) {
+    try {
+      const e = JSON.parse(line);
+      if (e.isSidechain) continue;
+      const text = JSON.stringify(e.message?.content ?? "", (k, v) => k === "data" ? void 0 : v);
+      if (e.type === "assistant" && e.message?.model?.startsWith("<") && /too long/i.test(text)) return Number.MAX_SAFE_INTEGER;
+      if (e.type === "user") chars += text.length;
+    } catch {
+    }
+  }
+  return Math.round(chars / 4);
 }
 function sizeOf(tail) {
   const lines = tail.split("\n");
@@ -764,7 +779,7 @@ function sizeOf(tail) {
       if (e.type !== "assistant" || e.isSidechain || !u || e.message?.model?.startsWith("<")) continue;
       const parts = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].map((k) => u[k]);
       if (!parts.some((n) => typeof n === "number")) return null;
-      return [...parts, u.output_tokens].reduce((sum, n) => sum + (typeof n === "number" ? n : 0), 0);
+      return [...parts, u.output_tokens].reduce((sum, n) => sum + (typeof n === "number" ? n : 0), addedAfter(lines.slice(i + 1)));
     } catch {
     }
   }
@@ -793,17 +808,26 @@ var gitLines = (cwd, args) => {
   const r = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 1500, windowsHide: true });
   return r.status === 0 ? r.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : [];
 };
+function lanesOf(home, sid) {
+  const bp = breakpointPath(home, sid);
+  try {
+    return bp ? (fs3.readFileSync(bp, "utf8").split("## Lanes held\n")[1]?.split("\n## ")[0] ?? "").split("\n").filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+function fillLanes(file, home, sid) {
+  const lanes = lanesOf(home, sid);
+  if (!lanes.length) return;
+  const text = fs3.readFileSync(file, "utf8");
+  fs3.writeFileSync(file, text.replace(/^lanes_context:.*(\r?\n {2}- .*)*/m, () => yamlList("lanes_context", lanes)));
+}
 function writeFallback(input, deps, nowMs) {
   const sid = String(input.session_id);
   const cwd = input.cwd || process.cwd();
   const work = workOf(deps.tail ?? "");
   const typed = deps.tail ? parseTranscriptTail(deps.tail) : { decisions: [], typed: [] };
-  const bp = breakpointPath(deps.home, sid);
-  let lanes = [];
-  try {
-    lanes = bp ? (fs3.readFileSync(bp, "utf8").split("## Lanes held\n")[1]?.split("\n## ")[0] ?? "").split("\n").filter(Boolean) : [];
-  } catch {
-  }
+  const lanes = lanesOf(deps.home, sid);
   const d = new Date(nowMs);
   const two = (n) => String(n).padStart(2, "0");
   const day = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
@@ -866,6 +890,7 @@ function handoffGate(input, deps) {
     readSettings(path3.join(projectDir, ".claude", "settings.json")),
     readSettings(path3.join(deps.home, ".claude", "settings.json"))
   ], model);
+  const roots = [cwd, projectDir, ...gitLines(cwd, ["rev-parse", "--show-toplevel"]).slice(0, 1)];
   const due = readDue(deps.home, sid, now);
   const since = freshSince(due, now, lastCompactOf(deps.tail ?? ""));
   const verdict = handoffVerdict({
@@ -875,7 +900,7 @@ function handoffGate(input, deps) {
     ctx: deps.tail ? sizeOf(deps.tail) : null,
     limit: limitFor(model),
     due,
-    fresh: freshHandoff([cwd, projectDir], sid, since),
+    fresh: freshHandoff(roots, sid, since),
     now
   });
   if (verdict.stop) {
@@ -887,8 +912,17 @@ function handoffGate(input, deps) {
     return { stop: false, first: false, reason: verdict.reason };
   }
   clearDue(deps.home, sid);
-  const handoff = freshHandoff([cwd, projectDir], sid, since) ?? writeFallback(input, deps, now);
-  return { stop: false, first: false, reason: verdict.reason, after: () => nameHandoff(deps.home, sid, handoff, now) };
+  const written = freshHandoff(roots, sid, since);
+  const handoff = written ?? writeFallback(input, deps, now);
+  return {
+    stop: false,
+    first: false,
+    reason: verdict.reason,
+    after: () => {
+      if (!written) fillLanes(handoff, deps.home, sid);
+      nameHandoff(deps.home, sid, handoff, now);
+    }
+  };
 }
 export {
   handoffClear,

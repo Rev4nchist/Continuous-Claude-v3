@@ -397,6 +397,7 @@ var SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,79}$/;
 var OWN_FILE = /^[A-Za-z0-9][A-Za-z0-9-]{7,79}\.md$/;
 var isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 var oneLine = (s) => s.replace(/\s+/g, " ").trim();
+var proseHead = (s) => s.length <= 4096 ? s : s.slice(0, s.lastIndexOf(" ", 4096) + 1 || 4096);
 var cut = (s, n) => s.length > n ? `${s.slice(0, Math.max(0, n - 1))}\u2026` : s;
 function answersFromText(content, questions) {
   const out = {};
@@ -469,7 +470,7 @@ function parseTranscriptTail(text) {
       const origin = isObj(o.origin) ? o.origin : null;
       const body = msg.content.trim();
       if (origin?.kind !== "human" || !body || body.startsWith("<")) continue;
-      typed.push({ at: typeof o.timestamp === "string" ? o.timestamp : "", text: cut(oneLine(body), TYPED_CUT) });
+      typed.push({ at: typeof o.timestamp === "string" ? o.timestamp : "", text: cut(maskSecrets(oneLine(proseHead(body))), TYPED_CUT) });
     }
   }
   return { decisions, typed: typed.slice(-MAX_TYPED) };
