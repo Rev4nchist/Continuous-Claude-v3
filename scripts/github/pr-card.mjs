@@ -26,11 +26,12 @@
  * value of the flag.
  *
  * The flag: oneTap in review-router.config.json. `shadow` is the log above. `on` (Dave's own tap) makes live cards, the ones that Dave reads on his question:
- *   node scripts/github/pr-card.mjs save <pr> --head <sha> --text <writer answer> --title <title answer>
- *       both are the raw answer files of two read-only agents. Each answer also holds `head`, the full sha that the agent read: the section "A live card" in
+ *   node scripts/github/pr-card.mjs save <pr> --head <sha> --text <writer answer> --title <title answer> [--recommend <file>]
+ *       --text and --title are the raw answer files of two read-only agents. Each answer also holds `head`, the full sha that the agent read: the section "A live card" in
  *       docs/coordination/pr-card-prompts.md asks for it. A session never adds it by hand.
  *       The card is saved only when the lint passes, no line poses as a line of the question, and the title answer is good: wrong 0, unsure 0, and the title of the PR
- *       now. The caller gives no text of its own. Exit 1 = no card, and Dave gets the old questions. Each refused save leaves a row with the names of the rules
+ *       now. The caller gives one text of its own: --recommend, the file { "head", "recommend": "merge" or "keep open", "why" }. A card with no Recommended option (HIGH, CRITICAL,
+ *       a critical file, a check that is not green) needs it, and a card with one takes none (Dave, 2026-12-27). Exit 1 = no card, and Dave gets the old questions. Each refused save leaves a row with the names of the rules
  *       (lib/live-card.mjs): then the card before it does not show any more, and the next good card says how many were refused. A draft gets a card at HIGH and
  *       CRITICAL only, because its review pick comes before it is ready. A PR that does not go into main gets none. judge does not run with `on`. save takes no --dir
  *       then: a refusal in another folder would not be counted.
@@ -49,7 +50,7 @@ import { countIdsIn } from './lib/holdout-ids.mjs';
 import { MAX_CARD, ODD_CHAR, refusalCount, titleLine, tooLongProblem, writeLiveCard, writeRefusal } from './lib/live-card.mjs';
 import { readMainConfig } from './config-stricter.mjs';
 import { BAND_CODE_FILES, baseCodeProblem } from './land-none-check.mjs';
-import { CODE_CLAIM, bareOf, cardText, lintCard, mustHold, surfaceOf } from './pr-card-lint.mjs';
+import { CODE_CLAIM, MAX_LINE_WORDS, bareOf, cardText, lintCard, mustHold, surfaceOf, wordsIn } from './pr-card-lint.mjs';
 import { DEFAULT_REPO, bandOf, changedPaths, classify, makeGh } from './review-router.mjs';
 import { REQUIRED_CHECK_RUNS, pullLabelNames } from './review-status.mjs';
 import { posesOnScreen } from './ship-ask.mjs';
@@ -166,9 +167,9 @@ function agentText(text) {
   return { does: text.does.trim(), effect: text.effect.trim() };
 }
 
-/** `refused`: how many versions of a live card were refused for this head. The shadow log has no such number. */
-function notCheckedOf({ tests, checks }, refused = 0) {
-  const out = ['the builder wrote the title', 'a model wrote the Does and Effect lines'];
+/** `refused`: how many versions of a live card were refused for this head. The shadow log has no such number. `recommended`: the card shows the recommendation of the builder. */
+function notCheckedOf({ tests, checks }, { refused = 0, recommended = false } = {}) {
+  const out = [recommended ? 'the builder wrote the title and the recommendation' : 'the builder wrote the title', 'a model wrote the Does and Effect lines'];
   if (tests === null) out.push('GitHub has no test counts');
   if (checks.green < checks.total) out.push(`only ${checks.green} of ${checks.total} checks are green`);
   if (refused > 0) out.push(refused === 1 ? '1 earlier version of this card was refused' : `${refused} earlier versions of this card were refused`);
@@ -244,12 +245,12 @@ const isCount = (n) => Number.isInteger(n) && n >= 0;
 // ---------- the live card: oneTap on ----------
 
 /**
- * The two raw answers as { writer, title }, each without its `head`. Each answer names the commit whose diff the agent read (`head`), so an answer about an older commit is
+ * The raw answers as { head, answer }, each without its `head`. Each answer names the commit whose diff was read (`head`), so an answer about an older commit is
  * no answer for this one. Throws when a listed id stands in a value: that is judged before any part of an answer is printed.
  */
-function liveAnswers({ writer, title, listedIds }) {
-  const answers = [writer, title].map((raw) => { const v = parseAnswer(raw); return v !== null && typeof v === 'object' && !Array.isArray(v) ? v : {}; });
-  refuseListed([writer, title, ...answers.flatMap(Object.values)].map(String).join('\n'), listedIds);
+function liveAnswers({ raws, listedIds }) {
+  const answers = raws.map((raw) => { const v = parseAnswer(raw); return v !== null && typeof v === 'object' && !Array.isArray(v) ? v : {}; });
+  refuseListed([...raws, ...answers.flatMap(Object.values)].map(String).join('\n'), listedIds);
   return answers.map(({ head, ...answer }) => ({ head, answer }));
 }
 
@@ -278,8 +279,8 @@ function titleProblem(answer, title) {
 const PLAIN_TEXT = /^[\x20-\x5b\x5d-\x7e\u00c0-\u00c5\u00c7-\u00cf\u00d1-\u00d6\u00d9-\u00dd\u00e0-\u00e5\u00e7-\u00ef\u00f1-\u00f6\u00f9-\u00fd\u00ff·→…—–‘’“”≈✓]*$/;
 const PLAIN_NAME = /^[A-Za-z0-9._\-/@+]{1,120}$/;
 const MARKUP = /&(?:#|[a-z]{2})|<[a-z!/?]|\]\(|:\/\/|www\.|["“”'‘’`][*_~]+["“”'‘’`]/i;
+const odd = (text) => !PLAIN_TEXT.test(text) || MARKUP.test(text) || CODE_CLAIM.test(bareOf(text)) || [text, bareOf(text)].some(posesOnScreen);
 function posing(card) {
-  const odd = (text) => !PLAIN_TEXT.test(text) || MARKUP.test(text) || CODE_CLAIM.test(bareOf(text)) || [text, bareOf(text)].some(posesOnScreen);
   const lines = Object.entries({ title: card.title, Does: card.does, Effect: card.effect }).filter(([, text]) => odd(text)).map(([name]) => name);
   const names = new Set([...card.surfaces.flatMap((s) => s.files), ...card.renames.flatMap((r) => [r.from, r.to])].filter((f) => !PLAIN_NAME.test(f)));
   if (lines.length > 0) return `reads like a line or an option of the question, or holds an odd character or markup: ${lines.join(', ')}`;
@@ -290,13 +291,28 @@ function posing(card) {
 const quoted = (text) => `"${text.replace(/["“”'‘’`]{2,}|["“”]/g, "'")}"`;
 
 /**
- * The text on Dave's question: the card with the title and the two lines of the agent in quote marks, with no Options line, because the real options stand below it, and with
- * the session that made it.
+ * The recommendation of the builder: { recommend, why }, or null for a card with a Recommended option. Dave asked for it on the first HIGH card (2026-12-27): no option there may be
+ * marked, so he had to ask in words. It names the builder, because the builder judges its own work. Only two words can stand there, and code writes the start of the line.
  */
-function liveText(card, by) {
+const CHOICES = ['merge', 'keep open'];
+function recommendOf(answer) {
+  if (Object.keys(answer).length !== 2 || !CHOICES.includes(answer.recommend) || !isLine(answer.why)) throw new Error(`the recommendation must hold head, recommend ("merge" or "keep open") and why, one plain line of at most ${MAX_LINE} characters, and nothing else`);
+  return { recommend: answer.recommend, why: answer.why.trim() };
+}
+/** Why the reason may not stand on the card, as { rule, why }, or null. The rules are those of the other lines that code did not write. */
+function reasonProblem({ why }) {
+  if (wordsIn(why) > MAX_LINE_WORDS) return { rule: 'long', why: `the reason has ${wordsIn(why)} words, the limit is ${MAX_LINE_WORDS}` };
+  return odd(why) ? { rule: 'words', why: 'reads like a line or an option of the question, or holds an odd character or markup: the reason of the recommendation' } : null;
+}
+
+/**
+ * The text on Dave's question: the card with the title and the two lines of the agent in quote marks, with no Options line, because the real options stand below it, with the
+ * recommendation of the builder when there is one, and with the session that made it.
+ */
+function liveText(card, by, advice) {
   const lines = cardText({ ...card, title: quoted(card.title), does: quoted(card.does), effect: quoted(card.effect) }).split('\n');
   if (!lines.pop().startsWith('Options: ')) throw new Error('the last line of the card is not its Options line');
-  return [...lines, `Card made by session ${by}.`].join('\n');
+  return [...lines, ...(advice ? [`The builder recommends: ${advice.recommend}. Why: ${quoted(advice.why)}`] : []), `Card made by session ${by}.`].join('\n');
 }
 
 /** Characters that each card leaves free for the words about refused versions. */
@@ -307,10 +323,11 @@ const REFUSED_ROOM = 60;
  * a listed id. The number of refused versions goes on the card after the lint and after the length check: its words must not take a good card over a limit, because that
  * would be one more refusal. So each card leaves REFUSED_ROOM free, also one that was never refused. The longest card of the test rounds had 1506 characters.
  */
-function liveTextOf({ facts, refused, writer, title, headNow, by }) {
+function liveTextOf({ facts, refused, writer, title, recommend, headNow, by }) {
   const no = (rules, ...why) => ({ rules, why });
-  const [wrote, checked] = liveAnswers({ writer, title, listedIds: facts.listedIds });
-  if ([wrote, checked].some((a) => a.head !== facts.head)) return no(['head'], `an answer does not name the commit ${facts.head.slice(0, 7)} as the head that the agent read`);
+  const answers = liveAnswers({ raws: [writer, title, ...(recommend === null ? [] : [recommend])], listedIds: facts.listedIds });
+  if (answers.some((a) => a.head !== facts.head)) return no(['head'], `an answer does not name the commit ${facts.head.slice(0, 7)} as the head that was read`);
+  const [wrote, checked, advised] = answers;
   const wrongTitle = titleProblem(checked.answer, facts.title);
   if (wrongTitle) return no(['title'], wrongTitle);
   const card = buildCard({ facts, text: wrote.answer });
@@ -318,7 +335,10 @@ function liveTextOf({ facts, refused, writer, title, headNow, by }) {
   if (!ok) return no(fails.map((f) => f.rule), ...fails.map((f) => `${f.rule}: ${f.msg}`));
   const pose = posing(card);
   if (pose) return no(['words'], pose);
-  const textWith = (count) => liveText({ ...card, notChecked: notCheckedOf(facts, count) }, by);
+  const advice = advised ? recommendOf(advised.answer) : null;
+  const badReason = advice && reasonProblem(advice);
+  if (badReason) return no([badReason.rule], badReason.why);
+  const textWith = (count) => liveText({ ...card, notChecked: notCheckedOf(facts, { refused: count, recommended: advice !== null }) }, by, advice);
   const text = textWith(refused);
   refuseListed(text, facts.listedIds);
   const tooLong = tooLongProblem(textWith(0), MAX_CARD - REFUSED_ROOM);
@@ -326,18 +346,23 @@ function liveTextOf({ facts, refused, writer, title, headNow, by }) {
 }
 
 /**
- * Checks and saves one live card. `writer` and `title` are the raw bytes of the two answer files: the same bytes are read, hashed and saved, and the caller gives no word of
- * its own. Returns { ok: true, row } or { ok: false, why }. Each refused card, also one that throws, leaves a refusal row and no card.
+ * Checks and saves one live card. `writer` and `title` are the raw bytes of the two answer files: the same bytes are read, hashed and saved. `recommend` is the raw file with the
+ * recommendation of the builder, or null: its words stand whole on the card, so the hash of the card holds them. The caller gives no other word of its own.
+ * Returns { ok: true, row } or { ok: false, why }. Each refused card, also one that throws, leaves a refusal row and no card. A missing recommendation, or one that this card does
+ * not take, is a wrong call and no refused card.
  */
-export function saveLive({ dir, facts, writer, title, headNow, by, now = new Date() }) {
+export function saveLive({ dir, facts, writer, title, recommend = null, headNow, by, now = new Date() }) {
   // The value stands on the card, so it must have the shape of an id: any other words there would be words of the caller.
   if (!/^[0-9a-f]{8}$/.test(String(by))) throw new Error('a live card names the session that made it, and CLAUDE_CODE_SESSION_ID holds no session id');
+  const hold = mustHold(facts);
+  if (hold && recommend === null) throw new Error('this card has no Recommended option, so it needs --recommend <file> with the recommendation of the builder (docs/coordination/pr-card-prompts.md, "A live card")');
+  if (!hold && recommend !== null) throw new Error('this card has a Recommended option, so it takes no --recommend');
   const at = { dir, pr: facts.pr, head: facts.head, by, now };
   const refused = refusalCount(at);
   let made;
-  try { made = liveTextOf({ facts, refused, writer, title, headNow, by }); } catch (err) { writeRefusal({ ...at, rules: ['answer'] }); throw err; }
+  try { made = liveTextOf({ facts, refused, writer, title, recommend, headNow, by }); } catch (err) { writeRefusal({ ...at, rules: ['answer'] }); throw err; }
   if (made.why) { writeRefusal({ ...at, rules: made.rules }); return { ok: false, why: made.why }; }
-  return { ok: true, row: writeLiveCard({ ...at, band: facts.band, hold: mustHold(facts), prTitle: facts.title, text: made.text, writer, title }) };
+  return { ok: true, row: writeLiveCard({ ...at, band: facts.band, hold, prTitle: facts.title, text: made.text, writer, title }) };
 }
 
 /** What the shadow log does not check. It stands in the report, so that Dave sees it before he decides on the on step. */
@@ -417,13 +442,13 @@ export function reportOf({ cards, verdicts }) {
 
 // ---------- command line ----------
 
-const USAGE = 'usage: pr-card.mjs facts <pr> | save <pr> --head <sha> --text <file> [--planted wrong-path|wrong-effect] (oneTap on: --title <file>, no --planted, no --dir) | judge <card file> --verdict <file> | report  [--dir <folder>]';
+const USAGE = 'usage: pr-card.mjs facts <pr> | save <pr> --head <sha> --text <file> [--planted wrong-path|wrong-effect] (oneTap on: --title <file> [--recommend <file>], no --planted, no --dir) | judge <card file> --verdict <file> | report  [--dir <folder>]';
 const isPr = (v) => /^[1-9]\d{0,8}$/.test(v);
 const isAny = (v) => v !== '';
 /** For each command: the check of its one argument (null: none), the options it needs and the options it may have. */
 const COMMANDS = {
   facts: { arg: isPr, need: {}, may: {} },
-  save: { arg: isPr, need: { head: (v) => FULL_SHA.test(v), text: isAny }, may: { planted: (v) => PLANTED.includes(v), title: isAny } },
+  save: { arg: isPr, need: { head: (v) => FULL_SHA.test(v), text: isAny }, may: { planted: (v) => PLANTED.includes(v), title: isAny, recommend: isAny } },
   judge: { arg: (v) => /^[\w-]+\.txt$/.test(v), need: { verdict: isAny }, may: {} },
   report: { arg: null, need: {}, may: {} },
 };
@@ -476,8 +501,9 @@ const saveCommand = async ({ a, dir, live, out }) => {
 };
 const saveLiveCommand = async ({ a, live, now: clock, out, err }) => {
   const [writer, title] = [a.text, a.title].map((file) => readFileSync(file));
+  const recommend = a.recommend === undefined ? null : readFileSync(a.recommend);
   const now = await live();
-  const saved = saveLive({ facts: { ...now, head: a.head }, writer, title, headNow: now.head, by: sessionNow(), now: clock });
+  const saved = saveLive({ facts: { ...now, head: a.head }, writer, title, recommend, headNow: now.head, by: sessionNow(), now: clock });
   if (saved.ok) out(JSON.stringify(saved.row));
   else err(`pr-card: no card was saved, so Dave gets the old questions: ${saved.why.join(' | ')}`);
   return saved.ok ? 0 : 1;
@@ -515,7 +541,7 @@ export async function main(argv, deps = {}) {
     const off = offReason(a.cmd, mode);
     if (off) { err(`pr-card: ${off}. Nothing was read or saved.`); return 3; }
     // --title belongs to a live card, --planted and --dir to the shadow log. A live card with no title answer is refused, never saved.
-    if (a.cmd === 'save' && (on ? a.title === undefined || a.planted !== undefined || a.dir !== undefined : a.title !== undefined)) throw new Error(USAGE);
+    if (a.cmd === 'save' && (on ? a.title === undefined || a.planted !== undefined || a.dir !== undefined : a.title !== undefined || a.recommend !== undefined)) throw new Error(USAGE);
     const dir = a.dir ? path.resolve(a.dir) : path.join(primaryRoot(REPO_ROOT), ...SHADOW_DIR);
     const listedIds = () => deps.listedIds ?? readIdList(primaryRoot(REPO_ROOT));
     const live = () => {

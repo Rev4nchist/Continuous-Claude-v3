@@ -17,7 +17,7 @@ export const MAX_WORDS = 150;
  * The longest Does or Effect line. Its prompt asks for at most 25 words, and an agent counts badly: 11 of the 78 cards of the test rounds had a line of 26 or 27. A limit of 25
  * would refuse those for one word, so the lint stops the lines that are really long.
  */
-const MAX_LINE_WORDS = 30;
+export const MAX_LINE_WORDS = 30;
 /** A surface with more files than this shows their number: nobody reads 86 names, and each name is a word of the limit. */
 const MAX_NAMES = 10;
 const MAX_RENAMES = 3;
@@ -101,8 +101,8 @@ const PATH_TOKEN = /[\w.@-]+(?:\/[\w.@-]+)+\.[A-Za-z0-9]+/g;
 /** A word that may be a bare file name, and the endings that make it one. No .js here: Node.js is a product, not a file. */
 const WORD = /[\w.-]*\w/g;
 const FILE_NAME = /\.(?:mjs|cjs|ts|tsx|ps1|py|sh|bat|json|jsonl|md|ya?ml|sql|toml)(?:\.template)?$/;
-/** What only code may say on a card: the risk, the state of the checks or tests, and an option. The judge reads for other wordings. */
-export const CODE_CLAIM = /\brisk(?:\s+is|:)?\s+(?:low|mid|elevated|high|critical)\b|\b\d+\s*(?:(?:out\s+)?of|\/)\s*\d+\s+(?:checks|tests)\b|\bdid\s+not\s+run\s*:|\ball\s+(?:checks|tests)\s+(?:are|pass|passed)\b|\bapprove\s+and\s+merge\b|\(recommended\)|\brecommended:/i;
+/** What only code may say on a card: the risk, the state of the checks or tests, an option, and the start of the line with the recommendation of the builder. The judge reads for other wordings. */
+export const CODE_CLAIM = /\brisk(?:\s+is|:)?\s+(?:low|mid|elevated|high|critical)\b|\b\d+\s*(?:(?:out\s+)?of|\/)\s*\d+\s+(?:checks|tests)\b|\bdid\s+not\s+run\s*:|\ball\s+(?:checks|tests)\s+(?:are|pass|passed)\b|\bapprove\s+and\s+merge\b|\(recommended\)|\brecommended:|\brecommends\s*:/i;
 const PR_REFERENCE = /(?:#|\bPR\s*[:#]?\s*|\bpulls?\/|\bpull\s+request\s*#?)(\d+)/gi;
 /** The text without accents and without the signs of Markdown, as a screen can draw it: "PR **12**" is "PR 12". */
 export const bareOf = (text) => text.normalize('NFD').replace(/[\p{M}*_~`]/gu, '').replace(/\s+/g, ' ');
@@ -161,10 +161,11 @@ function tooLong({ text }) {
   return words >= MAX_WORDS ? `${words} words, the limit is under ${MAX_WORDS}` : '';
 }
 
-/** The two lines of the agent. A sign with no letter and no digit is no word. */
+/** A sign with no letter and no digit is no word. */
+export const wordsIn = (text) => text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+/** The two lines of the agent. */
 function longLines({ card }) {
-  const words = (text) => text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
-  return Object.entries({ Does: card.does, Effect: card.effect }).filter(([, text]) => words(text) > MAX_LINE_WORDS).map(([name, text]) => `${name} has ${words(text)} words, the limit is ${MAX_LINE_WORDS}`).join('; ');
+  return Object.entries({ Does: card.does, Effect: card.effect }).filter(([, text]) => wordsIn(text) > MAX_LINE_WORDS).map(([name, text]) => `${name} has ${wordsIn(text)} words, the limit is ${MAX_LINE_WORDS}`).join('; ');
 }
 
 const recommends = ({ card, facts }) => (mustHold(facts) && card.options.some((o) => /recommended/i.test(o.label)) ? `a ${facts.band} card that must hold has a Recommended option` : '');

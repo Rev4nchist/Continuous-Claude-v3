@@ -669,12 +669,14 @@ test('PC35: a wrong title of the builder has its own count beside the pass: it d
 // line poses as it; PC60 the procedure names another form than save takes.
 
 const TITLE = { wrong: 0, unsure: 0, title: 'ship-ask says why it asks', note: 'none' };
+/** What the builder recommends on a card with no Recommended option. */
+const REC = { recommend: 'merge', why: 'It does what the card says, and I would take it back in one step.' };
 const SESSION = '3917a095-745d-4dad-b733-9cb5b0bda490';
 /** Each save comes one second after the one before it, so no row depends on the speed of the computer. */
 let saves = 0;
 const nextSave = () => new Date(NOW.getTime() + (saves += 1) * 1000);
 /** save with the value on. Each answer names the commit that its agent read (`read`); an answer that is no object goes in as it is. `given`: two answer files as they are. */
-async function saveOn({ text = TEXT, title = TITLE, head = HEAD, read = head, gh = {}, argv = [], oneTap = 'on', session = SESSION, dir = path.join(makeTempDir('pr-card-live-'), 'pr-cards'), given = null, codeProblem, recommend = null } = {}) {
+async function saveOn({ text = TEXT, title = TITLE, head = HEAD, read = head, gh = {}, argv = [], oneTap = 'on', session = SESSION, dir = path.join(makeTempDir('pr-card-live-'), 'pr-cards'), given = null, codeProblem, recommend = gh.files ? null : REC } = {}) {
   const named = (answer) => textFile(answer !== null && typeof answer === 'object' && !Array.isArray(answer) ? { head: read, ...answer } : answer);
   const files = { ...(given ?? { text: named(text), title: named(title) }), ...(recommend === null ? {} : { recommend: named(recommend) }) };
   // The folder of the live cards stands beside the store file, and no flag names another one.
@@ -723,7 +725,8 @@ test('PC38: the live card is the shadow card with no Options line, with three qu
   const live = await liveCard(r.dir);
   // The two saves have the same clock (NOW), so the texts differ in their last line and in the quote marks (PC49) only.
   const quoted = shadowText.trimEnd().replace(/^(Title, by the builder|Does|Effect): (.*)$/gm, '$1: "$2"');
-  assert.equal(live.text, quoted.replace(/\nOptions: [^\n]*$/, '\nCard made by session 3917a095.'));
+  const said = quoted.replace('Not checked: the builder wrote the title;', 'Not checked: the builder wrote the title and the recommendation;');
+  assert.equal(live.text, said.replace(/\nOptions: [^\n]*$/, `\nThe builder recommends: merge. Why: "${REC.why}"\nCard made by session 3917a095.`));
   assert.deepEqual([live.row.writerSha256, live.row.titleSha256], [sha256(r.files.text), sha256(r.files.title)]);
   assert.equal(live.row.by, '3917a095');
   assert.equal(live.row.hold, true, 'a change of ship-ask.mjs is HIGH: nothing may be Recommended');
@@ -905,7 +908,6 @@ test('PC47: a PR that does not go into main gets no live card: with a new base i
   assert.equal((await run(['save', '42', '--head', HEAD, '--text', textFile()], { gh: fakeGh({ pull: { base: { ref: 'feature-a' } } }) })).code, 0, 'the shadow log is as it was');
 });
 
-const REC = { recommend: 'merge', why: 'It does what the card says, and I would take it back in one step.' };
 const LOW_FILES = [{ filename: 'docs/coordination/standard.md', status: 'modified', additions: 2, deletions: 1 }];
 const recLine = (text) => text.split('\n').filter((l) => /recommend/i.test(l) && !l.startsWith('Not checked: '));
 
@@ -922,7 +924,7 @@ test('PC56: a card with no Recommended option shows one line with the recommenda
 });
 
 test('PC57: a card that must hold needs the recommendation; a card with a Recommended option takes none; a missing file is no refused version', async () => {
-  const none = await saveOn();
+  const none = await saveOn({ recommend: null });
   noCard(none, 2, /needs --recommend/);
   assert.deepEqual(namesIn(none.dir), [], 'nobody judged an answer, so no refusal is counted');
   const low = await saveOn({ gh: { files: LOW_FILES } });
