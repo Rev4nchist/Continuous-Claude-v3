@@ -1564,7 +1564,7 @@ test('L7: two runs that find the same dead lock in the same moment: one gets it,
   const mine = (head) => ({ pid: process.pid, head, at: new Date().toISOString() });
   const opts = { nowMs: Date.now(), staleMs: 60_000 };
   const race = (name, body, startOther) => {
-    const lock = path.join(mkdtempSync(path.join(os.tmpdir(), 'pre-pr-l7-')), 'cr-lock.json');
+    const lock = path.join(makeTempDir('pre-pr-l7-'), 'cr-lock.json');
     writeFileSync(lock, body);
     const old = new Date(Date.now() - 60_000);
     utimesSync(lock, old, old);
@@ -1585,7 +1585,7 @@ test('L7: two runs that find the same dead lock in the same moment: one gets it,
 });
 
 test('L8: two processes that change the same run counter at the same time lose no change (counsel T3 of the one-tap switch)', async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'pre-pr-l8-'));
+  const dir = makeTempDir('pre-pr-l8-');
   const counter = path.join(dir, 'cr-runs-x.json');
   const EACH = 40;
   const at = '2026-12-27T12:00:00.000Z';
@@ -1728,7 +1728,7 @@ test('L3: the lock is released when the runner throws', async () => {
 });
 
 test('L10: a dead lock of the run counter does not lose the write, and a counter that only looks absent is no empty one', () => {
-  const counter = path.join(mkdtempSync(path.join(os.tmpdir(), 'pre-pr-l10-')), 'cr-runs-x.json');
+  const counter = path.join(makeTempDir('pre-pr-l10-'), 'cr-runs-x.json');
   const at = '2026-12-27T12:00:00.000Z';
   const rows = () => writeFileSync(counter, JSON.stringify({ branch: 'x', runs: [{ head: 'a', at }] }));
   rows();
