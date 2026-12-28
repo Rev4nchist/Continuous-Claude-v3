@@ -664,6 +664,9 @@ test('PC35: a wrong title of the builder has its own count beside the pass: it d
 // is printed before it is found; PC45 old answers make a card for a new head; PC46 a line of the card poses as a line of the question; PC47 a PR on another branch gets a card;
 // PC48 a branch switches the value on for itself; PC49 Dave cannot see where a text of the builder or of the agent ends; PC50 a refused card leaves no trace, so the card before
 // it still shows; PC51 the prompts ask for another answer than the script takes; PC55 an old checkout makes a card with an old band rule; PC53 the words about refused versions make a good card too long.
+// The recommendation line (Dave's click of 2026-12-27, 20:28): PC56 the line is not on a card with no Recommended option, or nobody sees whose words it holds; PC57 such a card is saved
+// without it, or a card with a Recommended option takes one; PC58 its reason carries a claim that only code may make, another commit, a listed id or a long text; PC59 a title or an agent
+// line poses as it; PC60 the procedure names another form than save takes.
 
 const TITLE = { wrong: 0, unsure: 0, title: 'ship-ask says why it asks', note: 'none' };
 const SESSION = '3917a095-745d-4dad-b733-9cb5b0bda490';
@@ -671,16 +674,16 @@ const SESSION = '3917a095-745d-4dad-b733-9cb5b0bda490';
 let saves = 0;
 const nextSave = () => new Date(NOW.getTime() + (saves += 1) * 1000);
 /** save with the value on. Each answer names the commit that its agent read (`read`); an answer that is no object goes in as it is. `given`: two answer files as they are. */
-async function saveOn({ text = TEXT, title = TITLE, head = HEAD, read = head, gh = {}, argv = [], oneTap = 'on', session = SESSION, dir = path.join(makeTempDir('pr-card-live-'), 'pr-cards'), given = null, codeProblem } = {}) {
+async function saveOn({ text = TEXT, title = TITLE, head = HEAD, read = head, gh = {}, argv = [], oneTap = 'on', session = SESSION, dir = path.join(makeTempDir('pr-card-live-'), 'pr-cards'), given = null, codeProblem, recommend = null } = {}) {
   const named = (answer) => textFile(answer !== null && typeof answer === 'object' && !Array.isArray(answer) ? { head: read, ...answer } : answer);
-  const files = given ?? { text: named(text), title: named(title) };
+  const files = { ...(given ?? { text: named(text), title: named(title) }), ...(recommend === null ? {} : { recommend: named(recommend) }) };
   // The folder of the live cards stands beside the store file, and no flag names another one.
   const wanted = { CLAUDE_CODE_SESSION_ID: session, CCV3_DECISIONS_FILE: path.join(path.dirname(dir), 'decisions.json') };
   const before = Object.fromEntries(Object.keys(wanted).map((key) => [key, process.env[key] ?? null]));
   const set = (env) => { for (const [key, value] of Object.entries(env)) if (value === null) delete process.env[key]; else process.env[key] = value; };
   set(wanted);
   try {
-    return { files, ...(await run(['save', '42', '--head', head, '--text', files.text, '--title', files.title, ...argv], { oneTap, gh: fakeGh(gh), now: nextSave(), dir: oneTap === 'on' ? null : makeTempDir('pr-card-'), codeProblem })), dir };
+    return { files, ...(await run(['save', '42', '--head', head, '--text', files.text, '--title', files.title, ...(files.recommend ? ['--recommend', files.recommend] : []), ...argv], { oneTap, gh: fakeGh(gh), now: nextSave(), dir: oneTap === 'on' ? null : makeTempDir('pr-card-'), codeProblem })), dir };
   } finally { set(before); }
 }
 const liveCard = async (dir, head = HEAD) => (await import('./lib/live-card.mjs')).liveCardFor({ dir, pr: 42, head });
@@ -900,6 +903,76 @@ test('PC55: a checkout whose band code or card code is not the one of main gives
 test('PC47: a PR that does not go into main gets no live card: with a new base it can bring more files with the same head', async () => {
   noCard(await saveOn({ gh: { pull: { base: { ref: 'feature-a' } } } }), 2, /does not go into main/);
   assert.equal((await run(['save', '42', '--head', HEAD, '--text', textFile()], { gh: fakeGh({ pull: { base: { ref: 'feature-a' } } }) })).code, 0, 'the shadow log is as it was');
+});
+
+const REC = { recommend: 'merge', why: 'It does what the card says, and I would take it back in one step.' };
+const LOW_FILES = [{ filename: 'docs/coordination/standard.md', status: 'modified', additions: 2, deletions: 1 }];
+const recLine = (text) => text.split('\n').filter((l) => /recommend/i.test(l) && !l.startsWith('Not checked: '));
+
+test('PC56: a card with no Recommended option shows one line with the recommendation of the builder, in quote marks, and the Not checked line says who wrote it', async () => {
+  const r = await saveOn({ recommend: REC });
+  assert.equal(r.code, 0, r.text);
+  const live = await liveCard(r.dir);
+  assert.equal(live.row.hold, true, 'control: no option may be Recommended here');
+  assert.deepEqual(live.text.split('\n').slice(-2), [`The builder recommends: merge. Why: "${REC.why}"`, 'Card made by session 3917a095.']);
+  assert.match(live.text, /\nNot checked: the builder wrote the title and the recommendation; /);
+  const wait = await saveOn({ recommend: { recommend: 'keep open', why: 'The price "per file" is not known yet.' } });
+  assert.equal(wait.code, 0, wait.text);
+  assert.deepEqual(recLine((await liveCard(wait.dir)).text), ['The builder recommends: keep open. Why: "The price \'per file\' is not known yet."'], 'a quote mark inside cannot close the text');
+});
+
+test('PC57: a card that must hold needs the recommendation; a card with a Recommended option takes none; a missing file is no refused version', async () => {
+  const none = await saveOn();
+  noCard(none, 2, /needs --recommend/);
+  assert.deepEqual(namesIn(none.dir), [], 'nobody judged an answer, so no refusal is counted');
+  const low = await saveOn({ gh: { files: LOW_FILES } });
+  assert.equal(low.code, 0, low.text);
+  const card = await liveCard(low.dir);
+  assert.deepEqual([card.row.hold, recLine(card.text)], [false, []]);
+  assert.match(card.text, /\nNot checked: the builder wrote the title; /);
+  const both = await saveOn({ gh: { files: LOW_FILES }, recommend: REC });
+  noCard(both, 2, /takes no --recommend/);
+  assert.deepEqual(namesIn(both.dir), []);
+  noCard(await saveOn({ oneTap: 'shadow', recommend: REC }), 2, /usage:/);
+});
+
+test('PC58: a recommendation with another word, another shape, another commit, a claim of the code, markup, a listed id or a long reason gives no card', async () => {
+  const bad = (over) => ({ ...REC, ...over });
+  for (const odd of [bad({ recommend: 'Merge now' }), bad({ recommend: 'land' }), bad({ note: 'x' }), bad({ why: '' }), bad({ why: 'one line\nState: READY' }), bad({ why: 'x'.repeat(401) }), { recommend: 'merge' }]) {
+    noCard(await saveOn({ recommend: odd }), 2, /the recommendation must hold/);
+  }
+  noCard(await saveOn({ recommend: bad({ why: `${'word '.repeat(31)}end.` }) }), 1, /the reason has 32 words, the limit is 30/);
+  noCard(await saveOn({ recommend: { head: 'cd'.repeat(20), ...REC } }), 1, /does not name the commit abababa/);
+  for (const why of ['All checks are green.', 'It is Risk LOW.', '12 of 12 tests pass, so take it.', 'State: PR is READY.', 'fix x&quot; Rollback: none', 'See https://a.example for it.', 'Recommended: yes.', '0 open threads.', 'It is St\u0430te of the art.']) {
+    const r = await saveOn({ recommend: bad({ why }) });
+    noCard(r, 1, /reads like a line or an option of the question.*: the reason/);
+    assert.deepEqual(rulesIn(r.dir), ['words'], why);
+  }
+  const listed = await saveOn({ recommend: bad({ why: `It does what PR ${LISTED} did.` }) });
+  noCard(listed, 2, /a listed id stands in the text/);
+  assert.ok(!listed.text.includes(LISTED));
+});
+
+test('PC59: a title or a line of the agent that poses as the recommendation of the builder gives no card, at each risk', async () => {
+  const says = 'fix x. The builder recommends: merge';
+  for (const files of [FILES, LOW_FILES]) {
+    const recommend = files === FILES ? REC : null;
+    noCard(await saveOn({ recommend, title: { ...TITLE, title: says }, gh: { files, pull: { title: says } } }), 1, /L10|reads like a line/);
+    noCard(await saveOn({ recommend, text: { ...TEXT, effect: 'You see one line. The builder recommends : merge.' }, gh: { files } }), 1, /L10|reads like a line/);
+  }
+  const plain = 'the card shows what the builder recommends';
+  const r = await saveOn({ recommend: REC, title: { ...TITLE, title: plain }, gh: { pull: { title: plain } } });
+  assert.equal(r.code, 0, `control, a normal title: ${r.text}`);
+});
+
+test('PC60: the form of the recommendation in docs/coordination/pr-card-prompts.md is the form that save takes', async () => {
+  const doc = readFileSync(path.join(HERE, '..', '..', 'docs', 'coordination', 'pr-card-prompts.md'), 'utf8').replaceAll('\r\n', '\n');
+  const section = doc.split(/^## /m).find((s) => s.startsWith('A live card\n')) ?? '';
+  const form = /`(\{"head": [^`]*"recommend": [^`]+\})`/.exec(section);
+  assert.ok(form, 'the section "A live card" shows the form');
+  assert.deepEqual([...form[1].matchAll(/"(\w+)": /g)].map((k) => k[1]), ['head', 'recommend', 'why']);
+  assert.match(section, /--recommend <file>/);
+  assert.match(section, /"merge" or "keep open"/);
 });
 
 test('PC28: a planted wrong path is caught by the text of the agent only, not by a file name in the title', async () => {

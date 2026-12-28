@@ -15,8 +15,9 @@
  *   L10 a multi-select array or an empty answer records
  *   L11 a question with the offer's header but other options (a forged spec) records
  *   L12 a tap on a question that was replaced meanwhile records for the new question (counsel T1 of the one-tap switch)
+ *   L13 a tap is lost with no word when the store cannot be read (card one-tap-follow-up, point 2)
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -207,6 +208,14 @@ describe('decision-ledger', () => {
     // The new question is still open, and a tap on it records.
     handle(payload(newer, 'Keep open'));
     expect(decisionRead(landTriple(12))?.label).toBe('Keep open');
+  });
+
+  it('L13 a tap on a store that cannot be read says that nothing was recorded', () => {
+    offer('land', landKey(13), landSpec(13));
+    const file = join(dir, 'decisions.json');
+    // A folder in the place of the file: every read throws, and the error is not "no such file".
+    const out = handle(payload(landSpec(13), 'Land now (Recommended)'), () => { renameSync(file, `${file}.aside`); mkdirSync(file); return { session: null, lane: null }; });
+    expect(contextOf(out)).toMatch(/^Not recorded: the decision store was busy\. Ask the same question again\./);
   });
 
   // Lane app-pr-ready-land (seat ruling 2026-11-30): the step `ready` is the tap for marking an app PR ready (app-ask.mjs ready).

@@ -1007,6 +1007,24 @@ test('SL5: READY shows one suggestions line; no stamp reads "not read"; suggesti
   assert.deepEqual(m.landSpec({ ...LAND, band: BAND, summary: SUM, suggestions: ['a'] }).options, m.landSpec(LAND).options);
 });
 
+// Card one-tap-follow-up, point 1 (aegis M2 of PR 1219): with the app rule `reviewers: none` a label review:deep or review:coderabbit has no effect, and the question still named it.
+// Ways it can fail: the question of such an app names a review that does not count; an app that needs a review, or the CCv3 repo, loses the name of its review.
+test('SL6: the Land question of an app that no bot reviews says so, whatever its labels; every other question names the review as before', async () => {
+  const m = await load();
+  const dir = temp('sl6-');
+  const env = { ...process.env, SHIP_ASK_TEST: '1', CCV3_DECISIONS_FILE: path.join(dir, 'decisions.json') };
+  const reviewOf = (repo, source, label) => {
+    const stub = path.join(dir, `${source}-${label.slice(7)}.mjs`);
+    writeFileSync(stub, `console.log(JSON.stringify({ head: '${HEAD}', ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: ['${label}'], routing: { required: [], held: null, source: '${source}' } }));\n`);
+    const { question } = m.landSpec(m.gatherLand({ pr: 7, repo }, { ...env, SHIP_ASK_STATUS_SCRIPT: stub }, { config: null }));
+    return /Review: ([^.]+)\./.exec(question)?.[1];
+  };
+  for (const label of ['review:deep', 'review:coderabbit', 'review:none']) assert.equal(reviewOf('acme/app-x', 'app-config', label), 'no bot reviews this repo', label);
+  assert.equal(reviewOf('acme/app-x', 'labels', 'review:coderabbit'), 'review coderabbit');
+  assert.equal(reviewOf(DEFAULT_REPO, 'labels', 'review:coderabbit'), 'review coderabbit');
+  assert.equal(reviewOf(DEFAULT_REPO, 'app-config', 'review:coderabbit'), 'review coderabbit', 'the CCv3 repo never takes the app rule');
+});
+
 /** A repo with main (A) and feat/land (A, B). Returns the commits and helpers. */
 function landRepo() {
   const repo = temp('shipask-landsum-');
