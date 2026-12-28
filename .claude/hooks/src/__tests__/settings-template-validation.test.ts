@@ -276,7 +276,8 @@ describe('settings.json.template', () => {
       // No matcher: it runs for a manual and an automatic compact.
       // Card compact-auto-handoff: the dispatcher runs the breakpoint and the three other PreCompact hooks itself.
       ['pre-compact-dispatcher', 'PreCompact::'],
-      ['handoff-due-notice', 'PostToolUse::'],
+      // The notice after a tool call comes through periodic-extract: no second program on every tool call.
+      ['periodic-extract', 'PostToolUse::'],
       ['handoff-due-notice', 'UserPromptSubmit::'],
     ];
     for (const [name, expected] of contract) {

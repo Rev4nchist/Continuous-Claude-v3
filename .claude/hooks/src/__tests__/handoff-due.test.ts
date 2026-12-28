@@ -482,16 +482,70 @@ describe('H38 to H44: the second review', () => {
 describe('H46 and H47: the last line of the breakpoint', () => {
   const bp = (trigger: 'auto' | 'manual') => buildBreakpoint({ sessionId: SID, branch: null, now: new Date(NOW), trigger, lanes: [], decisions: [], typed: [] });
   const last = (text: string) => text.trimEnd().split('\n').pop()!;
-  it('H46: with a handoff named, the last line says to read it first, once', () => {
-    for (const trigger of ['auto', 'manual'] as const) {
-      const named = withHandoff(withHandoff(bp(trigger), 'a.yaml'), 'a.yaml');
-      expect(last(named).startsWith('Resume: first read the handoff file named above with the Read tool, then ')).toBe(true);
-      expect(named.split('first read the handoff file').length).toBe(2);
-      expect(injectionText(named)).toContain('first read the handoff file named above');
-    }
+  it('H46: with a handoff named, the last line stays the old one, so a full file loses nothing more', () => {
+    for (const trigger of ['auto', 'manual'] as const) expect(last(withHandoff(bp(trigger), 'a.yaml'))).toBe(last(bp(trigger)));
   });
   it('H47: with no handoff named, the last line is the old one', () => {
     expect(last(bp('auto')).startsWith('Resume: go on with the same task.')).toBe(true);
     expect(last(bp('manual')).startsWith('Resume: continue with the NEXT step')).toBe(true);
+  });
+});
+
+describe('H48 to H52: the notice through periodic-extract, and two faults of the YAML of code', () => {
+  const hook = fileURLToPath(new URL('../../dist/periodic-extract.mjs', import.meta.url));
+  const rig = () => {
+    const home = temp();
+    const tmp = temp();
+    const count = put(path.join(tmp, `claude-periodic-extract-${SID}.json`), JSON.stringify({ count: 7, lastExtract: 0, tools: [] }), Date.now());
+    const mark = path.join(home, '.claude', 'state', 'handoff-due', `${SID}.json`);
+    const call = (over: Record<string, unknown> = {}) => {
+      const dead = 'postgresql://x:x@127.0.0.1:1/x';
+      const r = spawnSync(process.execPath, [hook], {
+        input: JSON.stringify({ session_id: SID, tool_name: 'Bash', hook_event_name: 'PostToolUse', ...over }), encoding: 'utf8',
+        env: { ...process.env, VITEST: '', CCV3_USER_HOME: home, HOME: home, USERPROFILE: home, TEMP: tmp, TMP: tmp, TMPDIR: tmp, CONTINUOUS_CLAUDE_DB_URL: dead, DATABASE_URL: dead, CCV3_HOOK_TRACE: '0' },
+      });
+      return JSON.parse(r.stdout.trim().split('\n').pop()!) as { hookSpecificOutput?: { hookEventName: string; additionalContext: string } };
+    };
+    const counted = (): number => (JSON.parse(fs.readFileSync(count, 'utf8')) as { count: number }).count;
+    return { home, mark, call, counted };
+  };
+  it('H48: a mark gives the notice once, and the count goes on after it', () => {
+    const r = rig();
+    put(r.mark, JSON.stringify({ since: Date.now(), ctx: 1 }), Date.now());
+    const first = r.call().hookSpecificOutput;
+    expect([first?.hookEventName, first?.additionalContext.includes('token ')]).toEqual(['PostToolUse', true]);
+    expect(r.counted()).toBe(7);
+    expect(r.call()).toEqual({});
+    expect(r.counted()).toBe(8);
+  }, 30_000);
+  it('H49: nothing in a subagent, and the mark is not used', () => {
+    const r = rig();
+    put(r.mark, JSON.stringify({ since: Date.now(), ctx: 1 }), Date.now());
+    expect(r.call({ agent_id: 'a1' })).toEqual({});
+    expect(fs.existsSync(`${r.mark}.told`)).toBe(false);
+  }, 30_000);
+  it('H50: with no mark the output stays empty', () => {
+    const r = rig();
+    expect(r.call()).toEqual({});
+    expect(r.counted()).toBe(8);
+  }, 30_000);
+
+  const full = () => JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', usage: { input_tokens: 995_000 } } });
+  const gateAt = (home: string, cwd: string) => handoffGate({ session_id: SID, cwd }, { home, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000' }, tail: full() });
+  it('H51: a YAML that cannot be written still says why the compact passes', () => {
+    const home = temp();
+    const cwd = temp();
+    put(path.join(cwd, 'thoughts'), 'a file where the folder should be');
+    expect(gateAt(home, cwd)).toMatchObject({ stop: false, reason: 'ceiling' });
+  });
+  it('H52: the YAML of code keeps no lanes of an earlier breakpoint file', () => {
+    const home = temp();
+    const cwd = temp();
+    const bp = put(breakpointPath(home, SID)!, '# Session breakpoint\n## Lanes held\n- old-lane\n## Resume\nx\n', Date.now() - 3600_000);
+    const g = gateAt(home, cwd);
+    put(bp, '# Session breakpoint\n## Resume\nx\n', Date.now());
+    g.after!();
+    const dir = path.join(cwd, 'thoughts', 'shared', 'handoffs', 'general');
+    expect(fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), 'utf8')).not.toContain('old-lane');
   });
 });
