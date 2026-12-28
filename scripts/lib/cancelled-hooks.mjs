@@ -95,20 +95,35 @@ function transcripts(dir, sinceMs, out = []) {
   return out;
 }
 
-/** The cancelled PreToolUse hooks since `sinceMs`, from every transcript under `<home>/.claude/projects`. */
+/** An own copy of a text: a line cut from a read block, or a match cut from that line, keeps the whole block of 1 MB in memory (4 GB on 2026-12-28). */
+const ownCopy = (text) => Buffer.from(text, 'utf8').toString('utf8');
+
+/** True for a `hook_cancelled` record from before the window. False for any other line, and for a record whose time cannot be read. */
+function isOldRecord(line, sinceMs) {
+  try {
+    const row = JSON.parse(line);
+    return row.attachment?.type === 'hook_cancelled' && Date.parse(row.timestamp) < sinceMs;
+  } catch { return false; }
+}
+
+/**
+ * The cancelled PreToolUse hooks since `sinceMs`, from every transcript under `<home>/.claude/projects`. Every kept line is an own copy (ownCopy).
+ * An old record stays only when its call has a record inside the window in the same file: the number of records of a call decides its names.
+ */
 export function cancelledSince(home, sinceMs, preToolUse) {
   const lines = [];
   for (const file of transcripts(join(home, '.claude', 'projects'), sinceMs)) {
-    const ids = new Set();
-    eachLine(file, (line) => {
-      if (!line.includes('hook_cancelled')) return;
-      lines.push(line);
-      const id = /"toolUseID":"([^"]+)"/.exec(line);
-      if (id) ids.add(id[1]);
+    const found = [];
+    eachLine(file, (cut) => {
+      if (!cut.includes('hook_cancelled')) return;
+      const line = ownCopy(cut);
+      found.push({ line, id: /"toolUseID":"([^"]+)"/.exec(line)?.[1], old: isOldRecord(line, sinceMs) });
     });
+    const ids = new Set(found.filter((f) => f.id && !f.old).map((f) => f.id));
+    for (const f of found) if (!f.old || ids.has(f.id)) lines.push(f.line);
     if (!ids.size) continue;
-    eachLine(file, (line) => {
-      if (line.includes('"tool_result"') && [...ids].some((id) => line.includes(id))) lines.push(line);
+    eachLine(file, (cut) => {
+      if (cut.includes('"tool_result"') && [...ids].some((id) => cut.includes(id))) lines.push(ownCopy(cut));
     });
   }
   return cancelledHooks(lines, preToolUse).filter((row) => Date.parse(row.at) >= sinceMs);

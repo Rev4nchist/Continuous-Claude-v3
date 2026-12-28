@@ -417,6 +417,44 @@ export function decisionRowRead({ step, key, head }) {
   return d && typeof d.label === 'string' ? { ...stampedRow(d), sessionId: isText(d.sessionId) && d.sessionId !== '' ? d.sessionId : null, ...(isCardTree(d.tree) ? { tree: d.tree } : {}) } : null;
 }
 
+/**
+ * decisionHeld({ step, keys, head, isYes }) -> boolean. True when Dave has a word at this head that a step with no tap must not pass by (card app-one-click): for one of the
+ * keys he was asked and his answer is no yes, or there is none. A question with no answer counts, open or closed, because offerWrite drops the answer that it asks again and
+ * closes the question of another head. A store that is there and cannot be read counts too: a refusal may stand in it. No lock.
+ */
+export function decisionHeld({ step, keys, head, isYes }) {
+  const { store, unreadable } = readStoreStrict(decisionsPath());
+  if (unreadable) return true;
+  return keys.some((key) => {
+    const id = idOf({ step, key, head });
+    const answer = store.decisions[id];
+    const asked = store.offers[id] !== undefined || answer !== undefined;
+    return asked && !(isText(answer?.label) && isYes(answer.label));
+  });
+}
+
+/**
+ * decisionNewest({ steps, key }) -> { step, label, head, at } | null. The newest word of Dave on a key over the given steps and EVERY head (card app-one-click): a "Keep open"
+ * at a newer head ends an older "Land now". A question that is still open is a word too, with label null: offerWrite drops the answer that it asks again, so an older yes
+ * must not come back before Dave taps. `at` is the time of the tap or of the question. Null when there is no word, and when one time cannot be read: nobody can say then
+ * which word is the newest (fail closed). Two words of the same time: the open question, else the later written one. No lock; any read error is null.
+ */
+export function decisionNewest({ steps, key }) {
+  const store = readStore(decisionsPath());
+  const answers = Object.entries(store.decisions).filter(([, d]) => typeof d?.label === 'string').map(([id, d]) => {
+    const [step, k, head] = id.split('\n'); // the parts of idOf
+    return { step, key: k, head, label: d.label, at: d.tapAt ?? d.at };
+  });
+  const questions = Object.values(store.offers).filter((o) => o?.open === true).map((o) => ({ step: o.step, key: o.key, head: o.head, label: null, at: o.at }));
+  let newest = null;
+  for (const word of [...answers, ...questions]) {
+    if (word.key !== key || !steps.includes(word.step)) continue;
+    if (!Number.isFinite(Date.parse(word.at))) return null;
+    if (newest === null || Date.parse(word.at) >= Date.parse(newest.at)) newest = { step: word.step, label: word.label, head: word.head, at: word.at };
+  }
+  return newest;
+}
+
 /** The cap in whole cents that a label names with "up to $X" (up to 2 decimals), or null: a label with no price is no paid yes. Only a positive price counts. */
 export function capCentsOfLabel(label) {
   const m = /up to \$(\d+(?:\.\d{1,2})?)/.exec(String(label ?? ''));

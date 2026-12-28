@@ -4,7 +4,7 @@
  * It builds the AskUserQuestion spec of one action and writes the offer to the decision store, so the AskUserQuestion hook can record Dave's tap.
  * ship-ask.mjs does the same for CCv3 only; this script refuses a CCv3 checkout. Tests: scripts/github/app-ask.test.mjs.
  *
- * Usage: node scripts/github/app-ask.mjs <push|open-pr|merge|ready> [--dir D] [--remote R] [--branch B] [--src S] [--base B] [--pr N] [--json]
+ * Usage: node scripts/github/app-ask.mjs <push|open-pr|merge|ready> [--dir D] [--remote R] [--branch B] [--src S] [--base B] [--pr N] [--gate-denied] [--json]
  *   push     [--remote R] [--branch B] [--src S]: store step `ship`, key repo@B, head = the commit of S, tree = the index tree (`git write-tree`)
  *            when S is the checked-out HEAD and files are staged, else the tree of S. B is the DESTINATION branch the push updates; S is the
  *            source ref (default: HEAD for the current branch, else B). A Push only offer is written even when nothing is ahead.
@@ -15,6 +15,9 @@
  *            is offered. It writes the offer only: no --apply and no gh call that changes the PR. The decision gate (repo-from-folder part B)
  *            reads the tap: key repo#N, step ready, used once; it does not read the PR head. The `next:` line names the plain command
  *            (lane app-pr-ready-land, seat ruling 2026-11-30).
+ *   No question needed (Dave, 2026-12-27, card app-one-click): exit 1 and no offer, when the decision gate allows the step with no tap of its own. open-pr: a draft
+ *            into main of an app with a contract on CCv3 main, whose pushed head has a passed pre-pr stamp. ready: Dave's newest word on the PR is a Land yes.
+ *            This is no check. The gate stays the only judge, and after its deny --gate-denied asks the question (open-pr and ready only).
  *   --dir    the folder of the checkout (default: the cwd). --json prints the spec only ({ header, question, options }), to pass to AskUserQuestion.
  * Key repo: ONE rule with the decision gate, in lib/repo-identity.mjs (pushKey, ghKey), over the same git questions.
  *   push     the push URLs of the remote (every pushurl; two repos: refused). The remote is --remote R (a remote name, resolved by git first,
@@ -30,13 +33,15 @@
  * Exit 0 = the offer is written and the spec printed. 1 = no question can be asked (the reason is on stderr, nothing written). 2 = bad usage. 3 = internal error.
  */
 import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DECISIONS_ENV, decisionKey, decisionsPath, offerWrite } from './lib/decisions.mjs';
+import { DECISIONS_ENV, LAND_PICK_LABEL, decisionHeld, decisionKey, decisionNewest, decisionsPath, offerWrite } from './lib/decisions.mjs';
 import { fetchKey, ghRemote, localRegistryPath, mergeRegistry, needsGithubField, normPath, oneLine, openPrKey, pushKey, remoteNames, repoSlug, stripCredentials } from './lib/repo-identity.mjs';
+import { appContractFromMain } from './review-status.mjs';
 
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CCV3_SLUG = 'rev4nchist/continuous-claude-v3';
 const RECOMMENDED = ' (Recommended)';
 const NOT_NOW = 'Not now';
@@ -98,6 +103,8 @@ export function readySpec({ repo, pr, head, title }) {
   return { header: 'App ready', question: [first, state].join('\n'), options: [go, notNow()] };
 }
 export const readyNext = ({ repo, pr }) => `gh pr ready ${pr} -R ${repo}`;
+/** Told beside the ready question, so the next PR asks the Land question first: one click then covers both steps. */
+export const readyNote = ({ repo, pr }) => `one click covers ready and land: when the checks are green, ask the Land question instead (node '${HERE.replace(/\\/g, '/')}/ship-ask.mjs' land --pr ${pr} --repo ${repo} --json)`;
 /** Where the ready runs (its own line, never part of the next: command). The mod lock of a session rooted in the CCv3 checkout denies every ready. */
 export const readyWhere = () => 'a session started in the app folder (a CCv3-rooted session\'s mod lock denies every ready)';
 
@@ -223,13 +230,49 @@ function ghRepoOf(git, o, id) {
   return { repo, remote };
 }
 
-function planOpenPr(git, o, id, current) {
+const STAMP_MAX_AGE_MS = 24 * 3_600_000;
+/** The no-tap draft create of an app, as the decision gate reads it (standing-open.ts draftCreateOf). */
+const draftCreate = (repo) => `gh api repos/${repo}/pulls -X POST -F draft=true -F head=<branch> -F base=main -F body=@<file> -f title=<title>`;
+
+/** The rows that the gate wants as PASS in the stamp of an app (standing-open.ts MUST_PASS and appRowsProve). */
+const STAMP_ROWS = ['git:branch', 'git:clean', 'git:behind', 'evidence', 'git:stable'];
+/** True when the result rows of a stamp are those of a passed app run. `skip`: the CLI review did not run and did not have to. */
+function rowsPassed(stamp, skip) {
+  const rows = Array.isArray(stamp.results) ? stamp.results : [];
+  const is = (step, status) => rows.some((r) => r?.step === step && r.status === status);
+  const gates = rows.filter((r) => String(r?.step).startsWith('gate:'));
+  return !rows.some((r) => r?.status === 'FAIL') && STAMP_ROWS.every((step) => is(step, 'PASS')) && (is('summary', 'PASS') || (stamp.summary_ok === true && is('summary', 'NOTE')))
+    && gates.length > 0 && gates.every((r) => r.status === 'PASS') && is('coderabbit', skip ? 'SKIP' : 'PASS');
+}
+/**
+ * True when the decision gate should open this draft with no tap (its appStandingYes). A light read of the same facts, so that no tap is spent: the gate judges the
+ * create itself, and only the gate sees the body file. `s` holds the reads (standingReads). A missing fact, or a word of Dave on this open, is false: then the question
+ * is asked. Row O10 of decision-gate-app-one-click.test.ts holds the two together.
+ */
+function opensWithNoTap(git, { repo, remote, branch, base, head, id }, s, now) {
+  if (!s || s.enforced !== true || base !== 'main' || s.held({ repo, branch, head })) return false;
+  const contract = s.contract(repo);
+  if (contract?.remote !== remote || pushKey(git, { remote, branch, ...id }).key !== repo) return false;
+  if (outOf(git, ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/${remote}/${branch}^{commit}`]) !== head) return false;
+  const stamp = s.stamp();
+  const at = Date.parse(stamp?.at);
+  const voidAt = s.voidAt();
+  if (stamp?.head !== head || !(now() - at <= STAMP_MAX_AGE_MS) || !(voidAt === null || at > voidAt)) return false;
+  const docsOnly = stamp.cr_skip_reason === 'docs-only' && stamp.cr_docs_only === true && stamp.docs_verified === true;
+  const skip = stamp.cr_skipped === true && (docsOnly || (contract.cli_review === false && stamp.cr_skip_reason === 'app-config'));
+  return (stamp.cr_skipped === false || skip) && rowsPassed(stamp, skip);
+}
+
+function planOpenPr(git, o, id, current, standing, now) {
   const { repo, remote } = ghRepoOf(git, o, id);
   const branch = o.branch ?? current;
   if (!branch) throw new Refuse('HEAD is detached: pass --branch B.');
   const t = sourceOf(git, { src: undefined, branch, remote, current });
   if (!t.head) throw new Refuse(`branch ${plain(branch)} has no commit.`);
   // Fix round 5 (F8): the key holds the base the PR targets (one rule with the gate, repo-identity.mjs openPrKey).
+  if (o.gateDenied !== true && opensWithNoTap(git, { repo, remote, branch, base: o.base, head: t.head, id }, standing, now)) {
+    throw new Refuse(`No question needed: this draft opens with no click. Run it alone from the app folder: ${draftCreate(repo)}. If the body file changed after pre-pr, run pre-pr again first. Ask only if the decision gate still denies it: the same app-ask command with --gate-denied.`);
+  }
   return { spec: openPrSpec({ repo, branch, base: o.base, head: t.head }), key: openPrKey({ repo, branch, base: o.base }), head: t.head, tree: null };
 }
 
@@ -251,18 +294,28 @@ function planReady(git, o, id, view) {
   if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Refuse(`PR #${o.pr} has no readable head sha.`);
   if (String(f.state).toUpperCase() !== 'OPEN') throw new Refuse(`PR #${o.pr} is ${plain(String(f.state).toLowerCase(), 20)}, not open.`);
   if (f.isDraft !== true) throw new Refuse(`PR #${o.pr} is not a draft. Only a draft PR is marked ready.`);
-  return { spec: readySpec({ repo, pr: o.pr, head, title: f.title }), key: decisionKey({ repo, pr: o.pr }), head, tree: null, next: readyNext({ repo, pr: o.pr }), where: readyWhere() };
+  const key = decisionKey({ repo, pr: o.pr });
+  if (o.gateDenied !== true && landTapped(repo, key)) {
+    throw new Refuse(`No question needed: Dave's Land click for PR #${o.pr} also marks it ready. Run ${readyNext({ repo, pr: o.pr })} in ${readyWhere()}. Ask only if the decision gate denies it: the same app-ask command with --gate-denied.`);
+  }
+  return { spec: readySpec({ repo, pr: o.pr, head, title: f.title }), key, head, tree: null, next: readyNext({ repo, pr: o.pr }), where: readyWhere(), note: readyNote({ repo, pr: o.pr }) };
+}
+/** True when Dave's newest word on the PR is a yes of the Land screen: the rule of the decision gate (landTapOf). */
+function landTapped(repo, key) {
+  const word = repo === CCV3_SLUG ? null : decisionNewest({ steps: ['land', 'ready'], key });
+  return word?.step === 'land' && /^Land (?:now|when READY)\b/.test(word.label ?? '') && word.label !== LAND_PICK_LABEL;
 }
 
 /**
  * { spec, key, head, tree, next? } for a parsed command (parseArgs), from the git facts of one folder. Throws Refuse.
- * deps: { git: (args) -> { status, stdout } in the folder, entry: { key, github } of its registry entry or null, view: (pr, repo) -> gh facts }.
+ * deps: { git: (args) -> { status, stdout } in the folder, entry: { key, github } of its registry entry or null, view: (pr, repo) -> gh facts,
+ * standing: the reads of opensWithNoTap (standingReads), or absent: open-pr then always asks }.
  */
-export function planWith(o, { git, entry = null, view }) {
+export function planWith(o, { git, entry = null, view, standing = null, now = Date.now }) {
   const id = { entryKey: entry?.key ?? null, github: entry?.github ?? null };
   const current = outOf(git, ['branch', '--show-current']) ?? '';
   if (o.sub === 'push') return planPush(git, o, id, current);
-  if (o.sub === 'open-pr') return planOpenPr(git, o, id, current);
+  if (o.sub === 'open-pr') return planOpenPr(git, o, id, current, standing, now);
   if (o.sub === 'ready') return planReady(git, o, id, view);
   return planMerge(git, o, id, view);
 }
@@ -331,11 +384,31 @@ export function mergeFactsOf({ facts, pr, repo }, { env = process.env, runGh = g
   return runGh(pr, repo);
 }
 
+const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
+/** The reads of opensWithNoTap for one registered checkout: the flag of the gate, the contract on CCv3 main, the pre-pr stamp and its void marker, a word of Dave. */
+function standingReads(top) {
+  const stampFile = path.join(top, '.claude', 'cache', 'pre-pr', 'stamp.json');
+  const voidFile = `${stampFile}.void`;
+  return {
+    enforced: readJson(path.join(HERE, '..', '..', 'review-router.config.json'))?.decisions?.enforce === true,
+    contract: (repo) => appContractFromMain(repo, HERE).contract,
+    stamp: () => readJson(stampFile),
+    // A marker that is there and cannot be read voids the stamp (NaN): the question is then asked.
+    voidAt: () => (existsSync(voidFile) ? Date.parse(readJson(voidFile)?.at) : null),
+    held: openHeld,
+  };
+}
+/** True when Dave has a word on this open that the no-tap form must not pass by: the rule of the gate, for the question with and without the base. */
+export const openHeld = ({ repo, branch, head }) => decisionHeld({
+  step: 'open-pr', keys: ['main', null].map((base) => openPrKey({ repo, branch, base })), head, isYes: (label) => /^Open draft PR(?: \(Recommended\))?$/.test(label),
+});
+
 /** { spec, key, head, tree, next?, top } for a parsed command, or throws Refuse. */
 export function planOf(o, env = process.env) {
   const c = checkoutOf(o, env);
   const view = (pr, repo) => mergeFactsOf({ facts: o.facts, pr, repo }, { env });
-  return { ...planWith(o, { git: c.git, entry: c.entry, view }), top: c.top };
+  // The gate does not judge a folder with no registry entry: its open-pr asks as before.
+  return { ...planWith(o, { git: c.git, entry: c.entry, view, standing: c.entry ? standingReads(c.top) : null }), top: c.top };
 }
 
 // ---------- CLI ----------
@@ -347,6 +420,7 @@ export function parseArgs(argv) {
   const o = { sub, json: false };
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--json') { o.json = true; continue; }
+    if (rest[i] === '--gate-denied' && (sub === 'open-pr' || sub === 'ready')) { o.gateDenied = true; continue; }
     const name = rest[i].slice(2);
     if (!rest[i].startsWith('--') || !FLAGS[sub].includes(name) || rest[i + 1] === undefined || rest[i + 1].startsWith('--')) return { error: `bad argument ${plain(rest[i], 40)} for ${sub}` };
     // Seat review 1, item 5: a ref or a remote that starts with - would reach git as an option. The value is not echoed (a URL may hold a token).
@@ -358,7 +432,7 @@ export function parseArgs(argv) {
 }
 
 const textOf = (spec) => [`${spec.header}: ${spec.question}`, ...spec.options.map((x, i) => `  ${i + 1}. ${x.label} - ${x.description}`)].join('\n');
-const USAGE = 'node scripts/github/app-ask.mjs <push|open-pr|merge|ready> [--dir D] [--remote R] [--branch B] [--src S] [--base B] [--pr N] [--json]';
+const USAGE = 'node scripts/github/app-ask.mjs <push|open-pr|merge|ready> [--dir D] [--remote R] [--branch B] [--src S] [--base B] [--pr N] [--gate-denied] [--json]';
 
 function main() {
   const parsed = parseArgs(process.argv.slice(2));
@@ -371,6 +445,7 @@ function main() {
     console.log(o.json ? JSON.stringify(plan.spec) : textOf(plan.spec));
     if (plan.next) (o.json ? console.error : console.log)(`next: ${plan.next}`);
     if (plan.where) (o.json ? console.error : console.log)(`where: ${plan.where}`);
+    if (plan.note) (o.json ? console.error : console.log)(`note: ${plan.note}`);
   } catch (err) {
     if (err instanceof Refuse) { console.error(`app-ask: no question: ${err.message}`); process.exit(1); }
     console.error(`app-ask: could not build the question (${plain(String(err.message).split('\n')[0], 160)})`);
