@@ -478,3 +478,20 @@ describe('H38 to H44: the second review', () => {
     expect(readDue(home, SID, NOW)).toBeNull();
   });
 });
+
+describe('H46 and H47: the last line of the breakpoint', () => {
+  const bp = (trigger: 'auto' | 'manual') => buildBreakpoint({ sessionId: SID, branch: null, now: new Date(NOW), trigger, lanes: [], decisions: [], typed: [] });
+  const last = (text: string) => text.trimEnd().split('\n').pop()!;
+  it('H46: with a handoff named, the last line says to read it first, once', () => {
+    for (const trigger of ['auto', 'manual'] as const) {
+      const named = withHandoff(withHandoff(bp(trigger), 'a.yaml'), 'a.yaml');
+      expect(last(named).startsWith('Resume: first read the handoff file named above with the Read tool, then ')).toBe(true);
+      expect(named.split('first read the handoff file').length).toBe(2);
+      expect(injectionText(named)).toContain('first read the handoff file named above');
+    }
+  });
+  it('H47: with no handoff named, the last line is the old one', () => {
+    expect(last(bp('auto')).startsWith('Resume: go on with the same task.')).toBe(true);
+    expect(last(bp('manual')).startsWith('Resume: continue with the NEXT step')).toBe(true);
+  });
+});
