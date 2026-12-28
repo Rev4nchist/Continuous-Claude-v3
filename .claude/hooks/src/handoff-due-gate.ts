@@ -129,6 +129,9 @@ function lanesOf(home: string, sid: string): string[] {
 
 /** The breakpoint hook of this compact runs after the YAML is written, so its lanes go in now. */
 function fillLanes(file: string, home: string, sid: string): void {
+  const bp = breakpointPath(home, sid);
+  // A file that the breakpoint hook kept from an earlier compact holds lanes the session may have released.
+  if (!bp || !fs.existsSync(bp) || Date.now() - fs.statSync(bp).mtimeMs >= FRESH_MS - 60_000) return;
   const lanes = lanesOf(home, sid);
   if (!lanes.length) return;
   const text = fs.readFileSync(file, 'utf8');
@@ -141,7 +144,6 @@ function writeFallback(input: GateInput, deps: GateDeps, nowMs: number): string 
   const cwd = input.cwd || process.cwd();
   const work = workOf(deps.tail ?? '');
   const typed = deps.tail ? parseTranscriptTail(deps.tail) : { decisions: [], typed: [] };
-  const lanes = lanesOf(deps.home, sid);
   const d = new Date(nowMs);
   const two = (n: number): string => String(n).padStart(2, '0');
   const day = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
@@ -159,7 +161,6 @@ function writeFallback(input: GateInput, deps: GateDeps, nowMs: number): string 
     now: work.last || 'Go on with the running task',
     done: work.done,
     next: work.open,
-    lanes,
     decisions: typed.decisions.map((d) => `${d.question} -> ${d.answer}`),
     files: [...new Set([...work.files, ...gitLines(cwd, ['status', '--porcelain'])])].slice(0, 40),
   }));
@@ -228,7 +229,9 @@ export function handoffGate(input: GateInput, deps: GateDeps): GateResult {
   // Now, not after the four hooks: a timeout of this hook must not leave the mark or lose the YAML.
   clearDue(deps.home, sid);
   const written = freshHandoff(roots, sid, since);
-  const handoff = written ?? writeFallback(input, deps, now);
+  let handoff: string;
+  // The mark is spent: a failed write must still tell the dispatcher why the compact passes.
+  try { handoff = written ?? writeFallback(input, deps, now); } catch { return { stop: false, first: false, reason: verdict.reason }; }
   return {
     stop: false,
     first: false,

@@ -25,10 +25,11 @@
  */
 
 import { readFileSync, writeFileSync } from 'fs';
-import { tmpdir } from 'os';
+import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 
 import { isEngineHost } from './shared/engine-host.js';
+import { takeNotice } from './shared/handoff-due.js';
 import { touchSessionActivity } from './shared/session-touch.js';
 
 // ---------------------------------------------------------------------------
@@ -160,7 +161,7 @@ async function main() {
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
 
-  let data: { session_id?: string; tool_name?: string; hook_event_name?: string };
+  let data: { session_id?: string; tool_name?: string; hook_event_name?: string; agent_id?: string };
   try {
     data = JSON.parse(input);
   } catch {
@@ -173,6 +174,17 @@ async function main() {
   if (isEngineHost(data)) {
     console.log(JSON.stringify({}));
     return;
+  }
+
+  // Card compact-auto-handoff: after the dispatcher stopped an automatic compact, the model is told once to write the
+  // handoff. It comes first and returns at once: takeNotice marks the notice as given, and this hook has 2 seconds.
+  if (!data.agent_id) {
+    let notice: string | null = null;
+    try { notice = takeNotice(process.env.CCV3_USER_HOME || homedir(), data.session_id || ''); } catch { /* no notice */ }
+    if (notice) {
+      console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: notice } }));
+      return;
+    }
   }
 
   const rawSessionId = data.session_id || 'unknown';

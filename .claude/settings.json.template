@@ -573,14 +573,6 @@
               "{{CLAUDE_HOME}}/hooks/dist/periodic-extract.mjs"
             ],
             "timeout": 2
-          },
-          {
-            "type": "command",
-            "command": "node",
-            "args": [
-              "{{CLAUDE_HOME}}/hooks/dist/handoff-due-notice.mjs"
-            ],
-            "timeout": 5
           }
         ]
       },

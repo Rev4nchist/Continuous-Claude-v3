@@ -576,8 +576,8 @@ function handoffVerdict(f) {
   if (f.cycleOpen) return pass("cycle-open");
   if (f.window === null) return pass("no-window");
   if (f.ctx === null) return pass("no-context");
-  if (f.fresh) return pass("handoff-there");
   if (f.ctx >= f.limit - CEILING_MARGIN) return pass("ceiling");
+  if (f.fresh) return pass("handoff-there");
   if (f.due && (f.due.at ? f.now - f.due.at >= STOP_MS : f.now - f.due.since >= HARD_MS)) return pass("time");
   if (f.due && f.ctx - f.due.ctx >= STOP_TOKENS) return pass("tokens");
   return { stop: true, reason: "handoff-due", due: f.due ?? { since: f.now, ctx: f.ctx } };
@@ -682,8 +682,7 @@ Read ${file} now and go on from it. Do not run resume_handoff and do not ask Dav
 `;
   const rest = breakpoint.replace(/## Handoff of this session\n[^\n]*\n/g, "");
   const at = rest.indexOf("\n## ");
-  const named = at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`;
-  return named.replace(/^Resume: (?!first read)/m, "Resume: first read the handoff file named above with the Read tool, then ");
+  return at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`;
 }
 var q = (s) => JSON.stringify(maskSecrets(proseHead(s)).replace(/\s+/g, " ").trim().slice(0, 300));
 var yamlList = (name, items) => `${name}:${items.length ? `
@@ -817,6 +816,8 @@ function lanesOf(home, sid) {
   }
 }
 function fillLanes(file, home, sid) {
+  const bp = breakpointPath(home, sid);
+  if (!bp || !fs3.existsSync(bp) || Date.now() - fs3.statSync(bp).mtimeMs >= FRESH_MS - 6e4) return;
   const lanes = lanesOf(home, sid);
   if (!lanes.length) return;
   const text = fs3.readFileSync(file, "utf8");
@@ -827,7 +828,6 @@ function writeFallback(input, deps, nowMs) {
   const cwd = input.cwd || process.cwd();
   const work = workOf(deps.tail ?? "");
   const typed = deps.tail ? parseTranscriptTail(deps.tail) : { decisions: [], typed: [] };
-  const lanes = lanesOf(deps.home, sid);
   const d = new Date(nowMs);
   const two = (n) => String(n).padStart(2, "0");
   const day = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
@@ -844,7 +844,6 @@ function writeFallback(input, deps, nowMs) {
     now: work.last || "Go on with the running task",
     done: work.done,
     next: work.open,
-    lanes,
     decisions: typed.decisions.map((d2) => `${d2.question} -> ${d2.answer}`),
     files: [.../* @__PURE__ */ new Set([...work.files, ...gitLines(cwd, ["status", "--porcelain"])])].slice(0, 40)
   }));
@@ -913,7 +912,12 @@ function handoffGate(input, deps) {
   }
   clearDue(deps.home, sid);
   const written = freshHandoff(roots, sid, since);
-  const handoff = written ?? writeFallback(input, deps, now);
+  let handoff;
+  try {
+    handoff = written ?? writeFallback(input, deps, now);
+  } catch {
+    return { stop: false, first: false, reason: verdict.reason };
+  }
   return {
     stop: false,
     first: false,

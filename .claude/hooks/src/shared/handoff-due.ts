@@ -15,7 +15,7 @@ export const STOP_MS = 10 * 60 * 1000;
 /** The limit from the stop, when no tool result or prompt could carry the notice. */
 export const HARD_MS = 30 * 60 * 1000;
 export const STOP_TOKENS = 60_000;
-const CEILING_MARGIN = 35_000; // the count is one request behind: tool results come after it
+const CEILING_MARGIN = 35_000; // room for the error of the estimate of what came after the newest answer
 const AUTO_WINDOW = 400_000; // "auto" in modelSettings fired near 367k (seat, 12-27)
 const CYCLE_FRESH_MS = 15 * 60 * 1000;
 const BEFORE_STOP_MS = 10 * 60 * 1000;
@@ -42,8 +42,8 @@ export function handoffVerdict(f: GateFacts): Verdict {
   if (f.cycleOpen) return pass('cycle-open');
   if (f.window === null) return pass('no-window');
   if (f.ctx === null) return pass('no-context');
-  if (f.fresh) return pass('handoff-there');
   if (f.ctx >= f.limit - CEILING_MARGIN) return pass('ceiling');
+  if (f.fresh) return pass('handoff-there');
   if (f.due && (f.due.at ? f.now - f.due.at >= STOP_MS : f.now - f.due.since >= HARD_MS)) return pass('time');
   if (f.due && f.ctx - f.due.ctx >= STOP_TOKENS) return pass('tokens');
   return { stop: true, reason: 'handoff-due', due: f.due ?? { since: f.now, ctx: f.ctx } };
@@ -197,9 +197,7 @@ export function withHandoff(breakpoint: string, file: string): string {
   const block = `## Handoff of this session\nRead ${file} now and go on from it. Do not run resume_handoff and do not ask Dave about the handoff. Confirm-first rules still apply.\n`;
   const rest = breakpoint.replace(/## Handoff of this session\n[^\n]*\n/g, '');
   const at = rest.indexOf('\n## ');
-  const named = at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`;
-  // The model mostly went on from the summary and did not read the file (pilot: 1 of 5), so the last line says it first.
-  return named.replace(/^Resume: (?!first read)/m, 'Resume: first read the handoff file named above with the Read tool, then ');
+  return at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`;
 }
 
 export interface FallbackFacts {
