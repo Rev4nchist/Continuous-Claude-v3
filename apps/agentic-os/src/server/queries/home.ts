@@ -81,7 +81,7 @@ const sourceOf = (readers: ReadersSnapshot, id: string): 'ok' | 'part' | 'failed
 };
 
 const stallsOf = (readers: ReadersSnapshot, nowMs: number): HomeStall[] =>
-  readers.stalls.map(({ kind, subject, sentence, certainty, ageMin }) => ({ kind, subject, sentence, certainty, sinceMs: ageMin === null ? null : nowMs - ageMin * 60_000 }));
+  readers.stalls.map(({ kind, subject, board, sentence, certainty, ageMin }) => ({ kind, subject, board, sentence, certainty, sinceMs: ageMin === null ? null : nowMs - ageMin * 60_000 }));
 
 function clockRead(readers: ReadersSnapshot, nowMs: number): HomeFacts['clock'] {
   if (sourceOf(readers, 'clock') === 'failed') return readOf('clock', nowMs, null);
