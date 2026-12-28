@@ -13,7 +13,7 @@ import {
   type GateFacts,
 } from '../shared/handoff-due.js';
 import { runDispatcher, type DispatchDeps, type Safety, type BlockRow } from '../pre-compact-dispatcher.js';
-import { breakpointPath, buildBreakpoint, injectionText, parseTranscriptTail } from '../shared/breakpoint.js';
+import { asAuto, breakpointPath, buildBreakpoint, carriedDecisionLines, injectionText, parseTranscriptTail } from '../shared/breakpoint.js';
 import { handoffGate, sessionFactsOf } from '../handoff-due-gate.js';
 
 const SID = 'aaaaaaaa-1111-2222-3333-444444444444';
@@ -624,5 +624,85 @@ describe('H54 to H60: the engine review of 77187e2cd', () => {
     fs.rmSync(yamlOf(r.cwd));
     try { g.after!(); } catch { /* the old code throws here */ }
     expect(fs.readFileSync(bp, 'utf8')).toContain('## Handoff of this session');
+  });
+});
+
+describe('H61 to H69: nothing leaves the file for the handoff block', () => {
+  const at = '2027-01-01T09:00:00Z';
+  const decisions = Array.from({ length: 30 }, (_, i) => ({ at, header: '', question: `Question ${i} ${'q'.repeat(100)}`, answer: 'a'.repeat(100) }));
+  const card = `Seat role card (full text): ~/.claude/rules-ondemand/seat-role.md ${'r'.repeat(80)}`;
+  const fullFile = (trigger: 'auto' | 'manual' = 'auto') => buildBreakpoint({
+    sessionId: SID, branch: 'b', now: new Date(NOW), trigger, decisions, roleLines: ['## Seat role', card], fullListPath: 'C:/t/transcript.jsonl',
+    lanes: [{ id: 'the-lane', title: '', goal: '', next: '', milestone: '' }], typed: [],
+  });
+  const pathOf = (length: number) => `C:/${'d'.repeat(length - 10)}/h.yaml`;
+  const linesOf = (text: string) => text.split('\n').filter(Boolean);
+  const lastLine = (text: string) => linesOf(text).pop();
+  const block = /## Handoff of this session\n[^\n]*\n/g;
+
+  it('H61: a full manual file made automatic, with a 148 character path, is injected whole and ends with the Resume line', () => {
+    const auto = asAuto(fullFile('manual'));
+    expect(auto.length).toBeGreaterThan(3210);
+    const text = injectionText(withHandoff(auto, pathOf(148)));
+    for (const line of linesOf(auto)) expect(text).toContain(line);
+    expect(lastLine(text)).toBe(lastLine(fullFile('auto')));
+  });
+  it('H62: the seat card stays, on disk and injected', () => {
+    const disk = withHandoff(fullFile(), pathOf(300));
+    expect(disk).toContain(`## Seat role\n${card}\n`);
+    expect(injectionText(disk)).toContain(`## Seat role\n${card}\n`);
+  });
+  it('H63: every decision line and the "not shown" count stay, on disk and injected', () => {
+    const full = fullFile();
+    const kept = linesOf(full).filter((l) => /^- \[|decision lines not shown/.test(l));
+    expect(kept.some((l) => l.includes('not shown'))).toBe(true);
+    const disk = withHandoff(full, pathOf(300));
+    for (const line of kept) {
+      expect(disk).toContain(line);
+      expect(injectionText(disk)).toContain(line);
+    }
+  });
+  it('H64: without the handoff block the file is equal to the file before', () => {
+    const full = fullFile();
+    expect(withHandoff(full, pathOf(300)).replace(block, '')).toBe(full);
+  });
+  it('H65: the next compact carries the same decisions', () => {
+    const full = fullFile();
+    expect(carriedDecisionLines(withHandoff(full, pathOf(300)))).toEqual(carriedDecisionLines(full));
+  });
+  it('H66: two passes leave one block, with the newer path', () => {
+    const disk = withHandoff(withHandoff(fullFile(), 'C:/old.yaml'), 'C:/new.yaml');
+    expect(disk.match(block)).toHaveLength(1);
+    expect(disk).toContain('Read C:/new.yaml now');
+    expect(disk).not.toContain('C:/old.yaml');
+  });
+  it('H67: a 300 character path stays whole and the Resume line follows it', () => {
+    const full = fullFile();
+    const text = injectionText(withHandoff(full, pathOf(300)));
+    expect(text).toContain(`Read ${pathOf(300)} now`);
+    expect(lastLine(text)).toBe(lastLine(full));
+  });
+  it('H68: the built SessionStart hook gives the whole file after a compact', () => {
+    const home = temp();
+    const cwd = temp();
+    const disk = withHandoff(asAuto(fullFile('manual')), pathOf(148));
+    put(breakpointPath(home, SID)!, disk, Date.now());
+    const hook = fileURLToPath(new URL('../../dist/session-start-continuity.mjs', import.meta.url));
+    const r = spawnSync(process.execPath, [hook], {
+      input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact', session_id: SID, cwd }), encoding: 'utf8', timeout: 30_000,
+      env: { ...process.env, CCV3_USER_HOME: home, CCV3_IDENTITY_DIR: path.join(home, 'identity'), CLAUDE_PROJECT_DIR: cwd, LANE_CONTEXT_HEADLESS: '' },
+    });
+    const out = JSON.parse(r.stdout.trim().split('\n').pop()!);
+    expect(out.hookSpecificOutput.additionalContext).toContain(disk);
+  }, 40_000);
+  it('H69: the goal is the typed sentence also when five short answers follow it', () => {
+    const home = temp();
+    const cwd = temp();
+    const typed = ['now make the export keep the dates', 'yes', 'continue', 'ok', 'yes', 'continue']
+      .map((content) => JSON.stringify({ type: 'user', origin: { kind: 'human' }, message: { content } }));
+    const answer = JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', usage: { input_tokens: 995_000 } } });
+    handoffGate({ session_id: SID, cwd }, { home, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000' }, tail: [...typed, answer].join('\n') });
+    const dir = path.join(cwd, 'thoughts', 'shared', 'handoffs', 'general');
+    expect(fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), 'utf8')).toContain('goal: "now make the export keep the dates"');
   });
 });
