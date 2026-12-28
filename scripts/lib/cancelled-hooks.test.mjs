@@ -18,7 +18,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -120,4 +121,68 @@ test('H10: cancelledSince reads the transcripts of a home, subagent files too, a
 test('H11: a call that the person rejected did not run', async () => {
   const rows = (await load())([cancelled(20, 5000), result("The user doesn't want to proceed with this tool use. The tool use was rejected.", true)], registrations);
   assert.equal(rows[0].ran, false);
+});
+
+/** A temp home with one transcript file. `fill(write)` writes its lines; `then(home)` reads it. */
+function withTranscript(fill, then) {
+  const home = mkdtempSync(join(tmpdir(), 'cancelled-hooks-'));
+  try {
+    const project = join(home, '.claude', 'projects', 'p');
+    mkdirSync(project, { recursive: true });
+    const fd = openSync(join(project, 's.jsonl'), 'w');
+    try { fill((line) => writeSync(fd, `${line}\n`)); } finally { closeSync(fd); }
+    return then(home);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+/** The mark of one call at one time. */
+const mark = (id, hook, timeoutMs, at) => JSON.stringify({ ...JSON.parse(cancelled(hook, timeoutMs, { toolUseID: id })), timestamp: new Date(at).toISOString() });
+
+// The health check of 2026-12-28 ended with "heap out of memory" at 4 GB: a line that split() cuts from a read block of 1 MB keeps the whole block in memory.
+// Each mark and each result stands in a block of its own here, and either group alone is larger than the heap. Breaks when: one of the two places, or the set of call
+// ids, keeps a text that was cut from a block.
+test('H12: marks and results in many read blocks do not keep those blocks in memory', () => {
+  const calls = 80;
+  const filler = JSON.stringify({ type: 'user', message: { content: 'x'.repeat((1 << 20) + 4096) } });
+  const now = Date.now();
+  withTranscript((write) => {
+    for (let i = 0; i < calls; i++) {
+      const id = `toolu_${String(i).padStart(24, '0')}`;
+      write(mark(id, 21, 3000, now));
+      write(filler);
+      write(JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: false, content: 'ok' }] } }));
+      write(filler);
+    }
+  }, (home) => {
+    const code = `import { cancelledSince } from ${JSON.stringify(new URL('./cancelled-hooks.mjs', import.meta.url).href)};
+      const rows = cancelledSince(${JSON.stringify(home)}, ${now - 3_600_000}, []);
+      console.log(rows.length, rows.filter((r) => r.ran === true).length);`;
+    const { NODE_OPTIONS: _, ...env } = process.env;
+    const r = spawnSync(process.execPath, ['--max-old-space-size=64', '--input-type=module', '-e', code], { encoding: 'utf8', env, windowsHide: true });
+    assert.equal(r.status, 0, `exit ${r.status} ${r.signal ?? ''} ${/heap out of memory/.exec(r.stderr)?.[0] ?? r.stderr.slice(0, 300)}`);
+    assert.equal(r.stdout.trim(), `${calls} ${calls}`, 'every mark, each with its result');
+  });
+});
+
+test('H13: a mark older than the window is not in the result, and a mark inside it is', async () => {
+  const { cancelledSince } = await import('./cancelled-hooks.mjs');
+  const since = Date.now() - 3_600_000;
+  const rows = withTranscript((write) => {
+    write(mark('toolu_old', 21, 3000, since - 1000));
+    write(mark('toolu_new', 21, 3000, since + 1000));
+    write(JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_new', is_error: false, content: 'the text hook_cancelled in a result' }] } }));
+  }, (home) => cancelledSince(home, since, registrations));
+  assert.deepEqual(rows.map((r) => [r.at, r.ran, r.likely]), [[new Date(since + 1000).toISOString(), true, ['lane-agent-tag']]]);
+});
+
+// Breaks when: an old mark is dropped although its call has a mark inside the window. Two hooks of one call were cancelled, so both names are safe to print (H4).
+test('H14: a call whose marks stand on both sides of the start of the window keeps its names', async () => {
+  const { cancelledSince } = await import('./cancelled-hooks.mjs');
+  const since = Date.now() - 3_600_000;
+  const rows = withTranscript((write) => {
+    write(mark('toolu_both', 11, 10000, since - 5));
+    write(mark('toolu_both', 17, 10000, since + 5));
+  }, (home) => cancelledSince(home, since, registrations));
+  assert.deepEqual(rows.map((r) => [r.hook, [...r.likely].sort()]), [[17, ['file-claims', 'package-install-guard']]]);
 });
