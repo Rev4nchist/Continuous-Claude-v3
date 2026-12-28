@@ -268,7 +268,7 @@ import { defaultEntry, PROGRAM_WORDS, strip, VERB_WORDS } from './shared/shell-j
 import {
   coverageOf, ghKey, ghRemote, keyRepo, needsGithubField, oneLine, openPrKey, pushDefaults, pushKey, readRegistry, underLiveRoot, type GitRun, type Registry,
 } from './shared/tap-scope.js';
-import { appContractIn, bodyDiffers, draftCreateOf, hasGoRow, readGoRows, stampProves, type DraftCreate, type GoRowFile } from './shared/standing-open.js';
+import { appContractIn, bodyDiffers, draftCreateOf, hasGoRow, readGoRows, stampProves, type AppContract, type DraftCreate, type GoRowFile } from './shared/standing-open.js';
 import { createRefusal, namesOtherCall, oneCommand, onePrCreate, readCreates, type ReadCreate } from './shared/create-reader.js';
 // @ts-ignore TS7016: repo-identity.mjs has no declaration file (tap-scope.ts imports it the same way; esbuild bundles it).
 import { stripCredentials } from '../../../scripts/github/lib/repo-identity.mjs';
@@ -293,6 +293,8 @@ export interface Deps {
    */
   scanLeft?: () => number;
   readFile: (path: string) => string | null;
+  /** True when the path is there. readFile answers null for a missing file and for one that cannot be read; this tells them apart. Absent (tests): not known. */
+  fileExists?: (path: string) => boolean;
   env: NodeJS.ProcessEnv;
   home: string;
   /**
@@ -3699,6 +3701,11 @@ function standingYes(input: HookInput, deps: Deps, dir: string, branch: string, 
   }
 }
 
+/** The contract of an app on refs/heads/main of the CCv3 clone in the home folder, or null. A git failure throws. */
+function contractOnMain(deps: Deps, repo: string): AppContract | null {
+  const main = deps.git(join(deps.home, 'continuous-claude'), ['show', 'refs/heads/main:review-router.config.json']);
+  return appContractIn(main.status === 0 ? main.stdout : null, repo);
+}
 /** The results of appStandingYes that give no hint in the deny text: this app or this caller has no no-tap form, or Dave has his own word on this open. */
 const NO_APP_FORM = new Set(['app contract', 'main session only', 'answer of Dave']);
 /**
@@ -3716,8 +3723,7 @@ function appStandingYes(input: HookInput, deps: Deps, dir: string, place: Place,
     check = 'answer of Dave';
     if (decisionHeld({ step: 'open-pr', keys: ['main', null].map((base) => openPrKey({ repo: repo.key, branch, base })), head, isYes: isOpenPrLabel })) return check;
     check = 'app contract';
-    const main = deps.git(join(deps.home, 'continuous-claude'), ['show', 'refs/heads/main:review-router.config.json']);
-    const contract = appContractIn(main.status === 0 ? main.stdout : null, repo.key);
+    const contract = contractOnMain(deps, repo.key);
     if (contract === null || contract.remote !== repo.offer.remote) return check;
     check = 'command form';
     const create = loneDraftOf(input, repo.key);
@@ -3732,7 +3738,10 @@ function appStandingYes(input: HookInput, deps: Deps, dir: string, place: Place,
     check = 'pre-pr stamp';
     const stampFile = join(repoRoots(deps, dir).top, '.claude', 'cache', 'pre-pr', 'stamp.json');
     const stamp = deps.readFile(stampFile);
-    if (stampProves(stamp, head, body, (deps.now ?? Date.now)(), deps.readFile(`${stampFile}.void`), { cliReview: contract.cliReview })) return null;
+    // A marker that is there and cannot be read voids the stamp, as in app-ask.mjs: the empty text does not parse.
+    const voidFile = `${stampFile}.void`;
+    const marker = deps.readFile(voidFile) ?? (deps.fileExists?.(voidFile) === true ? '' : null);
+    if (stampProves(stamp, head, body, (deps.now ?? Date.now)(), marker, { cliReview: contract.cliReview })) return null;
     return bodyDiffers(stamp, head, body) ? 'body file' : check;
   } catch {
     return check;
@@ -3742,7 +3751,7 @@ function appStandingYes(input: HookInput, deps: Deps, dir: string, place: Place,
 const APP_FORM_FIX: Record<string, string> = {
   'pushed head': 'Push this head to the remote of the app contract first.',
   'body file': 'The body file is not the one that pre-pr checked: run pre-pr again with this body file.',
-  'pre-pr stamp': 'Run pre-pr on the pushed head with this body file first.',
+  'pre-pr stamp': 'Run pre-pr on the pushed head with this body file first. Its summary must pass too (.claude/cache/pre-pr/summary.md).',
 };
 /**
  * Before the open-pr text of an app whose contract gives it the no-tap form: the check that did not pass, its repair, and the form. The question to Dave comes after it, as
@@ -3939,7 +3948,9 @@ function appCreateIn(text: string, pwsh: boolean, deps: Deps, dir: string, cmd: 
   if (d && isOpenPrLabel(d.label)) return ALLOW;
   const why = appOpenPrWhy(deps, dir, repo, branch, head, base);
   const failed = appStandingYes(input, deps, dir, place, repo, branch, head);
-  if (failed !== null) return deny('open-pr', NO_APP_FORM.has(failed) || CLI_CREATE_RE.test(text) ? why : appStandingWhy(failed, repo.key) + why);
+  // The form opens a draft into main: a create that names another base gets no hint, or the dev opens the wrong pull request.
+  const noForm = failed !== null && (NO_APP_FORM.has(failed) || CLI_CREATE_RE.test(text) || (base !== null && base !== 'main'));
+  if (failed !== null) return deny('open-pr', noForm ? why : appStandingWhy(failed, repo.key) + why);
   STANDING.set(deps, `standing open-pr yes: ${repo.key}@${branch} at ${head.slice(0, 7)} (app contract and pre-pr stamp), no tap`);
   return ALLOW;
 }
@@ -3982,6 +3993,20 @@ function judgeReady(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo): Decisi
   if (route === 'ccv3') return ALLOW;
   return homeRead(inApp(deps, () => coveredCall(deps, dir, (place) => appReadyIn(shape, deps, dir, cmd, place))));
 }
+/**
+ * Before the ready text of an app with a contract: the Land question, because one click of Dave there covers both steps (landTapOf). The ready question costs a click
+ * of its own. Empty for an app with no contract (the Land question refuses it), and on any doubt.
+ */
+function landFirstWhy(deps: Deps, repo: string, pr: string): string {
+  const script = `${fwd(deps.home)}/continuous-claude/scripts/github/ship-ask.mjs`;
+  if (!/^\d+$/.test(pr) || ghRepoArg(repo) !== repo || !SAFE_DIR.test(script)) return '';
+  try {
+    if (contractOnMain(deps, repo) === null) return '';
+  } catch {
+    return '';
+  }
+  return `One click covers ready and land: when the online checks are green, run node '${script}' land --pr ${pr} --repo ${repo} --json, ${ASK_HOW}, then run this command again after his Land click. Only when the pull request must be ready before that: `;
+}
 function appReadyIn(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, place: Place): Decision {
   if (shape.many === true) return deny('ready-many', `this command holds more than one "gh pr ready" call (folder ${at(dir)}), and Dave's ready tap names one PR. Run one ready per command: gh pr ready <n>, with its own tap.`);
   if (shape.pr === null) return deny('no-pr', `the PR number cannot be read from this command (folder ${at(dir)}), so its ready decision cannot be found. Name the PR number in the command (gh pr ready <n>). A # anywhere in the command also gives this: remove the comment.`);
@@ -3994,7 +4019,7 @@ function appReadyIn(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, place: 
     STANDING.set(deps, `ready by the Land tap: ${key} (tapped at head ${land.head.slice(0, 7)})`);
     return ALLOW;
   }
-  if (!row) return deny('ready', `no "ready" decision from Dave for PR #${prose(shape.pr)} of ${prose(repo.key)} (folder ${at(dir)}). ${askPart(deps, repo.offer, dir, (c) => `Ask him first: run ${c}, ${ASK_HOW}, then mark the PR ready only after he taps "Mark ready for review".`)} The tap is used once.`);
+  if (!row) return deny('ready', `no "ready" decision from Dave for PR #${prose(shape.pr)} of ${prose(repo.key)} (folder ${at(dir)}). ${landFirstWhy(deps, repo.key, shape.pr)}${askPart(deps, repo.offer, dir, (c) => `Ask him first: run ${c}, ${ASK_HOW}, then mark the PR ready only after he taps "Mark ready for review".`)} The tap is used once.`);
   // Single use (fix round 3, finding 1): the tap is NOT used here. The same tap can be found by several shapes of one command (the cwd and a cd target are one folder), and a
   // deny elsewhere in the command must leave it unused. decide() uses each pending tap once, after every shape is judged and only when the command is allowed.
   let pending = READY_PENDING.get(deps);
@@ -5495,6 +5520,7 @@ export function realDeps(opts: { start?: number } & Pick<GitOptions, 'now' | 'sp
     gateLeft: () => t0 + GATE_TOTAL_MS - clock(),
     appGit: makeGit({ ...run, deadline: t0 + HOOK_BUDGET_MS }),
     readFile: (p) => { try { return existsSync(p) ? readFileSync(p, 'utf8') : null; } catch { return null; } },
+    fileExists: existsSync,
     env: process.env,
     home: homedir(),
     tapScope: { registry: () => (registry ??= readRegistry({ env: process.env })) },

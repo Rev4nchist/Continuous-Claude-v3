@@ -5830,6 +5830,10 @@ function standingYes(input, deps, dir, branch, head) {
     return check;
   }
 }
+function contractOnMain(deps, repo) {
+  const main3 = deps.git(join9(deps.home, "continuous-claude"), ["show", "refs/heads/main:review-router.config.json"]);
+  return appContractIn(main3.status === 0 ? main3.stdout : null, repo);
+}
 var NO_APP_FORM = /* @__PURE__ */ new Set(["app contract", "main session only", "answer of Dave"]);
 function appStandingYes(input, deps, dir, place, repo, branch, head) {
   let check = "main session only";
@@ -5838,8 +5842,7 @@ function appStandingYes(input, deps, dir, place, repo, branch, head) {
     check = "answer of Dave";
     if (decisionHeld2({ step: "open-pr", keys: ["main", null].map((base) => openPrKey2({ repo: repo.key, branch, base })), head, isYes: isOpenPrLabel })) return check;
     check = "app contract";
-    const main3 = deps.git(join9(deps.home, "continuous-claude"), ["show", "refs/heads/main:review-router.config.json"]);
-    const contract = appContractIn(main3.status === 0 ? main3.stdout : null, repo.key);
+    const contract = contractOnMain(deps, repo.key);
     if (contract === null || contract.remote !== repo.offer.remote) return check;
     check = "command form";
     const create = loneDraftOf(input, repo.key);
@@ -5854,7 +5857,9 @@ function appStandingYes(input, deps, dir, place, repo, branch, head) {
     check = "pre-pr stamp";
     const stampFile = join9(repoRoots(deps, dir).top, ".claude", "cache", "pre-pr", "stamp.json");
     const stamp = deps.readFile(stampFile);
-    if (stampProves(stamp, head, body, (deps.now ?? Date.now)(), deps.readFile(`${stampFile}.void`), { cliReview: contract.cliReview })) return null;
+    const voidFile = `${stampFile}.void`;
+    const marker = deps.readFile(voidFile) ?? (deps.fileExists?.(voidFile) === true ? "" : null);
+    if (stampProves(stamp, head, body, (deps.now ?? Date.now)(), marker, { cliReview: contract.cliReview })) return null;
     return bodyDiffers(stamp, head, body) ? "body file" : check;
   } catch {
     return check;
@@ -5863,7 +5868,7 @@ function appStandingYes(input, deps, dir, place, repo, branch, head) {
 var APP_FORM_FIX = {
   "pushed head": "Push this head to the remote of the app contract first.",
   "body file": "The body file is not the one that pre-pr checked: run pre-pr again with this body file.",
-  "pre-pr stamp": "Run pre-pr on the pushed head with this body file first."
+  "pre-pr stamp": "Run pre-pr on the pushed head with this body file first. Its summary must pass too (.claude/cache/pre-pr/summary.md)."
 };
 var appStandingWhy = (check, repo) => `No-tap form: ${check} did not pass. ${APP_FORM_FIX[check] ?? "Run the form alone, from the app folder."} Then this draft needs no question to Dave. The form: gh api repos/${ghRepoArg(repo)}/pulls -X POST -F draft=true -F head=<branch> -F base=main -F body=@<file> -f title=<title>. Else: `;
 function judgeCreate(s, deps, dir, cmd, input) {
@@ -6003,7 +6008,8 @@ function appCreateIn(text, pwsh, deps, dir, cmd, place, input, read) {
   if (d && isOpenPrLabel(d.label)) return ALLOW;
   const why = appOpenPrWhy(deps, dir, repo, branch, head, base);
   const failed = appStandingYes(input, deps, dir, place, repo, branch, head);
-  if (failed !== null) return deny("open-pr", NO_APP_FORM.has(failed) || CLI_CREATE_RE.test(text) ? why : appStandingWhy(failed, repo.key) + why);
+  const noForm = failed !== null && (NO_APP_FORM.has(failed) || CLI_CREATE_RE.test(text) || base !== null && base !== "main");
+  if (failed !== null) return deny("open-pr", noForm ? why : appStandingWhy(failed, repo.key) + why);
   STANDING.set(deps, `standing open-pr yes: ${repo.key}@${branch} at ${head.slice(0, 7)} (app contract and pre-pr stamp), no tap`);
   return ALLOW;
 }
@@ -6031,6 +6037,16 @@ function judgeReady(shape, deps, dir, cmd) {
   if (route === "ccv3") return ALLOW;
   return homeRead(inApp(deps, () => coveredCall(deps, dir, (place) => appReadyIn(shape, deps, dir, cmd, place))));
 }
+function landFirstWhy(deps, repo, pr) {
+  const script = `${fwd2(deps.home)}/continuous-claude/scripts/github/ship-ask.mjs`;
+  if (!/^\d+$/.test(pr) || ghRepoArg(repo) !== repo || !SAFE_DIR.test(script)) return "";
+  try {
+    if (contractOnMain(deps, repo) === null) return "";
+  } catch {
+    return "";
+  }
+  return `One click covers ready and land: when the online checks are green, run node '${script}' land --pr ${pr} --repo ${repo} --json, ${ASK_HOW}, then run this command again after his Land click. Only when the pull request must be ready before that: `;
+}
 function appReadyIn(shape, deps, dir, cmd, place) {
   if (shape.many === true) return deny("ready-many", `this command holds more than one "gh pr ready" call (folder ${at(dir)}), and Dave's ready tap names one PR. Run one ready per command: gh pr ready <n>, with its own tap.`);
   if (shape.pr === null) return deny("no-pr", `the PR number cannot be read from this command (folder ${at(dir)}), so its ready decision cannot be found. Name the PR number in the command (gh pr ready <n>). A # anywhere in the command also gives this: remove the comment.`);
@@ -6043,7 +6059,7 @@ function appReadyIn(shape, deps, dir, cmd, place) {
     STANDING.set(deps, `ready by the Land tap: ${key} (tapped at head ${land.head.slice(0, 7)})`);
     return ALLOW;
   }
-  if (!row) return deny("ready", `no "ready" decision from Dave for PR #${prose(shape.pr)} of ${prose(repo.key)} (folder ${at(dir)}). ${askPart(deps, repo.offer, dir, (c) => `Ask him first: run ${c}, ${ASK_HOW}, then mark the PR ready only after he taps "Mark ready for review".`)} The tap is used once.`);
+  if (!row) return deny("ready", `no "ready" decision from Dave for PR #${prose(shape.pr)} of ${prose(repo.key)} (folder ${at(dir)}). ${landFirstWhy(deps, repo.key, shape.pr)}${askPart(deps, repo.offer, dir, (c) => `Ask him first: run ${c}, ${ASK_HOW}, then mark the PR ready only after he taps "Mark ready for review".`)} The tap is used once.`);
   let pending = READY_PENDING.get(deps);
   if (!pending) READY_PENDING.set(deps, pending = /* @__PURE__ */ new Map());
   pending.set(key, { key, head: row.head });
@@ -7089,6 +7105,7 @@ function realDeps(opts = {}) {
         return null;
       }
     },
+    fileExists: existsSync5,
     env: process.env,
     home: homedir6(),
     tapScope: { registry: () => registry ??= readRegistry({ env: process.env }) },

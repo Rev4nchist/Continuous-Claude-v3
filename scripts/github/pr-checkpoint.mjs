@@ -1201,16 +1201,18 @@ export function landYesCheck({ pr, head, pathway, label, band, repo, gh = ghRunn
 
 /**
  * --drop-taps --pr N: removes the taps, offers and misses of the review and paid-round questions of PR N, and the land decision of a "No review, land when READY"
- * pick (a Land-screen tap stays), at every head, in one store update.
+ * pick (a Land-screen tap of CCv3 stays), at every head, in one store update. For an app the whole Land question goes: its Land tap also marks a draft ready (card
+ * app-one-click), so it must not outlive the return to draft. Limit: the mod runs this only for a PR with an applied checkpoint. A return by hand of another app PR keeps
+ * the tap; the land still needs a yes at the exact head.
  * The mod runs it when a PR goes back to draft. It reads no facts. It only deletes, so the worst a caller can cause is one more question to Dave:
  * it never records a pick and never spends.
  */
 function runDrop(o) {
   const pr = Number(o['--pr']);
   const repo = o['--repo'];
-  // One update: the review and paid-round rows and the land decision of a "No review, land when READY" pick go together, at every head; a Land-screen tap stays
+  // One update: the review and paid-round rows and the land decision of a "No review, land when READY" pick go together, at every head; a Land-screen tap of CCv3 stays
   // (card high-pick-land-when-ready). A failure leaves the store as it was.
-  const r = dropKey({ steps: ['review', 'paid-round'], key: prKeyOf(pr, repo), landPick: true });
+  const r = dropKey({ steps: ['review', 'paid-round', ...(isCcv3Repo(repo) ? [] : ['land'])], key: prKeyOf(pr, repo), landPick: true });
   if (!r.ok) return refuse(`the taps of PR #${pr} could not be cleared (${r.reason}). Nothing was dropped.${r.reason === 'unreadable-store' && r.detail ? ` ${r.detail}.` : ''}`);
   console.log(JSON.stringify({ ok: true, dropped: r.dropped }));
 }

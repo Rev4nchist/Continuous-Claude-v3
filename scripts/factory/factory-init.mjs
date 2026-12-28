@@ -326,7 +326,7 @@ export function pullRequestSteps({ root, name }) {
     `Land question, when the online checks are green: node ${gh}/ship-ask.mjs land --pr <N> --repo ${repo} --json`,
     `Ready, after the Land click, no question: gh pr ready <N> -R ${repo} (in a session that started in the app folder)`,
     `Wait for READY: node ${gh}/review-status.mjs <N> --repo ${repo}`,
-    `Land: pwsh -File ${gh}/land-pr.ps1 -Pr <N> -Repo ${name} -RepoPath ${root.replace(/\\/g, '/')} -Remote origin -NoSync (it stops when READY is not true: run it again then)`,
+    `Land: pwsh -File ${gh}/land-pr.ps1 -Pr <N> -Repo ${name} -RepoPath '${root.replace(/\\/g, '/')}' -Remote origin -NoSync (it stops when READY is not true: run it again then)`,
   ];
 }
 
