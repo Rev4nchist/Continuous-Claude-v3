@@ -363,6 +363,14 @@
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/prompt-submit.mjs"
             ]
+          },
+          {
+            "type": "command",
+            "command": "node",
+            "timeout": 5,
+            "args": [
+              "{{CLAUDE_HOME}}/hooks/dist/handoff-due-notice.mjs"
+            ]
           }
         ]
       }
@@ -479,38 +487,9 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 15,
+            "timeout": 60,
             "args": [
-              "{{CLAUDE_HOME}}/hooks/dist/pre-compact-extract.mjs"
-            ]
-          },
-          {
-            "type": "command",
-            "command": "node",
-            "timeout": 15,
-            "args": [
-              "{{CLAUDE_HOME}}/hooks/dist/pre-compact-continuity.mjs"
-            ]
-          },
-          {
-            "type": "command",
-            "command": "node",
-            "timeout": 15,
-            "args": [
-              "{{CLAUDE_HOME}}/hooks/dist/pre-compact-breakpoint.mjs"
-            ]
-          }
-        ]
-      },
-      {
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node",
-            "timeout": 15,
-            "args": [
-              "{{CLAUDE_HOME}}/hooks/dist/pre-compact-lane-note.mjs"
+              "{{CLAUDE_HOME}}/hooks/dist/pre-compact-dispatcher.mjs"
             ]
           }
         ]
