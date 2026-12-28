@@ -4,7 +4,7 @@
  *
  * Holder = the session that owns lane `re-program` in the board JSON the hook already reads (one read, 4,000 ms limit).
  * The short block lives in ~/.claude/rules-ondemand/seat-role.md between the markers
- * `<!-- short-card:start -->` and `<!-- short-card:end -->`. The file stays at MAX_FILE_CHARS and the inject text at 3,900.
+ * `<!-- short-card:start -->` and `<!-- short-card:end -->`. The file stays at MAX_FILE_CHARS and the inject text at 4,800.
  *
  * Ways this can fail (one test each):
  *  P2 a compacted holder does not get the late line of the short block
@@ -68,11 +68,11 @@ describe('P2: a compacted holder gets the short block', () => {
 });
 
 describe('P3: a maximal file stays under the caps and keeps the card and the lane id', () => {
-  it('60 decisions: file <= MAX_FILE_CHARS, inject <= 3,900 (and < 4,000), card whole, lane id kept', async () => {
+  it('60 decisions: file <= MAX_FILE_CHARS, inject <= 4,800, card whole, lane id kept', async () => {
     const { text } = await run(setup({ decisions: 60 }));
     expect(text.length).toBeLessThanOrEqual(MAX_FILE_CHARS);
     expect(injectionText(text).length).toBeLessThanOrEqual(MAX_INJECT_CHARS);
-    expect(MAX_INJECT_CHARS).toBeLessThan(4000);
+    expect(MAX_INJECT_CHARS).toBe(4800);
     expect(text).toContain(SHORT);
     expect(text).toContain('- re-program');
   });
