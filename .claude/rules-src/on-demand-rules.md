@@ -35,7 +35,7 @@ Decisions these rules shape before any tool call:
 - Calls through `scripts/lib/api-credits.mjs` under the pool cap (90% local stop, Console hard cap, auto-reload off) need no per-call tap (Dave, 2026-12-10).
 - Fabric: run the project preflight first; stop all load on the first capacity error; never pause or resize a capacity.
 - Never merge a PR without Dave's explicit yes. Land CCv3 PRs with `scripts/github/land-pr.ps1`.
-- Never raise the Greptile review tier without Dave's yes.
+- Greptile is not used (Dave, 2026-12-27): request none.
 - Headless `claude -p` that needs a claude.ai connector: clear `ANTHROPIC_API_KEY` and pass `--allowedTools`.
 
 A fired rule not about the call is a false fire: record it at once in `~/.claude/logs/rule-router-false-fires.jsonl`.

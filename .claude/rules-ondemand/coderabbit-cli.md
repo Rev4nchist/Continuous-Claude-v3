@@ -1,8 +1,8 @@
 # CodeRabbit CLI and plugin (advisory only)
 
 CodeRabbit returns as a **label-gated PR bot** on CCv3 (`review:coderabbit`, `review:deep` in
-`.coderabbit.yaml`). Only **`coderabbitai[bot]` PR reviews on the current head** count toward READY,
-alongside Greptile. A CLI or plugin run **never** grants READY.
+`.coderabbit.yaml`). Only **`coderabbitai[bot]` PR reviews on the current head** count toward READY.
+A CLI or plugin run **never** grants READY.
 
 ## Run budget and timeouts
 

@@ -2,8 +2,8 @@
 
 **Live today (CCv3 `main`):** **CodeRabbit** (`coderabbitai[bot]`) reviews a PR that carries
 `review:coderabbit` or `review:deep` (`.coderabbit.yaml`, `auto_incremental_review: false`: a push
-does not start a review). **Greptile** (`greptile-apps[bot]`) stays installed, but its automatic
-review is off (`.greptile/config.json` `"autoReview": []`, Dave, 2026-10-26). While it is off,
+does not start a review). **Greptile is not used** (Dave, 2026-12-27): ask for no Greptile review and post
+no `@greptileai`. The code still knows it. While `.greptile/config.json` has `"autoReview": []`,
 `review-status.mjs` requires CodeRabbit wherever the labels would require Greptile. Only PR-bot
 reviews on the current head count toward READY. One exception: a small fix after a Minor-only
 review can carry that review (see "What READY checks" below). `pr_watch` / `review-status.mjs`
@@ -339,19 +339,11 @@ Spec: `.claudedocs/2026-11-01-review-matrix.md`. Dave chose option A.
 - CodeRabbit reviews when the PR has `review:coderabbit` or `review:deep`. A push does not start a
   new review: after a fix push, post one `@coderabbitai review` for the new head, only when the
   `pr_watch` line says a round is left. A Minor-only round with a fix of 30 lines or fewer needs
-  none: READY carries the earlier review. Greptile does not
-  review by itself while its `autoReview` is `[]`. Wait for each required bot's review of the exact
+  none: READY carries the earlier review. Wait for each required bot's review of the exact
   head. Use `pr_status` or `review-status.mjs`, not a 👍 emoji or a bot comment.
 - Proof of a CodeRabbit review is a `coderabbitai[bot]` review object on the head whose body includes
   "Actionable comments posted: N", or its summary comment naming the head. A green `CodeRabbit` commit
   status or rate-limit notice alone is not a review.
-- When Greptile does review (auto review on, or on request): proof is a `greptile-apps` check run on
-  the head that ended `success`. A check that ended `neutral` with "Review was cancelled" was
-  superseded by a push: it is not a review.
-- Greptile writes its summary in a `<!-- greptile_summary -->` comment, or in a
-  `<!-- greptile_comment -->` block in the PR body. When you edit a PR body, keep that block byte
-  for byte. An edit by a person after a body summary makes the gate report UNAVAILABLE until
-  Greptile rewrites it. Edits by apps are fine.
 - Batch fixes into one push. Every review uses a bot allowance or credit. At the PR's budget, stop.
   The mod asks Dave in the session. Report the open findings to Dave.
 
@@ -414,14 +406,12 @@ opening-review question for that PR. The comment is not proof of Dave's yes (the
 account), so it hides no alert and changes no status text. Do not word it any other way: the watcher
 matches the exact phrase.
 
-On a both PR, the mod asks Dave once in the session for Greptile on the final head. Post `@greptileai`
-only when he asks: each review bills a credit. Do not raise the review tier (`@greptileai review this at apex`, 10 credits) without Dave's
-yes. Do not use `review:deep` until the Apex-billing root cause is found (D3).
+The code still holds the pick "CodeRabbit + Greptile" and a question about Greptile in the mod. Both are held while
+`greptile.credits_used_manual` in the config is null. Leave it null, and do not use the label `review:deep`.
 
 ## When the review lands
 
-1. Read every finding. Greptile marks each with a severity badge (P0-P2); for a CodeRabbit finding,
-   use its own severity as the nearest level:
+1. Read every finding. Use the severity that CodeRabbit gives as the nearest level:
    - P0: must fix before merge. Never dismiss a P0 without Dave's yes.
    - P1: fix, or dismiss with a one-line reason.
    - P2: fix if cheap, or dismiss with a reason.
@@ -450,11 +440,11 @@ yes. Do not use `review:deep` until the Apex-billing root cause is found (D3).
 2. Fix real findings on the PR branch. Commit and push once.
 3. For each real finding you fixed, reply `Fixed in <sha>: <what changed>` and add a 👍 reaction to
    the finding. Then resolve the thread through GraphQL `resolveReviewThread`. The bots never
-   resolve GitHub threads themselves. On a Greptile finding, start the reply with `@greptileai`.
+   resolve GitHub threads themselves.
    Post each reply with `node scripts/github/reply-thread.mjs <pr> <comment-id> --body-file <file>`.
    Write the file with the Write tool. Never build the reply in a PowerShell hashtable: `-f body=$h[$id]`
    posts the text `System.Collections.Hashtable[<id>]` (14 replies on #225, #227 and #238).
-4. For each false positive, reply `<reason>` (with `@greptileai` on a Greptile finding) and add a
+4. For each false positive, reply `<reason>` and add a
    👎 reaction to the finding. Then resolve the thread.
    The bots learn from replies and from 👍 and 👎 reactions. React only on a finding you
    judged: 👍 means real and fixed, 👎 means false positive. Add a reaction with
@@ -465,8 +455,8 @@ yes. Do not use `review:deep` until the Apex-billing root cause is found (D3).
    Minor-only round with a fix of 30 lines or fewer, post nothing: READY carries the earlier review.
    Never post while the CodeRabbit status is pending. Before any request, run the cap check in
    "Paid PR reviews (Dave, 2026-10-30)". Then wait.
-7. Post the outcome to the user: finding count, fixed count, dismissed count, Greptile confidence
-   (when Greptile reviewed), CI status.
+7. Post the outcome to the user: finding count, fixed count, dismissed count and
+   CI status.
 8. For FourthBot, add a Sync row in the Grok↔Claude comms hub.
 
 Never merge the PR. That is a separate, confirmed decision. Before Dave says merge, check three facts: you
@@ -528,7 +518,7 @@ Packaging rules:
 Every PR body names one proof type and shows its evidence. `review-status.mjs` reads it from the PR
 body only, never from a comment. Write the Evidence block from `pr-and-commit-style.md` when you open
 the PR. After each push, run the GREEN check again on the new head and update the GREEN line only.
-Keep the CodeRabbit and Greptile blocks in the body byte for byte.
+Keep the CodeRabbit block in the body byte for byte.
 Edit the body with a Node or Bash read-modify-write that keeps LF line endings. PowerShell
 `gh api ... --jq .body | Out-File` writes CRLF and changes the CodeRabbit block.
 
@@ -746,7 +736,7 @@ A repo without `.greptile/config.json` may still use CodeRabbit (`coderabbitai[b
 - "Review rate limited" or "Review limit reached" is not a review. Do not post `@coderabbitai review`
   after that notice; it is refused. Request the paid review only under "Paid PR reviews (Dave,
   2026-10-30)". Otherwise report to Dave; with his merge yes, land with `-IgnoreReview -WaiverReason "<why>"`.
-- Steps 1-8 of "When the review lands" apply, without the `@greptileai` tag.
+- Steps 1-8 of "When the review lands" apply.
 
 ## Loop prompt (fallback, for a repo without pr_watch)
 
@@ -822,9 +812,7 @@ number (Actions, `review-router`, Run workflow).
 Approved in the Wiring Plan on 2026-10-25 (D2, D3, D4). **None of this is live.** Each item names the
 phase that builds it. Until then the live steps above apply.
 
-- **Greptile at ready, not on every push (Phase 3, DW-80; D3).** Superseded on 2026-10-26: Dave
-  turned Greptile's automatic review off (`autoReview: []`). Greptile stays installed.
-  `review:deep` bills Plus, never Apex, and stays blocked until the Apex-billing root cause is known.
+- **Greptile at ready (Phase 3, DW-80; D3).** Dropped: Greptile is not used (Dave, 2026-12-27).
 - **One final-head review.** After the fix rounds, one explicit review of the final head by each
   routed bot. A fix push no longer triggers an automatic re-review.
 - **Target READY (not built).** Meant to close the three Phase 0 gaps above. Every item holds on the
@@ -833,8 +821,7 @@ phase that builds it. Until then the live steps above apply.
   SHA (a later commit voids it); every bot the router chose has reviewed that head, with no unresolved
   P0/P1. The router's labels decide which bots: `review:coderabbit` needs a CodeRabbit review on that
   head (a comment that says "Review failed - The pull request is closed." does not count);
-  `review:deep` needs that CodeRabbit review and a Greptile review object on that SHA with confidence
-  ≥ 4/5 (a check run ending `success` is not enough); no review label (docs) needs no bot review. Then:
+  no review label (docs) needs no bot review. Then:
   zero unreplied or unresolved bot threads, or an explicit ack; mergeable.
   Then Dave gets a toast. Only Dave merges. `/review`, CodeRabbit CLI or plugin output and DevWork
   Gate 17 notes never grant READY.
