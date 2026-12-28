@@ -361,8 +361,8 @@
       "docs/memory-architecture.md"
     ],
     "stats": {
-      "hookRegistrations": 84,
-      "hookFiles": 68,
+      "hookRegistrations": 82,
+      "hookFiles": 66,
       "hookEvents": 9,
       "hookUnparsed": 0,
       "skills": 88,
@@ -617,8 +617,8 @@
         "y": 150
       },
       "stats": {
-        "registrations": 84,
-        "files": 68,
+        "registrations": 82,
+        "files": 66,
         "events": 9,
         "unparsed": 0
       },
@@ -2093,22 +2093,7 @@
         {
           "event": "PreCompact",
           "matcher": "",
-          "file": "pre-compact-breakpoint.mjs"
-        },
-        {
-          "event": "PreCompact",
-          "matcher": "",
-          "file": "pre-compact-continuity.mjs"
-        },
-        {
-          "event": "PreCompact",
-          "matcher": "",
-          "file": "pre-compact-extract.mjs"
-        },
-        {
-          "event": "PreCompact",
-          "matcher": "*",
-          "file": "pre-compact-lane-note.mjs"
+          "file": "pre-compact-dispatcher.mjs"
         },
         {
           "event": "PreToolUse",
@@ -2369,6 +2354,11 @@
           "event": "Stop",
           "matcher": "",
           "file": "lane-board-stop-gate.mjs"
+        },
+        {
+          "event": "UserPromptSubmit",
+          "matcher": "",
+          "file": "handoff-due-notice.mjs"
         },
         {
           "event": "UserPromptSubmit",

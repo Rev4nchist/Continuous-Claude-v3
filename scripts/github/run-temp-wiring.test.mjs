@@ -471,41 +471,57 @@ test('R24: a review child that a signal ended keeps the root (its grandchild may
   assert.equal(onlyRecord(s).state, 'kept: timeout');
 });
 
-/** A child that starts a detached grandchild and waits. The grandchild writes into its own Temp every 100 ms for 5 s, then reports how many writes worked. */
+/**
+ * A child that starts a detached grandchild and never ends. The grandchild writes into its own Temp every 100 ms. When the release file is there it makes 3 more writes and reports.
+ * It lives until the test releases it, and not for a fixed time.
+ */
 const SLEEPY_CHILD = [
   "const { spawn } = require('node:child_process');",
   "const { writeFileSync } = require('node:fs');",
-  'const [gc, out, pidFile] = process.argv.slice(2);',
-  "const c = spawn(process.execPath, [gc, out], { detached: true, stdio: 'ignore', windowsHide: true, cwd: require('node:path').dirname(out) });",
+  'const [gc, out, pidFile, release] = process.argv.slice(2);',
+  "const c = spawn(process.execPath, [gc, out, release], { detached: true, stdio: 'ignore', windowsHide: true, cwd: require('node:path').dirname(out) });",
   'writeFileSync(pidFile, String(c.pid));',
   'c.unref();',
   'setInterval(() => {}, 1000);',
 ].join('\n');
 const WRITING_GRANDCHILD = [
-  "const { writeFileSync } = require('node:fs');",
+  "const { existsSync, renameSync, writeFileSync } = require('node:fs');",
   "const { join } = require('node:path');",
   "const os = require('node:os');",
-  'let ok = 0, fail = 0, first = "";',
-  'const t = setInterval(() => { try { writeFileSync(join(os.tmpdir(), `gc-${ok + fail}.txt`), "x"); ok++; } catch (e) { fail++; first ||= e.code; } }, 100);',
-  'setTimeout(() => { clearInterval(t); writeFileSync(process.argv[2], JSON.stringify({ tmp: os.tmpdir(), ok, fail, first })); process.exit(0); }, 5000);',
+  'const [out, release] = process.argv.slice(2);',
+  'const seen = { tmp: os.tmpdir(), before: 0, after: 0, fail: 0, first: "" };',
+  'const t = setInterval(() => {',
+  '  const late = existsSync(release);',
+  '  try { writeFileSync(join(seen.tmp, `gc-${seen.before + seen.after + seen.fail}.txt`), "x"); seen[late ? "after" : "before"] += 1; } catch (e) { seen.fail += 1; seen.first ||= e.code; }',
+  '  if (!late || seen.after + seen.fail < 3) return;',
+  '  clearInterval(t);',
+  '  writeFileSync(`${out}.tmp`, JSON.stringify(seen));',
+  '  renameSync(`${out}.tmp`, out); // the test never reads half a report',
+  '  process.exit(0);',
+  '}, 100);',
+  'setTimeout(() => process.exit(2), 120000);',
 ].join('\n');
 
 test('R18: land-combined-check keeps the root after a timed out check, and the grandchild that outlives it still writes there', async () => {
   const s = scratch();
   const { repo, head } = behindRepo(s);
   const at = (name) => join(s.work, name).replace(/\\/g, '/');
-  const [child, gc, out, pidFile] = [at('child.cjs'), at('gc.cjs'), at('gc-result.json'), at('gc.pid')];
+  const [child, gc, out, pidFile, release] = [at('child.cjs'), at('gc.cjs'), at('gc-result.json'), at('gc.pid'), at('release')];
   writeFileSync(child, SLEEPY_CHILD);
   writeFileSync(gc, WRITING_GRANDCHILD);
   try {
-    const r = run([LAND_CHECK, '--repo-path', repo, '--remote', 'fork', '--head', head, '--timeout-sec', '2', '--check-cmd', `node "${child}" "${gc}" "${out}" "${pidFile}"`, '--log', join(s.work, 'land.log')], { env: envOf(s) });
+    // The child never ends, so each limit times out. This one leaves time to start two programs on a busy PC.
+    const r = run([LAND_CHECK, '--repo-path', repo, '--remote', 'fork', '--head', head, '--timeout-sec', '15', '--check-cmd', `node "${child}" "${gc}" "${out}" "${pidFile}" "${release}"`, '--log', join(s.work, 'land.log')], { env: envOf(s) });
     assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
     assert.match(r.stdout, /timed out/);
     assert.equal(rootsIn(s.base).length, 1, 'the root stays');
     assert.equal(onlyRecord(s).state, 'kept: timeout');
-    for (let i = 0; i < 100 && !existsSync(out); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.ok(existsSync(pidFile), 'the child started its grandchild before the limit');
+    writeFileSync(release, '');
+    for (let i = 0; i < 300 && !existsSync(out); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.ok(existsSync(out), 'the grandchild lives after the check and reports');
     const seen = JSON.parse(readFileSync(out, 'utf8'));
-    assert.ok(seen.ok > 0 && seen.fail === 0, `the grandchild's writes into its Temp all worked: ${JSON.stringify(seen)}`);
+    assert.deepEqual([seen.after, seen.fail], [3, 0], `the grandchild's writes into its Temp all worked after the check ended: ${JSON.stringify(seen)}`);
     assert.ok(basename(seen.tmp).startsWith('ccv3-run-'), 'its Temp was the run root');
   } finally {
     try { process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch { /* it ended on its own */ }

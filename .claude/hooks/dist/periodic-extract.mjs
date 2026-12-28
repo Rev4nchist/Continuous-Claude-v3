@@ -2051,15 +2051,15 @@ var require_pg_connection_string = __commonJS({
       if (config.sslnegotiation === "direct" && config.ssl === void 0) {
         config.ssl = true;
       }
-      const fs2 = config.sslcert || config.sslkey || config.sslrootcert ? __require("fs") : null;
+      const fs3 = config.sslcert || config.sslkey || config.sslrootcert ? __require("fs") : null;
       if (config.sslcert) {
-        config.ssl.cert = fs2.readFileSync(config.sslcert).toString();
+        config.ssl.cert = fs3.readFileSync(config.sslcert).toString();
       }
       if (config.sslkey) {
-        config.ssl.key = fs2.readFileSync(config.sslkey).toString();
+        config.ssl.key = fs3.readFileSync(config.sslkey).toString();
       }
       if (config.sslrootcert) {
-        config.ssl.ca = fs2.readFileSync(config.sslrootcert).toString();
+        config.ssl.ca = fs3.readFileSync(config.sslrootcert).toString();
       }
       if (options.useLibpqCompat && config.uselibpqcompat) {
         throw new Error("Both useLibpqCompat and uselibpqcompat are set. Please use only one of them.");
@@ -3901,7 +3901,7 @@ var require_helper = __commonJS({
   "node_modules/pgpass/lib/helper.js"(exports, module) {
     "use strict";
     init_trace_boot();
-    var path = __require("path");
+    var path2 = __require("path");
     var Stream = __require("stream").Stream;
     var split = require_split2();
     var util = __require("util");
@@ -3940,7 +3940,7 @@ var require_helper = __commonJS({
     };
     module.exports.getFileName = function(rawEnv) {
       var env = rawEnv || process.env;
-      var file = env.PGPASSFILE || (isWin ? path.join(env.APPDATA || "./", "postgresql", "pgpass.conf") : path.join(env.HOME || "./", ".pgpass"));
+      var file = env.PGPASSFILE || (isWin ? path2.join(env.APPDATA || "./", "postgresql", "pgpass.conf") : path2.join(env.HOME || "./", ".pgpass"));
       return file;
     };
     module.exports.usePgPass = function(stats, fname) {
@@ -4073,16 +4073,16 @@ var require_lib = __commonJS({
   "node_modules/pgpass/lib/index.js"(exports, module) {
     "use strict";
     init_trace_boot();
-    var path = __require("path");
-    var fs2 = __require("fs");
+    var path2 = __require("path");
+    var fs3 = __require("fs");
     var helper = require_helper();
     module.exports = function(connInfo, cb) {
       var file = helper.getFileName();
-      fs2.stat(file, function(err, stat) {
+      fs3.stat(file, function(err, stat) {
         if (err || !helper.usePgPass(stat, file)) {
           return cb(void 0);
         }
-        var st = fs2.createReadStream(file);
+        var st = fs3.createReadStream(file);
         helper.getPassword(connInfo, st, cb);
       });
     };
@@ -5776,9 +5776,9 @@ var require_lib2 = __commonJS({
 
 // src/periodic-extract.ts
 init_trace_boot();
-import { readFileSync as readFileSync2, writeFileSync as writeFileSync2 } from "fs";
-import { tmpdir as tmpdir2 } from "os";
-import { join as join3 } from "path";
+import { readFileSync as readFileSync3, writeFileSync as writeFileSync3 } from "fs";
+import { homedir as homedir2, tmpdir as tmpdir2 } from "os";
+import { join as join4 } from "path";
 
 // src/shared/engine-host.ts
 init_trace_boot();
@@ -5793,11 +5793,96 @@ function isEngineHost(input) {
   }
 }
 
+// src/shared/handoff-due.ts
+init_trace_boot();
+import { randomInt } from "crypto";
+import * as fs2 from "fs";
+import * as path from "path";
+
+// src/shared/breakpoint.ts
+init_trace_boot();
+init_guard_log();
+var TAIL_BYTES = 8 * 1024 * 1024;
+var FRESH_MS = 10 * 60 * 1e3;
+
+// src/shared/handoff-due.ts
+init_guard_log();
+var STOP_MS = 10 * 60 * 1e3;
+var HARD_MS = 30 * 60 * 1e3;
+var CYCLE_FRESH_MS = 15 * 60 * 1e3;
+var BEFORE_STOP_MS = 10 * 60 * 1e3;
+var CYCLE_PHASES = /* @__PURE__ */ new Set(["handoff", "ready", "compacting", "resuming"]);
+var TOKEN_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
+var SAFE_ID = /^[A-Za-z0-9-]{8,64}$/;
+var readJson = (file) => {
+  try {
+    return JSON.parse(fs2.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+};
+var duePath = (home, sid) => SAFE_ID.test(sid) ? path.join(home, ".claude", "state", "handoff-due", `${sid}.json`) : null;
+function readDue(home, sid, nowMs) {
+  const file = duePath(home, sid);
+  const d = file ? readJson(file) : null;
+  if (!d || typeof d.since !== "number" || typeof d.ctx !== "number") return null;
+  const age = nowMs - (typeof d.at === "number" ? d.at : d.since);
+  const latest = Math.max(d.since, typeof d.at === "number" ? d.at : d.since);
+  return age < 60 * 60 * 1e3 && latest <= nowMs + 6e4 ? d : null;
+}
+function writeMark(file, mark) {
+  fs2.writeFileSync(`${file}.tmp`, JSON.stringify(mark));
+  for (let tries = 1; ; tries++) {
+    try {
+      fs2.renameSync(`${file}.tmp`, file);
+      return;
+    } catch (err) {
+      if (tries >= 4) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+}
+var toldPath = (file) => `${file}.told`;
+function cycleOpen(home, sid, nowMs) {
+  if (!SAFE_ID.test(sid)) return false;
+  const s = readJson(path.join(home, ".claude", "state", "ctx-cycle", `${sid}.json`));
+  return !!s && CYCLE_PHASES.has(String(s.phase)) && nowMs - Number(s.phaseAt) < CYCLE_FRESH_MS;
+}
+var noticeText = (token) => [
+  `Context handoff (code-sent by the automatic compact, token ${token})`,
+  "Run /create_handoff in Auto mode now. Claude compacts this session soon: write the Notion row and the YAML before more work,",
+  "do not ask Dave about the handoff, and do not type or ask for /compact. Confirm-first rules still apply. Then go on with your task."
+].join(" ");
+function takeNotice(home, sid, nowMs = Date.now()) {
+  const file = duePath(home, sid);
+  const due = file ? readDue(home, sid, nowMs) : null;
+  if (!file || !due || cycleOpen(home, sid, nowMs)) return null;
+  try {
+    fs2.writeFileSync(toldPath(file), "", { flag: "wx" });
+  } catch {
+    return null;
+  }
+  const token = Array.from({ length: 8 }, () => TOKEN_CHARS[randomInt(TOKEN_CHARS.length)]).join("");
+  if (!fs2.existsSync(file)) return null;
+  try {
+    writeMark(file, { since: due.since, ctx: due.ctx, sessionId: sid, token, at: nowMs });
+  } catch {
+    for (const left of [toldPath(file), `${file}.tmp`]) {
+      try {
+        fs2.rmSync(left, { force: true });
+      } catch {
+      }
+    }
+    return null;
+  }
+  return noticeText(token);
+}
+
 // src/shared/session-touch.ts
 init_trace_boot();
-import { existsSync, readFileSync, writeFileSync } from "fs";
+import { existsSync as existsSync2, readFileSync as readFileSync2, writeFileSync as writeFileSync2 } from "fs";
 import { tmpdir } from "os";
-import { join as join2 } from "path";
+import { join as join3 } from "path";
 
 // src/shared/pg-client.ts
 init_trace_boot();
@@ -5873,12 +5958,12 @@ async function withPgClient(fn, options = {}) {
 var THROTTLE_MS = 3e4;
 function touchStatePath(sessionId) {
   const safe = sessionId.replace(/[^a-zA-Z0-9_-]/g, "_");
-  return join2(tmpdir(), `claude-session-touch-${safe}.json`);
+  return join3(tmpdir(), `claude-session-touch-${safe}.json`);
 }
 function shouldTouch(statePath, now = Date.now()) {
   try {
-    if (!existsSync(statePath)) return true;
-    const raw = readFileSync(statePath, "utf-8");
+    if (!existsSync2(statePath)) return true;
+    const raw = readFileSync2(statePath, "utf-8");
     if (!raw.trim()) return true;
     const parsed = JSON.parse(raw);
     if (typeof parsed.at !== "number") return true;
@@ -5889,7 +5974,7 @@ function shouldTouch(statePath, now = Date.now()) {
 }
 function recordTouch(statePath, now = Date.now()) {
   try {
-    writeFileSync(statePath, JSON.stringify({ at: now }));
+    writeFileSync2(statePath, JSON.stringify({ at: now }));
   } catch {
   }
 }
@@ -5916,7 +6001,7 @@ var INTERVAL = 50;
 function loadState(stateFile) {
   const defaults2 = { count: 0, lastExtract: 0, tools: [] };
   try {
-    const raw = readFileSync2(stateFile, "utf-8");
+    const raw = readFileSync3(stateFile, "utf-8");
     if (!raw.trim()) return defaults2;
     const parsed = JSON.parse(raw);
     return {
@@ -5930,7 +6015,7 @@ function loadState(stateFile) {
 }
 function saveState(stateFile, state) {
   try {
-    writeFileSync2(stateFile, JSON.stringify(state));
+    writeFileSync3(stateFile, JSON.stringify(state));
   } catch {
   }
 }
@@ -5980,11 +6065,22 @@ async function main() {
     console.log(JSON.stringify({}));
     return;
   }
+  if (!data.agent_id) {
+    let notice = null;
+    try {
+      notice = takeNotice(process.env.CCV3_USER_HOME || homedir2(), data.session_id || "");
+    } catch {
+    }
+    if (notice) {
+      console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: notice } }));
+      return;
+    }
+  }
   const rawSessionId = data.session_id || "unknown";
   const sessionId = rawSessionId.replace(/[^a-zA-Z0-9_-]/g, "_");
   const toolName = data.tool_name || "";
   await touchSessionActivity(rawSessionId);
-  const stateFile = join3(tmpdir2(), `claude-periodic-extract-${sessionId}.json`);
+  const stateFile = join4(tmpdir2(), `claude-periodic-extract-${sessionId}.json`);
   let state = loadState(stateFile);
   state = trackTool(state, toolName, INTERVAL);
   if (!shouldExtract(state, INTERVAL)) {

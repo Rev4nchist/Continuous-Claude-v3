@@ -22,6 +22,11 @@ export type HomeItem = {
   section: HomeSectionKey;
   /** The board key or the project of the session. Null is unknown, and unknown counts as private for an AI tool. */
   project: string | null;
+  /**
+   * The one board whose words this item holds. Null: words of more than one board, or not known, as for each question and dialog of a session.
+   * Null counts as private for an AI tool that may see one board only.
+   */
+  words_of: string | null;
   sentence: string;
   /**
    * True: the whole of `sentence` is the words of a person or a session. False: code built it, and it can still hold a typed name (a title, a branch, a
@@ -158,6 +163,8 @@ export type HomeReminder = { board: string; lane: string; title: string; dueMs: 
 export type HomeStall = {
   kind: 'ci-failed' | 'lease-ran-out' | 'waits-on-seat' | 'start-no-end' | 'pr-green';
   subject: string;
+  /** The board of the lane, or null for a pull request stall or when not known. */
+  board: string | null;
   sentence: string;
   certainty: 'sure' | 'guessed';
   sinceMs: number | null;

@@ -19,6 +19,7 @@ const NOTE_CANARY = 'NOTE_CANARY_7f3a';
 function lane(patch: Partial<StallLane> = {}): StallLane {
   return {
     id: 'lane-a',
+    board: 'made-up-board',
     state: 'active',
     updatedAtMs: NOW - 30 * MIN,
     ownerHeld: true,
@@ -204,5 +205,28 @@ test.describe('certainty, sentence and leaks', () => {
 
   test('S11 no input gives an empty list, not an error', () => {
     expect(computeStalls({ lanes: [], prs: [], nowMs: NOW })).toEqual([]);
+  });
+
+  test('S12 each lane stall carries the board of its lane, and a pull request stall has board null', () => {
+    // Breaks when laneStalls drops StallLane.board, cleans it away, or prStalls puts a board on a pull request stall.
+    const out = computeStalls({
+      lanes: [
+        lane({ id: 'lane-a', board: 'continuous-claude', updatedAtMs: NOW - 30 * MIN, flags: noteFlags('WAITS ON: seat GO') }),
+        lane({ id: 'lane-b', board: 'other-board', leaseExpiresAtMs: NOW - 5 * MIN }),
+        lane({ id: 'lane-c', board: null, updatedAtMs: NOW - 30 * MIN, flags: noteFlags('PRE-PR START 06:47') }),
+      ],
+      prs: [
+        pr({ pr: 17, ci: ['check-failure'] }),
+        pr({ pr: 18, ready: true, greenSinceMs: NOW - 9 * MIN }),
+      ],
+      nowMs: NOW,
+    });
+    expect(Object.fromEntries(out.map((s) => [`${s.kind}:${s.subject}`, s.board]))).toEqual({
+      'waits-on-seat:lane-a': 'continuous-claude',
+      'lease-ran-out:lane-b': 'other-board',
+      'start-no-end:lane-c': null,
+      'ci-failed:PR 17': null,
+      'pr-green:PR 18': null,
+    });
   });
 });

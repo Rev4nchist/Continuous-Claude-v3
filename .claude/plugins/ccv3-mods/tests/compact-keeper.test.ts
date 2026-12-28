@@ -217,10 +217,22 @@ describe('compact keeper (engine)', () => {
     expect(seen.instructions).not.toContain('Open tasks')
   })
 
-  test('K5 an auto compaction is left alone', async ($, on) => {
+  // Card ctx-cycle-repair (12-27): the engine's own compact is now the safety net, also inside a turn. It must keep the same plan, tasks and marker.
+  test('K5 an auto compaction carries the open task, the keep-list and the marker', async ($, on) => {
     world(on)
     await twoTasks($)
     await compact($, 'auto')
+    expect(seen.instructions).toContain('- beta')
+    expect(seen.instructions).toContain(keeper.KEEP_LIST)
+    expect(seen.instructions).toContain(keeperMarker('s1', 1, 2))
+  })
+
+  test('K5b an auto compaction of a subagent is left alone, and so is a precomputed one', async ($, on) => {
+    world(on)
+    await twoTasks($)
+    await compact($, 'auto', { agentId: 'sub-1' })
+    expect(seen.instructions).toBeUndefined()
+    await compact($, 'precompute')
     expect(seen.instructions).toBeUndefined()
   })
 
@@ -545,12 +557,12 @@ describe('compact keeper record (engine)', () => {
     expect(lastWrite()).toEqual([{ ...RECORD_KEPT, kept: false }])
   })
 
-  test('K14 an auto compaction records nothing', async ($, on) => {
+  test('K14 an auto compaction is recorded like a manual one', async ($, on) => {
     recordWorld(on)
     await twoTasks($)
     await compact($, 'auto')
     expect(rec.calls).toBe(1)
-    expect(rec.writes).toEqual([])
+    expect(rec.writes.length).toBe(1)
   })
 
   test('K14 a subagent compaction records nothing', async ($, on) => {
@@ -677,13 +689,13 @@ describe('compact keeper result shown (engine)', () => {
     expect(rec.toasts).toEqual([KEPT_LINE])
   })
 
-  test('R3 an auto compaction, a subagent and a skip result show nothing', async ($, on) => {
+  test('R3 a subagent and a skip result show nothing', async ($, on) => {
     recordWorld(on)
     await twoTasks($)
-    await compact($, 'auto')
+    await compact($, 'auto', { agentId: 'sub-1' })
     await compact($, 'manual', { agentId: 'sub-1' })
     rec.skip = 'a classic PreCompact hook said no'
-    await compact($, 'manual')
+    await compact($, 'auto')
     expect(rec.calls).toBe(3)
     expect(rec.toasts).toEqual([])
   })
@@ -763,13 +775,21 @@ describe('compact keeper work-summary snapshot (engine)', () => {
     expect(sum.sets).toEqual([])
   })
 
-  test('KS5 an auto compaction, a subagent and a skip save nothing', async ($, on) => {
-    const sum = sumWorld(on)
+  test('KS2b an auto compaction saves the snapshot and writes the work line', async ($, on) => {
+    const sum = sumWorld(on, { markBefore: { v: 1, at: 500, trigger: 'manual', turns: 4, files: {} } })
     await twoTasks($)
     await compact($, 'auto')
+    expect(sum.sets.length).toBe(1)
+    expect(sum.logs.length).toBe(1)
+  })
+
+  test('KS5 a subagent and a skip save nothing', async ($, on) => {
+    const sum = sumWorld(on)
+    await twoTasks($)
+    await compact($, 'auto', { agentId: 'sub-1' })
     await compact($, 'manual', { agentId: 'sub-1' })
     rec.skip = 'a classic PreCompact hook said no'
-    await compact($, 'manual')
+    await compact($, 'auto')
     expect(sum.sets).toEqual([])
     expect(sum.logs).toEqual([])
   })

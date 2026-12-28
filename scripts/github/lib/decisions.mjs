@@ -10,6 +10,7 @@
 // File: one JSON object { version, offers, decisions, misses }, each a map keyed by the triple. Writes run under file-lock.mjs and
 // replace the file by a rename. Reads take no lock and never throw: a missing or corrupt file reads as empty (fail closed: no decision).
 // Corrupt includes a section that is not a plain object (an array, a string, null): the whole store reads as empty and the next write repairs it.
+// A read error is not corrupt: the text may be good. A reader then sees an empty store, and a writer refuses and writes nothing (reason 'unreadable-store').
 // Entries older than a week are dropped at the next write.
 // One exception to "never throw": in a vitest run with no CCV3_DECISIONS_FILE every reader and writer throws on purpose (decisionsPath).
 //
@@ -224,15 +225,40 @@ const isText = (v) => typeof v === 'string' && v !== '';
 
 const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-/** The store, or an empty one when the file is missing, malformed, or has a section (offers, decisions, misses) that is not a plain object. */
-function readStore(file) {
-  try {
-    const s = JSON.parse(readFileSync(file, 'utf8'));
-    if (!isPlain(s)) return empty();
-    const store = { ...empty(), ...s };
-    return [store.offers, store.decisions, store.misses].every(isPlain) ? store : empty();
-  } catch { return empty(); }
+/** A scanner or a backup can hold the file for a moment, and the read then throws EBUSY, EPERM or EACCES. So a read tries three times, and it waits 40 ms and 80 ms between them. */
+const READ_TRIES = 3;
+const READ_WAIT_MS = 40;
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** The text of the store file, null when no file is there. Any other read error is thrown after the last try. */
+function readText(file) {
+  for (let n = 1; ; n += 1) {
+    try { return readFileSync(file, 'utf8'); } catch (err) {
+      if (err?.code === 'ENOENT') return null;
+      if (n >= READ_TRIES) throw err;
+    }
+    sleepSync(READ_WAIT_MS * n);
+  }
 }
+
+/**
+ * What stands in the store file: { store } when it reads well or is not there (a missing store is an empty one), else { unreadable }, and then the file may hold taps of other PRs.
+ *   unreadable 'read'   the file is there and no try could read it: its text can be good, so no writer may replace it
+ *   unreadable 'text'   the text does not parse, or the store or a section (offers, decisions, misses) is not a plain object
+ */
+function readStoreStrict(file) {
+  let text;
+  try { text = readText(file); } catch { return { unreadable: 'read' }; }
+  if (text === null) return { store: empty() };
+  try {
+    const s = JSON.parse(text);
+    const store = isPlain(s) ? { ...empty(), ...s } : null;
+    return store && [store.offers, store.decisions, store.misses].every(isPlain) ? { store } : { unreadable: 'text' };
+  } catch { return { unreadable: 'text' }; }
+}
+
+/** The store for a reader: an empty one when the file is missing, malformed or cannot be read. */
+const readStore = (file) => readStoreStrict(file).store ?? empty();
 
 function writeStore(file, store) {
   const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
@@ -259,37 +285,27 @@ function prune(store, now) {
   }
 }
 
-/**
- * The store for a writer that must not replace what it cannot read. { store } when the file is not there (a missing store is an empty one) or reads
- * well. { unreadable: true } for any other read error (a lock held by a scanner, a folder in its place), text that does not parse, or a store of the
- * wrong shape: such a file may hold taps of other PRs.
- */
-function readStoreStrict(file) {
-  let text;
-  try { text = readFileSync(file, 'utf8'); } catch (err) { return err?.code === 'ENOENT' ? { store: empty() } : { unreadable: true }; }
-  try {
-    const s = JSON.parse(text);
-    if (!isPlain(s)) return { unreadable: true };
-    const store = { ...empty(), ...s };
-    return [store.offers, store.decisions, store.misses].every(isPlain) ? { store } : { unreadable: true };
-  } catch { return { unreadable: true }; }
-}
+/** The refusal of a writer: nothing was written. */
+const refusedStore = (file, why) => ({
+  ok: false, reason: 'unreadable-store',
+  detail: why === 'read'
+    ? `the decision store ${file} could not be read (${READ_TRIES} tries), so nothing was written: another program may hold it, try again in a moment. When it stays so, the seat or Dave decides`
+    : `the decision store ${file} exists but cannot be read or parsed: repair the file or move it aside; the seat or Dave decides`,
+});
 
 /**
  * Runs fn(store) under the lock and saves the store. Returns fn's value, or { ok: false, reason: 'lock' }.
- * `strict` (opt-in; every old call is unchanged): a store that exists but cannot be read is refused, nothing is written: { ok: false, reason: 'unreadable-store' }.
- * The other writers keep the design of the header: an unreadable store reads as empty and their write repairs it.
+ * A store that no try could read is refused by every writer, and nothing is written: { ok: false, reason: 'unreadable-store' }. Before 2026-12-27 it read as empty, and the next
+ * write then saved that: every tap of every PR was gone.
+ * `strict` (opt-in): a store whose text is malformed is refused too. The other writers keep the design of the header: such a store reads as empty and their write repairs it.
  */
 function update(fn, { strict = false, lockWaitMs = null } = {}) {
   const file = decisionsPath();
   mkdirSync(path.dirname(file), { recursive: true });
   const locked = withLock(file, lockWaitMs ? { lockWaitMs } : {}, () => {
-    let store;
-    if (strict) {
-      const read = readStoreStrict(file);
-      if (read.unreadable) return { ok: false, reason: 'unreadable-store', detail: `the decision store ${file} exists but cannot be read or parsed: repair the file or move it aside; the seat or Dave decides` };
-      store = read.store;
-    } else store = readStore(file);
+    const read = readStoreStrict(file);
+    if (read.unreadable === 'read' || (read.unreadable && strict)) return refusedStore(file, read.unreadable);
+    const store = read.store ?? empty();
     prune(store, Date.now());
     const out = fn(store);
     writeStore(file, store);
@@ -322,13 +338,17 @@ function specProblem(spec) {
  *   review, land  "card:<sha256 of the card text>" when the question showed a card (lib/live-card.mjs; land-decision.mjs compares the full hash), else null
  *   other steps   null
  * The prefix keeps the two apart: a git tree id has no colon.
+ * `seen` (optional) is the tap that the caller judged, { label, at }, or null when it saw none. When another tap stands in the store, nothing changes: { ok: false, reason:
+ * 'tap-changed' }. The caller read without a lock, so its read can have failed, or Dave tapped since. With no `seen` the new question replaces any tap, as before.
  */
-export function offerWrite({ step, key, head, spec, tree, cwd }) {
+export function offerWrite({ step, key, head, spec, tree, cwd, seen }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: 'bad-offer: step, key and head are needed' };
   const bad = specProblem(spec);
   if (bad) return { ok: false, reason: `bad-offer: ${bad}` };
   return update((store) => {
     const id = idOf({ step, key, head });
+    const tap = store.decisions[id];
+    if (seen !== undefined && tap && (tap.label !== seen?.label || tap.at !== seen?.at)) return { ok: false, reason: 'tap-changed' };
     const nonce = randomUUID();
     // An older head's offer of the same step and key must not take a later tap: close it (the stale tap then records nothing).
     for (const other of Object.values(store.offers)) {
@@ -341,17 +361,20 @@ export function offerWrite({ step, key, head, spec, tree, cwd }) {
 }
 
 /**
- * decisionRecord({ step, key, head, label, entry?, audit?, session? }) -> { ok: true } | { ok: false, reason }. `session` is the full id of the recording session (stored as sessionId).
- * Records only an EXACT label of the open offer for the triple, then closes the offer. Reasons: no-open-offer, no-match, lock.
+ * decisionRecord({ step, key, head, label, entry?, audit?, session?, nonce? }) -> { ok: true } | { ok: false, reason }. `session` is the full id of the recording session (stored as sessionId).
+ * Records only an EXACT label of the open offer for the triple, then closes the offer. Reasons: no-open-offer, question-changed, no-match, lock.
  * A label that ends the question (such as "Keep open") is still a decision: the reader decides what a label means.
+ * `nonce` (optional) names the question that the tap answers: the nonce of the offer that the hook read. When another question took its place before this lock, nothing records
+ * and the new question stays open (counsel T1 of the one-tap switch: a tap on one card must not count for the next card). With no nonce the open offer takes the tap.
  */
-export function decisionRecord({ step, key, head, label, entry, audit, session }) {
+export function decisionRecord({ step, key, head, label, entry, audit, session, nonce }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: 'no-open-offer' };
   let logged = { ok: true };
   const result = update((store) => {
     const id = idOf({ step, key, head });
     const offer = store.offers[id];
     if (!offer || offer.open !== true) return { ok: false, reason: 'no-open-offer' };
+    if (nonce !== undefined && offer.nonce !== nonce) return { ok: false, reason: 'question-changed' };
     if (typeof label !== 'string' || !offer.labels.includes(label)) return { ok: false, reason: 'no-match' };
     // tapAt is the time of Dave's tap and `entry` the entry point of the process that recorded it (CLAUDE_CODE_ENTRYPOINT of the hook). Both are stamped
     // here, once, on EVERY decision: a paid post later ages on tapAt and reads the stamp (card prflow-paid-run-guard). A call with no entry stamps null.
@@ -753,9 +776,18 @@ export function decisionDropCarried({ head, lockWaitMs = null } = {}) {
   }, { strict: true, lockWaitMs }); // a handled signal passes a short wait (pre-pr.mjs handleRunSignal): the process ends soon
 }
 
-/** The open offers: [{ nonce, step, key, head, tree, cwd, spec, labels, at }]. The AskUserQuestion hook matches an answer against them. */
+/**
+ * The open offers and, from the same read, why the list says nothing: { offers, unreadable }. `unreadable` is null, 'read' or 'text' (readStoreStrict). The AskUserQuestion hook
+ * matches an answer against the offers, and it tells Dave that his tap was not recorded when the store could not be read. A second read for that answer can be good again.
+ */
+export function openOffers() {
+  const { store, unreadable = null } = readStoreStrict(decisionsPath());
+  return { offers: Object.values(store?.offers ?? {}).filter((o) => o?.open === true), unreadable };
+}
+
+/** The open offers: [{ nonce, step, key, head, tree, cwd, spec, labels, at }]. */
 export function offerList() {
-  return Object.values(readStore(decisionsPath()).offers).filter((o) => o?.open === true);
+  return openOffers().offers;
 }
 
 /** The newest offer of the triple, open or closed, or null. The engine reads its spec.values to map a label to a pathway. */

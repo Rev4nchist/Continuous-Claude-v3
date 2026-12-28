@@ -17,7 +17,7 @@ export const MAX_WORDS = 150;
  * The longest Does or Effect line. Its prompt asks for at most 25 words, and an agent counts badly: 11 of the 78 cards of the test rounds had a line of 26 or 27. A limit of 25
  * would refuse those for one word, so the lint stops the lines that are really long.
  */
-const MAX_LINE_WORDS = 30;
+export const MAX_LINE_WORDS = 30;
 /** A surface with more files than this shows their number: nobody reads 86 names, and each name is a word of the limit. */
 const MAX_NAMES = 10;
 const MAX_RENAMES = 3;
@@ -101,9 +101,18 @@ const PATH_TOKEN = /[\w.@-]+(?:\/[\w.@-]+)+\.[A-Za-z0-9]+/g;
 /** A word that may be a bare file name, and the endings that make it one. No .js here: Node.js is a product, not a file. */
 const WORD = /[\w.-]*\w/g;
 const FILE_NAME = /\.(?:mjs|cjs|ts|tsx|ps1|py|sh|bat|json|jsonl|md|ya?ml|sql|toml)(?:\.template)?$/;
-/** What only code may say on a card: the risk, the state of the checks or tests, and an option. The judge reads for other wordings. */
-export const CODE_CLAIM = /\brisk(?:\s+is|:)?\s+(?:low|mid|elevated|high|critical)\b|\b\d+\s*(?:(?:out\s+)?of|\/)\s*\d+\s+(?:checks|tests)\b|\bdid\s+not\s+run\s*:|\ball\s+(?:checks|tests)\s+(?:are|pass|passed)\b|\bapprove\s+and\s+merge\b|\(recommended\)|\brecommended:/i;
+/** What only code may say on a card: the risk, the state of the checks or tests, an option, and the start of the line with the recommendation of the builder. The judge reads for other wordings. */
+export const CODE_CLAIM = /\brisk(?:\s+is|:)?\s+(?:low|mid|elevated|high|critical)\b|\b\d+\s*(?:(?:out\s+)?of|\/)\s*\d+\s+(?:checks|tests)\b|\bdid\s+not\s+run\s*:|\ball\s+(?:checks|tests)\s+(?:are|pass|passed)\b|\bapprove\s+and\s+merge\b|\(recommended\)|\brecommended:|\brecommend(?:s|ation)\s*:|\bbuilder(?:.s)?\s+recommend(?:s|ation)\s+(?:merge|keep\s+open)\b/i;
 const PR_REFERENCE = /(?:#|\bPR\s*[:#]?\s*|\bpulls?\/|\bpull\s+request\s*#?)(\d+)/gi;
+/**
+ * What the reason of the builder may not name: what the checks, the tests or a review say, the risk, an approval, a person, a file or a pull request. The other lines of the card hold
+ * those, from the facts, and no agent checks the reason. So "low risk, CI is green and the seat approved it" is no reason.
+ */
+const REASON_CLAIM = /\b(?:checks?|check(?:ed|ing)|tests?|test(?:ed|ing)|ci|gates?|green|pass(?:es|ed|ing)?|verif(?:y|ies|ied|ication)|risks?|risky|safe|reviews?|review(?:ed|ing|ers?)|approv(?:e|es|ed|al)|seat|dave|critic|aegis|coderabbit|greptile)\b/i;
+export function reasonClaims(text) {
+  const plain = bareOf(text);
+  return REASON_CLAIM.test(plain) || plain.search(PR_REFERENCE) >= 0 || /[\w-]\/[\w-]/.test(plain) || (plain.match(WORD) ?? []).some((word) => FILE_NAME.test(word));
+}
 /** The text without accents and without the signs of Markdown, as a screen can draw it: "PR **12**" is "PR 12". */
 export const bareOf = (text) => text.normalize('NFD').replace(/[\p{M}*_~`]/gu, '').replace(/\s+/g, ' ');
 
@@ -161,22 +170,24 @@ function tooLong({ text }) {
   return words >= MAX_WORDS ? `${words} words, the limit is under ${MAX_WORDS}` : '';
 }
 
-/** The two lines of the agent. A sign with no letter and no digit is no word. */
+/** A sign with no letter and no digit is no word. */
+export const wordsIn = (text) => text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+/** The two lines of the agent. */
 function longLines({ card }) {
-  const words = (text) => text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
-  return Object.entries({ Does: card.does, Effect: card.effect }).filter(([, text]) => words(text) > MAX_LINE_WORDS).map(([name, text]) => `${name} has ${words(text)} words, the limit is ${MAX_LINE_WORDS}`).join('; ');
+  return Object.entries({ Does: card.does, Effect: card.effect }).filter(([, text]) => wordsIn(text) > MAX_LINE_WORDS).map(([name, text]) => `${name} has ${wordsIn(text)} words, the limit is ${MAX_LINE_WORDS}`).join('; ');
 }
 
 const recommends = ({ card, facts }) => (mustHold(facts) && card.options.some((o) => /recommended/i.test(o.label)) ? `a ${facts.band} card that must hold has a Recommended option` : '');
 
 /**
  * The text without the file names of the diff that read like a PR: "docs/PR_12.md" names a file. Only an exact name goes out, and L1 refuses every other file name. A name like
- * "12.md" stays in, because "PR 12.md" can mean the PR. So does a name with no ending, for example "PR12".
+ * "12.md" stays in, because "PR 12.md" can mean the PR. So does a name with no ending, for example "PR12", and a name with more characters behind it ("docs/PR_12.md-old").
  */
 function withoutPrNames(text, files) {
   const paths = files.flatMap((f) => [f.path, f.was].filter(Boolean));
   const names = new Set([...paths, ...paths.map((p) => p.split('/').pop())].filter((name) => /\.\w+$/.test(name) && bareOf(name).search(PR_REFERENCE) >= 0));
-  return [PATH_TOKEN, WORD].reduce((rest, token) => rest.replace(token, (word) => (names.has(word) ? ' file ' : word)), text);
+  const goesOn = (rest) => /^[\p{L}\p{M}\p{N}_@/+~-]/u.test(rest);
+  return [PATH_TOKEN, WORD].reduce((all, token) => all.replace(token, (word, at) => (names.has(word) && !goesOn(all.slice(at + word.length)) ? ' file ' : word)), text);
 }
 
 /** A listed id anywhere, or another PR in the agent's text. The title may name another PR: the builder wrote it and the card says so. */

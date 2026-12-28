@@ -221,8 +221,10 @@ test('L9c: the name of a file in the diff is no reference to another PR, also wh
     f.files = [...f.files, ...['docs/PR_7788.md', 'docs/PR7788.md', 'docs/7788.md', 'docs/pull/7788.md', 'fixtures/PR7788'].map((path) => ({ path, status: 'added', additions: 1, deletions: 0 }))];
     return lintCard({ card: goodCard({ does }), facts: f }).fails.filter((x) => x.rule === 'L9').length;
   };
-  for (const does of ['It updates docs/PR_7788.md for you.', 'It updates PR_7788.md for you.', 'It updates docs/PR7788.md, and PR 42 stays.', 'It opens the PR docs/PR_7788.md 3 times.', 'It updates docs/7788.md for you.', 'It updates docs/pull/7788.md for you.']) assert.equal(named(does), 0, does);
+  for (const does of ['It updates docs/PR_7788.md for you.', 'It updates PR_7788.md for you.', 'It updates docs/PR7788.md, and PR 42 stays.', 'It opens the PR docs/PR_7788.md 3 times.', 'It updates docs/7788.md for you.', 'It updates docs/pull/7788.md for you.', 'It updates docs/PR_7788.md.', "It keeps docs/PR_7788.md's text."]) assert.equal(named(does), 0, does);
   for (const does of ['It updates docs/PR_7788.md of PR **7788**.', 'It follows PR_7788 for you.', 'It follows PR7788 for you.', 'It follows pull/7788 for you.', 'It updates PR **7788**.md for you.', 'It follows PR 7788.md for you.', 'It follows #7788.md for you.']) assert.equal(named(does), 1, does);
+  // Only a complete name is the file: with more characters behind it the text names something else.
+  for (const does of ['It updates docs/PR7788.md-backup for you.', 'It updates docs/PR_7788.md_backup for you.', 'It updates docs/PR_7788.md/old for you.', 'It updates docs/PR_7788.md@2 for you.', 'It updates docs/PR_7788.md+old for you.', 'It updates docs/PR_7788.md~ for you.']) assert.equal(named(does), 1, does);
 });
 
 test('L10: a title or an agent line that looks like a line of the code fails', () => {

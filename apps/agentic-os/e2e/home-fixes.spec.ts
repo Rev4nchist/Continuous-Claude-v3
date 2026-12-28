@@ -142,7 +142,7 @@ test('3b a line that counts items says "at least" too, when their source was rea
   // Breaks when the line of a section takes the number of its items for the whole one: the sentence says "at least 1 question", and the line below it "1 question for you".
   const ask = { sid8: 'aaaa1111', session: 'lion', project: null, text: 'Which color?', recommend: null, sinceMs: NOW, lastSignMs: NOW };
   const mark = { board: 'x', lane: 'free', title: 'Free card', ask: 'Dave picks', sinceMs: NOW, atLeast: false, holderSid8: null };
-  const stuck = { kind: 'lease-ran-out' as const, subject: 'old-card', sentence: 'It stands still.', certainty: 'sure' as const, sinceMs: NOW };
+  const stuck = { kind: 'lease-ran-out' as const, subject: 'old-card', board: 'x', sentence: 'It stands still.', certainty: 'sure' as const, sinceMs: NOW };
   const line = (key: string, patch: Partial<HomeSources>, facts: Partial<HomeFacts> = {}) => sectionsOf(home(patch, facts))[key].line;
   expect(line('sessions', { asks: ok([ask], PARTIAL) })).toBe('at least 1 question for you');
   expect(line('sessions', { asks: ok([ask]), dialogs: { ok: false, lastOkMs: null } }), 'the dialogs were not read').toBe('at least 1 question for you');
@@ -151,7 +151,7 @@ test('3b a line that counts items says "at least" too, when their source was rea
   expect(line('lanes', { stalls: ok([stuck], PARTIAL) })).toBe('at least 1 stuck');
   expect(line('sessions', { asks: ok([ask]) }, { sessions: ok({ live: 9, working: 5, quiet: 6 }, PARTIAL) }), 'the fact of the section').toBe('at least 1 question for you');
   // Two sources in one line: only the number that can be too low says so.
-  const failed = { kind: 'ci-failed' as const, subject: 'PR 18', sentence: 'A check failed.', certainty: 'sure' as const, sinceMs: NOW };
+  const failed = { kind: 'ci-failed' as const, subject: 'PR 18', board: null, sentence: 'A check failed.', certainty: 'sure' as const, sinceMs: NOW };
   expect(line('pulls', { pulls: ok([pull(17)]), stalls: ok([failed], PARTIAL) })).toBe('1 ready to merge, at least 1 failed');
   expect(line('pulls', { pulls: ok([pull(17)], PARTIAL), stalls: ok([failed]) })).toBe('at least 1 ready to merge, 1 failed');
   // Control: a whole read, and a source that gives nothing to this line.
@@ -237,7 +237,7 @@ test('8 a line about pull requests says of what time the feed is when it is olde
   expect(lineAt(NOW - 13 * MIN)).toBe('1 ready to merge at 16:41');
   expect(lineAt(NOW - 13 * MIN, [pull(17, false)])).toBe('1 open at 16:41');
   // On the phone a long line breaks at its comma. The time belongs to the first number, so it stands there.
-  const failed = { kind: 'ci-failed' as const, subject: 'PR 18', sentence: 'A check failed.', certainty: 'sure' as const, sinceMs: NOW };
+  const failed = { kind: 'ci-failed' as const, subject: 'PR 18', board: null, sentence: 'A check failed.', certainty: 'sure' as const, sinceMs: NOW };
   const both = home({ pulls: ok([pull(17)], { atMs: NOW - 13 * MIN }), stalls: ok([failed]) }, { pulls: ok({ open: 1, landedToday: 0 }, { atMs: NOW - 13 * MIN }) });
   expect(sectionsOf(both).pulls.line).toBe('1 ready to merge at 16:41, 1 failed');
   expect([lineAt(NOW - 5 * MIN, []), lineAt(NOW - 5 * MIN - 1, [])], 'the border').toEqual(['none open', 'none open at 16:48']);

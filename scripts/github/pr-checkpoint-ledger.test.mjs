@@ -70,7 +70,8 @@ function setup({ ledger = true, labels = ['risk:high'], paths = FIVE, head = HEA
   writeFileSync(bodyFile, BODY_TEXT);
   const checkpoint = { ...LIVE.checkpoint, autoConfirm: false, ...(ledger === 'omit' ? {} : { ledger }) };
   if (ledger === 'omit') delete checkpoint.ledger;
-  writeFileSync(cfgFile, JSON.stringify({ ...LIVE, deep_enabled: false, greptile: { ...LIVE.greptile, credits_used_manual: null }, coderabbit: { ...LIVE.coderabbit, reviews_7d_manual: null, reviews_7d_manual_date: null }, checkpoint, ...config }));
+  // These rows are about the ledger, so the value of oneTap in the real config does not count here. LP18 to LP28 (pr-checkpoint-land-pick.test.mjs) test the card.
+  writeFileSync(cfgFile, JSON.stringify({ ...LIVE, oneTap: 'shadow', deep_enabled: false, greptile: { ...LIVE.greptile, credits_used_manual: null }, coderabbit: { ...LIVE.coderabbit, reviews_7d_manual: null, reviews_7d_manual_date: null }, checkpoint, ...config }));
   const storeFile = path.join(dir, 'decisions.json');
   process.env.CCV3_DECISIONS_FILE = storeFile;
   // PR_CHECKPOINT_TEST=1 is the test mode of --facts and --config (PR 1 taps, fixture guard). `mode.on = false` drops it and keeps the temp store.
@@ -985,6 +986,29 @@ test('PG2: a stale tap is replaced by a newer valid tap while the call judges it
   const kept = D.decisionRead(review());
   assert.ok(kept, 'the newer tap is still in the store');
   assert.notEqual(kept.at, first.at);
+});
+
+test('PG6: a read of the store that fails shows no tap: the stored tap is judged again and records; when every read fails, the call stops, asks nothing and leaves the tap', () => {
+  setup();
+  const result = raceResult();
+  const spec = L.askSpecOf(PR, result, 'x', NOW_MS);
+  const none = spec.options.find((o) => /^No review/.test(o.label)).label;
+  assert.equal(D.offerWrite({ ...review(), spec, tree: null, cwd: '/x' }).ok, true);
+  tap(review(), none);
+  const stored = D.decisionRead(review());
+  const step = (name, times) => {
+    let left = times;
+    return L.ledgerStep({ pr: PR, result, slotLine: 'x', now: NOW_MS, d: { ...D, [name]: (triple) => { if (left > 0) { left -= 1; return null; } return D[name](triple); } } });
+  };
+  for (const name of ['decisionRead', 'offerRead']) {
+    const once = step(name, 1);
+    assert.deepEqual([once.state, once.pathway], ['record', 'none'], `${name}: ${JSON.stringify(once)}`);
+    assert.deepEqual(D.decisionRead(review()), stored, name);
+  }
+  const never = step('decisionRead', Infinity);
+  assert.equal(never.state, 'stop', JSON.stringify(never));
+  assert.match(never.text, /Nothing was asked or recorded\. Call pr_checkpoint \{pr\} again/);
+  assert.deepEqual(D.decisionRead(review()), stored, 'the tap stays');
 });
 
 test('PG3: a tap that is no row of the question now (the slot changed) is replaced by a newer valid tap during the call: the newer tap records, it is not deleted', () => {

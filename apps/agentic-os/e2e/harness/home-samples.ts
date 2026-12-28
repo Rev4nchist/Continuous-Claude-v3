@@ -31,7 +31,7 @@ export const ago = (readAt: string, minutes: number): string => new Date(Date.pa
 // ---------------------------------------------------------------- the makers
 
 export const item = (kind: HomeGroupKey, section: HomeSectionKey, id: string, sentence: string, patch: Partial<HomeItem> = {}): HomeItem => ({
-  id, kind, section, project: 'made-up-board', sentence, typed: false, since: null, since_at_least: false, certainty: 'sure', detail: null, recommend: null, answer_in: null,
+  id, kind, section, project: 'made-up-board', words_of: 'made-up-board', sentence, typed: false, since: null, since_at_least: false, certainty: 'sure', detail: null, recommend: null, answer_in: null,
   when: null, condition: null, source: 'made up', source_at: null, opens: { section, ref: null }, ...patch,
 });
 

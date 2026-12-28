@@ -1004,6 +1004,10 @@
       "reason": "pre-pr gate only; CI has no step"
     },
     {
+      "path": "scripts/skills/handoff-start-text.test.mjs",
+      "reason": "pre-pr gate only; CI has no step (card ctx-cycle-t3-code: another session held the workflow file)"
+    },
+    {
       "path": "scripts/skills/trigger-probe.test.mjs",
       "reason": "pre-pr gate only; CI has no step"
     },
