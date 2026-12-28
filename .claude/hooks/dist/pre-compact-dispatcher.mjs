@@ -42,6 +42,16 @@ var MASKS = [
 function maskSecrets(text) {
   return MASKS.reduce((acc, [re, to]) => acc.replace(re, to), text);
 }
+var MASK_INPUT_CHARS = 4096;
+function boundedForMask(text) {
+  if (text.length <= MASK_INPUT_CHARS) return text;
+  let head = text.slice(0, MASK_INPUT_CHARS);
+  const quote = head.search(/["']/);
+  if (quote >= 0) head = head.slice(0, quote);
+  let end = head.length;
+  while (end > 0 && !/\s/.test(head[end - 1])) end -= 1;
+  return `${head.slice(0, end)}***`;
+}
 function guardSource(env) {
   const named = env.CCV3_GUARD_SOURCE;
   if (named === "test" || named === "probe") return named;
@@ -2225,8 +2235,9 @@ import * as path8 from "path";
 import * as fs9 from "fs";
 import * as path7 from "path";
 var STOP_MS = 10 * 60 * 1e3;
+var HARD_MS = 30 * 60 * 1e3;
 var STOP_TOKENS = 6e4;
-var CEILING_MARGIN = 1e4;
+var CEILING_MARGIN = 35e3;
 var AUTO_WINDOW = 4e5;
 var CYCLE_FRESH_MS = 15 * 60 * 1e3;
 var BEFORE_STOP_MS = 10 * 60 * 1e3;
@@ -2240,7 +2251,7 @@ function handoffVerdict(f) {
   if (f.ctx === null) return pass("no-context");
   if (f.fresh) return pass("handoff-there");
   if (f.ctx >= f.limit - CEILING_MARGIN) return pass("ceiling");
-  if (f.due && f.now - f.due.since >= STOP_MS) return pass("time");
+  if (f.due && (f.due.at ? f.now - f.due.at >= STOP_MS : f.now - f.due.since >= HARD_MS)) return pass("time");
   if (f.due && f.ctx - f.due.ctx >= STOP_TOKENS) return pass("tokens");
   return { stop: true, reason: "handoff-due", due: f.due ?? { since: f.now, ctx: f.ctx } };
 }
@@ -2259,7 +2270,7 @@ function windowFrom(env, settings, model) {
   }
   return null;
 }
-var MODELS_1M = /opus-(4-[678]|5)|sonnet-(4-6|5)|haiku-5|fable-5|mythos-5/;
+var MODELS_1M = /opus-(4-[78]|5)|sonnet-5|haiku-5|fable-5|mythos-5/;
 var limitFor = (model) => model && MODELS_1M.test(model) ? 1e6 : 2e5;
 var isHeadless = (entrypoint, env) => String(env.CLAUDE_CODE_ENTRYPOINT || entrypoint || "").startsWith("sdk") && env.CCV3_HANDOFF_HEADLESS !== "1";
 var readJson = (file) => {
@@ -2273,14 +2284,20 @@ var duePath = (home, sid) => SAFE_ID.test(sid) ? path7.join(home, ".claude", "st
 function readDue(home, sid, nowMs) {
   const file = duePath(home, sid);
   const d = file ? readJson(file) : null;
-  return d && typeof d.since === "number" && typeof d.ctx === "number" && nowMs - d.since < 60 * 60 * 1e3 ? d : null;
+  if (!d || typeof d.since !== "number" || typeof d.ctx !== "number") return null;
+  const age = nowMs - (typeof d.at === "number" ? d.at : d.since);
+  return age < 60 * 60 * 1e3 && d.since <= nowMs + 6e4 ? d : null;
 }
 function writeDue(home, sid, due) {
   const file = duePath(home, sid);
   if (!file) return;
   fs9.mkdirSync(path7.dirname(file), { recursive: true });
-  fs9.writeFileSync(file, JSON.stringify(due));
+  writeMark(file, due);
   fs9.rmSync(toldPath(file), { force: true });
+}
+function writeMark(file, mark) {
+  fs9.writeFileSync(`${file}.tmp`, JSON.stringify(mark));
+  fs9.renameSync(`${file}.tmp`, file);
 }
 var toldPath = (file) => `${file}.told`;
 function clearDue(home, sid) {
@@ -2304,33 +2321,34 @@ function yamlFiles(dir, out = []) {
   for (const e of entries) {
     const full = path7.join(dir, e.name);
     if (e.isDirectory()) yamlFiles(full, out);
-    else if (/\.ya?ml$/i.test(e.name) && !e.name.startsWith("auto-handoff-")) out.push(full);
+    else if (/\.ya?ml$/i.test(e.name) && !e.name.startsWith("auto-handoff-") && !/_auto-compact\.ya?ml$/i.test(e.name)) out.push(full);
   }
   return out;
 }
 function freshHandoff(roots, sid, sinceMs) {
   const sid8 = sid.slice(0, 8);
+  const own = new RegExp(`^session_id:[ \\t]*["']?${sid.replace(/[^A-Za-z0-9-]/g, "")}["']?[ \\t]*\\r?$`, "m");
   for (const root of new Set(roots)) {
     for (const file of yamlFiles(path7.join(root, "thoughts", "shared", "handoffs"))) {
       try {
         if (fs9.statSync(file).mtimeMs < sinceMs) continue;
-        if (path7.basename(file).includes(sid8) || fs9.readFileSync(file, "utf8").includes(`session_id: ${sid}`)) return file;
+        if (path7.basename(file).includes(sid8) || own.test(fs9.readFileSync(file, "utf8"))) return file;
       } catch {
       }
     }
   }
   return null;
 }
-var freshSince = (due, nowMs) => due?.since ?? nowMs - BEFORE_STOP_MS;
+var freshSince = (due, nowMs, lastCompact = 0) => Math.max(due?.since ?? nowMs - BEFORE_STOP_MS, lastCompact);
 function withHandoff(breakpoint, file) {
   const block = `## Handoff of this session
-Read ${file} now and go on from it. Do not run resume_handoff. Ask Dave nothing.
+Read ${file} now and go on from it. Do not run resume_handoff and do not ask Dave about the handoff. Confirm-first rules still apply.
 `;
   const rest = breakpoint.replace(/## Handoff of this session\n[^\n]*\n/g, "");
   const at = rest.indexOf("\n## ");
   return at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`;
 }
-var q = (s) => JSON.stringify(s.replace(/\s+/g, " ").trim().slice(0, 300));
+var q = (s) => JSON.stringify(maskSecrets(boundedForMask(s)).replace(/\s+/g, " ").trim().slice(0, 300));
 var list = (name, items) => `${name}:${items.length ? `
 ${items.map((i) => `  - ${q(i)}`).join("\n")}` : " []"}`;
 function fallbackYaml(f) {
@@ -2355,6 +2373,7 @@ function fallbackYaml(f) {
     list("done_this_session", f.done),
     list("decisions", f.decisions),
     list("next", f.next),
+    list("lanes_context", f.lanes ?? []),
     list("files", f.files),
     ""
   ].join("\n");
@@ -2399,6 +2418,34 @@ function workOf(tail) {
   work.files = [...files];
   return work;
 }
+function sizeOf(tail) {
+  const lines = tail.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"usage"')) continue;
+    try {
+      const e = JSON.parse(lines[i]);
+      const u = e.message?.usage;
+      if (e.type !== "assistant" || e.isSidechain || !u || e.message?.model?.startsWith("<")) continue;
+      const parts = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].map((k) => u[k]);
+      if (!parts.some((n) => typeof n === "number")) return null;
+      return [...parts, u.output_tokens].reduce((sum, n) => sum + (typeof n === "number" ? n : 0), 0);
+    } catch {
+    }
+  }
+  return null;
+}
+function lastCompactOf(tail) {
+  const lines = tail.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes("compact_boundary")) continue;
+    try {
+      const e = JSON.parse(lines[i]);
+      if (e.type === "system" && e.subtype === "compact_boundary") return Date.parse(e.timestamp ?? "") || 0;
+    } catch {
+    }
+  }
+  return 0;
+}
 var readSettings = (file) => {
   try {
     return JSON.parse(fs10.readFileSync(file, "utf8"));
@@ -2407,7 +2454,7 @@ var readSettings = (file) => {
   }
 };
 var gitLines = (cwd, args) => {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 3e3, windowsHide: true });
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 1500, windowsHide: true });
   return r.status === 0 ? r.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : [];
 };
 function writeFallback(input, deps, nowMs) {
@@ -2421,19 +2468,24 @@ function writeFallback(input, deps, nowMs) {
     lanes = bp ? (fs10.readFileSync(bp, "utf8").split("## Lanes held\n")[1]?.split("\n## ")[0] ?? "").split("\n").filter(Boolean) : [];
   } catch {
   }
-  const at = new Date(nowMs).toISOString();
-  const file = path8.join(cwd, "thoughts", "shared", "handoffs", "general", `${at.slice(0, 10)}_${at.slice(11, 16).replace(":", "-")}_${sid.slice(0, 8)}_auto-compact.yaml`);
+  const d = new Date(nowMs);
+  const two = (n) => String(n).padStart(2, "0");
+  const day = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+  const top = gitLines(cwd, ["rev-parse", "--show-toplevel"])[0];
+  const root = deps.env.CLAUDE_PROJECT_DIR || top || cwd;
+  const file = path8.join(root, "thoughts", "shared", "handoffs", "general", `${day}_${two(d.getHours())}-${two(d.getMinutes())}_${sid.slice(0, 8)}_auto-compact.yaml`);
   fs10.mkdirSync(path8.dirname(file), { recursive: true });
   fs10.writeFileSync(file, fallbackYaml({
     sessionId: sid,
-    date: at.slice(0, 10),
-    repo: gitLines(cwd, ["rev-parse", "--show-toplevel"])[0] ?? cwd,
+    date: day,
+    repo: top ?? cwd,
     branch: gitLines(cwd, ["branch", "--show-current"])[0] ?? "",
     goal: typed.typed[0]?.text ?? "See the transcript: no typed line in its tail",
     now: work.last || "Go on with the running task",
     done: work.done,
-    next: [...work.open, ...lanes],
-    decisions: typed.decisions.map((d) => `${d.question} -> ${d.answer}`),
+    next: work.open,
+    lanes,
+    decisions: typed.decisions.map((d2) => `${d2.question} -> ${d2.answer}`),
     files: [.../* @__PURE__ */ new Set([...work.files, ...gitLines(cwd, ["status", "--porcelain"])])].slice(0, 40)
   }));
   return file;
@@ -2469,7 +2521,7 @@ function handoffClear(input, home) {
 function handoffGate(input, deps) {
   const sid = String(input.session_id ?? "");
   const now = deps.now ?? Date.now();
-  if (!duePath(deps.home, sid)) return { stop: false, first: false };
+  if (!duePath(deps.home, sid)) return { stop: false, first: false, reason: "no-session" };
   const cwd = input.cwd || process.cwd();
   const projectDir = deps.env.CLAUDE_PROJECT_DIR || cwd;
   const { model, entrypoint } = sessionFactsOf(deps.tail ?? "");
@@ -2479,33 +2531,28 @@ function handoffGate(input, deps) {
     readSettings(path8.join(deps.home, ".claude", "settings.json"))
   ], model);
   const due = readDue(deps.home, sid, now);
+  const since = freshSince(due, now, lastCompactOf(deps.tail ?? ""));
   const verdict = handoffVerdict({
     headless: isHeadless(entrypoint, deps.env),
     cycleOpen: cycleOpen(deps.home, sid, now),
     window,
-    ctx: deps.tail ? contextTokensOf(deps.tail) : null,
+    ctx: deps.tail ? sizeOf(deps.tail) : null,
     limit: limitFor(model),
     due,
-    fresh: freshHandoff([cwd, projectDir], sid, freshSince(due, now)),
+    fresh: freshHandoff([cwd, projectDir], sid, since),
     now
   });
   if (verdict.stop) {
     if (!due && verdict.due) writeDue(deps.home, sid, verdict.due);
-    return { stop: true, first: !due };
+    return { stop: true, first: !due, reason: verdict.reason };
   }
   if (["headless", "cycle-open", "no-window", "no-context"].includes(verdict.reason)) {
     clearDue(deps.home, sid);
-    return { stop: false, first: false };
+    return { stop: false, first: false, reason: verdict.reason };
   }
-  return {
-    stop: false,
-    first: false,
-    after: () => {
-      clearDue(deps.home, sid);
-      const handoff = freshHandoff([cwd, projectDir], sid, freshSince(due, now)) ?? writeFallback(input, deps, now);
-      nameHandoff(deps.home, sid, handoff, now);
-    }
-  };
+  clearDue(deps.home, sid);
+  const handoff = freshHandoff([cwd, projectDir], sid, since) ?? writeFallback(input, deps, now);
+  return { stop: false, first: false, reason: verdict.reason, after: () => nameHandoff(deps.home, sid, handoff, now) };
 }
 
 // src/pre-compact-dispatcher.ts
@@ -2529,7 +2576,9 @@ function allowLine(messages) {
 async function runDispatcher(input, deps) {
   const session = String(input.session_id || "").slice(0, 8);
   const trigger = typeof input.trigger === "string" ? input.trigger : null;
-  const log2 = (decision, reasons, ctx, win) => {
+  let gateReason;
+  const log2 = (decision, why, ctx, win) => {
+    const reasons = gateReason ? [`handoff:${gateReason}`, ...why] : why;
     try {
       deps.logRow({ t: new Date(deps.now()).toISOString(), session, trigger, decision, reasons, ctx, window: win });
     } catch {
@@ -2569,6 +2618,7 @@ async function runDispatcher(input, deps) {
           if (g.first) log2("block", ["handoff"], null, null);
           return { exitCode: 2, stdout: "", stderr: "[PreCompact] auto compact waits for the handoff of this session\n" };
         }
+        gateReason = g.reason;
         after = g.after;
       } catch {
       }

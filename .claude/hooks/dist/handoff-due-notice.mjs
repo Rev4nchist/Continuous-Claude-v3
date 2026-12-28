@@ -379,6 +379,7 @@ import { randomInt } from "crypto";
 import * as fs2 from "fs";
 import * as path from "path";
 var STOP_MS = 10 * 60 * 1e3;
+var HARD_MS = 30 * 60 * 1e3;
 var CYCLE_FRESH_MS = 15 * 60 * 1e3;
 var BEFORE_STOP_MS = 10 * 60 * 1e3;
 var CYCLE_PHASES = /* @__PURE__ */ new Set(["handoff", "ready", "compacting", "resuming"]);
@@ -395,7 +396,13 @@ var duePath = (home, sid) => SAFE_ID.test(sid) ? path.join(home, ".claude", "sta
 function readDue(home, sid, nowMs) {
   const file = duePath(home, sid);
   const d = file ? readJson(file) : null;
-  return d && typeof d.since === "number" && typeof d.ctx === "number" && nowMs - d.since < 60 * 60 * 1e3 ? d : null;
+  if (!d || typeof d.since !== "number" || typeof d.ctx !== "number") return null;
+  const age = nowMs - (typeof d.at === "number" ? d.at : d.since);
+  return age < 60 * 60 * 1e3 && d.since <= nowMs + 6e4 ? d : null;
+}
+function writeMark(file, mark) {
+  fs2.writeFileSync(`${file}.tmp`, JSON.stringify(mark));
+  fs2.renameSync(`${file}.tmp`, file);
 }
 var toldPath = (file) => `${file}.told`;
 function cycleOpen(home, sid, nowMs) {
@@ -406,7 +413,7 @@ function cycleOpen(home, sid, nowMs) {
 var noticeText = (token) => [
   `Context handoff (code-sent by the automatic compact, token ${token})`,
   "Run /create_handoff in Auto mode now. Claude compacts this session soon: write the Notion row and the YAML before more work,",
-  "ask Dave nothing, and do not type or ask for /compact. Then go on with your task."
+  "do not ask Dave about the handoff, and do not type or ask for /compact. Confirm-first rules still apply. Then go on with your task."
 ].join(" ");
 function takeNotice(home, sid, nowMs = Date.now()) {
   const file = duePath(home, sid);
@@ -418,7 +425,8 @@ function takeNotice(home, sid, nowMs = Date.now()) {
     return null;
   }
   const token = Array.from({ length: 8 }, () => TOKEN_CHARS[randomInt(TOKEN_CHARS.length)]).join("");
-  fs2.writeFileSync(file, JSON.stringify({ since: due.since, ctx: due.ctx, sessionId: sid, token, at: nowMs }));
+  if (!fs2.existsSync(file)) return null;
+  writeMark(file, { since: due.since, ctx: due.ctx, sessionId: sid, token, at: nowMs });
   return noticeText(token);
 }
 
@@ -427,7 +435,8 @@ function main() {
   const input = JSON.parse(fs3.readFileSync(0, "utf8"));
   if (input.agent_id) return;
   const text = takeNotice(process.env.CCV3_USER_HOME || os.homedir(), String(input.session_id ?? ""));
-  if (text) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text } })}
+  const hookEventName = input.hook_event_name === "UserPromptSubmit" ? "UserPromptSubmit" : "PostToolUse";
+  if (text) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: text } })}
 `);
 }
 try {

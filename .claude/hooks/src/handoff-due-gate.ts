@@ -6,14 +6,13 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { FRESH_MS, breakpointPath, buildBreakpoint, carriedDecisionLines, parseTranscriptTail } from './shared/breakpoint.js';
-import { contextTokensOf } from './shared/precompact-signals.js';
 import {
   clearDue, cycleOpen, duePath, fallbackYaml, freshHandoff, freshSince, handoffVerdict, isHeadless, limitFor, readDue, windowFrom, withHandoff, writeDue,
 } from './shared/handoff-due.js';
 
 export interface GateInput { session_id?: string; transcript_path?: string; cwd?: string }
 export interface GateDeps { home: string; env: NodeJS.ProcessEnv; tail: string | null; now?: number }
-export interface GateResult { stop: boolean; first: boolean; after?: () => void }
+export interface GateResult { stop: boolean; first: boolean; reason: string; after?: () => void }
 
 /** The model and the entrypoint of the newest transcript lines. */
 export function sessionFactsOf(tail: string): { model: string | null; entrypoint: string | null } {
@@ -58,12 +57,47 @@ function workOf(tail: string): Work {
   return work;
 }
 
+interface Line { type?: string; subtype?: string; isSidechain?: boolean; timestamp?: string; message?: { model?: string; usage?: Record<string, unknown> } }
+
+/**
+ * The size of the next request as far as the transcript shows it: input, cache and output of the newest real answer of the
+ * main session. An error line has zero usage and a subagent line has its own context, so neither counts.
+ */
+function sizeOf(tail: string): number | null {
+  const lines = tail.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"usage"')) continue;
+    try {
+      const e = JSON.parse(lines[i]) as Line;
+      const u = e.message?.usage;
+      if (e.type !== 'assistant' || e.isSidechain || !u || e.message?.model?.startsWith('<')) continue;
+      const parts = ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'].map((k) => u[k]);
+      if (!parts.some((n) => typeof n === 'number')) return null;
+      return [...parts, u.output_tokens].reduce<number>((sum, n) => sum + (typeof n === 'number' ? n : 0), 0);
+    } catch { /* a partial line */ }
+  }
+  return null;
+}
+
+/** The time of the last compact in the tail, or 0. */
+function lastCompactOf(tail: string): number {
+  const lines = tail.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('compact_boundary')) continue;
+    try {
+      const e = JSON.parse(lines[i]) as Line;
+      if (e.type === 'system' && e.subtype === 'compact_boundary') return Date.parse(e.timestamp ?? '') || 0;
+    } catch { /* a partial line */ }
+  }
+  return 0;
+}
+
 const readSettings = (file: string): unknown => {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
 };
 
 const gitLines = (cwd: string, args: string[]): string[] => {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 3000, windowsHide: true });
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 1500, windowsHide: true });
   return r.status === 0 ? r.stdout.split('\n').map((l) => l.trim()).filter(Boolean) : [];
 };
 
@@ -78,18 +112,24 @@ function writeFallback(input: GateInput, deps: GateDeps, nowMs: number): string 
   try {
     lanes = bp ? (fs.readFileSync(bp, 'utf8').split('## Lanes held\n')[1]?.split('\n## ')[0] ?? '').split('\n').filter(Boolean) : [];
   } catch { /* no breakpoint file */ }
-  const at = new Date(nowMs).toISOString();
-  const file = path.join(cwd, 'thoughts', 'shared', 'handoffs', 'general', `${at.slice(0, 10)}_${at.slice(11, 16).replace(':', '-')}_${sid.slice(0, 8)}_auto-compact.yaml`);
+  const d = new Date(nowMs);
+  const two = (n: number): string => String(n).padStart(2, '0');
+  const day = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+  // The project root, not a subfolder the shell is in: the push of pending handoffs and session start read it there.
+  const top = gitLines(cwd, ['rev-parse', '--show-toplevel'])[0];
+  const root = deps.env.CLAUDE_PROJECT_DIR || top || cwd;
+  const file = path.join(root, 'thoughts', 'shared', 'handoffs', 'general', `${day}_${two(d.getHours())}-${two(d.getMinutes())}_${sid.slice(0, 8)}_auto-compact.yaml`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, fallbackYaml({
     sessionId: sid,
-    date: at.slice(0, 10),
-    repo: gitLines(cwd, ['rev-parse', '--show-toplevel'])[0] ?? cwd,
+    date: day,
+    repo: top ?? cwd,
     branch: gitLines(cwd, ['branch', '--show-current'])[0] ?? '',
     goal: typed.typed[0]?.text ?? 'See the transcript: no typed line in its tail',
     now: work.last || 'Go on with the running task',
     done: work.done,
-    next: [...work.open, ...lanes],
+    next: work.open,
+    lanes,
     decisions: typed.decisions.map((d) => `${d.question} -> ${d.answer}`),
     files: [...new Set([...work.files, ...gitLines(cwd, ['status', '--porcelain'])])].slice(0, 40),
   }));
@@ -124,7 +164,7 @@ export function handoffGate(input: GateInput, deps: GateDeps): GateResult {
   const sid = String(input.session_id ?? '');
   const now = deps.now ?? Date.now();
   // Without a mark the time and token passes never fire, so a session id that cannot hold one is never stopped.
-  if (!duePath(deps.home, sid)) return { stop: false, first: false };
+  if (!duePath(deps.home, sid)) return { stop: false, first: false, reason: 'no-session' };
   const cwd = input.cwd || process.cwd();
   const projectDir = deps.env.CLAUDE_PROJECT_DIR || cwd;
   const { model, entrypoint } = sessionFactsOf(deps.tail ?? '');
@@ -134,31 +174,27 @@ export function handoffGate(input: GateInput, deps: GateDeps): GateResult {
     readSettings(path.join(deps.home, '.claude', 'settings.json')),
   ], model);
   const due = readDue(deps.home, sid, now);
+  const since = freshSince(due, now, lastCompactOf(deps.tail ?? ''));
   const verdict = handoffVerdict({
     headless: isHeadless(entrypoint, deps.env),
     cycleOpen: cycleOpen(deps.home, sid, now),
     window,
-    ctx: deps.tail ? contextTokensOf(deps.tail) : null,
+    ctx: deps.tail ? sizeOf(deps.tail) : null,
     limit: limitFor(model),
     due,
-    fresh: freshHandoff([cwd, projectDir], sid, freshSince(due, now)),
+    fresh: freshHandoff([cwd, projectDir], sid, since),
     now,
   });
   if (verdict.stop) {
     if (!due && verdict.due) writeDue(deps.home, sid, verdict.due);
-    return { stop: true, first: !due };
+    return { stop: true, first: !due, reason: verdict.reason };
   }
   if (['headless', 'cycle-open', 'no-window', 'no-context'].includes(verdict.reason)) {
     clearDue(deps.home, sid);
-    return { stop: false, first: false };
+    return { stop: false, first: false, reason: verdict.reason };
   }
-  return {
-    stop: false,
-    first: false,
-    after: () => {
-      clearDue(deps.home, sid);
-      const handoff = freshHandoff([cwd, projectDir], sid, freshSince(due, now)) ?? writeFallback(input, deps, now);
-      nameHandoff(deps.home, sid, handoff, now);
-    },
-  };
+  // Now, not after the four hooks: a timeout of this hook must not leave the mark or lose the YAML.
+  clearDue(deps.home, sid);
+  const handoff = freshHandoff([cwd, projectDir], sid, since) ?? writeFallback(input, deps, now);
+  return { stop: false, first: false, reason: verdict.reason, after: () => nameHandoff(deps.home, sid, handoff, now) };
 }

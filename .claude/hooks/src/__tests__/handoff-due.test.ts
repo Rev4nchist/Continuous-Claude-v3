@@ -95,7 +95,7 @@ describe('H6 to H9: the stop and the pass', () => {
   it('H8: after the time or the token budget the compact passes', () => {
     const due = { since: NOW - STOP_MS, ctx: 370_000, at: NOW - STOP_MS };
     expect(handoffVerdict(facts({ due }))).toMatchObject({ stop: false, reason: 'time' });
-    expect(handoffVerdict(facts({ due: { ...due, since: NOW }, ctx: 370_000 + STOP_TOKENS }))).toMatchObject({ stop: false, reason: 'tokens' });
+    expect(handoffVerdict(facts({ due: { ...due, since: NOW, at: NOW }, ctx: 370_000 + STOP_TOKENS }))).toMatchObject({ stop: false, reason: 'tokens' });
   });
   it('H9: a fresh handoff lets the compact pass', () => expect(handoffVerdict(facts({ fresh: 'x.yaml' }))).toMatchObject({ stop: false, reason: 'handoff-there' }));
 });

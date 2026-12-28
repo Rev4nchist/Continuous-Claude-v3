@@ -8,10 +8,13 @@
 import { randomInt } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { boundedForMask, maskSecrets } from './guard-log.js';
 
 export const STOP_MS = 10 * 60 * 1000;
+/** The limit from the stop, when no tool result or prompt could carry the notice. */
+export const HARD_MS = 30 * 60 * 1000;
 export const STOP_TOKENS = 60_000;
-const CEILING_MARGIN = 10_000;
+const CEILING_MARGIN = 35_000; // the count is one request behind: tool results come after it
 const AUTO_WINDOW = 400_000; // "auto" in modelSettings fired near 367k (seat, 12-27)
 const CYCLE_FRESH_MS = 15 * 60 * 1000;
 const BEFORE_STOP_MS = 10 * 60 * 1000;
@@ -19,7 +22,7 @@ const CYCLE_PHASES = new Set(['handoff', 'ready', 'compacting', 'resuming']);
 const TOKEN_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789';
 const SAFE_ID = /^[A-Za-z0-9-]{8,64}$/;
 
-export interface Due { since: number; ctx: number }
+export interface Due { since: number; ctx: number; at?: number }
 export interface GateFacts {
   headless: boolean;
   cycleOpen: boolean;
@@ -40,7 +43,7 @@ export function handoffVerdict(f: GateFacts): Verdict {
   if (f.ctx === null) return pass('no-context');
   if (f.fresh) return pass('handoff-there');
   if (f.ctx >= f.limit - CEILING_MARGIN) return pass('ceiling');
-  if (f.due && f.now - f.due.since >= STOP_MS) return pass('time');
+  if (f.due && (f.due.at ? f.now - f.due.at >= STOP_MS : f.now - f.due.since >= HARD_MS)) return pass('time');
   if (f.due && f.ctx - f.due.ctx >= STOP_TOKENS) return pass('tokens');
   return { stop: true, reason: 'handoff-due', due: f.due ?? { since: f.now, ctx: f.ctx } };
 }
@@ -63,7 +66,7 @@ export function windowFrom(env: NodeJS.ProcessEnv, settings: unknown[], model: s
   return null;
 }
 
-const MODELS_1M = /opus-(4-[678]|5)|sonnet-(4-6|5)|haiku-5|fable-5|mythos-5/;
+const MODELS_1M = /opus-(4-[78]|5)|sonnet-5|haiku-5|fable-5|mythos-5/; // 4-6 can run at 200k
 
 /**
  * The context size at which a request fails. A model not known as 1M gets 200k, also with a bigger window: a stop near a
@@ -85,16 +88,24 @@ export const duePath = (home: string, sid: string): string | null =>
 export function readDue(home: string, sid: string, nowMs: number): Due | null {
   const file = duePath(home, sid);
   const d = file ? (readJson(file) as Due | null) : null;
-  // A mark older than an hour belongs to an earlier compact.
-  return d && typeof d.since === 'number' && typeof d.ctx === 'number' && nowMs - d.since < 60 * 60 * 1000 ? d : null;
+  if (!d || typeof d.since !== 'number' || typeof d.ctx !== 'number') return null;
+  // A mark older than an hour belongs to an earlier compact; one from the future is a clock that moved.
+  const age = nowMs - (typeof d.at === 'number' ? d.at : d.since);
+  return age < 60 * 60 * 1000 && d.since <= nowMs + 60_000 ? d : null;
 }
 
 export function writeDue(home: string, sid: string, due: Due): void {
   const file = duePath(home, sid);
   if (!file) return;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(due));
+  writeMark(file, due);
   fs.rmSync(toldPath(file), { force: true });
+}
+
+/** A reader never sees half a mark. */
+function writeMark(file: string, mark: unknown): void {
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(mark));
+  fs.renameSync(`${file}.tmp`, file);
 }
 
 /** The marker that says the notice of a mark was given. */
@@ -119,7 +130,7 @@ function yamlFiles(dir: string, out: string[] = []): string[] {
   for (const e of entries) {
     const full = path.join(dir, e.name);
     if (e.isDirectory()) yamlFiles(full, out);
-    else if (/\.ya?ml$/i.test(e.name) && !e.name.startsWith('auto-handoff-')) out.push(full);
+    else if (/\.ya?ml$/i.test(e.name) && !e.name.startsWith('auto-handoff-') && !/_auto-compact\.ya?ml$/i.test(e.name)) out.push(full);
   }
   return out;
 }
@@ -127,25 +138,28 @@ function yamlFiles(dir: string, out: string[] = []): string[] {
 /** The handoff of THIS session that was written at or after `sinceMs`, or null. */
 export function freshHandoff(roots: string[], sid: string, sinceMs: number): string | null {
   const sid8 = sid.slice(0, 8);
+  // Its own line only: a handoff of another session can quote this id in a field.
+  const own = new RegExp(`^session_id:[ \\t]*["']?${sid.replace(/[^A-Za-z0-9-]/g, '')}["']?[ \\t]*\\r?$`, 'm');
   for (const root of new Set(roots)) {
     for (const file of yamlFiles(path.join(root, 'thoughts', 'shared', 'handoffs'))) {
       try {
         if (fs.statSync(file).mtimeMs < sinceMs) continue;
-        if (path.basename(file).includes(sid8) || fs.readFileSync(file, 'utf8').includes(`session_id: ${sid}`)) return file;
+        if (path.basename(file).includes(sid8) || own.test(fs.readFileSync(file, 'utf8'))) return file;
       } catch { /* a file that went away */ }
     }
   }
   return null;
 }
 
-/** The earliest time a handoff may have been written to count for this compact. */
-export const freshSince = (due: Due | null, nowMs: number): number => due?.since ?? nowMs - BEFORE_STOP_MS;
+/** The earliest time a handoff may have been written to count. One from before the last compact is old. */
+export const freshSince = (due: Due | null, nowMs: number, lastCompact: number = 0): number =>
+  Math.max(due?.since ?? nowMs - BEFORE_STOP_MS, lastCompact);
 
 /** The start of this text is read word for word by create_handoff (card ctx-cycle-t3-code). */
 export const noticeText = (token: string): string => [
   `Context handoff (code-sent by the automatic compact, token ${token})`,
   'Run /create_handoff in Auto mode now. Claude compacts this session soon: write the Notion row and the YAML before more work,',
-  'ask Dave nothing, and do not type or ask for /compact. Then go on with your task.',
+  'do not ask Dave about the handoff, and do not type or ask for /compact. Confirm-first rules still apply. Then go on with your task.',
 ].join(' ');
 
 /**
@@ -160,13 +174,14 @@ export function takeNotice(home: string, sid: string, nowMs: number = Date.now()
   // "wx" fails when the marker is there, so two tool results at the same time give one notice.
   try { fs.writeFileSync(toldPath(file), '', { flag: 'wx' }); } catch { return null; }
   const token = Array.from({ length: 8 }, () => TOKEN_CHARS[randomInt(TOKEN_CHARS.length)]).join('');
-  fs.writeFileSync(file, JSON.stringify({ since: due.since, ctx: due.ctx, sessionId: sid, token, at: nowMs }));
+  if (!fs.existsSync(file)) return null; // the compact passed while we wrote the marker
+  writeMark(file, { since: due.since, ctx: due.ctx, sessionId: sid, token, at: nowMs });
   return noticeText(token);
 }
 
 /** Puts the handoff of this session near the top of a breakpoint file, so a cut at the end cannot drop it. */
 export function withHandoff(breakpoint: string, file: string): string {
-  const block = `## Handoff of this session\nRead ${file} now and go on from it. Do not run resume_handoff. Ask Dave nothing.\n`;
+  const block = `## Handoff of this session\nRead ${file} now and go on from it. Do not run resume_handoff and do not ask Dave about the handoff. Confirm-first rules still apply.\n`;
   const rest = breakpoint.replace(/## Handoff of this session\n[^\n]*\n/g, '');
   const at = rest.indexOf('\n## ');
   return at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`;
@@ -181,11 +196,13 @@ export interface FallbackFacts {
   decisions: string[];
   next: string[];
   files: string[];
+  lanes?: string[];
   repo?: string;
   branch?: string;
 }
 
-const q = (s: string): string => JSON.stringify(s.replace(/\s+/g, ' ').trim().slice(0, 300));
+// Mask before the cut: a cut can leave half a key that no pattern knows. The YAML goes on to Notion.
+const q = (s: string): string => JSON.stringify(maskSecrets(boundedForMask(s)).replace(/\s+/g, ' ').trim().slice(0, 300));
 const list = (name: string, items: string[]): string => `${name}:${items.length ? `\n${items.map((i) => `  - ${q(i)}`).join('\n')}` : ' []'}`;
 
 /** The YAML that code writes when the compact passes with no handoff of the model. */
@@ -211,6 +228,7 @@ export function fallbackYaml(f: FallbackFacts): string {
     list('done_this_session', f.done),
     list('decisions', f.decisions),
     list('next', f.next),
+    list('lanes_context', f.lanes ?? []),
     list('files', f.files),
     '',
   ].join('\n');

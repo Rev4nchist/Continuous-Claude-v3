@@ -64,7 +64,7 @@ export interface DispatchDeps {
   runHooks: (input: DispatchInput) => Promise<string[]>;
   logRow: (row: BlockRow) => void;
   /** Card compact-auto-handoff: stops the compact until the handoff is written. `after` runs after the four hooks of an allow. */
-  handoffGate?: (input: DispatchInput) => Promise<{ stop: boolean; first: boolean; after?: () => void }>;
+  handoffGate?: (input: DispatchInput) => Promise<{ stop: boolean; first: boolean; reason?: string; after?: () => void }>;
   /** Ends the handoff mark at a compact that is not automatic. */
   handoffClear?: (input: DispatchInput) => void;
 }
@@ -94,7 +94,9 @@ export function allowLine(messages: string[]): string {
 export async function runDispatcher(input: DispatchInput, deps: DispatchDeps): Promise<DispatchResult> {
   const session = String(input.session_id || '').slice(0, 8);
   const trigger = typeof input.trigger === 'string' ? input.trigger : null;
-  const log = (decision: 'allow' | 'block', reasons: string[], ctx: number | null, win: number | null) => {
+  let gateReason: string | undefined;
+  const log = (decision: 'allow' | 'block', why: string[], ctx: number | null, win: number | null) => {
+    const reasons = gateReason ? [`handoff:${gateReason}`, ...why] : why;
     try { deps.logRow({ t: new Date(deps.now()).toISOString(), session, trigger, decision, reasons, ctx, window: win }); } catch { /* a log fault never changes the decision */ }
   };
   let after: (() => void) | undefined;
@@ -123,6 +125,7 @@ export async function runDispatcher(input: DispatchInput, deps: DispatchDeps): P
           if (g.first) log('block', ['handoff'], null, null);
           return { exitCode: 2, stdout: '', stderr: '[PreCompact] auto compact waits for the handoff of this session\n' };
         }
+        gateReason = g.reason;
         after = g.after;
       } catch { /* a fault in the handoff rule never blocks */ }
     }
