@@ -667,16 +667,18 @@ function yamlFiles(dir, out = []) {
 function freshHandoff(roots, sid, sinceMs) {
   const sid8 = sid.slice(0, 8);
   const own = new RegExp(`^session_id:[ \\t]*["']?${sid.replace(/[^A-Za-z0-9-]/g, "")}["']?[ \\t]*\\r?$`, "m");
+  let best = null;
   for (const root of new Set(roots)) {
     for (const file of yamlFiles(path2.join(root, "thoughts", "shared", "handoffs"))) {
       try {
-        if (fs2.statSync(file).mtimeMs < sinceMs) continue;
-        if (path2.basename(file).includes(sid8) || own.test(fs2.readFileSync(file, "utf8"))) return file;
+        const { mtimeMs } = fs2.statSync(file);
+        if (mtimeMs < sinceMs || best && mtimeMs <= best.mtimeMs) continue;
+        if (path2.basename(file).includes(sid8) || own.test(fs2.readFileSync(file, "utf8"))) best = { file, mtimeMs };
       } catch {
       }
     }
   }
-  return null;
+  return best?.file ?? null;
 }
 var freshSince = (due, nowMs, lastCompact = 0) => Math.max(due?.since ?? nowMs - BEFORE_STOP_MS, lastCompact);
 function withHandoff(breakpoint, file) {
@@ -740,7 +742,7 @@ function workOf(tail) {
   for (const line of tail.split("\n")) {
     try {
       const e = JSON.parse(line);
-      if (e.type !== "assistant" || e.isSidechain || !Array.isArray(e.message?.content)) continue;
+      if (e.type !== "assistant" || e.isSidechain || e.message?.model?.startsWith("<") || !Array.isArray(e.message?.content)) continue;
       for (const b of e.message.content) {
         if (b.type === "text" && b.text?.trim()) work.last = b.text;
         if (b.type !== "tool_use") continue;
@@ -855,7 +857,8 @@ function writeFallback(input, deps, nowMs) {
     done: work.done,
     next: work.open,
     decisions: typed.decisions.map((d2) => `${d2.question} -> ${d2.answer}`),
-    files: [.../* @__PURE__ */ new Set([...work.files, ...gitLines(cwd, ["status", "--porcelain"])])].slice(0, 40)
+    // A status line is "XY path": only the path goes in the list.
+    files: [.../* @__PURE__ */ new Set([...work.files, ...gitLines(cwd, ["status", "--porcelain"]).map((l) => l.replace(/^\S{1,2} +/, ""))])].slice(0, 40)
   }));
   return file;
 }

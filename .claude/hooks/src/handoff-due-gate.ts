@@ -39,8 +39,9 @@ function workOf(tail: string): Work {
   const files = new Set<string>();
   for (const line of tail.split('\n')) {
     try {
-      const e = JSON.parse(line) as { type?: string; isSidechain?: boolean; message?: { content?: unknown } };
-      if (e.type !== 'assistant' || e.isSidechain || !Array.isArray(e.message?.content)) continue;
+      const e = JSON.parse(line) as { type?: string; isSidechain?: boolean; message?: { model?: string; content?: unknown } };
+      // An error line of the engine ("<synthetic>") is not something the session said.
+      if (e.type !== 'assistant' || e.isSidechain || e.message?.model?.startsWith('<') || !Array.isArray(e.message?.content)) continue;
       for (const b of e.message.content as Block[]) {
         if (b.type === 'text' && b.text?.trim()) work.last = b.text;
         if (b.type !== 'tool_use') continue;
@@ -171,7 +172,8 @@ function writeFallback(input: GateInput, deps: GateDeps, nowMs: number): string 
     done: work.done,
     next: work.open,
     decisions: typed.decisions.map((d) => `${d.question} -> ${d.answer}`),
-    files: [...new Set([...work.files, ...gitLines(cwd, ['status', '--porcelain'])])].slice(0, 40),
+    // A status line is "XY path": only the path goes in the list.
+    files: [...new Set([...work.files, ...gitLines(cwd, ['status', '--porcelain']).map((l) => l.replace(/^\S{1,2} +/, ''))])].slice(0, 40),
   }));
   return file;
 }

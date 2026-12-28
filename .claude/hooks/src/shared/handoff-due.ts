@@ -142,20 +142,22 @@ function yamlFiles(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-/** The handoff of THIS session that was written at or after `sinceMs`, or null. */
+/** The newest handoff of THIS session that was written at or after `sinceMs`, or null. */
 export function freshHandoff(roots: string[], sid: string, sinceMs: number): string | null {
   const sid8 = sid.slice(0, 8);
   // Its own line only: a handoff of another session can quote this id in a field.
   const own = new RegExp(`^session_id:[ \\t]*["']?${sid.replace(/[^A-Za-z0-9-]/g, '')}["']?[ \\t]*\\r?$`, 'm');
+  let best: { file: string; mtimeMs: number } | null = null;
   for (const root of new Set(roots)) {
     for (const file of yamlFiles(path.join(root, 'thoughts', 'shared', 'handoffs'))) {
       try {
-        if (fs.statSync(file).mtimeMs < sinceMs) continue;
-        if (path.basename(file).includes(sid8) || own.test(fs.readFileSync(file, 'utf8'))) return file;
+        const { mtimeMs } = fs.statSync(file);
+        if (mtimeMs < sinceMs || (best && mtimeMs <= best.mtimeMs)) continue;
+        if (path.basename(file).includes(sid8) || own.test(fs.readFileSync(file, 'utf8'))) best = { file, mtimeMs };
       } catch { /* a file that went away */ }
     }
   }
-  return null;
+  return best?.file ?? null;
 }
 
 /** The earliest time a handoff may have been written to count. One from before the last compact is old. */
