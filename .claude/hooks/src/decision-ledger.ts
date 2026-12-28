@@ -25,7 +25,7 @@ import { spawnSync } from 'child_process';
 import { readFileSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
-import { MAX_REASKS, decisionRecord, missBump, missCount, offerList, storeBusy, type Offer, type TapAudit } from './shared/decisions-store.js';
+import { MAX_REASKS, decisionRecord, missBump, missCount, openOffers, type Offer, type TapAudit } from './shared/decisions-store.js';
 
 const TOOL = 'AskUserQuestion';
 
@@ -146,7 +146,9 @@ function noteFor(q: Question, answers: Record<string, string>, offers: Offer[], 
   } catch (err) { return `Not recorded: the tap could not be saved (${String((err as Error)?.message ?? err).split('\n')[0]}). Ask the same question again.`; }
   // The tap is recorded even when the decision log could not be written (fail open): say so, so Dave and the seat know the audit line is missing.
   if (r.ok) return `Recorded "${answer}" for the ${o.step} question (${o.key}).${r.log?.ok === false ? ` The decision log was NOT written (${r.log.reason}): the tap is recorded, the audit line is missing. Tell Dave.` : ''}`;
-  if (r.reason === 'question-changed') return `Not recorded: the ${o.step} question changed while Dave answered it (${o.key}). ${engineOwned(o) ? `Call pr_checkpoint with pr: ${prOf(o)}` : 'Run the script again'} and ask the question that it returns.`;
+  // The question was open when it was read above. A question for a newer head, or the end of the question, closed it since.
+  const gone = r.reason === 'question-changed' ? 'changed' : r.reason === 'no-open-offer' ? 'was closed' : null;
+  if (gone) return `Not recorded: the ${o.step} question ${gone} while Dave answered it (${o.key}). ${engineOwned(o) ? `Call pr_checkpoint with pr: ${prOf(o)}` : 'Run the script again'} and ask the question that it returns.`;
   // A store that no try could read (another program holds the file) refuses the tap, as a held lock does: say it, or Dave's click is lost with no word.
   return r.reason === 'lock' || r.reason === 'unreadable-store' ? `Not recorded: the decision store was busy. Ask the same question again.` : null;
 }
@@ -163,10 +165,9 @@ export function handle(raw: string, getAuditFor: (sessionId: string) => TapAudit
     const asked = input.tool_input?.questions;
     const questions = (Array.isArray(asked) ? asked : []) as Question[];
     const answers = parseAnswers(input.tool_response, questions);
-    const offers = offerList();
-    // No open question can mean that the store could not be read. Then nobody knows if this one is ours: say it, or Dave's tap is lost with no word.
-    const busy = offers.length === 0 && questions.length > 0 && storeBusy();
-    const notes = busy ? [STORE_BUSY] : questions.map((q) => noteFor(q, answers, offers, getAudit, sessionId)).filter(isText);
+    const { offers, unreadable } = openOffers();
+    // When the store could not be read, nobody knows if this question is ours: say it, or Dave's tap is lost with no word.
+    const notes = unreadable && questions.length > 0 ? [STORE_BUSY] : questions.map((q) => noteFor(q, answers, offers, getAudit, sessionId)).filter(isText);
     if (notes.length === 0) return '{}';
     return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: notes.join('\n') } });
   } catch {

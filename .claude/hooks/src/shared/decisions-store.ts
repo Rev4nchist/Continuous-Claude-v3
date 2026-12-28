@@ -20,8 +20,8 @@ export interface Offer extends Triple {
 
 export const MAX_REASKS: number = store.MAX_REASKS;
 export const offerList: () => Offer[] = store.offerList;
-/** True when the store file is there and cannot be read: an empty offerList then says nothing. */
-export const storeBusy: () => boolean = store.storeBusy;
+/** The open questions and, from the same read, why the list says nothing: the store file is there and no try could read it ('read'), or its text is broken ('text'). */
+export const openOffers: () => { offers: Offer[]; unreadable: 'read' | 'text' | null } = store.openOffers;
 export const offerWrite: (a: Triple & { spec: object; tree?: string | null; cwd?: string }) => { ok: true; nonce: string } | { ok: false; reason: string } = store.offerWrite;
 export const decisionRead:(t: Triple) => { label: string; at: string } | null = store.decisionRead;
 /** The audit facts for the decision log: the recording session's label and the lane ids it holds (null = unknown, [] = holds none). */

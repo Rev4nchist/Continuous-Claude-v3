@@ -162,12 +162,19 @@ const PLAIN_NAME = /^[A-Za-z0-9._\-/@+]{1,120}$/;
 /** At most three file names, each a plain path: the author of a PR picks its file names, and a name with spaces could carry a sentence onto the screen. */
 function namesOf(files) {
   const names = files.slice(0, 3).map((f) => (PLAIN_NAME.test(f) ? f : '(unusual name)'));
-  if (names.length === 0) return 'no gate file (a data path, a label or the size)';
   return files.length > names.length ? `${names.join(', ')} and ${files.length - names.length} more` : names.join(', ');
 }
 
 /** Every file that raises the band (bandOf), each one time: the gate files of the app, and the files that are HIGH or CRITICAL by their place in any repo. */
 const raisingFiles = (risk) => [...new Set([risk?.gateFiles, risk?.securityTier, risk?.forceHighFiles, risk?.trustFiles, risk?.tapFiles].flatMap((list) => list ?? []))];
+
+/** What raised the band, for the warning. bandOf names the files, but it says of a data path (class r3) and of the label only that one of them is there (`L`). */
+function causesOf(risk) {
+  const files = raisingFiles(risk);
+  const other = risk.L && risk.trustFiles.length === 0 ? 'a data path or the label risk:high' : null;
+  if (files.length === 0) return other ? `none, but ${other}` : 'none';
+  return other ? `${namesOf(files)}, and ${other}` : namesOf(files);
+}
 
 /**
  * The warning for an app PR, or null. It stops nothing: the land script prints it in red and puts it into the LANDED line, so Dave reads it.
@@ -176,14 +183,14 @@ const raisingFiles = (risk) => [...new Set([risk?.gateFiles, risk?.securityTier,
 function appWarning({ pr, noBot, risk, noBand }) {
   if (noBand) return `WARNING: PR #${pr}: ${noBand}.${noBot ? ` No bot reviews ${noBot}.` : ''}`;
   if (!noBot || !NEEDS_RECORD.has(risk?.band)) return null;
-  return `WARNING: PR #${pr} is ${risk.band} and no bot reviews ${noBot}. Files that raise it: ${namesOf(raisingFiles(risk))}`;
+  return `WARNING: PR #${pr} is ${risk.band} and no bot reviews ${noBot}. Files that raise it: ${causesOf(risk)}`;
 }
 
 /** Why no band is known for an app PR, or null. `config` is null when the base branch has no config (baseConfig). The CCv3 repo has no contract and no such text. */
 function noBandOf({ contract, config, risk, base, repo }) {
   if (!contract || risk?.band) return null;
   const branch = PLAIN_NAME.test(base) ? base : 'the base branch';
-  return config === null ? `the risk band is not known, because ${branch} of ${repo} has no review-router.config.json (so it is before the first land)`
+  return config === null ? `the risk band is not known, because ${branch} of ${repo} never had a review-router.config.json`
     : `the risk band is not known, because the review-router.config.json of ${repo} on ${branch} gives none`;
 }
 

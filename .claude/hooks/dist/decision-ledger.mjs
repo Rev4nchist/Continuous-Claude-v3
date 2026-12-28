@@ -707,15 +707,14 @@ function missBump({ step, key, head }) {
 }
 var CARRY_STEPS = Object.freeze(["review", "land"]);
 var CARRY_MAX_AGE_MS = 24 * 3600 * 1e3;
-function offerList() {
-  return Object.values(readStore(decisionsPath()).offers).filter((o) => o?.open === true);
+function openOffers() {
+  const { store, unreadable = null } = readStoreStrict(decisionsPath());
+  return { offers: Object.values(store?.offers ?? {}).filter((o) => o?.open === true), unreadable };
 }
-var storeBusy = () => readStoreStrict(decisionsPath()).unreadable === "read";
 
 // src/shared/decisions-store.ts
 var MAX_REASKS2 = MAX_REASKS;
-var offerList2 = offerList;
-var storeBusy2 = storeBusy;
+var openOffers2 = openOffers;
 var decisionRecord2 = decisionRecord;
 var missCount2 = missCount;
 var missBump2 = missBump;
@@ -816,7 +815,8 @@ function noteFor(q, answers, offers, getAudit, sessionId) {
     return `Not recorded: the tap could not be saved (${String(err?.message ?? err).split("\n")[0]}). Ask the same question again.`;
   }
   if (r.ok) return `Recorded "${answer}" for the ${o.step} question (${o.key}).${r.log?.ok === false ? ` The decision log was NOT written (${r.log.reason}): the tap is recorded, the audit line is missing. Tell Dave.` : ""}`;
-  if (r.reason === "question-changed") return `Not recorded: the ${o.step} question changed while Dave answered it (${o.key}). ${engineOwned(o) ? `Call pr_checkpoint with pr: ${prOf(o)}` : "Run the script again"} and ask the question that it returns.`;
+  const gone = r.reason === "question-changed" ? "changed" : r.reason === "no-open-offer" ? "was closed" : null;
+  if (gone) return `Not recorded: the ${o.step} question ${gone} while Dave answered it (${o.key}). ${engineOwned(o) ? `Call pr_checkpoint with pr: ${prOf(o)}` : "Run the script again"} and ask the question that it returns.`;
   return r.reason === "lock" || r.reason === "unreadable-store" ? `Not recorded: the decision store was busy. Ask the same question again.` : null;
 }
 var STORE_BUSY = "Not recorded: the decision store could not be read. When a script gave you this question, ask it again, word for word.";
@@ -829,9 +829,8 @@ function handle(raw, getAuditFor = (id) => auditFacts(process.env, void 0, id)) 
     const asked = input.tool_input?.questions;
     const questions = Array.isArray(asked) ? asked : [];
     const answers = parseAnswers(input.tool_response, questions);
-    const offers = offerList2();
-    const busy = offers.length === 0 && questions.length > 0 && storeBusy2();
-    const notes = busy ? [STORE_BUSY] : questions.map((q) => noteFor(q, answers, offers, getAudit, sessionId)).filter(isText2);
+    const { offers, unreadable } = openOffers2();
+    const notes = unreadable && questions.length > 0 ? [STORE_BUSY] : questions.map((q) => noteFor(q, answers, offers, getAudit, sessionId)).filter(isText2);
     if (notes.length === 0) return "{}";
     return JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: notes.join("\n") } });
   } catch {

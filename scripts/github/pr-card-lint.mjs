@@ -108,7 +108,7 @@ const PR_REFERENCE = /(?:#|\bPR\s*[:#]?\s*|\bpulls?\/|\bpull\s+request\s*#?)(\d+
  * What the reason of the builder may not name: what the checks, the tests or a review say, the risk, an approval, a person, a file or a pull request. The other lines of the card hold
  * those, from the facts, and no agent checks the reason. So "low risk, CI is green and the seat approved it" is no reason.
  */
-const REASON_CLAIM = /\b(?:checks?|checked|tests?|tested|ci|green|pass(?:es|ed)?|risks?|risky|safe|reviews?|reviewed|reviewers?|approv(?:e|es|ed|al)|seat|dave|critic|aegis|coderabbit)\b/i;
+const REASON_CLAIM = /\b(?:checks?|check(?:ed|ing)|tests?|test(?:ed|ing)|ci|gates?|green|pass(?:es|ed|ing)?|verif(?:y|ies|ied|ication)|risks?|risky|safe|reviews?|review(?:ed|ing|ers?)|approv(?:e|es|ed|al)|seat|dave|critic|aegis|coderabbit|greptile)\b/i;
 export function reasonClaims(text) {
   const plain = bareOf(text);
   return REASON_CLAIM.test(plain) || plain.search(PR_REFERENCE) >= 0 || /[\w-]\/[\w-]/.test(plain) || (plain.match(WORD) ?? []).some((word) => FILE_NAME.test(word));

@@ -99,6 +99,7 @@ The check fails when a code step has no row, when a row is missing, changed or u
 | wrap | word | Wrap: Dave taps "Go: wrap all", which also confirms each outcome | .claudedocs/coordination/seat-standing-rules.md, Version 22 item 6 |
 | cli-run-2 | word | CLI run 2 after a fix push: Dave taps; ship-ask cli-run2 asks it (decision D1, built). No tap when main says oneTap on, one time for each branch. A run that did not get main from GitHub needs the tap | docs/coordination/standard.md, rule V7.11 |
 | headless-run | word | A headless run: his tap in the session that spends | .claudedocs/coordination/seat-standing-rules.md, Version 7 line on offline work |
-| spend | word | Every paid step (CodeRabbit CLI, paid review, headless run). Exceptions: CLI run 2 only in the case that row cli-run-2 names; calls through scripts/lib/api-credits.mjs under the pool cap need no per-call tap | docs/coordination/standard.md, rule O3.5 |
+| spend | word | Every paid step (CodeRabbit CLI, paid review, headless run). Exceptions: CLI run 2 only in the case that row cli-run-2 names; the check of a repair (row cr-fix); calls through scripts/lib/api-credits.mjs under the pool cap need no per-call tap | docs/coordination/standard.md, rule O3.5 |
+| cr-fix | word | The check of a repair with cr-fix.mjs: no tap (Dave, 2026-12-27). It is free up to 10 runs an hour, then $0.25 for each file, and each billed run is logged | .claude/rules-ondemand/coderabbit-cli.md, section Run budget and timeouts |
 | greptile | word | Greptile is not used (Dave, 2026-12-27): request none. A change of that is his word | .claude/rules-src/on-demand-rules.md, decision list |
 <!-- tap-table:end -->

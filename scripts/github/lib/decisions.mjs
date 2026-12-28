@@ -776,13 +776,19 @@ export function decisionDropCarried({ head, lockWaitMs = null } = {}) {
   }, { strict: true, lockWaitMs }); // a handled signal passes a short wait (pre-pr.mjs handleRunSignal): the process ends soon
 }
 
-/** The open offers: [{ nonce, step, key, head, tree, cwd, spec, labels, at }]. The AskUserQuestion hook matches an answer against them. */
-export function offerList() {
-  return Object.values(readStore(decisionsPath()).offers).filter((o) => o?.open === true);
+/**
+ * The open offers and, from the same read, why the list says nothing: { offers, unreadable }. `unreadable` is null, 'read' or 'text' (readStoreStrict). The AskUserQuestion hook
+ * matches an answer against the offers, and it tells Dave that his tap was not recorded when the store could not be read. A second read for that answer can be good again.
+ */
+export function openOffers() {
+  const { store, unreadable = null } = readStoreStrict(decisionsPath());
+  return { offers: Object.values(store?.offers ?? {}).filter((o) => o?.open === true), unreadable };
 }
 
-/** True when the store file is there and no try could read it: an empty offerList then says nothing about the open questions (the hook tells Dave that his tap was not recorded). */
-export const storeBusy = () => readStoreStrict(decisionsPath()).unreadable === 'read';
+/** The open offers: [{ nonce, step, key, head, tree, cwd, spec, labels, at }]. */
+export function offerList() {
+  return openOffers().offers;
+}
 
 /** The newest offer of the triple, open or closed, or null. The engine reads its spec.values to map a label to a pathway. */
 export function offerRead({ step, key, head }) {
