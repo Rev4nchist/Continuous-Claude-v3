@@ -286,22 +286,27 @@ test('L24: an upper-case sha in the record or in --head still matches the lower-
 // L31  an app whose band is not known lands with no warning: it has a review bot, or its config has no matrix
 // L32  the refusal names a label that the pull request does not have
 // L33  the warning says "none" for a file that raised the band and is no gate file of the app, or prints an odd branch name
+// L34  an app that landed before passes as a first land: its config was deleted from main, or the base is another branch
 
 const APP = 'rev4nchist/new-app';
 const CONTRACT = { remote: 'origin', required_checks: ['checks'], reviewers: 'none', cli_review: false, migrations: 'none' };
 const contractOf = (entry = CONTRACT) => (repo) => (repo.toLowerCase() === APP ? { contract: entry, problem: null } : { contract: null, problem: 'no appRepos entry' });
 const ghError = (stderr) => Object.assign(new Error('Command failed: gh api'), { stderr });
 const HTTP_404 = ghError('gh: Not Found (HTTP 404)\n');
-/** The gh of a live run: the pull request, its files, its comments, and the config of the base branch (an object, or an Error to throw). */
-const ghOf = ({ labels = [], files = GATE, config = LIVE, base = 'main' }) => (args) => {
+/** The gh of a live run: the pull request, its files, its comments, the config of the base branch (an object, or an Error to throw) and the commits of the base that touched it. */
+const ghOf = ({ labels = [], files = GATE, config = LIVE, base = 'main', defaultBranch = base, configCommits = [] }) => (args) => {
   const url = args.find((a) => a.startsWith('repos/'));
   if (url.endsWith(`/contents/review-router.config.json?ref=${encodeURIComponent(base)}`)) {
     if (config instanceof Error) throw config;
     return { content: Buffer.from(JSON.stringify(config)).toString('base64') };
   }
+  if (url.endsWith(`/commits?path=review-router.config.json&sha=${encodeURIComponent(base)}&per_page=1`)) {
+    if (configCommits instanceof Error) throw configCommits;
+    return configCommits;
+  }
   if (url.includes('/compare/')) return { files: files.map((filename) => ({ filename, additions: 1, deletions: 0 })) };
   if (url.includes('/comments?')) return [[]];
-  if (url.endsWith('/pulls/900')) return { number: 900, state: 'open', head: { sha: HEAD }, base: { ref: base, sha: 'c'.repeat(40) }, labels: labels.map((name) => ({ name })), changed_files: files.length };
+  if (url.endsWith('/pulls/900')) return { number: 900, state: 'open', head: { sha: HEAD }, base: { ref: base, sha: 'c'.repeat(40), repo: { default_branch: defaultBranch } }, labels: labels.map((name) => ({ name })), changed_files: files.length };
   throw new Error(`unexpected call ${url}`);
 };
 /** One live run of the core in this process: { code, out }. A throw is what the entry prints as "could not determine", exit 2. No store file is there. */
@@ -401,4 +406,18 @@ test('L33: the warning names each file that raises the band, also one that is no
   assert.equal(odd.code, 0, odd.out);
   assert.doesNotMatch(odd.out, /green/);
   assert.match(odd.out, /because the base branch of rev4nchist\/new-app has no/);
+});
+
+test('L34: an app that landed before is no first land: a config that was deleted from main, a base that is another branch and a failed read of the commits still stop', async () => {
+  const stops = [
+    ['deleted from main', { configCommits: [{ sha: 'd'.repeat(40) }] }],
+    ['another base branch', { base: 'part-1', defaultBranch: 'main' }],
+    ['the commits cannot be read', { configCommits: ghError('gh: Bad Gateway (HTTP 502)\n') }],
+    ['an odd answer', { configCommits: { message: 'x' } }],
+  ];
+  for (const [name, facts] of stops) {
+    const r = await live({ config: HTTP_404, ...facts });
+    assert.equal(r.code, 2, `${name}: ${r.out}`);
+    assert.doesNotMatch(r.out, /unexpected call|not a function|first land/, name);
+  }
 });
