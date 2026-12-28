@@ -588,7 +588,7 @@ function selectSessionHandoff(handoffsBase, sessionIds, now = Date.now()) {
         let content;
         try {
           st = fs3.statSync(filePath);
-          if (!st.isFile() || best && st.mtimeMs <= best.mtime) continue;
+          if (!st.isFile() || now - st.mtimeMs > STALE_THRESHOLD_MS || best && st.mtimeMs <= best.mtime) continue;
           content = fs3.readFileSync(filePath, "utf-8");
         } catch {
           continue;
@@ -806,7 +806,7 @@ function isEngineHost(input) {
 import * as fs4 from "fs";
 import * as os from "os";
 import * as path3 from "path";
-var MAX_INJECT_CHARS = 3900;
+var MAX_INJECT_CHARS = 4800;
 var TAIL_BYTES2 = 8 * 1024 * 1024;
 var SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,79}$/;
 function breakpointPath(home, sessionId) {

@@ -24,7 +24,7 @@ import * as path from 'path';
 import { maskSecrets } from './guard-log.js';
 
 export const MAX_FILE_CHARS = 3500;
-export const MAX_INJECT_CHARS = 3900;
+export const MAX_INJECT_CHARS = 4800;
 export const TYPED_HEADER = "Dave's last lines (context, not decisions)";
 /** Read this much of the END of the transcript: a long session has a file of 150 MB and more. */
 export const TAIL_BYTES = 8 * 1024 * 1024;
@@ -97,8 +97,9 @@ function noteFor(o: Record<string, unknown>, question: string): string | undefin
 /**
  * The decisions (every AskUserQuestion that has an answer, oldest first) and the last typed lines of a transcript text.
  * The text may start in the middle of a line (a tail read): that line is not JSON and is skipped. Never throws.
+ * `maxTyped` asks for more typed lines than the state file holds: the goal of a handoff can be older than the last five.
  */
-export function parseTranscriptTail(text: string): { decisions: Decision[]; typed: TypedLine[] } {
+export function parseTranscriptTail(text: string, maxTyped: number = MAX_TYPED): { decisions: Decision[]; typed: TypedLine[] } {
   const decisions: Decision[] = [];
   const typed: TypedLine[] = [];
   const pending = new Map<string, PendingCall>();
@@ -139,7 +140,7 @@ export function parseTranscriptTail(text: string): { decisions: Decision[]; type
       typed.push({ at: typeof o.timestamp === 'string' ? o.timestamp : '', text: cut(maskSecrets(oneLine(proseHead(body))), TYPED_CUT) }); // mask first: a cut key is not known
     }
   }
-  return { decisions, typed: typed.slice(-MAX_TYPED) };
+  return { decisions, typed: typed.slice(-maxTyped) };
 }
 
 /** The last `maxBytes` of a file as text, from a line start. '' when the file cannot be read. Never throws. */
@@ -396,17 +397,15 @@ const injectHead = (source: 'compact' | 'clear', auto: boolean): string => [
   '---',
 ].join('\n');
 
-/** How much of a state file the injected text holds. The head of a compact is the longer one. */
-export function injectRoom(fileText: string): number {
-  return MAX_INJECT_CHARS - injectHead('compact', /^session: .*\| trigger: auto \|/m.test(fileText)).length - 1;
-}
-
 /** A file of a manual compact that an automatic one reuses: the task is running, so its header and last line must say so. */
 export function asAuto(fileText: string): string {
   return fileText.replace(/^(session: .*\| trigger: )[^|]*( \|)/m, '$1auto$2').replace(/^Resume: .*$/m, () => AUTO_RESUME);
 }
 
-/** The text SessionStart injects after a compact or a clear. Under MAX_INJECT_CHARS. */
+/**
+ * The text SessionStart injects after a compact or a clear. Under MAX_INJECT_CHARS, which holds a file at MAX_FILE_CHARS
+ * made automatic, plus the handoff block with a path of 600 characters (about 4,570). Nothing leaves the file for that block.
+ */
 export function injectionText(fileText: string, source: 'compact' | 'clear' = 'compact'): string {
   const head = injectHead(source, /^session: .*\| trigger: auto \|/m.test(fileText));
   const room = MAX_INJECT_CHARS - head.length - 1;

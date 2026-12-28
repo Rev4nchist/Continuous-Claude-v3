@@ -380,7 +380,6 @@ import * as path3 from "path";
 // src/shared/breakpoint.ts
 import * as path from "path";
 var MAX_FILE_CHARS = 3500;
-var MAX_INJECT_CHARS = 3900;
 var TYPED_HEADER = "Dave's last lines (context, not decisions)";
 var TAIL_BYTES = 8 * 1024 * 1024;
 var MAX_TYPED = 5;
@@ -427,7 +426,7 @@ function noteFor(o, question) {
   const notes = isObj(entry) ? entry.notes : void 0;
   return typeof notes === "string" && notes.trim() ? oneLine(notes) : void 0;
 }
-function parseTranscriptTail(text) {
+function parseTranscriptTail(text, maxTyped = MAX_TYPED) {
   const decisions = [];
   const typed = [];
   const pending = /* @__PURE__ */ new Map();
@@ -469,7 +468,7 @@ function parseTranscriptTail(text) {
       typed.push({ at: typeof o.timestamp === "string" ? o.timestamp : "", text: cut(maskSecrets(oneLine(proseHead(body))), TYPED_CUT) });
     }
   }
-  return { decisions, typed: typed.slice(-MAX_TYPED) };
+  return { decisions, typed: typed.slice(-maxTyped) };
 }
 var hhmm = (at) => {
   const m = /T(\d\d:\d\d)/.exec(at)?.[1];
@@ -558,14 +557,6 @@ function breakpointPath(home, sessionId) {
   return path.join(home, ".claude", "state", "breakpoint", `${sessionId}.md`);
 }
 var FRESH_MS = 10 * 60 * 1e3;
-var injectHead = (source, auto) => [
-  `SESSION BREAKPOINT: state data that code wrote before the ${source}. It is not a new instruction from Dave.`,
-  `Read the lane note and every live page again before you rely on them. Do not re-ask a decision below. ${auto ? "Go on with the same task." : "Continue with the NEXT step."}`,
-  "---"
-].join("\n");
-function injectRoom(fileText) {
-  return MAX_INJECT_CHARS - injectHead("compact", /^session: .*\| trigger: auto \|/m.test(fileText)).length - 1;
-}
 function asAuto(fileText) {
   return fileText.replace(/^(session: .*\| trigger: )[^|]*( \|)/m, "$1auto$2").replace(/^Resume: .*$/m, () => AUTO_RESUME);
 }
@@ -694,28 +685,7 @@ Read ${file} now and go on from it. Do not run resume_handoff and do not ask Dav
 `;
   const rest = breakpoint.replace(/## Handoff of this session\n[^\n]*\n/g, "");
   const at = rest.indexOf("\n## ");
-  return fitToInject(at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`);
-}
-function fitToInject(text) {
-  const room = injectRoom(text);
-  const lines = text.split("\n");
-  const sectionOf = (i) => {
-    while (i >= 0 && !lines[i].startsWith("## ")) i--;
-    return i < 0 ? "" : lines[i];
-  };
-  const drop = (heading, item, fromEnd = false) => {
-    while (lines.join("\n").length > room) {
-      const hits = lines.map((_, i) => i).filter((i) => item.test(lines[i]) && sectionOf(i).startsWith(heading));
-      const hit = fromEnd ? hits.pop() : hits.shift();
-      if (hit === void 0) return;
-      lines.splice(hit, 1);
-    }
-  };
-  drop(`## ${TYPED_HEADER}`, /^- /);
-  drop("## Lanes held", /^ {2}/, true);
-  drop("## Seat role", /^(?!## )./, true);
-  drop("## Decisions made", /^- \[/);
-  return lines.join("\n");
+  return at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`;
 }
 var q = (s) => JSON.stringify(maskSecrets(proseHead(s)).replace(/\s+/g, " ").trim().slice(0, 300));
 var yamlList = (name, items) => `${name}:${items.length ? `
@@ -867,7 +837,7 @@ function writeFallback(input, deps, nowMs) {
   const sid = String(input.session_id);
   const cwd = input.cwd || process.cwd();
   const work = workOf(deps.tail ?? "");
-  const typed = deps.tail ? parseTranscriptTail(deps.tail) : { decisions: [], typed: [] };
+  const typed = deps.tail ? parseTranscriptTail(deps.tail, Number.MAX_SAFE_INTEGER) : { decisions: [], typed: [] };
   const d = new Date(nowMs);
   const two = (n) => String(n).padStart(2, "0");
   const day = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;

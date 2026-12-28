@@ -431,7 +431,7 @@ function noteFor(o, question) {
   const notes = isObj(entry) ? entry.notes : void 0;
   return typeof notes === "string" && notes.trim() ? oneLine(notes) : void 0;
 }
-function parseTranscriptTail(text) {
+function parseTranscriptTail(text, maxTyped = MAX_TYPED) {
   const decisions = [];
   const typed = [];
   const pending = /* @__PURE__ */ new Map();
@@ -473,7 +473,7 @@ function parseTranscriptTail(text) {
       typed.push({ at: typeof o.timestamp === "string" ? o.timestamp : "", text: cut(maskSecrets(oneLine(proseHead(body))), TYPED_CUT) });
     }
   }
-  return { decisions, typed: typed.slice(-MAX_TYPED) };
+  return { decisions, typed: typed.slice(-maxTyped) };
 }
 function readTranscriptTail(file, maxBytes = TAIL_BYTES) {
   if (!file) return "";

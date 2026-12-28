@@ -152,7 +152,7 @@ function writeFallback(input: GateInput, deps: GateDeps, nowMs: number): string 
   const sid = String(input.session_id);
   const cwd = input.cwd || process.cwd();
   const work = workOf(deps.tail ?? '');
-  const typed = deps.tail ? parseTranscriptTail(deps.tail) : { decisions: [], typed: [] };
+  const typed = deps.tail ? parseTranscriptTail(deps.tail, Number.MAX_SAFE_INTEGER) : { decisions: [], typed: [] };
   const d = new Date(nowMs);
   const two = (n: number): string => String(n).padStart(2, '0');
   const day = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
