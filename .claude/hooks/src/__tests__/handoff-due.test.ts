@@ -631,9 +631,12 @@ describe('H61 to H69: nothing leaves the file for the handoff block', () => {
   const at = '2027-01-01T09:00:00Z';
   const decisions = Array.from({ length: 30 }, (_, i) => ({ at, header: '', question: `Question ${i} ${'q'.repeat(100)}`, answer: 'a'.repeat(100) }));
   const card = `Seat role card (full text): ~/.claude/rules-ondemand/seat-role.md ${'r'.repeat(80)}`;
-  const fullFile = (trigger: 'auto' | 'manual' = 'auto') => buildBreakpoint({
-    sessionId: SID, branch: 'b', now: new Date(NOW), trigger, decisions, roleLines: ['## Seat role', card], fullListPath: 'C:/t/transcript.jsonl',
-    lanes: [{ id: 'the-lane', title: '', goal: '', next: '', milestone: '' }], typed: [],
+  // Each case must pass the old room of 3,662 once the handoff block is in: else the old trim step never runs.
+  const fullFile = (trigger: 'auto' | 'manual' = 'auto', role = true) => buildBreakpoint({
+    sessionId: SID, branch: 'b', now: new Date(NOW), trigger, decisions, fullListPath: 'C:/t/transcript.jsonl',
+    ...(role ? { roleLines: ['## Seat role', card] } : {}),
+    lanes: [{ id: 'the-lane', title: '', goal: '', next: '', milestone: '' }],
+    typed: role ? Array.from({ length: 3 }, (_, i) => ({ at, text: `typed ${i} ${'w'.repeat(30)}` })) : [],
   });
   const pathOf = (length: number) => `C:/${'d'.repeat(length - 10)}/h.yaml`;
   const linesOf = (text: string) => text.split('\n').filter(Boolean);
@@ -642,7 +645,7 @@ describe('H61 to H69: nothing leaves the file for the handoff block', () => {
 
   it('H61: a full manual file made automatic, with a 148 character path, is injected whole and ends with the Resume line', () => {
     const auto = asAuto(fullFile('manual'));
-    expect(auto.length).toBeGreaterThan(3210);
+    expect(auto.length).toBeGreaterThan(3400);
     const text = injectionText(withHandoff(auto, pathOf(148)));
     for (const line of linesOf(auto)) expect(text).toContain(line);
     expect(lastLine(text)).toBe(lastLine(fullFile('auto')));
@@ -653,7 +656,8 @@ describe('H61 to H69: nothing leaves the file for the handoff block', () => {
     expect(injectionText(disk)).toContain(`## Seat role\n${card}\n`);
   });
   it('H63: every decision line and the "not shown" count stay, on disk and injected', () => {
-    const full = fullFile();
+    const full = fullFile('auto', false);
+    expect(full.length).toBeGreaterThan(3340);
     const kept = linesOf(full).filter((l) => /^- \[|decision lines not shown/.test(l));
     expect(kept.some((l) => l.includes('not shown'))).toBe(true);
     const disk = withHandoff(full, pathOf(300));
@@ -685,7 +689,8 @@ describe('H61 to H69: nothing leaves the file for the handoff block', () => {
   it('H68: the built SessionStart hook gives the whole file after a compact', () => {
     const home = temp();
     const cwd = temp();
-    const disk = withHandoff(asAuto(fullFile('manual')), pathOf(148));
+    const auto = asAuto(fullFile('manual'));
+    const disk = withHandoff(auto, pathOf(148));
     put(breakpointPath(home, SID)!, disk, Date.now());
     const hook = fileURLToPath(new URL('../../dist/session-start-continuity.mjs', import.meta.url));
     const r = spawnSync(process.execPath, [hook], {
@@ -693,7 +698,9 @@ describe('H61 to H69: nothing leaves the file for the handoff block', () => {
       env: { ...process.env, CCV3_USER_HOME: home, CCV3_IDENTITY_DIR: path.join(home, 'identity'), CLAUDE_PROJECT_DIR: cwd, LANE_CONTEXT_HEADLESS: '' },
     });
     const out = JSON.parse(r.stdout.trim().split('\n').pop()!);
-    expect(out.hookSpecificOutput.additionalContext).toContain(disk);
+    const got: string = out.hookSpecificOutput.additionalContext;
+    for (const line of linesOf(auto)) expect(got).toContain(line);
+    expect(got).toContain(`Read ${pathOf(148)} now`);
   }, 40_000);
   it('H69: the goal is the typed sentence also when five short answers follow it', () => {
     const home = temp();
