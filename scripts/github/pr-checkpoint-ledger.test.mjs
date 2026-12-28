@@ -70,7 +70,8 @@ function setup({ ledger = true, labels = ['risk:high'], paths = FIVE, head = HEA
   writeFileSync(bodyFile, BODY_TEXT);
   const checkpoint = { ...LIVE.checkpoint, autoConfirm: false, ...(ledger === 'omit' ? {} : { ledger }) };
   if (ledger === 'omit') delete checkpoint.ledger;
-  writeFileSync(cfgFile, JSON.stringify({ ...LIVE, deep_enabled: false, greptile: { ...LIVE.greptile, credits_used_manual: null }, coderabbit: { ...LIVE.coderabbit, reviews_7d_manual: null, reviews_7d_manual_date: null }, checkpoint, ...config }));
+  // These rows are about the ledger, so the value of oneTap in the real config does not count here. LP18 to LP28 (pr-checkpoint-land-pick.test.mjs) test the card.
+  writeFileSync(cfgFile, JSON.stringify({ ...LIVE, oneTap: 'shadow', deep_enabled: false, greptile: { ...LIVE.greptile, credits_used_manual: null }, coderabbit: { ...LIVE.coderabbit, reviews_7d_manual: null, reviews_7d_manual_date: null }, checkpoint, ...config }));
   const storeFile = path.join(dir, 'decisions.json');
   process.env.CCV3_DECISIONS_FILE = storeFile;
   // PR_CHECKPOINT_TEST=1 is the test mode of --facts and --config (PR 1 taps, fixture guard). `mode.on = false` drops it and keeps the temp store.

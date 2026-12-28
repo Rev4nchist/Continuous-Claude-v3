@@ -126,7 +126,7 @@ test('7 a listed word id does not go out beside a colon that the code writes', (
   const view = buildHome(sources({
     asks: ok([{ sid8: 'aaaa1111', session: 'lion', project: 'x', text: 'Which one?', recommend: null, sinceMs: NOW, lastSignMs: NOW }]), laneAsks: ok([mark('held', 'aaaa1111'), mark('free', null)]),
     typed: ok([{ id: `todo:${WORD_ID}`, text: 'Look at it.', recommend: null, kind: null, when: null, condition: null, untilMs: null }]), finish: ok([{ id: WORD_ID, question: 'Old one?', recommend: null }]),
-    reminders: ok([{ board: WORD_ID, lane: 'pass', title: 'Renew', dueMs: NOW }]), stalls: ok([{ kind: 'lease-ran-out', subject: WORD_ID, sentence: 'It stands.', certainty: 'sure', sinceMs: NOW }]),
+    reminders: ok([{ board: WORD_ID, lane: 'pass', title: 'Renew', dueMs: NOW }]), stalls: ok([{ kind: 'lease-ran-out', subject: WORD_ID, board: null, sentence: 'It stands.', certainty: 'sure', sinceMs: NOW }]),
   }), (text) => maskString(text, IDS_WITH_WORD).text);
   const items = view.groups.flatMap((group) => group.items);
   expect(items.map(({ id, sentence, opens }) => [id.replace(/^(ask:.*:).*/, '$1hash'), sentence, opens !== null])).toEqual([
@@ -279,7 +279,7 @@ test('15 an answer that is newer than the feed closes no row of a pull request t
 
 test('16 a green pull request that he has answered and that still stands open is a stall', () => {
   // Breaks when pr-green never becomes an item, when it stands beside the merge item, or when its line says that a check failed.
-  const green = (pr: number): HomeStall => ({ kind: 'pr-green', subject: `PR ${pr}`, sentence: 'Ready and not landed.', certainty: 'guessed', sinceMs: NOW - HOUR });
+  const green = (pr: number): HomeStall => ({ kind: 'pr-green', subject: `PR ${pr}`, board: null, sentence: 'Ready and not landed.', certainty: 'guessed', sinceMs: NOW - HOUR });
   const view = buildHome(sources({ pulls: ok([pull(17), pull(18)]), taps: ok([tap()]), stalls: ok([green(17), green(18), green(19)]) }), plain);
   expect(itemsOf(view).map(({ id, section, opens }) => [id, section, opens?.ref])).toEqual([['land:18', 'pulls', '18'], ['stall:pr-green:PR 17', 'pulls', '17']]);
   expect(view.sections.find(({ key }) => key === 'pulls')?.line).toBe('1 ready to merge, 1 stuck');
@@ -293,7 +293,7 @@ test('21 an answer of more than 7 days ago closes nothing while the pull request
   // Breaks when an old answer counts for ever: the store forgets an open offer after 7 days, so nothing says any more that the question was asked again.
   const at = (days: number) => itemsOf(buildHome(sources({
     pulls: ok([pull(17), pull(18)]), typed: ok([typedRow({ id: 'review:18', kind: 'question' })]), taps: ok([tap({ atMs: NOW - days * DAY }), tap({ step: 'review', pr: 18, atMs: NOW - days * DAY })]),
-    stalls: ok([{ kind: 'pr-green', subject: 'PR 17', sentence: 'Ready and not landed.', certainty: 'guessed', sinceMs: NOW - HOUR }]),
+    stalls: ok([{ kind: 'pr-green', subject: 'PR 17', board: null, sentence: 'Ready and not landed.', certainty: 'guessed', sinceMs: NOW - HOUR }]),
   }), plain)).map(({ id }) => id).sort();
   expect([at(6), at(8)]).toEqual([['land:18', 'stall:pr-green:PR 17'], ['land:17', 'land:18', 'review:18']]);
 });

@@ -31,6 +31,7 @@
  *              SKIP line "not run: <step> failed" and the zizmor, osv and pssa advisories do not start. One FAIL does not stop the
  *              gates: a stale GREEN sha that a clean merge of the base made and updateGreen can rewrite (the gates settle it).
  *              A git:behind FAIL still ends the run with --keep-going (a behind head gets no stamp): merge fork/<base> by V7.10 first.
+ *              A CLI run 2 that needs the tap and has none (coderabbit:run2) ends the run too.
  *   --json    print one JSON document, not lines.
  * Steps, one PASS / FAIL / SKIP / NOTE line each: git:branch, git:clean, git:behind, changes, evidence,
  * env (only when something is wrong, see below), gate:<id> (the gates of every surface the diff touches, SURFACES below), coderabbit, git:stable (the last step: HEAD
@@ -1441,6 +1442,7 @@ export const CR_TIMEOUT_MIN_DEFAULT = 30;
 const ALWAYS_STOP_STEPS = {
   'git:behind': (base) => `a head that is behind gets no stamp, also with --keep-going (merge ${base} by V7.10, then run pre-pr again)`,
   'stamp-lock': () => 'a run that cannot void the old stamp writes no new one, also with --keep-going',
+  'coderabbit:run2': () => 'a run 2 with no tap gets no stamp, also with --keep-going',
 };
 /** How often a running review prints a progress line. */
 export const CR_TICK_MS = 60_000;

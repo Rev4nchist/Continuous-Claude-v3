@@ -50,10 +50,12 @@ by `node scripts/settings/capture-active-registrations.mjs` (idempotent; run it 
 hook only in the active file). Two classes of divergence are EXPECTED and never captured:
 
 **Machine-local top-level keys** (active-only, UI/prefs — do not add to repo or template):
-`agentPushNotifEnabled`, `autoCompactEnabled`, `extraKnownMarketplaces`, `model`, `modelSettings`,
-`remoteControlAtStartup`, `skipAutoPermissionPrompt`, `skipWorkflowUsageWarning`,
-`switchModelsOnFlag`, `theme`, `tui`, `voiceEnabled`. The two `skillListing*` keys are NOT local:
-they decide which skills the router sees, so they live in the template (P24).
+`agentPushNotifEnabled`, `autoCompactEnabled`, `autoCompactWindow`, `extraKnownMarketplaces`,
+`idleCompaction`, `model`, `modelSettings`, `precomputeCompactionEnabled`, `remoteControlAtStartup`,
+`skipAutoPermissionPrompt`, `skipWorkflowUsageWarning`, `switchModelsOnFlag`, `theme`, `tui`,
+`voiceEnabled`. The two `skillListing*` keys are NOT local: they decide which skills the router sees,
+so they live in the template (P24). The compact keys are Dave's choice of 2026-12-27 (the engine's
+own compact as a safety net); a new machine sets them by hand.
 Exception: the `modelSettings` entries for `claude-sonnet-5`, `claude-sonnet-5-5` and
 `claude-opus-5-5` (`effortLevel: high`) are policy, not preference, and live in the template (Dave,
 2026-09-30: Sonnet always runs at high; Opus 5.5 added 2026-10-08). Other `modelSettings` entries

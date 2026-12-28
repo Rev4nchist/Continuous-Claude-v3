@@ -91235,6 +91235,14 @@
       "reason": "Malicious code in httpfetch (PyPI) (GHSA-v5mq-w32q-3jmg)",
       "date": "2026-12-26",
       "advisory": "https://github.com/advisories/GHSA-v5mq-w32q-3jmg"
+    },
+    "tg-rizzu-sync": {
+      "blocked_versions": [
+        "0.1.0"
+      ],
+      "reason": "Malicious code in tg-rizzu-sync (PyPI) (GHSA-9fg5-6w64-94mv)",
+      "date": "2026-12-27",
+      "advisory": "https://github.com/advisories/GHSA-9fg5-6w64-94mv"
     }
   },
   "npm": {
@@ -120985,7 +120993,8 @@
     "supunfernando-bail": {
       "blocked_versions": [
         "0.0.27",
-        "0.0.28"
+        "0.0.28",
+        "0.0.30"
       ],
       "reason": "Malicious code in supunfernando-bail (npm) (GHSA-9498-gm39-h39q)",
       "date": "2026-12-27",
@@ -121029,6 +121038,47 @@
       "reason": "Malware in epismo (GHSA-h7vp-6jqg-xxgm)",
       "date": "2026-12-26",
       "advisory": "https://github.com/advisories/GHSA-h7vp-6jqg-xxgm"
+    },
+    "magpie-privacy-jp": {
+      "blocked_versions": [
+        "0.1.0"
+      ],
+      "reason": "Malware in magpie-privacy-jp (GHSA-gp39-w24w-j327)",
+      "date": "2026-12-28",
+      "advisory": "https://github.com/advisories/GHSA-gp39-w24w-j327"
+    },
+    "@shvmkj/shipsy-child-canary": {
+      "blocked_versions": [
+        "1.0.2"
+      ],
+      "reason": "Malicious code in @shvmkj/shipsy-child-canary (npm) (GHSA-g87w-x76r-54vq)",
+      "date": "2026-12-27",
+      "advisory": "https://github.com/advisories/GHSA-g87w-x76r-54vq"
+    },
+    "@usaa-grp-payments-web-experience/bk-aem-tools": {
+      "blocked_versions": [
+        "9.9.10"
+      ],
+      "reason": "Malicious code in @usaa-grp-payments-web-experience/bk-aem-tools (npm) (GHSA-f8v9-c5w5-8f26)",
+      "date": "2026-12-27",
+      "advisory": "https://github.com/advisories/GHSA-f8v9-c5w5-8f26"
+    },
+    "@rixxcodexyz/baileys": {
+      "blocked_versions": [
+        "7.3.2",
+        "7.3.1"
+      ],
+      "reason": "Malicious code in @rixxcodexyz/baileys (npm) (GHSA-fw8j-3rq5-xh67)",
+      "date": "2026-12-27",
+      "advisory": "https://github.com/advisories/GHSA-fw8j-3rq5-xh67"
+    },
+    "@rudyrustam/cobalt": {
+      "blocked_versions": [
+        "6.0.1"
+      ],
+      "reason": "Malware in @rudyrustam/cobalt (GHSA-cqv2-v487-6x6m)",
+      "date": "2026-12-27",
+      "advisory": "https://github.com/advisories/GHSA-cqv2-v487-6x6m"
     }
   }
 }

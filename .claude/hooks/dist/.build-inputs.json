@@ -21,7 +21,7 @@
     "destructive-command-guard.ts": "d50dc17a3bf97e1bf2c8de5cb16c8314446df4a46f032d47842060255aa17f0c",
     "epistemic-reminder.ts": "8f17424db2cfebe548bcca4400512f2565947f2b090fab337495de0ffb4aa311",
     "explore-to-scout.ts": "54d199d3d0d4e069ce4b22fa11d007ba4e955543e186148105b83ed22db3f343",
-    "file-claims.ts": "26abd81b04a04638e3c230cb734f224918241347fd69c88950d549a769c55ecc",
+    "file-claims.ts": "cad1fc974163833ddf2524356df3e2da8a66cb7b752157901b339959daf889b6",
     "git-auto-commit.ts": "8b2b2bd9db1d4febe0ec58074c161001dbf67bbaf84afdcab6c8a613c190202c",
     "git-commit-roadmap.ts": "66e2466a9784743c9001237082e8606236c10c60e1f62cbe8e4477e5833e280d",
     "heartbeat.ts": "dc5f2c41d775e92e00cb8dcb5faa0a4569655ba5ef6cb62d12804c25dec9fae5",
@@ -225,7 +225,7 @@
   },
   "external": {
     ".claude/hooks/src/shared/malicious-packages.json": {
-      "sha256": "a4b27df79cbe67208d305e6e28581d802b9fd99d76a5777b235d484189165b93"
+      "sha256": "a6f16acd1a0c8e659b23888170449df1d2e108b99e9a50b47c4d5ef54972745a"
     },
     ".claude/hooks/src/shell-ast-walk.ps1": {
       "sha256": "e75cb941647a46cc4860057df3662f4b07349abdb30959572b0eb73895aefbbb"
