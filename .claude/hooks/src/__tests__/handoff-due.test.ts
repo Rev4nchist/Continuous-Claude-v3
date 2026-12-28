@@ -13,7 +13,7 @@ import {
   type GateFacts,
 } from '../shared/handoff-due.js';
 import { runDispatcher, type DispatchDeps, type Safety, type BlockRow } from '../pre-compact-dispatcher.js';
-import { breakpointPath, buildBreakpoint, injectionText } from '../shared/breakpoint.js';
+import { breakpointPath, buildBreakpoint, injectionText, parseTranscriptTail } from '../shared/breakpoint.js';
 import { handoffGate, sessionFactsOf } from '../handoff-due-gate.js';
 
 const SID = 'aaaaaaaa-1111-2222-3333-444444444444';
@@ -371,6 +371,29 @@ describe('H15 to H23: the gate with real files', () => {
       expect([out.hookEventName, out.additionalContext.includes('token ')]).toEqual([event, true]);
     }
   }, 30_000);
+  it('H41: the YAML of code gets the lanes of the breakpoint file that this compact wrote', () => {
+    const r = rig();
+    const g = gate(r, { tail: assistant([], { message: { model: 'claude-opus-5-5', usage: { input_tokens: 995_000 } } }) });
+    put(breakpointPath(r.home, SID)!, '# Session breakpoint\n## Lanes held\n- new-lane\n## Resume\nx\n', Date.now());
+    g.after!();
+    const y = fs.readFileSync(path.join(generalDir(r.cwd), fs.readdirSync(generalDir(r.cwd))[0]), 'utf8');
+    expect(y).toMatch(/lanes_context:\r?\n  - "- new-lane"/);
+  });
+  it('H42: a handoff at the top of the checkout counts when the shell is in a subfolder', () => {
+    const r = rig();
+    spawnSync('git', ['init', '-q'], { cwd: r.cwd });
+    const sub = path.join(r.cwd, 'opc');
+    fs.mkdirSync(sub);
+    put(handoffOf(r.cwd), 'goal: x\n', Date.now() + 1000);
+    expect(handoffGate({ session_id: SID, cwd: sub }, { home: r.home, env: ENV, tail: TAIL }).stop).toBe(false);
+  }, 30_000);
+  it('H45: a "too long" error and big tool results both count against a 200k model', () => {
+    const haiku = assistant([], { message: { model: 'claude-haiku-4-5', usage: { input_tokens: 150_000 } } });
+    const tooLong = assistant([], { message: { model: '<synthetic>', usage: { input_tokens: 0 }, content: [{ type: 'text', text: 'Prompt is too long' }] } });
+    const big = line({ type: 'user', message: { content: [{ type: 'tool_result', content: 'word '.repeat(48_000) }] } });
+    expect(gate(rig(), { tail: haiku }).stop).toBe(true);
+    for (const tail of [`${haiku}\n${tooLong}`, `${haiku}\n${big}`]) expect(gate(rig(), { tail }).stop).toBe(false);
+  });
   it('H23: a manual compact clears the mark', async () => {
     let cleared = 0;
     const deps: DispatchDeps = {
@@ -417,5 +440,41 @@ describe('H29 to H37: masking, the budget, the texts and the log', () => {
       runHooks: async () => [], logRow: (row) => { rows.push(row); }, handoffGate: async () => ({ stop: false, first: false, reason: 'tokens' }),
     });
     expect(rows[0].reasons).toEqual(['handoff:tokens', 'no-window']);
+  });
+});
+
+describe('H38 to H44: the second review', () => {
+  it('H38: no safety block after a ceiling, time or tokens pass', async () => {
+    const run = (reason: string) => runDispatcher({ trigger: 'auto', session_id: SID }, {
+      env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '800000' }, now: () => NOW, readContextTokens: () => 10,
+      readSafety: async () => ({ landLock: 'unsafe', runLock: 'unsafe', startWithoutEnd: 'unsafe', pendingTap: 'unsafe', backgroundAgent: 'unsafe' }),
+      runHooks: async () => [], logRow: () => {}, handoffGate: async () => ({ stop: false, first: false, reason }),
+    });
+    for (const reason of ['ceiling', 'time', 'tokens']) expect([reason, (await run(reason)).exitCode]).toEqual([reason, 0]);
+    expect((await run('handoff-there')).exitCode).toBe(2);
+  });
+  it('H39: a mark that cannot be written loses no notice', () => {
+    const home = temp();
+    const mark = path.join(home, '.claude', 'state', 'handoff-due', `${SID}.json`);
+    put(mark, JSON.stringify({ since: NOW, ctx: 1 }));
+    fs.mkdirSync(`${mark}.tmp`);
+    expect(takeNotice(home, SID, NOW)).toBeNull();
+    expect(fs.existsSync(`${mark}.told`)).toBe(false);
+    fs.rmdirSync(`${mark}.tmp`);
+    expect(takeNotice(home, SID, NOW)).toContain('token ');
+  });
+  it('H40: a long text with an apostrophe keeps its words', () => {
+    const y = fallbackYaml({ sessionId: SID, date: '2027-01-01', goal: 'g', now: `I'll repair the parser ${'word '.repeat(1200)}`, done: [], decisions: [], next: [], files: [] });
+    expect(y).toContain("I'll repair the parser");
+  });
+  it('H43: a key across the cut of a typed line is masked', () => {
+    const typed = `${'ab '.repeat(90)}${'0f'.repeat(20)} end`;
+    const tail = JSON.stringify({ type: 'user', origin: { kind: 'human' }, message: { content: typed } });
+    expect(parseTranscriptTail(tail).typed[0].text).not.toContain('0f0f0f');
+  });
+  it('H44: a mark whose notice time is in the future is no mark', () => {
+    const home = temp();
+    put(path.join(home, '.claude', 'state', 'handoff-due', `${SID}.json`), JSON.stringify({ since: NOW - 50 * 60_000, ctx: 1, at: NOW + 3 * 3600_000 }));
+    expect(readDue(home, SID, NOW)).toBeNull();
   });
 });
