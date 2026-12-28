@@ -7340,6 +7340,11 @@ function formsOf(top, cwd, filePath) {
   if (rel && !rel.startsWith("..") && !isAbsolute2(rel)) forms.add(rel);
   return [...forms];
 }
+var foldName = (s) => s.toLowerCase().replace(/ς/g, "\u03C3");
+function mayName(foldedText, filePath) {
+  const name = foldName(filePath).split(/[\\/]/).pop() ?? "";
+  return name === "." || name === ".." || /\s/.test(name) || foldedText.includes(name);
+}
 async function mainShell(input, cmd) {
   const cont = { result: "continue" };
   if (cmd.kind === "unreadable") {
@@ -7362,7 +7367,8 @@ async function mainShell(input, cmd) {
   const sessionId = resolveSessionId(input.session_id);
   claimInTime(input);
   const { claims: allClaims, degraded } = await listBlockingClaims(sessionId, STALE_THRESHOLD_MS);
-  const claims = allClaims.filter((c) => !isIndexRow(c));
+  const folded = foldName(cmd.text);
+  const claims = allClaims.filter((c) => mayName(folded, c.filePath) && !isIndexRow(c));
   if (degraded || claims.length === 0) {
     console.log(JSON.stringify(cont));
     return;
@@ -7371,7 +7377,8 @@ async function mainShell(input, cmd) {
   const topsOf = (project) => {
     let t = tops.get(project);
     if (!t) {
-      t = [.../* @__PURE__ */ new Set([...ctx && ctx.project === project ? [ctx.top] : [], ...listWorktreeTops(project)])];
+      const mine = ctx && ctx.project === project ? [ctx.top, ...FOLDS_CASE2 ? [] : listWorktreeTops(primaryTopOf(ctx.top))] : [];
+      t = [.../* @__PURE__ */ new Set([...mine, ...listWorktreeTops(project)])];
       tops.set(project, t);
     }
     return t;

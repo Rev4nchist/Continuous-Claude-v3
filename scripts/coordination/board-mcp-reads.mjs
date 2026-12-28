@@ -40,7 +40,7 @@ function checked(raw, ids) {
   return value;
 }
 
-function wrap(text, source, author, budget) {
+export function wrap(text, source, author, budget) {
   if (text === null) return null;
   const { limit, ids } = budget;
   // Bound the work even for a multi-megabyte note. Count Unicode code points.
