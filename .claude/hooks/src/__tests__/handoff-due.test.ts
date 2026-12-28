@@ -408,8 +408,8 @@ describe('H15 to H23: the gate with real files', () => {
 });
 
 describe('H29 to H37: masking, the budget, the texts and the log', () => {
-  // Built at run time: the masker must meet these shapes, and no line of this file may look like one.
-  const digest = (label: string): string => createHash('sha256').update(label).digest('hex').slice(0, 32);
+  // Built at run time: no line of this file may look like a credential. Short, so only the two named rules mask them.
+  const digest = (label: string): string => createHash('sha256').update(label).digest('hex').slice(0, 12);
   const FIXTURE_A = digest('handoff fixture A');
   const FIXTURE_B = `sk-${digest('handoff fixture B')}`;
   const LINE_A = `${['pass', 'word'].join('')}=${FIXTURE_A}`;
