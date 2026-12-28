@@ -555,3 +555,74 @@ describe('H53: the limit comes before the handoff', () => {
     expect(handoffVerdict(facts({ fresh: 'x.yaml', limit: 200_000, ctx: 200_000 }))).toMatchObject({ stop: false, reason: 'ceiling' });
   });
 });
+
+describe('H54 to H60: the engine review of 77187e2cd', () => {
+  const rig = () => ({ home: temp(), cwd: temp() });
+  const answer = JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', usage: { input_tokens: 995_000 } } });
+  const typedLine = (content: string) => JSON.stringify({ type: 'user', origin: { kind: 'human' }, message: { content } });
+  const gateFull = (r: { home: string; cwd: string }, typed: string[] = []) =>
+    handoffGate({ session_id: SID, cwd: r.cwd }, { home: r.home, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000' }, tail: [...typed.map(typedLine), answer].join('\n') });
+  const yamlOf = (cwd: string) => {
+    const dir = path.join(cwd, 'thoughts', 'shared', 'handoffs', 'general');
+    return path.join(dir, fs.readdirSync(dir)[0]);
+  };
+  const laneBp = (trigger: 'auto' | 'manual') => buildBreakpoint({
+    sessionId: SID, branch: null, now: new Date(), trigger, lanes: [{ id: 'old-lane', title: '', goal: '', next: '', milestone: '' }], decisions: [], typed: [],
+  });
+
+  it('H54: a full file with a long handoff path keeps the handoff block, the decisions and the whole Resume line', () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({ at: '2027-01-01T09:00:00Z', header: '', question: `Question ${i} ${'q'.repeat(100)}`, answer: 'a'.repeat(100) }));
+    for (const trigger of ['auto', 'manual'] as const) {
+      const full = buildBreakpoint({
+        sessionId: SID, branch: 'b', now: new Date(NOW), trigger, decisions: many,
+        lanes: [{ id: 'the-lane', title: 't'.repeat(100), goal: 'g'.repeat(200), next: 'n'.repeat(200), milestone: '' }],
+        typed: Array.from({ length: 5 }, (_, i) => ({ at: '2027-01-01T09:00:00Z', text: `typed ${i} ${'w'.repeat(50)}` })),
+      });
+      expect(full.length).toBeGreaterThan(3340);
+      const file = `C:/${'d'.repeat(141)}/h.yaml`;
+      const text = injectionText(withHandoff(full, file));
+      expect(text).toContain(`Read ${file} now`);
+      expect(text).toContain('the-lane');
+      for (const line of full.split('\n').filter((l) => /^- \[.*Question/.test(l))) expect(text).toContain(line);
+      expect(text.trimEnd().split('\n').pop()).toBe(full.trimEnd().split('\n').pop());
+    }
+  });
+  it('H55: the goal is the newest typed sentence, not a short answer after it and not an older one', () => {
+    const r = rig();
+    gateFull(r, ['repair the old parser of the notes', 'now make the export keep the dates', 'yes', 'continue']);
+    expect(fs.readFileSync(yamlOf(r.cwd), 'utf8')).toContain('goal: "now make the export keep the dates"');
+  });
+  it('H56: with only short answers the goal is the newest one', () => {
+    const r = rig();
+    gateFull(r, ['yes', 'continue']);
+    expect(fs.readFileSync(yamlOf(r.cwd), 'utf8')).toContain('goal: "continue"');
+  });
+  it('H57: a breakpoint from before this compact gives the YAML no lanes, also when it is one minute old', () => {
+    const r = rig();
+    put(breakpointPath(r.home, SID)!, laneBp('auto'), Date.now() - 60_000);
+    gateFull(r).after!();
+    expect(fs.readFileSync(yamlOf(r.cwd), 'utf8')).not.toContain('old-lane');
+  });
+  it('H58: a kept manual breakpoint gets the trigger and the Resume line of an automatic compact', () => {
+    const r = rig();
+    const bp = put(breakpointPath(r.home, SID)!, laneBp('manual'), Date.now() - 60_000);
+    gateFull(r).after!();
+    const text = fs.readFileSync(bp, 'utf8');
+    expect(text).toContain('| trigger: auto |');
+    expect(text.trimEnd().split('\n').pop()).toBe(laneBp('auto').trimEnd().split('\n').pop());
+    expect(text).toContain('old-lane');
+  });
+  it('H59: a mark that cannot be cleared still gives the reason', () => {
+    const r = rig();
+    fs.mkdirSync(path.join(r.home, '.claude', 'state', 'handoff-due', `${SID}.json.told`), { recursive: true });
+    expect(gateFull(r)).toMatchObject({ stop: false, reason: 'ceiling' });
+  });
+  it('H60: a fault while the lanes are filled keeps the handoff name in the breakpoint', () => {
+    const r = rig();
+    const g = gateFull(r);
+    const bp = put(breakpointPath(r.home, SID)!, laneBp('auto'), Date.now());
+    fs.rmSync(yamlOf(r.cwd));
+    try { g.after!(); } catch { /* the old code throws here */ }
+    expect(fs.readFileSync(bp, 'utf8')).toContain('## Handoff of this session');
+  });
+});
