@@ -16,7 +16,7 @@ import {
 
 // The real functions, with the reads counted.
 vi.mock('fs', async (importOriginal) => {
-  const real = await importOriginal<typeof import('fs')>();
+  const real = (await importOriginal()) as typeof import('fs');
   return { ...real, readFileSync: vi.fn(real.readFileSync) };
 });
 
