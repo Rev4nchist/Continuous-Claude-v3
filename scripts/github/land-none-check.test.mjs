@@ -356,7 +356,7 @@ test('L28: the first land of a listed app, with no config on its main, needs no 
   const r = await live({ config: HTTP_404 });
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /needs no record/);
-  assert.match(r.out, /^WARNING: PR #900: the risk band is not known, because main of rev4nchist\/new-app has no review-router\.config\.json \(so it is before the first land\)\. No bot reviews rev4nchist\/new-app\.$/m);
+  assert.match(r.out, /^WARNING: PR #900: the risk band is not known, because main of rev4nchist\/new-app never had a review-router\.config\.json\. No bot reviews rev4nchist\/new-app\.$/m);
 });
 
 test('L29: a 403, a network error, an unlisted repo, a broken contract and the CCv3 repo still stop when the config cannot be read', async () => {
@@ -377,14 +377,14 @@ test('L29: a 403, a network error, an unlisted repo, a broken contract and the C
 test('L30: the first land of a pull request with review:none stops: with no band the pick cannot be checked', async () => {
   const r = await live({ config: HTTP_404, labels: ['review:none'] });
   assert.equal(r.code, 2, r.out);
-  assert.match(r.out, /before the first land/);
+  assert.match(r.out, /never had a review-router/);
   assert.match(r.out, /remove the label review:none/i);
 });
 
 test('L31: an app whose band is not known gets the warning, whichever bot reviews it and whatever the reason', async () => {
   const greptile = await live({ config: HTTP_404, contracts: contractOf({ ...CONTRACT, reviewers: 'greptile' }) });
   assert.equal(greptile.code, 0, greptile.out);
-  assert.match(greptile.out, /^WARNING: PR #900: the risk band is not known, because .*before the first land\)\.$/m, 'a review bot is asked, so no word about "no bot"');
+  assert.match(greptile.out, /^WARNING: PR #900: the risk band is not known, because .* never had a review-router\.config\.json\.$/m, 'a review bot is asked, so no word about "no bot"');
   const noMatrix = await live({ config: { classes: {} } });
   assert.equal(noMatrix.code, 0, noMatrix.out);
   assert.match(noMatrix.out, /^WARNING: PR #900: the risk band is not known, because the review-router\.config\.json of rev4nchist\/new-app on main gives none\. No bot reviews rev4nchist\/new-app\.$/m);
@@ -402,10 +402,14 @@ test('L33: the warning names each file that raises the band, also one that is no
   const r = await live({ config, files: ['.github/workflows/ci.yml'] });
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /^WARNING: PR #900 is (HIGH|CRITICAL) .*Files that raise it: \.github\/workflows\/ci\.yml$/m);
+  const label = await live({ config, files: ['.github/workflows/ci.yml'], labels: ['risk:high'] });
+  assert.match(label.out, /^WARNING: PR #900 is CRITICAL .*Files that raise it: \.github\/workflows\/ci\.yml, and a data path or the label risk:high$/m, 'the file alone gives HIGH');
+  const only = await live({ config, files: ['README.md'], labels: ['risk:high'] });
+  assert.match(only.out, /^WARNING: PR #900 is CRITICAL .*Files that raise it: none, but a data path or the label risk:high$/m);
   const odd = await live({ config: HTTP_404, base: 'main\u2003all\u2003green' });
   assert.equal(odd.code, 0, odd.out);
   assert.doesNotMatch(odd.out, /green/);
-  assert.match(odd.out, /because the base branch of rev4nchist\/new-app has no/);
+  assert.match(odd.out, /because the base branch of rev4nchist\/new-app never had/);
 });
 
 test('L34: an app that landed before is no first land: a config that was deleted from main, a base that is another branch and a failed read of the commits still stop', async () => {
@@ -418,6 +422,6 @@ test('L34: an app that landed before is no first land: a config that was deleted
   for (const [name, facts] of stops) {
     const r = await live({ config: HTTP_404, ...facts });
     assert.equal(r.code, 2, `${name}: ${r.out}`);
-    assert.doesNotMatch(r.out, /unexpected call|not a function|first land/, name);
+    assert.doesNotMatch(r.out, /unexpected call|not a function|never had/, name);
   }
 });

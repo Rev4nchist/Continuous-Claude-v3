@@ -629,6 +629,7 @@ test('DK4c (control): the other writers still repair a corrupt store (an offer o
 //   a writer gives up on the retry and saves an empty store after all, or says nothing about the refusal        -> D25
 //   a reader takes one failed read for "no tap", so Dave gets a question that he answered already               -> D26
 //   a caller that saw no tap (a failed read, or a tap made since) writes a new question and deletes the tap     -> D27
+//   the hook asks "could it be read?" in a second read, which is good again, so a failed list looks like none    -> D28
 /** Makes the next `times` reads of `file` throw `code`, for this process only. Returns the count of reads that failed and the way back. */
 function failReads(file, times, code) {
   const real = fs.readFileSync;
@@ -706,6 +707,20 @@ test('D27: a new question that names the tap its caller saw never deletes anothe
   assert.equal(d.decisionRecord({ ...triple(), label: 'Keep open' }).ok, true);
   assert.equal(offer(d).ok, true, 'control: the old call');
   assert.equal(d.decisionRead(triple()), null);
+});
+
+test('D28: one read gives the open questions and the reason why there are none', async () => {
+  const file = fresh();
+  const d = await load();
+  assert.deepEqual(d.openOffers(), { offers: [], unreadable: null }, 'no store is no error');
+  offer(d);
+  const reads = failReads(file, 3, 'EBUSY');
+  let busy; let next;
+  try { busy = d.openOffers(); next = d.openOffers(); } finally { reads.back(); }
+  assert.deepEqual([reads.failed, busy], [3, { offers: [], unreadable: 'read' }], 'each of the three tries failed');
+  assert.deepEqual([next.offers.length, next.unreadable], [1, null], 'control: the next read is good');
+  writeFileSync(file, '{"version":1,"offers":{');
+  assert.deepEqual(d.openOffers(), { offers: [], unreadable: 'text' });
 });
 
 test('DU3: the old call shapes work as before: no label, a label only, a changed label', async () => {

@@ -974,12 +974,12 @@ test('PC58: a recommendation with another word, another shape, another commit, a
     assert.deepEqual(rulesIn(r.dir), ['words'], why);
   }
   // The reason says why. What the checks, the tests or a review say, the risk, an approval, a file and another pull request stand on other lines, or nowhere: no agent checks this line.
-  for (const why of ['Low risk, CI is green and the seat approved it.', 'The tests pass.', 'It was reviewed two times.', 'It passed on this commit.', 'I checked each path.', 'Dave wants it.', 'It changes ship-ask.mjs only.', 'See docs/coordination/standard.md for it.', 'It repairs what PR 12 left.', 'It closes #12.']) {
+  for (const why of ['Low risk, CI is green and the seat approved it.', 'The tests pass.', 'It was reviewed two times.', 'It passed on this commit.', 'I checked each path.', 'Dave wants it.', 'It changes ship-ask.mjs only.', 'See docs/coordination/standard.md for it.', 'It repairs what PR 12 left.', 'It closes #12.', 'The gates are passing.', 'Greptile found nothing.', 'I verified each step.', 'Testing shows no fault.', 'Verification is done.']) {
     const r = await saveOn({ recommend: bad({ why }) });
     noCard(r, 1, /the reason may not name a check, a test, a review, a risk, an approval, a person, a file or a pull request/);
     assert.deepEqual(rulesIn(r.dir), ['words'], why);
   }
-  for (const why of ['The change is small, and one step takes it back.', 'It costs money only when you click.', 'Without it you get the same question two times a day.', 'Wait for the answer about the price first.']) {
+  for (const why of ['The change is small, and one step takes it back.', 'It costs money only when you click.', 'Without it you get the same question two times a day.', 'Wait for the answer about the price first.', 'Wait until the red job is repaired.']) {
     const r = await saveOn({ recommend: bad({ why }) });
     assert.equal(r.code, 0, `control, a plain reason: ${why}: ${r.text}`);
   }

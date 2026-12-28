@@ -17,8 +17,10 @@
  *   L12 a tap on a question that was replaced meanwhile records for the new question (counsel T1 of the one-tap switch)
  *   L13 a tap is lost with no word when the store cannot be read (card one-tap-follow-up, point 2)
  *   L14 the same when the store cannot be read from the start, or when the record throws
+ *   L15 the same when the store holds half of a text at the start
+ *   L16 a tap is lost with no word when its question is closed meanwhile (a question for a newer head)
  */
-import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -228,6 +230,21 @@ describe('decision-ledger', () => {
     renameSync(file, `${file}.aside`);
     mkdirSync(file);
     expect(contextOf(handle(payload(landSpec(14), 'Land now (Recommended)')))).toMatch(/^Not recorded: the decision store could not be read\./);
+  });
+
+  it('L15 a store that holds half of a text at the start says that nothing was recorded', () => {
+    offer('land', landKey(15), landSpec(15));
+    writeFileSync(join(dir, 'decisions.json'), '{"version":1,"offers":{');
+    expect(contextOf(handle(payload(landSpec(15), 'Land now (Recommended)')))).toMatch(/^Not recorded: the decision store could not be read\./);
+  });
+
+  it('L16 a question that is closed while the hook reads the lane ids does not take the tap, and the note says so', () => {
+    offer('land', landKey(16), landSpec(16));
+    // A question for a newer head closes the older one of the same step and key.
+    const out = handle(payload(landSpec(16), 'Land now (Recommended)'), () => { offer('land', landKey(16), landSpec(16), 'b'.repeat(40)); return { session: null, lane: null }; });
+    expect(decisionRead(landTriple(16))).toBeNull();
+    expect(decisionRead({ ...landTriple(16), head: 'b'.repeat(40) })).toBeNull();
+    expect(contextOf(out)).toMatch(/^Not recorded: the land question was closed while Dave answered it/);
   });
 
   // Lane app-pr-ready-land (seat ruling 2026-11-30): the step `ready` is the tap for marking an app PR ready (app-ask.mjs ready).
