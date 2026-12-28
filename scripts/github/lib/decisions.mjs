@@ -10,6 +10,7 @@
 // File: one JSON object { version, offers, decisions, misses }, each a map keyed by the triple. Writes run under file-lock.mjs and
 // replace the file by a rename. Reads take no lock and never throw: a missing or corrupt file reads as empty (fail closed: no decision).
 // Corrupt includes a section that is not a plain object (an array, a string, null): the whole store reads as empty and the next write repairs it.
+// A read error is not corrupt: the text may be good. A reader then sees an empty store, and a writer refuses and writes nothing (reason 'unreadable-store').
 // Entries older than a week are dropped at the next write.
 // One exception to "never throw": in a vitest run with no CCV3_DECISIONS_FILE every reader and writer throws on purpose (decisionsPath).
 //
@@ -224,15 +225,40 @@ const isText = (v) => typeof v === 'string' && v !== '';
 
 const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-/** The store, or an empty one when the file is missing, malformed, or has a section (offers, decisions, misses) that is not a plain object. */
-function readStore(file) {
-  try {
-    const s = JSON.parse(readFileSync(file, 'utf8'));
-    if (!isPlain(s)) return empty();
-    const store = { ...empty(), ...s };
-    return [store.offers, store.decisions, store.misses].every(isPlain) ? store : empty();
-  } catch { return empty(); }
+/** A scanner or a backup can hold the file for a moment, and the read then throws EBUSY, EPERM or EACCES. So a read tries three times, and it waits 40 ms and 80 ms between them. */
+const READ_TRIES = 3;
+const READ_WAIT_MS = 40;
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** The text of the store file, null when no file is there. Any other read error is thrown after the last try. */
+function readText(file) {
+  for (let n = 1; ; n += 1) {
+    try { return readFileSync(file, 'utf8'); } catch (err) {
+      if (err?.code === 'ENOENT') return null;
+      if (n >= READ_TRIES) throw err;
+    }
+    sleepSync(READ_WAIT_MS * n);
+  }
 }
+
+/**
+ * What stands in the store file: { store } when it reads well or is not there (a missing store is an empty one), else { bad }, and then the file may hold taps of other PRs.
+ *   bad 'read'   the file is there and no try could read it: its text can be good, so no writer may replace it
+ *   bad 'text'   the text does not parse, or the store or a section (offers, decisions, misses) is not a plain object
+ */
+function storeIn(file) {
+  let text;
+  try { text = readText(file); } catch { return { bad: 'read' }; }
+  if (text === null) return { store: empty() };
+  try {
+    const s = JSON.parse(text);
+    const store = isPlain(s) ? { ...empty(), ...s } : null;
+    return store && [store.offers, store.decisions, store.misses].every(isPlain) ? { store } : { bad: 'text' };
+  } catch { return { bad: 'text' }; }
+}
+
+/** The store for a reader: an empty one when the file is missing, malformed or cannot be read. */
+const readStore = (file) => storeIn(file).store ?? empty();
 
 function writeStore(file, store) {
   const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
@@ -259,37 +285,27 @@ function prune(store, now) {
   }
 }
 
-/**
- * The store for a writer that must not replace what it cannot read. { store } when the file is not there (a missing store is an empty one) or reads
- * well. { unreadable: true } for any other read error (a lock held by a scanner, a folder in its place), text that does not parse, or a store of the
- * wrong shape: such a file may hold taps of other PRs.
- */
-function readStoreStrict(file) {
-  let text;
-  try { text = readFileSync(file, 'utf8'); } catch (err) { return err?.code === 'ENOENT' ? { store: empty() } : { unreadable: true }; }
-  try {
-    const s = JSON.parse(text);
-    if (!isPlain(s)) return { unreadable: true };
-    const store = { ...empty(), ...s };
-    return [store.offers, store.decisions, store.misses].every(isPlain) ? { store } : { unreadable: true };
-  } catch { return { unreadable: true }; }
-}
+/** The refusal of a writer: nothing was written. */
+const refusedStore = (file, bad) => ({
+  ok: false, reason: 'unreadable-store',
+  detail: bad === 'read'
+    ? `the decision store ${file} could not be read (${READ_TRIES} tries), so nothing was written: another program may hold it, try again in a moment. When it stays so, the seat or Dave decides`
+    : `the decision store ${file} exists but cannot be read or parsed: repair the file or move it aside; the seat or Dave decides`,
+});
 
 /**
  * Runs fn(store) under the lock and saves the store. Returns fn's value, or { ok: false, reason: 'lock' }.
- * `strict` (opt-in; every old call is unchanged): a store that exists but cannot be read is refused, nothing is written: { ok: false, reason: 'unreadable-store' }.
- * The other writers keep the design of the header: an unreadable store reads as empty and their write repairs it.
+ * A store that no try could read is refused by every writer, and nothing is written: { ok: false, reason: 'unreadable-store' }. Before 2026-12-27 it read as empty, and the next
+ * write then saved that: every tap of every PR was gone.
+ * `strict` (opt-in): a store whose text is malformed is refused too. The other writers keep the design of the header: such a store reads as empty and their write repairs it.
  */
 function update(fn, { strict = false, lockWaitMs = null } = {}) {
   const file = decisionsPath();
   mkdirSync(path.dirname(file), { recursive: true });
   const locked = withLock(file, lockWaitMs ? { lockWaitMs } : {}, () => {
-    let store;
-    if (strict) {
-      const read = readStoreStrict(file);
-      if (read.unreadable) return { ok: false, reason: 'unreadable-store', detail: `the decision store ${file} exists but cannot be read or parsed: repair the file or move it aside; the seat or Dave decides` };
-      store = read.store;
-    } else store = readStore(file);
+    const read = storeIn(file);
+    if (read.bad === 'read' || (read.bad && strict)) return refusedStore(file, read.bad);
+    const store = read.store ?? empty();
     prune(store, Date.now());
     const out = fn(store);
     writeStore(file, store);
@@ -747,7 +763,7 @@ export function decisionDropCarried({ head, lockWaitMs = null } = {}) {
   const h = String(head).toLowerCase();
   const carriedAt = (store) => Object.keys(store.decisions).filter((id) => id.split('\n')[2] === h && isText(store.decisions[id]?.carriedFrom));
   // Seat review, item A: a drop with nothing to drop must not lock or rewrite the store (every failing pre-pr run calls this, and the store is Dave's live one). An unreadable store still goes on to update(), which refuses it.
-  const peek = readStoreStrict(decisionsPath());
+  const peek = storeIn(decisionsPath());
   if (peek.store && carriedAt(peek.store).length === 0) return { ok: true, dropped: 0 };
   return update((store) => {
     const ids = carriedAt(store);
