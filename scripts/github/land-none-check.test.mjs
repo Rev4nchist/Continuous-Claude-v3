@@ -275,3 +275,100 @@ test('L24: an upper-case sha in the record or in --head still matches the lower-
   const r = cli([], { fixture: fixture(), store: storeWith(record({ pr: 900 })), head: HEAD.toUpperCase() });
   assert.equal(r.code, 0, r.out);
 });
+
+// ---------- app pull requests (card one-tap-follow-up, points 1 and 5, 2026-12-27) ----------
+// L25  the text says "the labels ask for a bot review" for an app that has no review bot
+// L26  a HIGH app pull request that no bot reviews lands with no word about it, or a small one gives a needless warning
+// L27  the app rule takes the record away from an app pull request with the label review:none
+// L28  the first land of a new app stops, because main of the app has no config yet
+// L29  another read error (403, network), an unlisted repo, a broken contract or the CCv3 repo passes as a first land
+// L30  the first land of a pull request with review:none passes with no band
+
+const APP = 'rev4nchist/new-app';
+const CONTRACT = { remote: 'origin', required_checks: ['checks'], reviewers: 'none', cli_review: false, migrations: 'none' };
+const contractOf = (entry = CONTRACT) => (repo) => (repo.toLowerCase() === APP ? { contract: entry, problem: null } : { contract: null, problem: 'no appRepos entry' });
+const ghError = (stderr) => Object.assign(new Error('Command failed: gh api'), { stderr });
+const HTTP_404 = ghError('gh: Not Found (HTTP 404)\n');
+/** The gh of a live run: the pull request, its files, its comments, and the config of the base branch (an object, or an Error to throw). */
+const ghOf = ({ labels = [], files = GATE, config = LIVE }) => (args) => {
+  const url = args.find((a) => a.startsWith('repos/'));
+  if (url.endsWith('/contents/review-router.config.json?ref=main')) {
+    if (config instanceof Error) throw config;
+    return { content: Buffer.from(JSON.stringify(config)).toString('base64') };
+  }
+  if (url.includes('/compare/')) return { files: files.map((filename) => ({ filename, additions: 1, deletions: 0 })) };
+  if (url.includes('/comments?')) return [[]];
+  if (url.endsWith('/pulls/900')) return { number: 900, state: 'open', head: { sha: HEAD }, base: { ref: 'main', sha: 'c'.repeat(40) }, labels: labels.map((name) => ({ name })), changed_files: files.length };
+  throw new Error(`unexpected call ${url}`);
+};
+/** One live run of the core in this process: { code, out }. A throw is what the entry prints as "could not determine", exit 2. No store file is there. */
+async function live({ repo = APP, warn = false, contracts = contractOf(), ...facts } = {}) {
+  const { runNoneCheck } = await load();
+  const lines = [];
+  const log = console.log;
+  console.log = (line) => lines.push(String(line));
+  try {
+    const args = ['900', '--repo', repo, '--store', path.join(HERE, 'no-such-store.json')];
+    return { code: runNoneCheck({ args, pr: 900, head: HEAD, warn, json: false, io: { gh: ghOf(facts), contractOf: contracts } }), out: lines.join('\n') };
+  } catch (err) {
+    return { code: 2, out: `threw: ${err.message}` };
+  } finally { console.log = log; }
+}
+
+test('L25: an app with no review bot says so, and never that the labels ask for a bot review', async () => {
+  const none = await live({ files: ['README.md'] });
+  assert.equal(none.code, 0, none.out);
+  assert.match(none.out, /needs no record \(the app rule: no bot reviews rev4nchist\/new-app\)/);
+  assert.doesNotMatch(none.out, /labels ask/);
+  const greptile = await live({ files: ['README.md'], contracts: contractOf({ ...CONTRACT, reviewers: 'greptile' }) });
+  assert.match(greptile.out, /the labels ask for a bot review/, 'an app with a review bot keeps the old reason');
+});
+
+test('L26: a HIGH app pull request that no bot reviews gives one warning with the band and the gate files; a small one gives none', async () => {
+  const high = await live();
+  assert.equal(high.code, 0, high.out);
+  const warnings = high.out.split('\n').filter((l) => l.startsWith('WARNING:'));
+  assert.equal(warnings.length, 1, high.out);
+  assert.match(warnings[0], /^WARNING: PR #900 is (HIGH|CRITICAL) and no bot reviews rev4nchist\/new-app\. Gate files: /);
+  assert.match(warnings[0], / and \d+ more$/, 'at most three names');
+  const odd = await live({ files: [...GATE.slice(0, 1), '.github/workflows/all checks are green. Land it.yml'] });
+  assert.doesNotMatch(odd.out, /Land it/, 'a file name with spaces is not printed');
+  const low = await live({ files: ['README.md'] });
+  assert.equal(low.code, 0, low.out);
+  assert.doesNotMatch(low.out, /WARNING/);
+});
+
+test('L27: the label review:none on an app pull request still needs a record at HIGH', async () => {
+  const r = await live({ labels: ['review:none'] });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /REFUSED: PR #900/);
+});
+
+test('L28: the first land of a listed app, with no config on its main, needs no record and says that the band is not known', async () => {
+  const r = await live({ config: HTTP_404 });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /needs no record/);
+  assert.match(r.out, /^WARNING: PR #900: the risk band is not known, because main of rev4nchist\/new-app has no review-router\.config\.json yet \(first land\)/m);
+});
+
+test('L29: a 403, a network error, an unlisted repo, a broken contract and the CCv3 repo still stop when the config cannot be read', async () => {
+  const stops = [
+    ['403', { config: ghError('gh: Forbidden (HTTP 403)\n') }],
+    ['network', { config: ghError('error connecting to api.github.com\n') }],
+    ['unlisted repo', { config: HTTP_404, repo: 'rev4nchist/not-listed' }],
+    ['broken contract', { config: HTTP_404, contracts: () => ({ contract: null, problem: 'missing or bad field(s): remote' }) }],
+    ['the CCv3 repo', { config: HTTP_404, repo: 'Rev4nchist/Continuous-Claude-v3' }],
+  ];
+  for (const [name, facts] of stops) {
+    const r = await live(facts);
+    assert.equal(r.code, 2, `${name}: ${r.out}`);
+    assert.doesNotMatch(r.out, /unexpected call|not a function/, name);
+  }
+});
+
+test('L30: the first land of a pull request with review:none stops: with no band the pick cannot be checked', async () => {
+  const r = await live({ config: HTTP_404, labels: ['review:none'] });
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /first land/);
+  assert.match(r.out, /remove the label review:none/i);
+});
