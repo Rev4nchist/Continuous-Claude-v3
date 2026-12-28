@@ -242,23 +242,23 @@ function readText(file) {
 }
 
 /**
- * What stands in the store file: { store } when it reads well or is not there (a missing store is an empty one), else { bad }, and then the file may hold taps of other PRs.
- *   bad 'read'   the file is there and no try could read it: its text can be good, so no writer may replace it
- *   bad 'text'   the text does not parse, or the store or a section (offers, decisions, misses) is not a plain object
+ * What stands in the store file: { store } when it reads well or is not there (a missing store is an empty one), else { unreadable }, and then the file may hold taps of other PRs.
+ *   unreadable 'read'   the file is there and no try could read it: its text can be good, so no writer may replace it
+ *   unreadable 'text'   the text does not parse, or the store or a section (offers, decisions, misses) is not a plain object
  */
-function storeIn(file) {
+function readStoreStrict(file) {
   let text;
-  try { text = readText(file); } catch { return { bad: 'read' }; }
+  try { text = readText(file); } catch { return { unreadable: 'read' }; }
   if (text === null) return { store: empty() };
   try {
     const s = JSON.parse(text);
     const store = isPlain(s) ? { ...empty(), ...s } : null;
-    return store && [store.offers, store.decisions, store.misses].every(isPlain) ? { store } : { bad: 'text' };
-  } catch { return { bad: 'text' }; }
+    return store && [store.offers, store.decisions, store.misses].every(isPlain) ? { store } : { unreadable: 'text' };
+  } catch { return { unreadable: 'text' }; }
 }
 
 /** The store for a reader: an empty one when the file is missing, malformed or cannot be read. */
-const readStore = (file) => storeIn(file).store ?? empty();
+const readStore = (file) => readStoreStrict(file).store ?? empty();
 
 function writeStore(file, store) {
   const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
@@ -286,9 +286,9 @@ function prune(store, now) {
 }
 
 /** The refusal of a writer: nothing was written. */
-const refusedStore = (file, bad) => ({
+const refusedStore = (file, why) => ({
   ok: false, reason: 'unreadable-store',
-  detail: bad === 'read'
+  detail: why === 'read'
     ? `the decision store ${file} could not be read (${READ_TRIES} tries), so nothing was written: another program may hold it, try again in a moment. When it stays so, the seat or Dave decides`
     : `the decision store ${file} exists but cannot be read or parsed: repair the file or move it aside; the seat or Dave decides`,
 });
@@ -303,8 +303,8 @@ function update(fn, { strict = false, lockWaitMs = null } = {}) {
   const file = decisionsPath();
   mkdirSync(path.dirname(file), { recursive: true });
   const locked = withLock(file, lockWaitMs ? { lockWaitMs } : {}, () => {
-    const read = storeIn(file);
-    if (read.bad === 'read' || (read.bad && strict)) return refusedStore(file, read.bad);
+    const read = readStoreStrict(file);
+    if (read.unreadable === 'read' || (read.unreadable && strict)) return refusedStore(file, read.unreadable);
     const store = read.store ?? empty();
     prune(store, Date.now());
     const out = fn(store);
@@ -763,7 +763,7 @@ export function decisionDropCarried({ head, lockWaitMs = null } = {}) {
   const h = String(head).toLowerCase();
   const carriedAt = (store) => Object.keys(store.decisions).filter((id) => id.split('\n')[2] === h && isText(store.decisions[id]?.carriedFrom));
   // Seat review, item A: a drop with nothing to drop must not lock or rewrite the store (every failing pre-pr run calls this, and the store is Dave's live one). An unreadable store still goes on to update(), which refuses it.
-  const peek = storeIn(decisionsPath());
+  const peek = readStoreStrict(decisionsPath());
   if (peek.store && carriedAt(peek.store).length === 0) return { ok: true, dropped: 0 };
   return update((store) => {
     const ids = carriedAt(store);
