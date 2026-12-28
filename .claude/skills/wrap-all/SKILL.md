@@ -41,7 +41,7 @@ A session that is not the seat stops here.
 3. Each session rewrites its lane note with `WAITS ON` and `NEXT`, writes its Notion handoff (`/create_handoff`) and replies `HANDOFF DONE <lane> <head> <Notion url>`. Counts go in words in a handoff, because the listed-id scan reads plain numbers.
 4. The seat tracks the replies. It rechecks any land in flight (merged on GitHub, sha on `main`, sync cursor).
 5. A FleetOps refresh or other lock in progress ends cleanly. The seat checks `publish.lock` in the table and waits for it to be free.
-6. The seat writes its own handoff last. It names the seat timer (cron, minute and prompt) so a new seat session can re-create it. The seat re-creates nothing for other sessions.
+6. The seat writes `DUTY: OFF` in line 1 of `.claudedocs/coordination/duty-now.md`, with the time. It runs `CronList` and deletes every repeating seat timer. Then it writes its own handoff last, with the line "read duty-now.md first, OFF means no timer". The handoff names each one-shot that `duty-now.md` names. The seat re-creates nothing for other sessions.
 7. The seat gives Dave one table: session, stop point, handoff link.
 
 ## Failures this skill stops
