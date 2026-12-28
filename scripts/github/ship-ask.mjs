@@ -409,7 +409,7 @@ const holdsFirst = (d) => d.card.row?.hold !== false || !['LOW', 'MID', 'ELEVATE
 /** land. With `card` ({ text, tree, row }, lib/live-card.mjs) the card text stands in place of the description lines. data: { pr, head, ready, reasons, mergeable, unresolved, pathway, by, summary, band, suggestions }. summary is { problem, change, youWillSee, impact, notIncluded } of the pre-pr summary that binds to this exact head and branch, or null (the NO_SUMMARY line). band is the bandOf result for the PR files, or null. suggestions is suggestionsOf of the stamp, or null. */
 export function landSpec(d) {
   const state = d.ready ? 'READY' : 'NOT READY';
-  const review = d.pathway ? `review ${d.pathway}${d.by ? `, recorded by ${d.by}` : ''}` : 'no review recorded';
+  const review = d.noBot ? 'no bot reviews this repo' : d.pathway ? `review ${d.pathway}${d.by ? `, recorded by ${d.by}` : ''}` : 'no review recorded';
   // The description first, then the machine facts on one line that starts with "State:", then one last line: every blocker (never cut) or the suggestions. At most 7 lines.
   const blockers = [].concat(d.reasons ?? []).map(plainOf).filter(Boolean);
   const lines = [
@@ -938,6 +938,8 @@ export function gatherLand({ pr, repo }, env = process.env, { config = mainConfi
   // The record holds a head and no repo (written by pr-checkpoint for a CCv3 PR). It speaks for the CCv3 target only: the same head can stand in an app repo too.
   const mine = repoName === DEFAULT_REPO && record && String(record.head).toLowerCase() === String(s.head).toLowerCase() ? record : null;
   const label = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).find((n) => String(n).startsWith('review:'));
+  // The contract of an app can say that no bot reviews it. READY then reads no label, so the question names none (card one-tap-follow-up, aegis M2 of PR 1219).
+  const noBot = repoName !== DEFAULT_REPO && s.routing?.source === 'app-config';
   // Card high-pick-land-when-ready: a review pick "No review, land when READY" left a land decision at this head (CCv3 only). The Land question has nothing to add.
   // A pick whose card does not hold any more is no pick: the land step refuses it and sends the model here, so the question must come back.
   const pick = repoName === DEFAULT_REPO ? decisionRowRead({ step: 'land', key: decisionKey({ pr }), head: s.head }) : null;
@@ -948,7 +950,7 @@ export function gatherLand({ pr, repo }, env = process.env, { config = mainConfi
   const suggestions = repoName === DEFAULT_REPO ? readSuggestionsFor(s.head, s.branch) : null;
   // After a review pick, and for a draft, planOf asks no Land question: then no card is read and Dave has nothing to hear about one.
   const card = repoName === DEFAULT_REPO && !pickLand && s.isDraft !== true ? cardForQuestion({ config, pr: Number(pr), head: s.head, band: band?.band, titleNow, say: (line) => console.error(`ship-ask: tell Dave before the question: ${line}`) }) : null;
-  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, ...summaryOf(s.head, s.branch), band, suggestions, pickLand, ...(card ? { card } : {}), ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
+  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: noBot ? null : mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, ...(noBot ? { noBot } : {}), ...summaryOf(s.head, s.branch), band, suggestions, pickLand, ...(card ? { card } : {}), ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
 }
 
 function readJson(file) {
