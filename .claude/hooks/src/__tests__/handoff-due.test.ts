@@ -549,3 +549,9 @@ describe('H48 to H52: the notice through periodic-extract, and two faults of the
     expect(fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), 'utf8')).not.toContain('old-lane');
   });
 });
+
+describe('H53: the limit comes before the handoff', () => {
+  it('near the model limit the reason is the ceiling, also with a fresh handoff, so no safety block follows', () => {
+    expect(handoffVerdict(facts({ fresh: 'x.yaml', limit: 200_000, ctx: 200_000 }))).toMatchObject({ stop: false, reason: 'ceiling' });
+  });
+});
