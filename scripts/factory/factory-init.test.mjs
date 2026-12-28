@@ -151,6 +151,7 @@ test('FI-P1: the printed pull request steps hold one question, the Land question
   assert.ok(at(/ship-ask\.mjs land/) < at(/gh pr ready <N> -R rev4nchist\/scratch-app/), 'the Land question stands before the ready step');
   assert.ok(at(/gh pr ready/) < at(/land-pr\.ps1 -Pr <N> -Repo Rev4nchist\/Scratch-App .*-Remote origin -NoSync/i), 'the land script is the last step');
   assert.doesNotMatch(steps.join('\n'), /app-ask\.mjs (?:open-pr|ready|merge)/, 'no second question');
+  assert.match(steps[at(/land-pr\.ps1/)], /-RepoPath '[^']+' -Remote/, 'a folder with a space still lands');
   const out = cli(['--repo', dir, '--name', 'Rev4nchist/Scratch-App']).stdout;
   for (const s of steps) assert.ok(out.includes(s), s);
   for (const wr of plan.writes) assert.ok(!wr.content.includes('ship-ask.mjs'), `${wr.path}: the steps are printed, never written into the app`);

@@ -13,6 +13,7 @@
 //   LD9 the refusal text tells Dave to type a command            (no "/pathway <", no "/slot pay")
 //   LD10 bad usage exits 0                                       (exit 2)
 //   LD14 a tap on a card lands when the card is gone, changed or unreadable, or named by a short hash: a fallback to "no card" (check must exit 1)
+//   LD16 the refusal for an app PR names a command that asks about the CCv3 PR of that number                                    (full path and --repo)
 //   LD15 the card is searched by head, so a tap that a carry moved to a new head is refused                                      (check must exit 0)
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -89,6 +90,17 @@ describe('land-decision', () => {
     const r = check(7);
     assert.equal(r.status, 1);
     assert.match(r.stdout, /ship-ask\.mjs land --pr 7/);
+  });
+
+  it('LD16 the refusal for an app PR names the full script path and the repo; the CCv3 text stays', () => {
+    const app = run(['check', '7', '--repo', 'Acme/App-One', '--head', HEAD]);
+    assert.equal(app.status, 1);
+    assert.match(app.stdout, /node '[^']+\/scripts\/github\/ship-ask\.mjs' land --pr 7 --repo acme\/app-one --json/);
+    assert.match(check(7).stdout, /run node scripts\/github\/ship-ask\.mjs land --pr 7 --json and pass/);
+    const odd = run(['check', '7', '--repo', 'acme/app; echo x', '--head', HEAD]);
+    assert.equal(odd.status, 1);
+    assert.match(odd.stdout, /--repo <owner\/repo> --json/);
+    assert.doesNotMatch(odd.stdout, /echo x/);
   });
 
   it('LD2 refuses Keep open, Return to draft and any other label', async () => {

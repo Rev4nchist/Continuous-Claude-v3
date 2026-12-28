@@ -1143,6 +1143,24 @@ test('LDR3: --drop-taps --repo drops the app taps only', () => {
   assert.notEqual(D.decisionRead(review()), null, 'CCv3 tap stays');
 });
 
+// Card app-one-click: the Land click of an app also marks a draft ready, so it must not outlive a return to draft. A Land-screen click of CCv3 marks nothing ready and stays (LP12).
+test('LDR5: --drop-taps --repo drops the Land click of the app at every head, and no Land click of CCv3 or of another PR', () => {
+  const t = setup();
+  const spec = { header: 'h', question: 'q', options: [{ label: 'Land when READY' }, { label: 'Keep open' }] };
+  const land = (key, head = HEAD) => ({ step: 'land', key, head });
+  const gone = [land(`${APP}#${PR}`), land(`${APP}#${PR}`, OLD)];
+  const kept = [land(KEY), land(`${APP}#${PR}0`)];
+  for (const triple of [...gone, ...kept]) {
+    assert.equal(D.offerWrite({ ...triple, spec, tree: null, cwd: '/x' }).ok, true);
+    tap(triple, 'Land when READY');
+  }
+  const r = t.drop(['--pr', String(PR), '--repo', APP]);
+  assert.equal(r.status, 0, `${r.stdout} ${r.stderr}`);
+  for (const triple of gone) assert.equal(D.decisionRead(triple), null, `dropped: ${triple.key} ${triple.head.slice(0, 7)}`);
+  assert.equal(t.drop().status, 0, 'the drop of the CCv3 PR of the same number');
+  for (const triple of kept) assert.equal(D.decisionRead(triple)?.label, 'Land when READY', `stays: ${triple.key}`);
+});
+
 test('LDR4: the paid yes of an app PR reads the head of the app repo', async () => {
   const { paidYesCheck } = await import('./pr-checkpoint.mjs');
   const seen = [];

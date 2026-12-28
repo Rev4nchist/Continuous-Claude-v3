@@ -17,6 +17,7 @@
  *   L1  the Land tap does not allow the ready step, or is used up by it                    -> no land read; decisionUse on the land row
  *   L2  another answer, another PR, another repo or an older yes allows it                 -> any land row counts; skip the open questions or the ready answers
  *   L3  one tap covers two ready calls, or a subagent                                      -> return the allow before those tests
+ *   L4  the ready deny sends a dev to a second click where one click covers both           -> drop the Land question from that text
  *   D1  the contract reader of the gate and appContractOf of review-status.mjs differ      -> change one of the two
  */
 import { createHash } from 'node:crypto';
@@ -76,6 +77,8 @@ interface World {
   remotes?: Record<string, string>;
   pushUrl?: string;
   files?: Record<string, string>;
+  /** Files that are there and cannot be read (another program holds them). */
+  held?: string[];
   /** The folder is a CCv3 checkout, and every file of the stamp is there too. */
   ccv3?: boolean;
   registry?: object[];
@@ -130,6 +133,7 @@ function deps(w: World = {}): Deps {
     // No GO row: an app needs none. The CCv3 rows of this file read the check that comes before it (the stamp).
     goRows: () => [],
     readFile: (p) => files[slash(p)] ?? null,
+    fileExists: (p: string) => (files[slash(p)] ?? null) !== null || (w.held ?? []).includes(slash(p)),
     git: (cwd, args) => answer(w, slash(cwd), args.join(' ')),
     tapScope: { registry: () => readRegistry({ path: '/reg.json', deps: { readFile: () => registry, realpath: (p) => p } }), realpath: (p) => p, readFile: gitFile },
   } as Deps;
@@ -195,6 +199,7 @@ describe('O2 a stamp that proves nothing keeps the tap', () => {
     ['a time with no zone', { stamp: { at: '2026-12-27T17:59:00' } }],
     ['another body', { stamp: { body_sha256: 'f'.repeat(64) } }],
     ['a newer void marker', { files: marker(NOW) }],
+    ['a void marker that is there and cannot be read', { held: ['/work/app/.claude/cache/pre-pr/stamp.json.void'] }],
     ['a failed row', { stamp: { results: [...APP_ROWS, { step: 'gate:gate-2', status: 'FAIL', detail: 'x' }] } }],
     ['no row of an app gate', { stamp: { results: without('gate:tests') } }],
     ['an app gate that did not run', { stamp: { results: withStatus('gate:tests', 'SKIP') } }],
@@ -327,6 +332,16 @@ describe('O9 the deny says what is missing', () => {
     expect(reasonOf(bash(CREATE), { appRepos: {} })).not.toContain('No-tap form');
     expect(reasonOf(bash('gh pr create --draft --head feat/x --base main --title t --body-file b.md'))).not.toContain('No-tap form');
   });
+  it('gives no no-tap form for a draft into another base: that form opens a draft into main', () => {
+    const text = reasonOf(bash(CREATE.replace('base=main', 'base=dev')));
+    expect(text).toContain('into dev');
+    expect(text).not.toContain('No-tap form');
+  });
+  it('names the summary file, so that a run whose summary is only a note is not repeated for nothing', () => {
+    const text = reasonOf(bash(CREATE), { stamp: { summary_ok: false, results: withStatus('summary', 'NOTE') } });
+    expect(text).toContain('No-tap form: pre-pr stamp did not pass. ');
+    expect(text).toContain('.claude/cache/pre-pr/summary.md');
+  });
   it('control: a tool write of the app stamp is refused', () => {
     expect(patternOf({ tool_name: 'Write', tool_input: { file_path: '/work/app/.claude/cache/pre-pr/stamp.json' }, cwd: '/work/app' })).toBe('store-write');
   });
@@ -454,6 +469,22 @@ describe('L3 the old limits of the ready step stay', () => {
     tap('ready', 'acme/app#7', HEAD, 'Mark ready for review');
     expect(patternOf(bash(READY))).toBe('allow');
     expect(patternOf(bash(READY))).toBe('ready');
+  });
+});
+
+describe('L4 the ready deny names the one click first', () => {
+  const LAND = "node '/home/tester/continuous-claude/scripts/github/ship-ask.mjs' land --pr 7 --repo acme/app --json";
+  it('names the Land question before the ready question, with full paths', () => {
+    const text = reasonOf(bash(READY));
+    expect(text).toContain(LAND);
+    expect(text).toContain("app-ask.mjs' ready --pr 7");
+    expect(text.indexOf(LAND)).toBeLessThan(text.indexOf('app-ask.mjs'));
+  });
+  it('an app with no contract keeps the ready question alone: the Land question refuses it', () => {
+    for (const appRepos of [{}, null]) {
+      expect(patternOf(bash(READY), { appRepos })).toBe('ready');
+      expect(reasonOf(bash(READY), { appRepos })).not.toContain('ship-ask');
+    }
   });
 });
 
