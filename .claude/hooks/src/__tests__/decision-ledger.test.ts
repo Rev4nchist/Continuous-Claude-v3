@@ -16,6 +16,7 @@
  *   L11 a question with the offer's header but other options (a forged spec) records
  *   L12 a tap on a question that was replaced meanwhile records for the new question (counsel T1 of the one-tap switch)
  *   L13 a tap is lost with no word when the store cannot be read (card one-tap-follow-up, point 2)
+ *   L14 the same when the store cannot be read from the start, or when the record throws
  */
 import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -216,6 +217,17 @@ describe('decision-ledger', () => {
     // A folder in the place of the file: every read throws, and the error is not "no such file".
     const out = handle(payload(landSpec(13), 'Land now (Recommended)'), () => { renameSync(file, `${file}.aside`); mkdirSync(file); return { session: null, lane: null }; });
     expect(contextOf(out)).toMatch(/^Not recorded: the decision store was busy\. Ask the same question again\./);
+  });
+
+  it('L14 a store that cannot be read at the start, and a record that throws, say that nothing was recorded; a question with no store says nothing', () => {
+    const file = join(dir, 'decisions.json');
+    expect(contextOf(handle(payload(landSpec(14), 'Land now (Recommended)')))).toBe('');
+    offer('land', landKey(14), landSpec(14));
+    const threw = handle(payload(landSpec(14), 'Land now (Recommended)'), () => { throw new Error('disk full'); });
+    expect(contextOf(threw)).toMatch(/^Not recorded: .*disk full.*Ask the same question again\./);
+    renameSync(file, `${file}.aside`);
+    mkdirSync(file);
+    expect(contextOf(handle(payload(landSpec(14), 'Land now (Recommended)')))).toMatch(/^Not recorded: the decision store could not be read\./);
   });
 
   // Lane app-pr-ready-land (seat ruling 2026-11-30): the step `ready` is the tap for marking an app PR ready (app-ask.mjs ready).

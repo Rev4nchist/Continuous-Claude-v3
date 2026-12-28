@@ -628,6 +628,7 @@ test('DK4c (control): the other writers still repair a corrupt store (an offer o
 //   a writer takes one failed read for an empty store and saves that: the taps of every other PR are gone      -> D24
 //   a writer gives up on the retry and saves an empty store after all, or says nothing about the refusal        -> D25
 //   a reader takes one failed read for "no tap", so Dave gets a question that he answered already               -> D26
+//   a caller that saw no tap (a failed read, or a tap made since) writes a new question and deletes the tap     -> D27
 /** Makes the next `times` reads of `file` throw `code`, for this process only. Returns the count of reads that failed and the way back. */
 function failReads(file, times, code) {
   const real = fs.readFileSync;
@@ -686,6 +687,25 @@ test('D26: a reader whose first read fails tries again and finds the tap; when e
     assert.deepEqual(d.offerList(), []);
   } finally { reads.back(); }
   assert.ok(reads.failed <= 6, `two readers try at most three times each, and they tried ${reads.failed} times`);
+});
+
+test('D27: a new question that names the tap its caller saw never deletes another tap; a call that names none replaces the tap as before', async () => {
+  const file = fresh();
+  const d = await load();
+  offer(d);
+  assert.equal(d.decisionRecord({ ...triple(), label: 'Keep open' }).ok, true);
+  const tap = d.decisionRead(triple());
+  const before = readFileSync(file, 'utf8');
+  for (const seen of [null, { label: tap.label, at: '2026-01-01T00:00:00.000Z' }, { label: 'Land now (Recommended)', at: tap.at }]) {
+    assert.deepEqual(offer(d, { seen }), { ok: false, reason: 'tap-changed' }, JSON.stringify(seen));
+    assert.equal(readFileSync(file, 'utf8'), before, 'the tap and its closed question stay');
+  }
+  assert.equal(offer(d, { seen: tap }).ok, true, 'the caller judged this tap');
+  assert.equal(d.decisionRead(triple()), null);
+  assert.equal(offer(d, { seen: null }).ok, true, 'no tap was seen and none is there');
+  assert.equal(d.decisionRecord({ ...triple(), label: 'Keep open' }).ok, true);
+  assert.equal(offer(d).ok, true, 'control: the old call');
+  assert.equal(d.decisionRead(triple()), null);
 });
 
 test('DU3: the old call shapes work as before: no label, a label only, a changed label', async () => {

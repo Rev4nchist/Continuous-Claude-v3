@@ -666,7 +666,7 @@ test('PC35: a wrong title of the builder has its own count beside the pass: it d
 // it still shows; PC51 the prompts ask for another answer than the script takes; PC55 an old checkout makes a card with an old band rule; PC53 the words about refused versions make a good card too long.
 // The recommendation line (Dave's click of 2026-12-27, 20:28): PC56 the line is not on a card with no Recommended option, or nobody sees whose words it holds; PC57 such a card is saved
 // without it, or a card with a Recommended option takes one; PC58 its reason carries a claim that only code may make, another commit, a listed id or a long text; PC59 a title or an agent
-// line poses as it; PC60 the procedure names another form than save takes.
+// line poses as it; PC60 the procedure names another form than save takes. PC61 the rules come from main as it was before the fetch.
 
 const TITLE = { wrong: 0, unsure: 0, title: 'ship-ask says why it asks', note: 'none' };
 /** What the builder recommends on a card with no Recommended option. */
@@ -744,20 +744,20 @@ test('PC39: the caller has no way to add a word or to try in another folder: ano
   noCard(await run(['judge', 'x.txt', '--verdict', textFile({ wrong: 0, wrongTitle: 0, doubts: 0, note: 'none' })], { oneTap: 'on' }), 3, /^pr-card: judge does not run with "on"/);
 });
 
-test('PC40: a card over 1600 characters is refused, never cut', async () => {
-  const long = 'x'.repeat(1700);
+test('PC40: a card over 1800 characters is refused, never cut', async () => {
+  const long = 'x'.repeat(1900);
   const r = await saveOn({ title: { ...TITLE, title: long }, gh: { pull: { title: long } } });
-  noCard(r, 1, /the limit is 1540: it was not saved and not cut/);
+  noCard(r, 1, /the limit is 1740: it was not saved and not cut/);
   assert.deepEqual(rulesIn(r.dir), ['long']);
 });
 
-test('PC53: the words about refused versions never make a good card too long: the longest card that can be saved can also be saved after a refusal, and its text stays inside 1600 characters', async () => {
+test('PC53: the words about refused versions never make a good card too long: the longest card that can be saved can also be saved after a refusal, and its text stays inside 1800 characters', async () => {
   const lengthOf = async (dir) => [...(await liveCard(dir)).text].length;
   const saveTitle = (dir, title, over = {}) => saveOn({ dir, title: { ...TITLE, title, ...over }, gh: { pull: { title } } });
   const small = await saveTitle(undefined, 'x');
   assert.equal(small.code, 0, small.text);
   const base = await lengthOf(small.dir) - 1;
-  const good = 1600 - base;
+  const good = 1800 - base;
   /** The longest title that gives a card, found from above. */
   let long = '';
   for (let n = good; n > good - 120 && long === ''; n -= 1) if ((await saveTitle(undefined, 'x'.repeat(n))).code === 0) long = 'x'.repeat(n);
@@ -767,7 +767,7 @@ test('PC53: the words about refused versions never make a good card too long: th
   const again = await saveTitle(dir, long);
   assert.equal(again.code, 0, again.text);
   assert.match((await liveCard(dir)).text, /; 12 earlier versions of this card were refused\.\n/);
-  assert.ok(await lengthOf(dir) <= 1600, `${await lengthOf(dir)} characters`);
+  assert.ok(await lengthOf(dir) <= 1800, `${await lengthOf(dir)} characters`);
 });
 
 test('PC54: the time of a live card and of a refusal comes from the caller of the command, so the order of two saves can be tested', async () => {
@@ -898,9 +898,32 @@ test('PC55: a checkout whose band code or card code is not the one of main gives
   assert.deepEqual(namesIn(saved.dir), [], 'an old checkout is no refusal of the card, so the card before it still shows');
   const facts = await run(['facts', '42'], { oneTap: 'on', dir: null, codeProblem });
   assert.deepEqual([facts.code, why.test(facts.text)], [2, true], facts.text);
-  for (const file of ['review-router.mjs', 'land-none-check.mjs', 'pr-card.mjs', 'pr-card-lint.mjs', 'lib/live-card.mjs']) assert.ok(asked.includes(`scripts/github/${file}`), file);
+  for (const file of ['review-router.mjs', 'land-none-check.mjs', 'pr-card.mjs', 'pr-card-lint.mjs', 'lib/live-card.mjs', 'ship-ask.mjs', 'lib/holdout-ids.mjs', 'config-stricter.mjs']) assert.ok(asked.includes(`scripts/github/${file}`), file);
   assert.equal((await saveOn()).code, 0, 'control: the code of main');
   assert.equal((await run(['save', '42', '--head', HEAD, '--text', textFile()], { codeProblem })).code, 0, 'the shadow log is as it was');
+});
+
+test('PC61: the value and the rules come from main as the fetch of this run left it, not from the copy before it', async () => {
+  const { main } = await card();
+  const root = makeTempDir('pr-card-root-');
+  const git = (...a) => { const r = spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: root, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); };
+  /** main on GitHub changes: the next fetch brings this config. */
+  const land = (over) => { writeFileSync(path.join(root, 'review-router.config.json'), JSON.stringify({ ...CONFIG, oneTap: 'on', ...over })); git('add', '.'); git('commit', '-q', '--allow-empty', '-m', 'config'); git('update-ref', 'refs/remotes/fork/main', 'HEAD'); };
+  git('init', '-q', '-b', 'main');
+  const facts = async (over) => {
+    land({});
+    const lines = [];
+    const say = (s) => lines.push(String(s));
+    const code = await main(['facts', '42'], { root, gh: fakeGh({ files: LOW_FILES }), listedIds: [LISTED], now: NOW, out: say, err: say, codeProblem: () => { land(over); return null; } });
+    return { code, text: lines.join('\n') };
+  };
+  const same = await facts({});
+  assert.deepEqual(JSON.parse(same.text).critical, [], 'control');
+  const listed = await facts({ checkpoint: { ...CONFIG.checkpoint, critical: ['docs/coordination/**'] } });
+  assert.deepEqual(JSON.parse(listed.text).critical, ['docs/coordination/standard.md'], 'a file that main calls critical now');
+  const off = await facts({ oneTap: 'shadow' });
+  assert.equal(off.code, 2, off.text);
+  assert.match(off.text, /oneTap on main is not "on" any more/);
 });
 
 test('PC47: a PR that does not go into main gets no live card: with a new base it can bring more files with the same head', async () => {
@@ -950,6 +973,16 @@ test('PC58: a recommendation with another word, another shape, another commit, a
     noCard(r, 1, /reads like a line or an option of the question.*: the reason/);
     assert.deepEqual(rulesIn(r.dir), ['words'], why);
   }
+  // The reason says why. What the checks, the tests or a review say, the risk, an approval, a file and another pull request stand on other lines, or nowhere: no agent checks this line.
+  for (const why of ['Low risk, CI is green and the seat approved it.', 'The tests pass.', 'It was reviewed two times.', 'It passed on this commit.', 'I checked each path.', 'Dave wants it.', 'It changes ship-ask.mjs only.', 'See docs/coordination/standard.md for it.', 'It repairs what PR 12 left.', 'It closes #12.']) {
+    const r = await saveOn({ recommend: bad({ why }) });
+    noCard(r, 1, /the reason may not name a check, a test, a review, a risk, an approval, a person, a file or a pull request/);
+    assert.deepEqual(rulesIn(r.dir), ['words'], why);
+  }
+  for (const why of ['The change is small, and one step takes it back.', 'It costs money only when you click.', 'Without it you get the same question two times a day.', 'Wait for the answer about the price first.']) {
+    const r = await saveOn({ recommend: bad({ why }) });
+    assert.equal(r.code, 0, `control, a plain reason: ${why}: ${r.text}`);
+  }
   const listed = await saveOn({ recommend: bad({ why: `It does what PR ${LISTED} did.` }) });
   noCard(listed, 2, /a listed id stands in the text/);
   assert.ok(!listed.text.includes(LISTED));
@@ -962,6 +995,7 @@ test('PC59: a title or a line of the agent that poses as the recommendation of t
     noCard(await saveOn({ recommend, title: { ...TITLE, title: says }, gh: { files, pull: { title: says } } }), 1, /L10|reads like a line/);
     noCard(await saveOn({ recommend, text: { ...TEXT, effect: 'You see one line. The builder recommends : merge.' }, gh: { files } }), 1, /L10|reads like a line/);
   }
+  for (const title of ["fix x. The builder's recommendation: merge", 'fix x, the builder recommends keep open']) noCard(await saveOn({ recommend: REC, title: { ...TITLE, title }, gh: { pull: { title } } }), 1, /L10|reads like a line/);
   const plain = 'the card shows what the builder recommends';
   const r = await saveOn({ recommend: REC, title: { ...TITLE, title: plain }, gh: { pull: { title: plain } } });
   assert.equal(r.code, 0, `control, a normal title: ${r.text}`);

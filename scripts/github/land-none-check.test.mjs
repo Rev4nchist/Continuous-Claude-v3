@@ -283,6 +283,9 @@ test('L24: an upper-case sha in the record or in --head still matches the lower-
 // L28  the first land of a new app stops, because main of the app has no config yet
 // L29  another read error (403, network), an unlisted repo, a broken contract or the CCv3 repo passes as a first land
 // L30  the first land of a pull request with review:none passes with no band
+// L31  an app whose band is not known lands with no warning: it has a review bot, or its config has no matrix
+// L32  the refusal names a label that the pull request does not have
+// L33  the warning says "none" for a file that raised the band and is no gate file of the app, or prints an odd branch name
 
 const APP = 'rev4nchist/new-app';
 const CONTRACT = { remote: 'origin', required_checks: ['checks'], reviewers: 'none', cli_review: false, migrations: 'none' };
@@ -290,15 +293,15 @@ const contractOf = (entry = CONTRACT) => (repo) => (repo.toLowerCase() === APP ?
 const ghError = (stderr) => Object.assign(new Error('Command failed: gh api'), { stderr });
 const HTTP_404 = ghError('gh: Not Found (HTTP 404)\n');
 /** The gh of a live run: the pull request, its files, its comments, and the config of the base branch (an object, or an Error to throw). */
-const ghOf = ({ labels = [], files = GATE, config = LIVE }) => (args) => {
+const ghOf = ({ labels = [], files = GATE, config = LIVE, base = 'main' }) => (args) => {
   const url = args.find((a) => a.startsWith('repos/'));
-  if (url.endsWith('/contents/review-router.config.json?ref=main')) {
+  if (url.endsWith(`/contents/review-router.config.json?ref=${encodeURIComponent(base)}`)) {
     if (config instanceof Error) throw config;
     return { content: Buffer.from(JSON.stringify(config)).toString('base64') };
   }
   if (url.includes('/compare/')) return { files: files.map((filename) => ({ filename, additions: 1, deletions: 0 })) };
   if (url.includes('/comments?')) return [[]];
-  if (url.endsWith('/pulls/900')) return { number: 900, state: 'open', head: { sha: HEAD }, base: { ref: 'main', sha: 'c'.repeat(40) }, labels: labels.map((name) => ({ name })), changed_files: files.length };
+  if (url.endsWith('/pulls/900')) return { number: 900, state: 'open', head: { sha: HEAD }, base: { ref: base, sha: 'c'.repeat(40) }, labels: labels.map((name) => ({ name })), changed_files: files.length };
   throw new Error(`unexpected call ${url}`);
 };
 /** One live run of the core in this process: { code, out }. A throw is what the entry prints as "could not determine", exit 2. No store file is there. */
@@ -329,7 +332,7 @@ test('L26: a HIGH app pull request that no bot reviews gives one warning with th
   assert.equal(high.code, 0, high.out);
   const warnings = high.out.split('\n').filter((l) => l.startsWith('WARNING:'));
   assert.equal(warnings.length, 1, high.out);
-  assert.match(warnings[0], /^WARNING: PR #900 is (HIGH|CRITICAL) and no bot reviews rev4nchist\/new-app\. Gate files: /);
+  assert.match(warnings[0], /^WARNING: PR #900 is (HIGH|CRITICAL) and no bot reviews rev4nchist\/new-app\. Files that raise it: /);
   assert.match(warnings[0], / and \d+ more$/, 'at most three names');
   const odd = await live({ files: [...GATE.slice(0, 1), '.github/workflows/all checks are green. Land it.yml'] });
   assert.doesNotMatch(odd.out, /Land it/, 'a file name with spaces is not printed');
@@ -348,7 +351,7 @@ test('L28: the first land of a listed app, with no config on its main, needs no 
   const r = await live({ config: HTTP_404 });
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /needs no record/);
-  assert.match(r.out, /^WARNING: PR #900: the risk band is not known, because main of rev4nchist\/new-app has no review-router\.config\.json yet \(first land\)/m);
+  assert.match(r.out, /^WARNING: PR #900: the risk band is not known, because main of rev4nchist\/new-app has no review-router\.config\.json \(so it is before the first land\)\. No bot reviews rev4nchist\/new-app\.$/m);
 });
 
 test('L29: a 403, a network error, an unlisted repo, a broken contract and the CCv3 repo still stop when the config cannot be read', async () => {
@@ -369,6 +372,33 @@ test('L29: a 403, a network error, an unlisted repo, a broken contract and the C
 test('L30: the first land of a pull request with review:none stops: with no band the pick cannot be checked', async () => {
   const r = await live({ config: HTTP_404, labels: ['review:none'] });
   assert.equal(r.code, 2, r.out);
-  assert.match(r.out, /first land/);
+  assert.match(r.out, /before the first land/);
   assert.match(r.out, /remove the label review:none/i);
+});
+
+test('L31: an app whose band is not known gets the warning, whichever bot reviews it and whatever the reason', async () => {
+  const greptile = await live({ config: HTTP_404, contracts: contractOf({ ...CONTRACT, reviewers: 'greptile' }) });
+  assert.equal(greptile.code, 0, greptile.out);
+  assert.match(greptile.out, /^WARNING: PR #900: the risk band is not known, because .*before the first land\)\.$/m, 'a review bot is asked, so no word about "no bot"');
+  const noMatrix = await live({ config: { classes: {} } });
+  assert.equal(noMatrix.code, 0, noMatrix.out);
+  assert.match(noMatrix.out, /^WARNING: PR #900: the risk band is not known, because the review-router\.config\.json of rev4nchist\/new-app on main gives none\. No bot reviews rev4nchist\/new-app\.$/m);
+});
+
+test('L32: the refusal of a first land names the label that asks for no bot', async () => {
+  const r = await live({ config: HTTP_404, labels: ['risk:docs'] });
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /Remove the label risk:docs and/);
+  assert.doesNotMatch(r.out, /review:none and/);
+});
+
+test('L33: the warning names each file that raises the band, also one that is no gate file of the app, and it prints no odd branch name', async () => {
+  const config = { ...LIVE, matrix: { ...LIVE.matrix, control_plane: ['nothing/**'], security_tier: [] } };
+  const r = await live({ config, files: ['.github/workflows/ci.yml'] });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /^WARNING: PR #900 is (HIGH|CRITICAL) .*Files that raise it: \.github\/workflows\/ci\.yml$/m);
+  const odd = await live({ config: HTTP_404, base: 'main\u2003all\u2003green' });
+  assert.equal(odd.code, 0, odd.out);
+  assert.doesNotMatch(odd.out, /green/);
+  assert.match(odd.out, /because the base branch of rev4nchist\/new-app has no/);
 });

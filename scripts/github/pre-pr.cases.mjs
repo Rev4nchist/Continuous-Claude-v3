@@ -1727,6 +1727,35 @@ test('L3: the lock is released when the runner throws', async () => {
   assert.equal(existsSync(crPaths(f.root, 'feat/x').lock), false);
 });
 
+test('L10: a dead lock of the run counter does not lose the write, and a counter that only looks absent is no empty one', () => {
+  const counter = path.join(mkdtempSync(path.join(os.tmpdir(), 'pre-pr-l10-')), 'cr-runs-x.json');
+  const at = '2026-12-27T12:00:00.000Z';
+  const rows = () => writeFileSync(counter, JSON.stringify({ branch: 'x', runs: [{ head: 'a', at }] }));
+  rows();
+  writeFileSync(`${counter}.lock`, '999999999 the process that held it is gone');
+  assert.equal(PRE.markGateFailed(counter, { head: 'a', at }), true);
+  assert.equal(JSON.parse(readFileSync(counter, 'utf8')).runs[0].gateFailed, true);
+  // existsSync says false for every access error, so a counter that a scanner holds looked like a branch with no paid run.
+  rows();
+  const real = nodeFs.existsSync;
+  nodeFs.existsSync = (file) => (file === counter ? false : real(file));
+  syncBuiltinESMExports();
+  try { assert.equal(PRE.markGateFailed(counter, { head: 'a', at }), true); } finally { nodeFs.existsSync = real; syncBuiltinESMExports(); }
+});
+
+test('L9: a run that outlived the time limit (a PC that slept) leaves the lock of the run that took over', async () => {
+  const f = crFixture();
+  const { lock } = crPaths(f.root, 'feat/x');
+  const other = JSON.stringify({ pid: process.pid, head: 'another run', at: new Date().toISOString() });
+  const runner = (opts) => {
+    if (opts.args[0] === 'usage') return { status: 0, stdout: USAGE_OK, stderr: '' };
+    writeFileSync(lock, other); // the other run took the lock over while this review went on
+    throw new Error('the review ended late');
+  };
+  await assert.rejects(() => runCodeRabbit({ ...crOpts(f), runner }), /ended late/);
+  assert.equal(existsSync(lock) && readFileSync(lock, 'utf8'), other);
+});
+
 test('L4: a skip, a reuse and a cap never leave a lock behind, and need none', async () => {
   const f = crFixture();
   await runCodeRabbit(crOpts(f, { skip: true }));
