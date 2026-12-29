@@ -55,11 +55,11 @@
       "finding_ids": ["D7d-04", "D7d-05"]
     },
     {
-      "name": "Brand deck skill family (~46MB across 3 overlapping skills with bit-identical assets)",
+      "name": "Fourth presentation skill family (~46MB across 3 overlapping skills with bit-identical assets)",
       "instances": [
-        ".claude/skills/brand-deck-builder — 22.8MB, PPTX-only, last commit 2026-03-07",
-        ".claude/skills/brand-deck-suite — 12.0MB, two-phase HTML->PPTX, the ONLY one registered in skill-rules.json",
-        ".claude/skills/brand-guidelines — 11.6MB, all-formats-except-PPTX; md5-confirmed 6.2MB PDF is bit-identical to the copy in brand-deck-suite; also ships a 5.6MB zip of itself"
+        ".claude/skills/fourth-presentation-builder — 22.8MB, PPTX-only, last commit 2026-03-07",
+        ".claude/skills/fourth-presentation-suite — 12.0MB, two-phase HTML->PPTX, the ONLY one registered in skill-rules.json",
+        ".claude/skills/fourth-brand-guidelines — 11.6MB, all-formats-except-PPTX; md5-confirmed 6.2MB PDF is bit-identical to the copy in fourth-presentation-suite; also ships a 5.6MB zip of itself"
       ],
       "resolution": "Single shared assets/references dir (or keep PDF in one skill and cross-reference); delete the self-zip; fold/retire the builder into the suite. Saves ~12-18MB per sync. All ~46MB rides every repo->~/.claude sync and git history. Finding: D7b-03.",
       "finding_ids": ["D7b-03"]
@@ -131,7 +131,7 @@
     },
     {
       "item": "4 memory rule-stubs loaded verbatim into every global session's system prompt (zero behavior beyond what the skill router provides)",
-      "evidence": "Rules agent-memory-recall.md, dynamic-recall.md, memory-usage-guidelines.md, proactive-learning.md are each pure 'This content has been consolidated into the memory skill — see X' redirects with no substantive content. Additionally northstar-local-dev.md and NorthStar/Project A/ECG port rules from SEPARATE repos are globally loaded. All appear verbatim in this review agent's system-prompt (empirical proof of per-session context cost for zero added behavior). Same waste class as the 24.6% intent-pollution. Findings: D7c-03, D7c-06."
+      "evidence": "Rules agent-memory-recall.md, dynamic-recall.md, memory-usage-guidelines.md, proactive-learning.md are each pure 'This content has been consolidated into the memory skill — see X' redirects with no substantive content. Additionally northstar-local-dev.md and NorthStar/Fourth/ECG port rules from SEPARATE repos are globally loaded. All appear verbatim in this review agent's system-prompt (empirical proof of per-session context cost for zero added behavior). Same waste class as the 24.6% intent-pollution. Findings: D7c-03, D7c-06."
     },
     {
       "item": "11 git-tracked tmpclaude-*-cwd junk artifacts; dead handoff-index hook; ralph-state.py v1; orphaned byte-identical test copies",

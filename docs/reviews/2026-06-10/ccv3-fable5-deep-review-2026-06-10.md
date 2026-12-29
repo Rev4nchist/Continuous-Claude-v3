@@ -60,7 +60,7 @@ The good news: the defects cluster tightly around a handful of root causes, and 
 
 **Verdict: `mixed`** — a clean spine wrapped in dead/mis-wired periphery.
 
-**Duplication clusters (8):** the **7 `getSessionId` implementations** (4 distinct fallback semantics — consolidate to one canonical impl); the **`.claude/scripts/core/` 30-entry frozen mirror** of `opc/scripts` (with `recall_learnings.py` in 3 divergent versions); multiple sync scripts; 4 dead lib duplicates in `hooks/src/lib/`; the `frontend-*`/`brand-*` skill families; redundant test/review/build skills.
+**Duplication clusters (8):** the **7 `getSessionId` implementations** (4 distinct fallback semantics — consolidate to one canonical impl); the **`.claude/scripts/core/` 30-entry frozen mirror** of `opc/scripts` (with `recall_learnings.py` in 3 divergent versions); multiple sync scripts; 4 dead lib duplicates in `hooks/src/lib/`; the `frontend-*`/`fourth-*` skill families; redundant test/review/build skills.
 
 **Dead weight (7, utilization-weighted):** 35 never-registered hook srcs (~26 truly dead prototypes); 30/36 agents never-recalled; 28 ghost skill registrations (26 `arscontexta-*` from a removed plugin); near-dead PageIndex (16 rows); triple-dead `memory-client.ts` + sole consumer; `handoff-index` (the build's only `better-sqlite3` dependency + `--external` flag).
 
@@ -93,7 +93,7 @@ SubagentStop + bus-commit wiring (D10c-01/D1A-001) · **session-identity consoli
 Memory recall floor redesign + corpus-health program (D9-01) · three-way settings/template drift reconciliation + source-of-truth (GAP3-03) · elegance/pruning program (collapse duplication clusters, prune dead periphery) · telemetry joinability + intel-bus consumer (Phases C.3/D/E).
 
 ### Deletions (12; deletion-quarantine protocol applied to each)
-**SAFE-to-delete (quarantine-then-remove):** 11 tracked `tmpclaude-*-cwd` files (+ `.gitignore`); `test-build.ts` stub; `ebr-data-prep.skill` 16KB zip; 4 dead `hooks/src/lib/` duplicates; `memory-client.ts`+`skill-usage.ts` (remove barrel re-export first); `handoff-index` (drops `better-sqlite3`). **HOLD (operator-confirm / higher-risk):** `.ssr_slice.txt`; 26 dead hook prototypes (relocate 6 misfiled libs first); `.claude/scripts/core/` mirror (forward-syncs into active — higher risk); `ralph-state.py` v1 + orphan test copies; orphan agents `memory-extractor.md`/`braintrust-analyst.md`; 14 zero-ref skills + Brand deck redundancy (~46MB) + 4 memory rule-stubs.
+**SAFE-to-delete (quarantine-then-remove):** 11 tracked `tmpclaude-*-cwd` files (+ `.gitignore`); `test-build.ts` stub; `ebr-data-prep.skill` 16KB zip; 4 dead `hooks/src/lib/` duplicates; `memory-client.ts`+`skill-usage.ts` (remove barrel re-export first); `handoff-index` (drops `better-sqlite3`). **HOLD (operator-confirm / higher-risk):** `.ssr_slice.txt`; 26 dead hook prototypes (relocate 6 misfiled libs first); `.claude/scripts/core/` mirror (forward-syncs into active — higher risk); `ralph-state.py` v1 + orphan test copies; orphan agents `memory-extractor.md`/`braintrust-analyst.md`; 14 zero-ref skills + Fourth presentation redundancy (~46MB) + 4 memory rule-stubs.
 
 **Sequencing:** Wave 0 (S0, ratifiable now): QW-01, QW-02, QW-03 — independent, stop active corruption/contamination. Wave 1 (S1 one-field/one-constant): QW-05, QW-06, QW-07, QW-04 (after telemetry pre-flight), QW-08, QW-09. Wave 2 (S1/S2 with small blast radius): QW-10, QW-11, QW-12. Note D2a-01 navigator-safety **already mitigated** (deregistered 2026-06-10, `eae979e`).
 

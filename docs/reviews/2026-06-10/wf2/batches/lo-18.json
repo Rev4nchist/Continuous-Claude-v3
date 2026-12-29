@@ -33,7 +33,7 @@
     ],
     "causal_links": [],
     "leverage": "quick-win",
-    "observe_how": "Reference scan (node script over .claude/agents, .claude/rules, docs/, .claude/hooks/src, CLAUDE.md, and all other skills, excluding self-dir/skill-rules/eval artifacts) found ZERO mentions for 14 unrouted skills: date-logic-management, extract-v2, brand-guidelines, implement_plan_micro, event-audit, landing-page-builder, log-work, meeting-brief-generator, paper-design, ralph-resume, session-score, task-master-workflow, tdd-migrate, win-preflight. Clear delete candidates by content+age: task-master-workflow (no .taskmaster dir exists in repo; last commit 2026-01-29), meeting-brief-generator (references 'Q4 goals documentation'; 2026-01-29), tdd-migrate (2026-01-14, 8KB, fully overlapped by tdd + migrate workflow skills), extract-v2 (manual extraction superseded by the automatic L0-L3 hook extraction pipeline; 2026-03-08), implement_plan_micro (2026-03-07; sibling of implement_plan), date-logic-management (2026-03-07). NOT delete candidates despite zero refs: event-audit (active work product, last commit 2026-05-18), brand-guidelines (see D7b-03), and 6 user-facing utilities (landing-page-builder, paper-design, log-work, session-score, win-preflight, ralph-resume) that work via native description triggering — owner decision. Every retained skill costs its description slot in the always-loaded available-skills system-prompt block.",
+    "observe_how": "Reference scan (node script over .claude/agents, .claude/rules, docs/, .claude/hooks/src, CLAUDE.md, and all other skills, excluding self-dir/skill-rules/eval artifacts) found ZERO mentions for 14 unrouted skills: date-logic-management, extract-v2, fourth-brand-guidelines, implement_plan_micro, iq360-event-audit, landing-page-builder, log-work, meeting-brief-generator, paper-design, ralph-resume, session-score, task-master-workflow, tdd-migrate, win-preflight. Clear delete candidates by content+age: task-master-workflow (no .taskmaster dir exists in repo; last commit 2026-01-29), meeting-brief-generator (references 'Q4 goals documentation'; 2026-01-29), tdd-migrate (2026-01-14, 8KB, fully overlapped by tdd + migrate workflow skills), extract-v2 (manual extraction superseded by the automatic L0-L3 hook extraction pipeline; 2026-03-08), implement_plan_micro (2026-03-07; sibling of implement_plan), date-logic-management (2026-03-07). NOT delete candidates despite zero refs: iq360-event-audit (active work product, last commit 2026-05-18), fourth-brand-guidelines (see D7b-03), and 6 user-facing utilities (landing-page-builder, paper-design, log-work, session-score, win-preflight, ralph-resume) that work via native description triggering — owner decision. Every retained skill costs its description slot in the always-loaded available-skills system-prompt block.",
     "telemetry": "Skill tool invocation counts per skill name over trailing 30 days (transcripts/Braintrust); zero invocations + zero refs = confirm delete.",
     "_dim": "D7b",
     "cluster_id": "C075"
@@ -106,26 +106,26 @@
   },
   {
     "id": "D7b-07",
-    "title": "event-audit description defers single-query asks to sibling skill `event-queries` which does not exist in the repo or active ~/.claude/skills",
+    "title": "iq360-event-audit description defers single-query asks to sibling skill `iq360-events` which does not exist in the repo or active ~/.claude/skills",
     "severity": "S3",
     "confidence": "VERIFIED",
     "proposed_class": "fix",
     "seed_ref": null,
     "evidence": [
       {
-        "file": ".claude/skills/event-audit/SKILL.md",
+        "file": ".claude/skills/iq360-event-audit/SKILL.md",
         "lines": "3",
-        "quote": "Differs from `event-queries`: that skill answers single ad-hoc KQL questions; this skill is for multi-step analyses that end in a report."
+        "quote": "Differs from `iq360-events`: that skill answers single ad-hoc KQL questions; this skill is for multi-step analyses that end in a report."
       }
     ],
     "dedup_keys": [
-      ".claude/skills/event-audit/SKILL.md",
-      "event-queries"
+      ".claude/skills/iq360-event-audit/SKILL.md",
+      "iq360-events"
     ],
     "causal_links": [],
     "leverage": "quick-win",
-    "observe_how": "Grep for 'event-queries' across .claude/skills finds only event-audit's own SKILL.md and its evals/trigger_eval.json; `ls .claude/skills | grep event-audit` and `ls ~/.claude/skills | grep event-audit` both return only event-audit. The description explicitly instructs the model to 'defer to event-queries' for single counts/one-liner queries — routing to a skill that doesn't exist, so simple the event store queries dead-end or fall back unguided. Payoff: one-line description edit (point at the kusto-cli skill, or restore/create event-queries) stops the misrouting.",
-    "telemetry": "Skill-tool failures naming event-queries.",
+    "observe_how": "Grep for 'iq360-events' across .claude/skills finds only iq360-event-audit's own SKILL.md and its evals/trigger_eval.json; `ls .claude/skills | grep iq360` and `ls ~/.claude/skills | grep iq360` both return only iq360-event-audit. The description explicitly instructs the model to 'defer to iq360-events' for single counts/one-liner queries — routing to a skill that doesn't exist, so simple iQ360 queries dead-end or fall back unguided. Payoff: one-line description edit (point at the kusto-cli skill, or restore/create iq360-events) stops the misrouting.",
+    "telemetry": "Skill-tool failures naming iq360-events.",
     "_dim": "D7b",
     "cluster_id": "C078"
   },

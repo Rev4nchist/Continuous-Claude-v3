@@ -94,8 +94,8 @@ Entries swept from `ROADMAP.md` on 2026-04-28 (entries older than 30 days from s
 - [x] [feat](dashboard) session dashboard UX overhaul — WebSocket, panels, DRY cleanup (2026-03-02) `97d7950`
 - [x] PPTX Design Revolution — From Corporate Template to Agency-Quality (2026-03-01)
 - [x] [feat] add paper-design skill v1.1.0 for visual UI design via MCP (2026-03-01) `241f8ff`
-- [x] Brand deck suite — Premium Visual Upgrade (v4) (2026-02-28)
-- [x] Brand deck suite — Visual Polish Upgrade (2026-02-28)
+- [x] Fourth Presentation Suite — Premium Visual Upgrade (v4) (2026-02-28)
+- [x] Fourth Presentation Suite — Visual Polish Upgrade (2026-02-28)
 - [x] [feat] add forge-landing Next.js project (frontend-design skill v1.2.0 test) (2026-02-22) `68b035b`
 - [x] [fix](hooks) V5 final repair — eliminate Python bridge, fix Windows daemon tests (2026-02-21) `2067653`
 - [x] [feat](hooks) implement skill-router functions + LOW severity fixes (2026-02-21) `e97222c`

@@ -80,37 +80,37 @@
     },
     {
       "id": "D7b-03",
-      "title": "Brand deck skill family carries ~46MB across 3 overlapping skills, including a bit-identical 6.2MB brand PDF in two skills and a redundant 5.6MB zip of the skill inside itself",
+      "title": "Fourth presentation skill family carries ~46MB across 3 overlapping skills, including a bit-identical 6.2MB brand PDF in two skills and a redundant 5.6MB zip of the skill inside itself",
       "severity": "S2",
       "confidence": "VERIFIED",
       "proposed_class": "simplify",
       "seed_ref": null,
       "evidence": [
         {
-          "file": ".claude/skills/brand-deck-builder/SKILL.md",
+          "file": ".claude/skills/fourth-presentation-builder/SKILL.md",
           "lines": "3",
-          "quote": "description: Expert guidance for creating company-branded PowerPoint presentations (PPTX files only) using official brand guidelines, templates, colors, typography, and layout principles. Ensures professional, on-brand presentations every time."
+          "quote": "description: Expert guidance for creating Fourth-branded PowerPoint presentations (PPTX files only) using official brand guidelines, templates, colors, typography, and layout principles. Ensures professional, on-brand presentations every time."
         },
         {
-          "file": ".claude/skills/brand-deck-suite/SKILL.md",
+          "file": ".claude/skills/fourth-presentation-suite/SKILL.md",
           "lines": "3",
-          "quote": "description: Generate company-branded EBR/QBR and sales presentations using a two-phase workflow. Phase 1 builds a stunning animated HTML presentation for design review and approval. Phase 2 converts the approved HTML to PPTX for distribution. HTML is always built first -- PPTX is never built until the user explicitly approves the HTML design. Uses the bundled html-engine for visual quality with company brand identity. v6 adds Midnight palette, 4-color glow rotation, and corrected brand colors."
+          "quote": "description: Generate Fourth-branded EBR/QBR and sales presentations using a two-phase workflow. Phase 1 builds a stunning animated HTML presentation for design review and approval. Phase 2 converts the approved HTML to PPTX for distribution. HTML is always built first -- PPTX is never built until the user explicitly approves the HTML design. Uses the bundled html-engine for visual quality with Fourth brand identity. v6 adds Fourth Midnight palette, 4-color glow rotation, and corrected brand colors."
         },
         {
-          "file": ".claude/skills/brand-guidelines/SKILL.md",
+          "file": ".claude/skills/fourth-brand-guidelines/SKILL.md",
           "lines": "3",
-          "quote": "description: Expert guidance for creating company-branded content across all formats (excluding PowerPoint). Covers brand voice, messaging, visual identity, product branding, tone principles, color systems, typography, and photography for marketing materials, documents, web content, and all communications."
+          "quote": "description: Expert guidance for creating Fourth-branded content across all formats (excluding PowerPoint). Covers brand voice, messaging, visual identity, Fourth iQ branding, tone principles, color systems, typography, and photography for marketing materials, documents, web content, and all communications."
         }
       ],
       "dedup_keys": [
-        ".claude/skills/brand-deck-builder",
-        ".claude/skills/brand-deck-suite",
-        ".claude/skills/brand-guidelines",
-        "Brand guidelines.pdf"
+        ".claude/skills/fourth-presentation-builder",
+        ".claude/skills/fourth-presentation-suite",
+        ".claude/skills/fourth-brand-guidelines",
+        "Fourth Brand guidelines.pdf"
       ],
       "causal_links": [],
       "leverage": "structural",
-      "observe_how": "du -sk: brand-deck-builder 22.8MB, brand-deck-suite 12.0MB, brand-guidelines 11.6MB (~46MB total — by far the heaviest skills in the tree). md5sum confirms 'brand-deck-builder/references/Brand guidelines.pdf' and 'brand-guidelines/references/Brand guidelines.pdf' are bit-identical (e1cd86add850965da2c9d40fba80c331, 6,208,470 bytes each). brand-guidelines additionally stores brand-guidelines.zip (5,620,402 bytes) — a packaging artifact of itself. Functionally, the suite's two-phase workflow (HTML then PPTX, with its own Brand_2025_Template.pptx) covers the builder's PPTX-only role, and only the suite is registered in skill-rules.json; the builder (last commit 2026-03-07, referenced only by brand-guidelines) plus its 2 PPTX/POTX templates duplicates that capability. All ~46MB rides every repo->~/.claude sync and the git history. Simplify: single shared assets/references dir (or keep the PDF in one skill and cross-reference), delete the self-zip, and fold/retire the builder into the suite.",
+      "observe_how": "du -sk: fourth-presentation-builder 22.8MB, fourth-presentation-suite 12.0MB, fourth-brand-guidelines 11.6MB (~46MB total — by far the heaviest skills in the tree). md5sum confirms 'fourth-presentation-builder/references/Fourth Brand guidelines.pdf' and 'fourth-brand-guidelines/references/Fourth Brand guidelines.pdf' are bit-identical (e1cd86add850965da2c9d40fba80c331, 6,208,470 bytes each). fourth-brand-guidelines additionally stores fourth-brand-guidelines.zip (5,620,402 bytes) — a packaging artifact of itself. Functionally, the suite's two-phase workflow (HTML then PPTX, with its own Fourth_2025_Template.pptx) covers the builder's PPTX-only role, and only the suite is registered in skill-rules.json; the builder (last commit 2026-03-07, referenced only by fourth-brand-guidelines) plus its 2 PPTX/POTX templates duplicates that capability. All ~46MB rides every repo->~/.claude sync and the git history. Simplify: single shared assets/references dir (or keep the PDF in one skill and cross-reference), delete the self-zip, and fold/retire the builder into the suite.",
       "telemetry": "Repo size of .claude/skills/ (currently dominated by these 3 dirs); sync-to-active.sh copy volume."
     },
     {
@@ -147,7 +147,7 @@
       ],
       "causal_links": [],
       "leverage": "quick-win",
-      "observe_how": "Reference scan (node script over .claude/agents, .claude/rules, docs/, .claude/hooks/src, CLAUDE.md, and all other skills, excluding self-dir/skill-rules/eval artifacts) found ZERO mentions for 14 unrouted skills: date-logic-management, extract-v2, brand-guidelines, implement_plan_micro, event-audit, landing-page-builder, log-work, meeting-brief-generator, paper-design, ralph-resume, session-score, task-master-workflow, tdd-migrate, win-preflight. Clear delete candidates by content+age: task-master-workflow (no .taskmaster dir exists in repo; last commit 2026-01-29), meeting-brief-generator (references 'Q4 goals documentation'; 2026-01-29), tdd-migrate (2026-01-14, 8KB, fully overlapped by tdd + migrate workflow skills), extract-v2 (manual extraction superseded by the automatic L0-L3 hook extraction pipeline; 2026-03-08), implement_plan_micro (2026-03-07; sibling of implement_plan), date-logic-management (2026-03-07). NOT delete candidates despite zero refs: event-audit (active work product, last commit 2026-05-18), brand-guidelines (see D7b-03), and 6 user-facing utilities (landing-page-builder, paper-design, log-work, session-score, win-preflight, ralph-resume) that work via native description triggering — owner decision. Every retained skill costs its description slot in the always-loaded available-skills system-prompt block.",
+      "observe_how": "Reference scan (node script over .claude/agents, .claude/rules, docs/, .claude/hooks/src, CLAUDE.md, and all other skills, excluding self-dir/skill-rules/eval artifacts) found ZERO mentions for 14 unrouted skills: date-logic-management, extract-v2, fourth-brand-guidelines, implement_plan_micro, iq360-event-audit, landing-page-builder, log-work, meeting-brief-generator, paper-design, ralph-resume, session-score, task-master-workflow, tdd-migrate, win-preflight. Clear delete candidates by content+age: task-master-workflow (no .taskmaster dir exists in repo; last commit 2026-01-29), meeting-brief-generator (references 'Q4 goals documentation'; 2026-01-29), tdd-migrate (2026-01-14, 8KB, fully overlapped by tdd + migrate workflow skills), extract-v2 (manual extraction superseded by the automatic L0-L3 hook extraction pipeline; 2026-03-08), implement_plan_micro (2026-03-07; sibling of implement_plan), date-logic-management (2026-03-07). NOT delete candidates despite zero refs: iq360-event-audit (active work product, last commit 2026-05-18), fourth-brand-guidelines (see D7b-03), and 6 user-facing utilities (landing-page-builder, paper-design, log-work, session-score, win-preflight, ralph-resume) that work via native description triggering — owner decision. Every retained skill costs its description slot in the always-loaded available-skills system-prompt block.",
       "telemetry": "Skill tool invocation counts per skill name over trailing 30 days (transcripts/Braintrust); zero invocations + zero refs = confirm delete."
     },
     {
@@ -214,36 +214,36 @@
     },
     {
       "id": "D7b-07",
-      "title": "event-audit description defers single-query asks to sibling skill `event-queries` which does not exist in the repo or active ~/.claude/skills",
+      "title": "iq360-event-audit description defers single-query asks to sibling skill `iq360-events` which does not exist in the repo or active ~/.claude/skills",
       "severity": "S3",
       "confidence": "VERIFIED",
       "proposed_class": "fix",
       "seed_ref": null,
       "evidence": [
         {
-          "file": ".claude/skills/event-audit/SKILL.md",
+          "file": ".claude/skills/iq360-event-audit/SKILL.md",
           "lines": "3",
-          "quote": "Differs from `event-queries`: that skill answers single ad-hoc KQL questions; this skill is for multi-step analyses that end in a report."
+          "quote": "Differs from `iq360-events`: that skill answers single ad-hoc KQL questions; this skill is for multi-step analyses that end in a report."
         }
       ],
       "dedup_keys": [
-        ".claude/skills/event-audit/SKILL.md",
-        "event-queries"
+        ".claude/skills/iq360-event-audit/SKILL.md",
+        "iq360-events"
       ],
       "causal_links": [],
       "leverage": "quick-win",
-      "observe_how": "Grep for 'event-queries' across .claude/skills finds only event-audit's own SKILL.md and its evals/trigger_eval.json; `ls .claude/skills | grep event-audit` and `ls ~/.claude/skills | grep event-audit` both return only event-audit. The description explicitly instructs the model to 'defer to event-queries' for single counts/one-liner queries — routing to a skill that doesn't exist, so simple the event store queries dead-end or fall back unguided. Payoff: one-line description edit (point at the kusto-cli skill, or restore/create event-queries) stops the misrouting.",
-      "telemetry": "Skill-tool failures naming event-queries."
+      "observe_how": "Grep for 'iq360-events' across .claude/skills finds only iq360-event-audit's own SKILL.md and its evals/trigger_eval.json; `ls .claude/skills | grep iq360` and `ls ~/.claude/skills | grep iq360` both return only iq360-event-audit. The description explicitly instructs the model to 'defer to iq360-events' for single counts/one-liner queries — routing to a skill that doesn't exist, so simple iQ360 queries dead-end or fall back unguided. Payoff: one-line description edit (point at the kusto-cli skill, or restore/create iq360-events) stops the misrouting.",
+      "telemetry": "Skill-tool failures naming iq360-events."
     }
   ],
   "coverage_manifest": [
     "skill-rules.json (2,935 lines; 86 skills-map entries, 18 agents, 2 stray top-level keys) fully diffed against the 136-entry skills inventory: 28 ghost registrations (D7b-01), 2 dead top-level entries with false 'verified' status (D7b-02), 56 valid routed skills, 1 plugin-namespaced registration (frontend-design -> frontend-design plugin) judged plausibly intentional and not flagged.",
-    "Routable set — 56 registered skills with live dirs (ralph, plan-mode, mot, debug-hooks, hook-developer, implement_plan, commit, describe_pr, fix, build, explore, debug, create_handoff, resume_handoff, continuity_ledger, skill-developer, vet-skill, github-search, firecrawl-scrape, nia-docs, exa-code-search, ast-grep-find, repoprompt, memory, morph-search, morph-apply, perplexity-search, qlty-check, braintrust-analyze, onboard, tdd, workflow-router, search-router, tldr-code, migrate, refactor, release, review, security, test, braintrust-tracing, cli-reference, premortem, discovery-interview, shadcn-create, ui-ux-pro-max, systematic-debugging, databases, code-review, personas, mcp-guidance, vercel-cli, brand-deck-suite, find-skills, opencli, serena, tldr-stats): ACTIVE, no dead-weight action.",
+    "Routable set — 56 registered skills with live dirs (ralph, plan-mode, mot, debug-hooks, hook-developer, implement_plan, commit, describe_pr, fix, build, explore, debug, create_handoff, resume_handoff, continuity_ledger, skill-developer, vet-skill, github-search, firecrawl-scrape, nia-docs, exa-code-search, ast-grep-find, repoprompt, memory, morph-search, morph-apply, perplexity-search, qlty-check, braintrust-analyze, onboard, tdd, workflow-router, search-router, tldr-code, migrate, refactor, release, review, security, test, braintrust-tracing, cli-reference, premortem, discovery-interview, shadcn-create, ui-ux-pro-max, systematic-debugging, databases, code-review, personas, mcp-guidance, vercel-cli, fourth-presentation-suite, find-skills, opencli, serena, tldr-stats): ACTIVE, no dead-weight action.",
     "Referenced-but-unrouted set — 35 skills with 3+ corpus references (agent-browser, browser-dev-cycle, code-intel, dead-code, excalidraw-mcp, help, hook-audit, hooks, implement_task, init-project, knowledge-tree, kusto-cli, linear, maestro, memory-curate, memory-stats, next-best-practices, next-cache-components, plan-agent, project-registry, qa-suite, qa-test, react-perf, recall, remember, repo-research-analyst, research, roadmap, sentry-cli, skill-development, skill-forge, sub-agents, supersede, sync-drift, ui-audit, validate-agent): KEEP — native description triggering plus references; raw counts substring-inflated (help/hooks/research/recall), sanity-checked manually before verdict.",
-    "Low-ref unrouted — 25 skills with 1-2 references (agent-context-isolation, agent-development, agentica-prompts/sdk/spawn, azure-deployment, brand-deck-builder, frontend-slides, full-test-suite, health-check, hook-scaffold, landing-page-score, next-upgrade, notion-bridge, pageindex-search, parallel-agents, post-ship-audit, recall-reasoning, research-external, rlm-analyze, skill-upgrader, stale-scan, system_overview, tour, weekly-report): KEEP/WATCH — each anchored by at least one agent, rule, doc, or sibling-skill reference.",
-    "Zero-ref unrouted — 14 skills triaged via frontmatter read + git last-commit dates: 6 delete candidates (task-master-workflow, meeting-brief-generator, tdd-migrate, extract-v2, implement_plan_micro, date-logic-management — D7b-04); event-audit KEEP (active 2026-05-18, but stale cross-ref D7b-07); brand-guidelines handled under D7b-03; 6 owner-decision utilities (landing-page-builder, paper-design, log-work, session-score, win-preflight, ralph-resume).",
-    "Duplication clusters inspected: Brand deck family ~46MB with bit-identical 6.2MB PDF x2 and self-zip (D7b-03); skill-lifecycle meta family of 6 (D7b-05); testing family of 6 incl full-test-suite name/dir mismatch (D7b-05); memory family (memory, recall, remember, supersede, memory-curate, memory-stats — thin 4-24KB routers over one substrate, judged coherent, NO action); frontend family (frontend-slides vs frontend-design plugin vs ui-ux-pro-max vs paper-design — distinct scopes, NO action beyond paper-design's zero-ref note).",
-    "Suspicious SKILL.md frontmatters read in depth (15): task-master-workflow, meeting-brief-generator, event-audit, extract-v2, tdd-migrate, date-logic-management, skill-developer, skill-development, hooks, test, full-test-suite, brand-deck-builder, brand-deck-suite, brand-guidelines, ebr-data-prep.skill (zip).",
+    "Low-ref unrouted — 25 skills with 1-2 references (agent-context-isolation, agent-development, agentica-prompts/sdk/spawn, azure-deployment, fourth-presentation-builder, frontend-slides, full-test-suite, health-check, hook-scaffold, landing-page-score, next-upgrade, notion-bridge, pageindex-search, parallel-agents, post-ship-audit, recall-reasoning, research-external, rlm-analyze, skill-upgrader, stale-scan, system_overview, tour, weekly-report): KEEP/WATCH — each anchored by at least one agent, rule, doc, or sibling-skill reference.",
+    "Zero-ref unrouted — 14 skills triaged via frontmatter read + git last-commit dates: 6 delete candidates (task-master-workflow, meeting-brief-generator, tdd-migrate, extract-v2, implement_plan_micro, date-logic-management — D7b-04); iq360-event-audit KEEP (active 2026-05-18, but stale cross-ref D7b-07); fourth-brand-guidelines handled under D7b-03; 6 owner-decision utilities (landing-page-builder, paper-design, log-work, session-score, win-preflight, ralph-resume).",
+    "Duplication clusters inspected: Fourth presentation family ~46MB with bit-identical 6.2MB PDF x2 and self-zip (D7b-03); skill-lifecycle meta family of 6 (D7b-05); testing family of 6 incl full-test-suite name/dir mismatch (D7b-05); memory family (memory, recall, remember, supersede, memory-curate, memory-stats — thin 4-24KB routers over one substrate, judged coherent, NO action); frontend family (frontend-slides vs frontend-design plugin vs ui-ux-pro-max vs paper-design — distinct scopes, NO action beyond paper-design's zero-ref note).",
+    "Suspicious SKILL.md frontmatters read in depth (15): task-master-workflow, meeting-brief-generator, iq360-event-audit, extract-v2, tdd-migrate, date-logic-management, skill-developer, skill-development, hooks, test, full-test-suite, fourth-presentation-builder, fourth-presentation-suite, fourth-brand-guidelines, ebr-data-prep.skill (zip).",
     "Stray non-skill artifacts in .claude/skills/ root: ebr-data-prep.skill flagged (D7b-06); _eval/, _eval-progress.json, _parse-validation.js, _sandbox/ recognized as eval tooling and not flagged.",
     "Archive dirs (.archive, _archive, _archived, archive — four parallel archive conventions holding ~60 retired skills): contents excluded from findings per exclusion manifest; the registration leakage FROM them (idearalph, environment-triage) is captured in D7b-01.",
     "skill-activation-prompt.ts consumption path read (lines 340-600): confirmed rules.skills-only iteration, no skill-dir existence check, suggest/block message construction — performance angle already owned by D6a-03/D2c, not re-reported."
