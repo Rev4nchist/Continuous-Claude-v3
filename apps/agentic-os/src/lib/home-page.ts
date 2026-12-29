@@ -45,12 +45,12 @@ function passed(since: string | null, readAt: string): number | null {
 /** The time of day of a read in Central time, with the day when it is not the day of the list. Null: no time is known. */
 const timeOf = (at: string | null, readAt: string): string | null => (passed(at, readAt) === null || at === null ? null : centralTime(Date.parse(at), Date.parse(readAt)));
 
-/** "just now", "20 min", "3 h", "2 days", "at least 3 h". Null: no start is known. */
+/** "just now", "20 min", "3 h", "2 days", "at least 3 h". Null: no start is known, or an "at least" age is under one minute. */
 export function ageText(since: string | null, atLeast: boolean, readAt: string): string | null {
   const ms = passed(since, readAt);
   if (ms === null) return null;
-  // Also a time after the read: two clocks, or a row that was written during the read.
-  if (ms < MINUTE_MS) return 'just now';
+  // Also a time after the read: two clocks, or a row that was written during the read. With "at least", under one minute proves no age.
+  if (ms < MINUTE_MS) return atLeast ? null : 'just now';
   const days = Math.floor(ms / DAY_MS);
   const text = ms < HOUR_MS ? `${Math.floor(ms / MINUTE_MS)} min` : ms < DAY_MS ? `${Math.floor(ms / HOUR_MS)} h` : `${days} ${days === 1 ? 'day' : 'days'}`;
   return atLeast ? `at least ${text}` : text;
