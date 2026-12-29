@@ -39,6 +39,7 @@ import { DECISIONS_ENV, LAND_PICK_LABEL, decisionKey, decisionRowRead, decisions
 import { cardForQuestion, cardTapProblem } from './lib/live-card.mjs';
 import { bandOf, makeGh } from './review-router.mjs';
 import { CR_CENTS_PER_FILE, CR_RUN_LIMIT, carriesNewCode, crPaths, makeGit, runUsesSlot, standingFor } from './pre-pr.mjs';
+import { DRAFT_REASON } from './review-status.mjs';
 import { SUMMARY_REL, changeOf, hashOf, summaryFieldsOf } from './lib/pr-summary.mjs';
 import { canonRepo, repoOfFolder } from './lib/repo-of-folder.mjs';
 import { checkGo, readRows } from '../coordination/seat-facts.mjs';
@@ -406,10 +407,35 @@ export function suggestionsOf(results) {
  */
 const holdsFirst = (d) => d.card.row?.hold !== false || !['LOW', 'MID', 'ELEVATED'].includes(d.band?.band);
 
+// Card app-one-click (Dave, 2026-12-27): the Land click of an app PR also marks its draft ready (the decision gate reads the tap, land-pr.ps1 still waits for READY).
+const GREPTILE_WAITS_FOR_READY = /^no Greptile check on the head commit yet\b/;
+/** A reason that a draft carries only because it is a draft: it ends when the PR is ready. GitHub answers clean, draft or blocked for the merge state of a green draft. */
+const isDraftOnly = (reason) => reason === DRAFT_REASON || /^mergeable_state is "(?:draft|blocked)"$/.test(reason) || GREPTILE_WAITS_FOR_READY.test(reason);
+
+/** Why no Land question is asked for a draft, or null for an app draft that only waits for its ready step. A CCv3 draft always gets the old text. */
+function draftRefusal(data, pr) {
+  if (!data.repo) return `PR #${pr} is a draft. Call pr_checkpoint {pr} first: land needs a ready PR.`;
+  const reasons = [].concat(data.reasons ?? []);
+  if (!reasons.includes(DRAFT_REASON)) return `PR #${pr} is a draft, and its status does not say so. Read node '${HERE.replace(/\\/g, '/')}/review-status.mjs' ${pr} --repo ${data.repo} first.`;
+  const open = reasons.filter((r) => !isDraftOnly(r));
+  return open.length === 0 ? null : `PR #${pr} is a draft that is not green yet: ${open.map(plainOf).join('; ')}. Ask the Land question again when this is done.`;
+}
+
+/** The Land question of an app draft with green checks: the question of landSpec, with a last line and a first option that name the ready step. */
+function draftLandSpec(d) {
+  const spec = landSpec(d);
+  const review = d.reasons.some((r) => GREPTILE_WAITS_FOR_READY.test(r)) ? ' The Greptile review starts then, and the land waits for it.' : '';
+  const lines = [...spec.question.split('\n').slice(0, -1), `This is a draft with green checks. The Land click also marks it ready.${review}`];
+  return { ...spec, question: lines.join('\n'), options: [
+    opt('Land when READY', 'Marks the draft ready for review, then runs land-pr.ps1 once READY is true for this head. The land is for this head only: a push needs a new Land click.', true),
+    opt('Keep open', 'Nothing runs. The PR stays a draft.'),
+  ] };
+}
+
 /** land. With `card` ({ text, tree, row }, lib/live-card.mjs) the card text stands in place of the description lines. data: { pr, head, ready, reasons, mergeable, unresolved, pathway, by, summary, band, suggestions }. summary is { problem, change, youWillSee, impact, notIncluded } of the pre-pr summary that binds to this exact head and branch, or null (the NO_SUMMARY line). band is the bandOf result for the PR files, or null. suggestions is suggestionsOf of the stamp, or null. */
 export function landSpec(d) {
   const state = d.ready ? 'READY' : 'NOT READY';
-  const review = d.pathway ? `review ${d.pathway}${d.by ? `, recorded by ${d.by}` : ''}` : 'no review recorded';
+  const review = d.noBot ? 'no bot reviews this repo' : d.pathway ? `review ${d.pathway}${d.by ? `, recorded by ${d.by}` : ''}` : 'no review recorded';
   // The description first, then the machine facts on one line that starts with "State:", then one last line: every blocker (never cut) or the suggestions. At most 7 lines.
   const blockers = [].concat(d.reasons ?? []).map(plainOf).filter(Boolean);
   const lines = [
@@ -938,17 +964,21 @@ export function gatherLand({ pr, repo }, env = process.env, { config = mainConfi
   // The record holds a head and no repo (written by pr-checkpoint for a CCv3 PR). It speaks for the CCv3 target only: the same head can stand in an app repo too.
   const mine = repoName === DEFAULT_REPO && record && String(record.head).toLowerCase() === String(s.head).toLowerCase() ? record : null;
   const label = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).find((n) => String(n).startsWith('review:'));
+  // The contract of an app can say that no bot reviews it. READY then reads no label, so the question names none (card one-tap-follow-up, aegis M2 of PR 1219).
+  const noBot = repoName !== DEFAULT_REPO && s.routing?.source === 'app-config';
   // Card high-pick-land-when-ready: a review pick "No review, land when READY" left a land decision at this head (CCv3 only). The Land question has nothing to add.
   // A pick whose card does not hold any more is no pick: the land step refuses it and sends the model here, so the question must come back.
   const pick = repoName === DEFAULT_REPO ? decisionRowRead({ step: 'land', key: decisionKey({ pr }), head: s.head }) : null;
   const pickLand = pick?.label === LAND_PICK_LABEL && cardTapProblem({ pr, tree: pick.tree }) === null;
+  // The tap that this read saw, for the write of the question (offerWrite `seen`). The taps of an app are not read here, so nothing is said about them.
+  const tapSeen = repoName !== DEFAULT_REPO ? undefined : pick ? { label: pick.label, at: pick.at } : null;
   // The band and the stamp rows are CCv3 facts: another repo has no config or stamp here, so its screen says "Band unknown." and "not read".
   const labelNames = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean);
   const band = repoName === DEFAULT_REPO && isCcv3Folder() ? readBandFor(s.head, labelNames) : null;
   const suggestions = repoName === DEFAULT_REPO ? readSuggestionsFor(s.head, s.branch) : null;
   // After a review pick, and for a draft, planOf asks no Land question: then no card is read and Dave has nothing to hear about one.
   const card = repoName === DEFAULT_REPO && !pickLand && s.isDraft !== true ? cardForQuestion({ config, pr: Number(pr), head: s.head, band: band?.band, titleNow, say: (line) => console.error(`ship-ask: tell Dave before the question: ${line}`) }) : null;
-  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, ...summaryOf(s.head, s.branch), band, suggestions, pickLand, ...(card ? { card } : {}), ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
+  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: noBot ? null : mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, ...(noBot ? { noBot } : {}), ...summaryOf(s.head, s.branch), band, suggestions, pickLand, ...(tapSeen === undefined ? {} : { tapSeen }), ...(card ? { card } : {}), ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
 }
 
 function readJson(file) {
@@ -1002,8 +1032,10 @@ export function planOf(step, data, args) {
   }
   const key = decisionKey({ repo: data.repo, pr: args.pr }); // data.repo is the repo of the folder (land); unset keeps the CCv3 default
   if (step === 'paid-round') return { spec: paidRoundSpec(data), key, head: data.head, tree: null };
-  if (data.isDraft) return { refuse: `PR #${args.pr} is a draft. Call pr_checkpoint {pr} first: land needs a ready PR.` };
+  const draft = data.isDraft ? draftRefusal(data, args.pr) : null;
+  if (draft !== null) return { refuse: draft };
   if (data.prState && data.prState !== 'open') return { refuse: `PR #${args.pr} is ${data.prState}, not open.` };
+  if (data.isDraft) return { spec: draftLandSpec(data), key, head: data.head, tree: null };
   if (data.pickLand === true) return { refuse: `No question needed: Dave's review pick for PR #${args.pr} at ${String(data.head).slice(0, 7)} already says "land when READY". Land once READY is true, with the seat's go. A push voids it and the Land question comes back.` };
   return { spec: landSpec(data), key, head: data.head, tree: data.card?.tree ?? null }; // "card:<sha256>" binds the tap to the card text (offerWrite in lib/decisions.mjs)
 }
@@ -1067,12 +1099,13 @@ async function main() {
   // Before any read and before the offer is written: an ask built from the text form records no tap (PR 759).
   if (!o.json && !o.text) { console.error('ship-ask: pass --json: an answer is recorded only from the JSON text (--text prints a view, and no tap can be recorded from it).'); process.exit(2); }
   try {
-    const plan = planOf(o.step, await dataOf(o), o);
+    const data = await dataOf(o);
+    const plan = planOf(o.step, data, o);
     if (plan.refuse) { console.error(`ship-ask: no question: ${plan.refuse}`); process.exit(1); }
     if (!plan.head || !plan.key) { console.error('ship-ask: no question: the head or the branch could not be read.'); process.exit(1); }
     if (o.text) { if (plan.why) console.error(`ship-ask: asked because: ${plan.why}`); console.log(`${textOf(plan.spec)}\nship-ask: no offer was written and no tap can be recorded from this text. Ask with --json.`); return; }
-    const w = offerWrite({ step: STORE_STEP[o.step], key: plan.key, head: plan.head, spec: plan.spec, tree: plan.tree, cwd: process.cwd() });
-    if (!w.ok) { console.error(`ship-ask: the offer was not written (${w.reason}). Do not ask.`); process.exit(1); }
+    const w = offerWrite({ step: STORE_STEP[o.step], key: plan.key, head: plan.head, spec: plan.spec, tree: plan.tree, cwd: process.cwd(), ...(o.step === 'land' && data.tapSeen !== undefined ? { seen: data.tapSeen } : {}) });
+    if (!w.ok) { console.error(`ship-ask: the offer was not written (${w.reason}). Do not ask.${['tap-changed', 'unreadable-store'].includes(w.reason) ? ' Dave tapped meanwhile, or the store could not be read. Run this command again.' : ''}`); process.exit(1); }
     if (plan.why) console.error(`ship-ask: asked because: ${plan.why}`);
     console.log(JSON.stringify(plan.spec));
   } catch (err) {

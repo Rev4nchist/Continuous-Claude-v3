@@ -30,7 +30,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -158,6 +158,94 @@ test('SA3c (card high-pick-land-when-ready): gatherLand reads the store: pickLan
   } finally {
     if (saved === undefined) delete process.env.CCV3_DECISIONS_FILE; else process.env.CCV3_DECISIONS_FILE = saved;
   }
+});
+
+// Card app-one-click (Dave, 2026-12-27): the Land click of an app pull request also marks its draft ready. The reasons below come from the real READY rule
+// (review-status.mjs evaluate), so a changed reason text turns a row red.
+// Ways it can fail: a draft with red, missing or running checks gets the question; a CCv3 draft gets it; the question does not say that the click marks the
+// draft ready, or that a review starts then; the label is one that the ready step or the land step does not read; oneTap "on" changes the app question.
+const APP_DRAFT = { pr: 7, repo: 'acme/app', head: HEAD, ready: false, isDraft: true, prState: 'open', mergeable: 'draft', unresolved: 0, pathway: null, by: null };
+async function draftReasons({ reviewers = 'none', runs = [['checks', 'success']], state = 'clean', threads = [] } = {}) {
+  const { evaluate } = await import(pathToFileURL(path.join(HERE, 'review-status.mjs')).href);
+  const contract = { remote: 'origin', required_checks: ['checks'], reviewers, cli_review: false, migrations: 'none' };
+  const checkRuns = runs.map(([name, conclusion], i) => ({ id: i + 1, name, status: conclusion ? 'completed' : 'in_progress', conclusion, app: { slug: 'github-actions' }, check_suite: { id: 1 }, head_sha: HEAD, started_at: '2026-12-27T10:00:00Z', completed_at: conclusion ? '2026-12-27T10:01:00Z' : null }));
+  const pull = { number: 7, state: 'open', draft: true, merged: false, mergeable_state: state, body: '', labels: [], user: { login: 'o' }, head: { sha: HEAD, ref: 'feat/x' }, base: { ref: 'main' } };
+  const r = evaluate({ pull, combined: { statuses: [] }, checkRuns, threads, bodyEdits: [], commentEdits: new Map(), proofGate: false, appReviewers: reviewers, appContract: { contract, problem: null } });
+  assert.equal(r.isDraft, true);
+  return r.reasons;
+}
+
+test('SA3d (card app-one-click): an app draft with green checks gets the Land question, and the question says that the click marks it ready', async () => {
+  const m = await load();
+  for (const state of ['clean', 'draft', 'blocked']) {
+    const plan = m.planOf('land', { ...APP_DRAFT, mergeable: state, reasons: await draftReasons({ state }) }, { pr: 7 });
+    assert.equal(plan.refuse, undefined, `${state}: ${plan.refuse}`);
+    assert.equal(plan.key, 'acme/app#7');
+    assert.equal(plan.head, HEAD);
+    assert.deepEqual(plan.spec.options.map((o) => o.label), ['Land when READY (Recommended)', 'Keep open'], 'a draft has no "Return to draft"');
+    assert.match(plan.spec.options[0].description, /marks the draft ready/i);
+    assert.match(plan.spec.options[0].description, /for this head only: a push needs a new Land click/);
+    assert.match(plan.spec.question, /draft with green checks/i);
+    assert.doesNotMatch(plan.spec.question, /review starts/i, 'an app with no reviewer starts no review');
+    assert.ok(plan.spec.question.split('\n').length <= 7);
+  }
+});
+
+test('SA3e (card app-one-click): with a reviewer the question says that the review starts after the click and the land waits for it', async () => {
+  const m = await load();
+  const plan = m.planOf('land', { ...APP_DRAFT, reasons: await draftReasons({ reviewers: 'greptile' }) }, { pr: 7 });
+  assert.equal(plan.refuse, undefined, plan.refuse);
+  assert.match(plan.spec.question, /review starts/i);
+  assert.match(plan.spec.question, /land waits/i);
+});
+
+test('SA3f (card app-one-click): an app draft whose checks are not green, or with an open thread, gets no question, and the refusal names the reason', async () => {
+  const m = await load();
+  for (const [name, facts, want] of [
+    ['a red check', { runs: [['checks', 'failure']] }, /checks/],
+    ['a running check', { runs: [['checks', null]] }, /checks/],
+    ['no check yet', { runs: [] }, /required checks/],
+    ['a skipped check', { runs: [['checks', 'skipped']] }, /skipped/],
+    ['a red check that is not required', { runs: [['checks', 'success'], ['other', 'failure']] }, /other/],
+    ['a conflict', { state: 'dirty' }, /dirty/],
+    ['behind main', { state: 'behind' }, /behind/],
+    ['an open thread', { threads: [{ isResolved: false }] }, /thread/],
+  ]) {
+    const plan = m.planOf('land', { ...APP_DRAFT, reasons: await draftReasons(facts) }, { pr: 7 });
+    assert.equal(plan.spec, undefined, name);
+    assert.match(plan.refuse, /draft/, name);
+    assert.match(plan.refuse, want, name);
+  }
+  const odd = m.planOf('land', { ...APP_DRAFT, reasons: [] }, { pr: 7 }).refuse;
+  assert.match(odd, /draft/, 'a status with no draft reason is not understood: no question');
+  assert.ok(existsSync(/node '([^']+)'/.exec(odd)[1]), `the refusal names a path that exists: ${odd}`);
+  assert.match(m.planOf('land', { ...APP_DRAFT, prState: 'closed', reasons: await draftReasons() }, { pr: 7 }).refuse, /closed/);
+});
+
+test('SA3g (card app-one-click): a CCv3 draft gets the same refusal as before, whatever its reasons are', async () => {
+  const m = await load();
+  const ccv3 = { ...APP_DRAFT, repo: undefined };
+  const want = 'PR #7 is a draft. Call pr_checkpoint {pr} first: land needs a ready PR.';
+  for (const reasons of [[], await draftReasons(), ['CI is still running']]) assert.equal(m.planOf('land', { ...ccv3, reasons }, { pr: 7 }).refuse, want);
+});
+
+test('SA3h (card app-one-click): the real command asks for an app draft by --repo and writes a land offer; oneTap "on" adds no card to it', async () => {
+  const d = await loadStore();
+  const m = await load();
+  const cwd = temp('shipask-app-');
+  const status = { pr: 7, head: HEAD, ready: false, reasons: await draftReasons({ state: 'draft' }), mergeable_state: 'draft', unresolved: 0, isDraft: true, prState: 'open', labels: [], branch: 'feat/x' };
+  const script = fakeStatus(cwd, status);
+  const r = run(['land', '--pr', '7', '--repo', 'Acme/App', '--json'], { cwd, env: { SHIP_ASK_STATUS_SCRIPT: script } });
+  assert.equal(r.status, 0, r.stderr);
+  const label = JSON.parse(r.stdout).options[0].label;
+  assert.match(label, /^Land when READY\b/);
+  process.env.CCV3_DECISIONS_FILE = r.storeFile;
+  assert.equal(d.decisionRecord({ step: 'land', key: 'acme/app#7', head: HEAD, label }).ok, true);
+  const env = { ...process.env, SHIP_ASK_TEST: '1', CCV3_DECISIONS_FILE: r.storeFile, SHIP_ASK_STATUS_SCRIPT: script };
+  const titleNow = () => { throw new Error('an app question reads no card title'); };
+  const on = m.gatherLand({ pr: 7, repo: 'acme/app' }, env, { config: { oneTap: 'on' }, titleNow });
+  assert.equal(on.card, undefined);
+  assert.deepEqual(m.planOf('land', on, { pr: 7 }).spec, JSON.parse(r.stdout));
 });
 
 test('SA4: open-pr offers the draft PR only for a clean stamp at this head', async () => {
@@ -1005,6 +1093,57 @@ test('SL5: READY shows one suggestions line; no stamp reads "not read"; suggesti
   for (const d of [{ suggestions: ['a'] }, { ready: false, reasons: ['b'] }, {}]) assert.ok(q({ summary: { ...SUM, impact: 'i', notIncluded: 'n' }, ...d }).length <= 7);
   // The option labels and descriptions do not change.
   assert.deepEqual(m.landSpec({ ...LAND, band: BAND, summary: SUM, suggestions: ['a'] }).options, m.landSpec(LAND).options);
+});
+
+// Card one-tap-follow-up, point 1 (aegis M2 of PR 1219): with the app rule `reviewers: none` a label review:deep or review:coderabbit has no effect, and the question still named it.
+// Ways it can fail: the question of such an app names a review that does not count; an app that needs a review, or the CCv3 repo, loses the name of its review.
+test('SL6: the Land question of an app that no bot reviews says so, whatever its labels; every other question names the review as before', async () => {
+  const m = await load();
+  const dir = temp('sl6-');
+  const env = { ...process.env, SHIP_ASK_TEST: '1', CCV3_DECISIONS_FILE: path.join(dir, 'decisions.json') };
+  const reviewOf = (repo, source, label) => {
+    const stub = path.join(dir, `${source}-${label.slice(7)}.mjs`);
+    writeFileSync(stub, `console.log(JSON.stringify({ head: '${HEAD}', ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: ['${label}'], routing: { required: [], held: null, source: '${source}' } }));\n`);
+    const { question } = m.landSpec(m.gatherLand({ pr: 7, repo }, { ...env, SHIP_ASK_STATUS_SCRIPT: stub }, { config: null }));
+    return /Review: ([^.]+)\./.exec(question)?.[1];
+  };
+  for (const label of ['review:deep', 'review:coderabbit', 'review:none']) assert.equal(reviewOf('acme/app-x', 'app-config', label), 'no bot reviews this repo', label);
+  assert.equal(reviewOf('acme/app-x', 'labels', 'review:coderabbit'), 'review coderabbit');
+  assert.equal(reviewOf(DEFAULT_REPO, 'labels', 'review:coderabbit'), 'review coderabbit');
+  assert.equal(reviewOf(DEFAULT_REPO, 'app-config', 'review:coderabbit'), 'review coderabbit', 'the CCv3 repo never takes the app rule');
+});
+
+// Card one-tap-follow-up, critic of 2026-12-27: gatherLand reads the taps, and the write came later. A tap that the read did not see was deleted by the new question.
+test('SL8: the Land question names the tap that it saw, and a tap that it did not see stays: the command stops and says to run it again', async () => {
+  const d = await loadStore();
+  const m = await load();
+  const dir = temp('sl8-');
+  const storeFile = path.join(dir, 'decisions.json');
+  const saved = process.env.CCV3_DECISIONS_FILE;
+  process.env.CCV3_DECISIONS_FILE = storeFile;
+  const triple = { step: 'land', key: d.decisionKey({ pr: 349 }), head: HEAD };
+  try {
+    const stub = path.join(dir, 'status.mjs');
+    writeFileSync(stub, `console.log(JSON.stringify({ head: '${HEAD}', ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [] }));\n`);
+    const env = { ...process.env, SHIP_ASK_TEST: '1', SHIP_ASK_STATUS_SCRIPT: stub };
+    const seen = (repo) => m.gatherLand({ pr: 349, repo }, env, { config: null }).tapSeen;
+    assert.equal(seen(DEFAULT_REPO), null, 'no tap');
+    assert.equal(d.offerWrite({ ...triple, spec: { header: 'Land', question: 'q', options: [{ label: 'Land now' }, { label: 'Keep open' }] } }).ok, true);
+    assert.equal(d.decisionRecord({ ...triple, label: 'Land now' }).ok, true);
+    const tap = d.decisionRead(triple);
+    assert.deepEqual(seen(DEFAULT_REPO), tap);
+    assert.equal(seen('acme/app-x'), undefined, 'the taps of an app are not read here');
+    const late = run(['land', '--pr', '349', '--json'], { facts: { ...LAND, head: HEAD, tapSeen: null }, store: storeFile });
+    assert.equal(late.status, 1, late.stderr);
+    assert.match(late.stderr, /tap-changed.*[Rr]un this command again/s);
+    assert.equal(late.stdout, '');
+    assert.deepEqual(d.decisionRead(triple), tap, 'the tap stays');
+    const known = run(['land', '--pr', '349', '--json'], { facts: { ...LAND, head: HEAD, tapSeen: tap }, store: storeFile });
+    assert.equal(known.status, 0, known.stderr);
+    assert.equal(d.decisionRead(triple), null, 'a new question for a tap that the caller judged');
+  } finally {
+    if (saved === undefined) delete process.env.CCV3_DECISIONS_FILE; else process.env.CCV3_DECISIONS_FILE = saved;
+  }
 });
 
 /** A repo with main (A) and feat/land (A, B). Returns the commits and helpers. */

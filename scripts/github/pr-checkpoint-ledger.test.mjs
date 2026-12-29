@@ -988,6 +988,29 @@ test('PG2: a stale tap is replaced by a newer valid tap while the call judges it
   assert.notEqual(kept.at, first.at);
 });
 
+test('PG6: a read of the store that fails shows no tap: the stored tap is judged again and records; when every read fails, the call stops, asks nothing and leaves the tap', () => {
+  setup();
+  const result = raceResult();
+  const spec = L.askSpecOf(PR, result, 'x', NOW_MS);
+  const none = spec.options.find((o) => /^No review/.test(o.label)).label;
+  assert.equal(D.offerWrite({ ...review(), spec, tree: null, cwd: '/x' }).ok, true);
+  tap(review(), none);
+  const stored = D.decisionRead(review());
+  const step = (name, times) => {
+    let left = times;
+    return L.ledgerStep({ pr: PR, result, slotLine: 'x', now: NOW_MS, d: { ...D, [name]: (triple) => { if (left > 0) { left -= 1; return null; } return D[name](triple); } } });
+  };
+  for (const name of ['decisionRead', 'offerRead']) {
+    const once = step(name, 1);
+    assert.deepEqual([once.state, once.pathway], ['record', 'none'], `${name}: ${JSON.stringify(once)}`);
+    assert.deepEqual(D.decisionRead(review()), stored, name);
+  }
+  const never = step('decisionRead', Infinity);
+  assert.equal(never.state, 'stop', JSON.stringify(never));
+  assert.match(never.text, /Nothing was asked or recorded\. Call pr_checkpoint \{pr\} again/);
+  assert.deepEqual(D.decisionRead(review()), stored, 'the tap stays');
+});
+
 test('PG3: a tap that is no row of the question now (the slot changed) is replaced by a newer valid tap during the call: the newer tap records, it is not deleted', () => {
   setup();
   const free = raceResult({ recommended: 'coderabbit', capacity: { state: 'free', checkedAt: iso(NOW_MS - 60_000) } });
@@ -1118,6 +1141,24 @@ test('LDR3: --drop-taps --repo drops the app taps only', () => {
   assert.equal(r.status, 0, `${r.stdout} ${r.stderr}`);
   assert.equal(D.decisionRead(appReview()), null, 'app tap dropped');
   assert.notEqual(D.decisionRead(review()), null, 'CCv3 tap stays');
+});
+
+// Card app-one-click: the Land click of an app also marks a draft ready, so it must not outlive a return to draft. A Land-screen click of CCv3 marks nothing ready and stays (LP12).
+test('LDR5: --drop-taps --repo drops the Land click of the app at every head, and no Land click of CCv3 or of another PR', () => {
+  const t = setup();
+  const spec = { header: 'h', question: 'q', options: [{ label: 'Land when READY' }, { label: 'Keep open' }] };
+  const land = (key, head = HEAD) => ({ step: 'land', key, head });
+  const gone = [land(`${APP}#${PR}`), land(`${APP}#${PR}`, OLD)];
+  const kept = [land(KEY), land(`${APP}#${PR}0`)];
+  for (const triple of [...gone, ...kept]) {
+    assert.equal(D.offerWrite({ ...triple, spec, tree: null, cwd: '/x' }).ok, true);
+    tap(triple, 'Land when READY');
+  }
+  const r = t.drop(['--pr', String(PR), '--repo', APP]);
+  assert.equal(r.status, 0, `${r.stdout} ${r.stderr}`);
+  for (const triple of gone) assert.equal(D.decisionRead(triple), null, `dropped: ${triple.key} ${triple.head.slice(0, 7)}`);
+  assert.equal(t.drop().status, 0, 'the drop of the CCv3 PR of the same number');
+  for (const triple of kept) assert.equal(D.decisionRead(triple)?.label, 'Land when READY', `stays: ${triple.key}`);
 });
 
 test('LDR4: the paid yes of an app PR reads the head of the app repo', async () => {

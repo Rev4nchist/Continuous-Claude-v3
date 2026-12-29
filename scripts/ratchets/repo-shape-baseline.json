@@ -9,7 +9,6 @@
     "linear-branch-context",
     "memory-awareness",
     "permission-auto-allow",
-    "pre-compact-dispatcher",
     "sentry-deploy-release",
     "sentry-error-context",
     "t3-advisory-guard",
@@ -19,6 +18,10 @@
   "retired_reason": "A hook whose registration left the template on purpose and whose source stays. Each entry needs a name, a reason and a date. It may not be registered, its source must exist, and the list grows against the base branch only with a registration removed in the same diff.",
   "retired": [
     { "name": "navigator-validate", "reason": "unhobble-w0-agent-hooks: answers permissionDecision allow on a spawn", "date": "2026-12-17" },
-    { "name": "task-router", "reason": "unhobble-w0-agent-hooks: answers permissionDecision allow on a spawn (Dave's extra)", "date": "2026-12-17" }
+    { "name": "task-router", "reason": "unhobble-w0-agent-hooks: answers permissionDecision allow on a spawn (Dave's extra)", "date": "2026-12-17" },
+    { "name": "pre-compact-extract", "reason": "compact-auto-handoff: pre-compact-dispatcher runs it, so its own registration is removed", "date": "2026-12-27" },
+    { "name": "pre-compact-continuity", "reason": "compact-auto-handoff: pre-compact-dispatcher runs it, so its own registration is removed", "date": "2026-12-27" },
+    { "name": "pre-compact-breakpoint", "reason": "compact-auto-handoff: pre-compact-dispatcher runs it, so its own registration is removed", "date": "2026-12-27" },
+    { "name": "pre-compact-lane-note", "reason": "compact-auto-handoff: pre-compact-dispatcher runs it, so its own registration is removed", "date": "2026-12-27" }
   ]
 }

@@ -44,8 +44,9 @@ export const WORD_ONLY = Object.freeze([
   { id: 'wrap', tap: 'Wrap: Dave taps "Go: wrap all", which also confirms each outcome', source: `${SEAT_STANDING}, Version 22 item 6` },
   { id: 'cli-run-2', tap: 'CLI run 2 after a fix push: Dave taps; ship-ask cli-run2 asks it (decision D1, built). No tap when main says oneTap on, one time for each branch. A run that did not get main from GitHub needs the tap', source: 'docs/coordination/standard.md, rule V7.11' },
   { id: 'headless-run', tap: 'A headless run: his tap in the session that spends', source: `${SEAT_STANDING}, Version 7 line on offline work` },
-  { id: 'spend', tap: 'Every paid step (CodeRabbit CLI, paid review, headless run). Exceptions: CLI run 2 only in the case that row cli-run-2 names; calls through scripts/lib/api-credits.mjs under the pool cap need no per-call tap', source: 'docs/coordination/standard.md, rule O3.5' },
-  { id: 'greptile', tap: 'A Greptile review on a PR: Dave taps yes per PR, the tier is Plus', source: '.claude/rules-src/on-demand-rules.md, decision list; .claudedocs/coordination/greptile-plan.md' },
+  { id: 'spend', tap: 'Every paid step (CodeRabbit CLI, paid review, headless run). Exceptions: CLI run 2 only in the case that row cli-run-2 names; the check of a repair (row cr-fix); calls through scripts/lib/api-credits.mjs under the pool cap need no per-call tap', source: 'docs/coordination/standard.md, rule O3.5' },
+  { id: 'cr-fix', tap: 'The check of a repair with cr-fix.mjs: no tap (Dave, 2026-12-27). It is free up to 10 runs an hour, then $0.25 for each file, and each billed run is logged', source: '.claude/rules-ondemand/coderabbit-cli.md, section Run budget and timeouts' },
+  { id: 'greptile', tap: 'Greptile is not used (Dave, 2026-12-27): request none. A change of that is his word', source: '.claude/rules-src/on-demand-rules.md, decision list' },
 ]);
 
 /** The code steps, read from the real code: [{ step, askedBy: [text], source }]. Order: decision STEPS first, then any other STORE_STEP value. */

@@ -20,28 +20,30 @@ Two read-only agents work on a card. One writes two lines of it. One checks the 
 
 ## A live card
 
-This section is only for `oneTap` "on". The session of the builder makes the card, and it adds no word of its own. No judge reads a live card. The seat checks the first 10 against the diff.
+This section is only for `oneTap` "on". The session of the builder makes the card. It adds one line of its own at the most: its recommendation (step 4). No judge reads a live card. The seat checks the first 10 against the diff.
 
-When the seat sends the word NO CARD, make no card. Then the old Land and review questions come back. Run 2 of the CLI review still starts with no question, until the pull request that sets the value back is on main.
+When the seat sends the word NO CARD, make no card. The seat also moves the folder `pr-cards` aside, because a card that was saved before still shows on a question for the same head. Then the old Land and review questions come back. Run 2 of the CLI review still starts with no question, until the pull request that sets the value back is on main.
 
 When: after the checks of the head are green, and before the question. Below HIGH that is the Land question. At HIGH and CRITICAL it is the review question, so the pull request can still be a draft.
 
 1. Do step 1 and step 2 of "The steps". A draft at HIGH or CRITICAL gets facts too.
 2. Call the writer and the title checker, each with its prompt below. In place of its last line, each prompt gets the line that stands here. The two calls can run at the same time.
 3. Save each answer in its own file with the Write tool, outside the folder.
-4. Run `save <pr> --head <head sha> --text <writer answer> --title <title answer>`.
+4. A card with no Recommended option needs the recommendation of the builder (Dave, 2026-12-27): at HIGH and CRITICAL, with a critical file, or with a check that is not green. Write it with the Write tool in its own file: `{"head": "<the full 40-character sha>", "recommend": "merge", "why": "<one sentence, at most 25 words>"}`. The value of `recommend` is "merge" or "keep open". Say what you really think: "keep open" is a good answer. The reason says why. It names no check, no test, no review, no risk, no approval, no person, no file and no pull request: the other lines hold those, and no agent checks yours. When a check is red, write for example "Wait until the red job is repaired." Then run `save <pr> --head <head sha> --text <writer answer> --title <title answer> --recommend <file>`.
+   A card with a Recommended option takes no recommendation. Then run `save` with no `--recommend`.
 5. Exit 0: ask the question as always. The script puts the card on it.
 6. Exit 1 is a refusal, and so is an exit 2 about an answer. Read the reason.
    - The title is wrong or unsure: "The title check" says what to do. Then start at step 1 again, because the card must hold the new title.
    - The lint: "A card that fails its lint" says what to do.
    - A line that reads like a line or an option of the question, or holds markup: ask the writer one time for a new text. When it is the title, the builder rewords it. For a file name there is no card.
-   - The card is too long: ask the writer one time for two shorter lines.
+   - The card is too long: make your own reason shorter first. Then ask the writer one time for two shorter lines.
    - An answer has another shape or names another commit: call that agent one more time. Do not repair its answer.
+   - Your recommendation: write a new reason and run `save` again with the same two answers.
    - A listed id: there is no card. Delete the folder, as "Rules for the calls" says.
    - After the second refusal there is no card, and Dave gets the old question. Do not try a third time.
 
-   An exit 2 about GitHub, or about a pull request that changed while its facts were read, is no refusal. Run the step again.
-7. A push, a new title or another band needs a new card. A merge of main that the carry moved the tap over does not.
+   An exit 2 about GitHub, or about a pull request that changed while its facts were read, is no refusal. Run the step again. An exit 2 that says "no live card from this checkout" is none too: run the step from a checkout that holds main.
+7. A push needs a new card and a new tap. A merge of main that the carry moved the tap over does not. A new title or another band needs a new card for a question that is still open. After the tap they do not void it: he tapped on the text of the card and on that head.
 
 Each refused save is counted. While it is the newest one, the question shows no card. The next good card says on its "Not checked" line how many were refused. A tap that Dave gave before a refusal stays good.
 

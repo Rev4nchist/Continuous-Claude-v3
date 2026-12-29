@@ -1113,16 +1113,37 @@ ${key}
 ${String(head).toLowerCase()}`;
 var isText = (v) => typeof v === "string" && v !== "";
 var isPlain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-function readStore(file) {
-  try {
-    const s = JSON.parse(readFileSync3(file, "utf8"));
-    if (!isPlain(s)) return empty();
-    const store = { ...empty(), ...s };
-    return [store.offers, store.decisions, store.misses].every(isPlain) ? store : empty();
-  } catch {
-    return empty();
+var READ_TRIES = 3;
+var READ_WAIT_MS = 40;
+var sleepSync2 = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function readText(file) {
+  for (let n = 1; ; n += 1) {
+    try {
+      return readFileSync3(file, "utf8");
+    } catch (err) {
+      if (err?.code === "ENOENT") return null;
+      if (n >= READ_TRIES) throw err;
+    }
+    sleepSync2(READ_WAIT_MS * n);
   }
 }
+function readStoreStrict(file) {
+  let text;
+  try {
+    text = readText(file);
+  } catch {
+    return { unreadable: "read" };
+  }
+  if (text === null) return { store: empty() };
+  try {
+    const s = JSON.parse(text);
+    const store = isPlain(s) ? { ...empty(), ...s } : null;
+    return store && [store.offers, store.decisions, store.misses].every(isPlain) ? { store } : { unreadable: "text" };
+  } catch {
+    return { unreadable: "text" };
+  }
+}
+var readStore = (file) => readStoreStrict(file).store ?? empty();
 function writeStore(file, store) {
   const tmp = `${file}.${process.pid}.${randomUUID2()}.tmp`;
   const text = `${JSON.stringify(store, null, 2)}
@@ -1151,32 +1172,18 @@ function prune(store, now) {
     if (Object.keys(store.carries).length === 0) delete store.carries;
   }
 }
-function readStoreStrict(file) {
-  let text;
-  try {
-    text = readFileSync3(file, "utf8");
-  } catch (err) {
-    return err?.code === "ENOENT" ? { store: empty() } : { unreadable: true };
-  }
-  try {
-    const s = JSON.parse(text);
-    if (!isPlain(s)) return { unreadable: true };
-    const store = { ...empty(), ...s };
-    return [store.offers, store.decisions, store.misses].every(isPlain) ? { store } : { unreadable: true };
-  } catch {
-    return { unreadable: true };
-  }
-}
+var refusedStore = (file, why) => ({
+  ok: false,
+  reason: "unreadable-store",
+  detail: why === "read" ? `the decision store ${file} could not be read (${READ_TRIES} tries), so nothing was written: another program may hold it, try again in a moment. When it stays so, the seat or Dave decides` : `the decision store ${file} exists but cannot be read or parsed: repair the file or move it aside; the seat or Dave decides`
+});
 function update(fn, { strict = false, lockWaitMs = null } = {}) {
   const file = decisionsPath();
   mkdirSync3(path2.dirname(file), { recursive: true });
   const locked = withLock(file, lockWaitMs ? { lockWaitMs } : {}, () => {
-    let store;
-    if (strict) {
-      const read = readStoreStrict(file);
-      if (read.unreadable) return { ok: false, reason: "unreadable-store", detail: `the decision store ${file} exists but cannot be read or parsed: repair the file or move it aside; the seat or Dave decides` };
-      store = read.store;
-    } else store = readStore(file);
+    const read = readStoreStrict(file);
+    if (read.unreadable === "read" || read.unreadable && strict) return refusedStore(file, read.unreadable);
+    const store = read.store ?? empty();
     prune(store, Date.now());
     const out3 = fn(store);
     writeStore(file, store);
@@ -1190,6 +1197,31 @@ function decisionRead({ step, key, head }) {
   return d && typeof d.label === "string" ? { label: d.label, at: d.at } : null;
 }
 var stampedRow = (d) => ({ label: d.label, at: d.at, tapAt: isText(d.tapAt) ? d.tapAt : null, entry: isText(d.entry) ? d.entry : null });
+function decisionHeld({ step, keys, head, isYes }) {
+  const { store, unreadable } = readStoreStrict(decisionsPath());
+  if (unreadable) return true;
+  return keys.some((key) => {
+    const id = idOf({ step, key, head });
+    const answer = store.decisions[id];
+    const asked = store.offers[id] !== void 0 || answer !== void 0;
+    return asked && !(isText(answer?.label) && isYes(answer.label));
+  });
+}
+function decisionNewest({ steps, key }) {
+  const store = readStore(decisionsPath());
+  const answers = Object.entries(store.decisions).filter(([, d]) => typeof d?.label === "string").map(([id, d]) => {
+    const [step, k, head] = id.split("\n");
+    return { step, key: k, head, label: d.label, at: d.tapAt ?? d.at };
+  });
+  const questions = Object.values(store.offers).filter((o) => o?.open === true).map((o) => ({ step: o.step, key: o.key, head: o.head, label: null, at: o.at }));
+  let newest = null;
+  for (const word of [...answers, ...questions]) {
+    if (word.key !== key || !steps.includes(word.step)) continue;
+    if (!Number.isFinite(Date.parse(word.at))) return null;
+    if (newest === null || Date.parse(word.at) >= Date.parse(newest.at)) newest = { step: word.step, label: word.label, head: word.head, at: word.at };
+  }
+  return newest;
+}
 function capCentsOfLabel(label) {
   const m = /up to \$(\d+(?:\.\d{1,2})?)/.exec(String(label ?? ""));
   const cents = m ? Math.round(Number(m[1]) * 100) : 0;
@@ -1244,6 +1276,8 @@ var CARRY_MAX_AGE_MS = 24 * 3600 * 1e3;
 
 // src/shared/decisions-store.ts
 var decisionRead2 = decisionRead;
+var decisionHeld2 = decisionHeld;
+var decisionNewest2 = decisionNewest;
 var decisionUse2 = decisionUse;
 var decisionKey2 = decisionKey;
 var decisionsPath2 = decisionsPath;
@@ -2810,6 +2844,10 @@ function draftCreateOf(words, repo) {
 }
 var OK_STATUS = /* @__PURE__ */ new Set(["PASS", "NOTE", "SKIP"]);
 var MUST_PASS = ["git:branch", "git:clean", "git:behind", "evidence", "git:stable"];
+function appRowsProve(rows, skip) {
+  const gates = rows.filter((r) => String(r.step).startsWith("gate:"));
+  return gates.length > 0 && gates.every((r) => r.status === "PASS") && rows.some((r) => r.step === "coderabbit" && r.status === (skip ? "SKIP" : "PASS"));
+}
 function resultsProve(results, docsOnly, summaryOk) {
   if (!Array.isArray(results) || results.length === 0) return false;
   const rows = results;
@@ -2829,7 +2867,7 @@ function bodyDiffers(raw, head, body) {
     return false;
   }
 }
-function stampProves(raw, head, body, now, voidRaw = null) {
+function stampProves(raw, head, body, now, voidRaw = null, app = null) {
   if (raw === null || body === null) return false;
   try {
     const s = JSON.parse(raw);
@@ -2839,9 +2877,32 @@ function stampProves(raw, head, body, now, voidRaw = null) {
     }
     const age = now - Date.parse(String(s.at));
     const docsOnly = s.cr_skipped === true && s.cr_skip_reason === "docs-only" && s.cr_docs_only === true && s.docs_verified === true;
-    return s.head === head && HAS_ZONE.test(String(s.at)) && Number.isFinite(age) && age <= MAX_AGE_MS2 && age >= -FUTURE_SLACK_MS2 && (s.cr_skipped === false || docsOnly) && s.body_sha256 === sha256(body) && resultsProve(s.results, docsOnly, s.summary_ok === true);
+    const appSkip = app !== null && !app.cliReview && s.cr_skipped === true && s.cr_skip_reason === "app-config";
+    if (app !== null && !(Array.isArray(s.results) && appRowsProve(s.results, appSkip || docsOnly))) return false;
+    return s.head === head && HAS_ZONE.test(String(s.at)) && Number.isFinite(age) && age <= MAX_AGE_MS2 && age >= -FUTURE_SLACK_MS2 && (s.cr_skipped === false || docsOnly || appSkip) && s.body_sha256 === sha256(body) && resultsProve(s.results, docsOnly || appSkip, s.summary_ok === true);
   } catch {
     return false;
+  }
+}
+var NO_APP_REPOS = /* @__PURE__ */ new Set(["rev4nchist/continuous-claude-v3"]);
+var HARNESS_DB_ENVS = /* @__PURE__ */ new Set(["CONTINUOUS_CLAUDE_DB_URL", "DATABASE_URL", "OPC_POSTGRES_URL"]);
+var isPlain2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var matches2 = (v, re) => typeof v === "string" && re.test(v);
+var hasKeys = (v, keys) => Object.keys(v).sort().join() === [...keys].sort().join();
+var isMigrationRule = (v) => v === "none" || isPlain2(v) && hasKeys(v, ["dir", "db_url_env", "applied_table"]) && matches2(v.dir, /^[\w.-]+(\/[\w.-]+)*$/) && !String(v.dir).split("/").some((part) => part === "." || part === "..") && matches2(v.db_url_env, /^[A-Z][A-Z0-9_]*$/) && !HARNESS_DB_ENVS.has(String(v.db_url_env)) && matches2(v.applied_table, /^[a-z_]\w*(\.[a-z_]\w*)?$/);
+var isJobList = (v) => Array.isArray(v) && v.length > 0 && v.every((n) => typeof n === "string" && n.trim() !== "") && new Set(v).size === v.length;
+function appContractIn(text, repo) {
+  const want = repo.toLowerCase();
+  if (text === null || want === "" || NO_APP_REPOS.has(want)) return null;
+  try {
+    const all = JSON.parse(text)?.appRepos;
+    const hits = isPlain2(all) ? Object.keys(all).filter((k) => k.toLowerCase() === want) : [];
+    const entry = hits.length === 1 ? all[hits[0]] : null;
+    if (!isPlain2(entry) || !hasKeys(entry, ["remote", "required_checks", "reviewers", "cli_review", "migrations"])) return null;
+    const good = matches2(entry.remote, /^[A-Za-z0-9][\w.-]*$/) && isJobList(entry.required_checks) && (entry.reviewers === "none" || entry.reviewers === "greptile") && typeof entry.cli_review === "boolean" && isMigrationRule(entry.migrations);
+    return good ? { remote: String(entry.remote), cliReview: entry.cli_review === true } : null;
+  } catch {
+    return null;
   }
 }
 
@@ -5732,19 +5793,23 @@ function segmentsOf2(raw, shell, kindOf = segmentKind) {
 var shellOf2 = (input) => (input.tool_name || input.tool) === "PowerShell" ? "pwsh" : "bash";
 var ALLOW = { action: "allow" };
 var STANDING = /* @__PURE__ */ new WeakMap();
+function loneDraftOf(input, repo) {
+  const tool = input.tool_name || input.tool;
+  const raw = String(input.tool_input?.command ?? "").trim();
+  if (tool !== "Bash" && tool !== "PowerShell" || !/^gh\s+api\s/.test(raw) || /[\r\n]/.test(raw)) return null;
+  const rest = raw.replace(/^gh\s+api\s/, "");
+  const pwsh = tool === "PowerShell";
+  if (pwsh && /''|""/.test(rest)) return null;
+  const words = unmodelled(rest, pwsh) ? null : pairedWords(rest, pwsh);
+  return words === null ? null : draftCreateOf(words, repo);
+}
+var draftBody = (input, deps, dir, create) => deps.readFile(resolve3(dir, shellOf2(input) === "pwsh" ? create.bodyPath : gitBashPath(create.bodyPath)));
 function standingYes(input, deps, dir, branch, head) {
   let check = "command form";
   try {
-    const tool = input.tool_name || input.tool;
-    const raw = String(input.tool_input?.command ?? "").trim();
     if (input.agent_id) return "main session only";
     if (!deps.goRows) return "seat GO row";
-    if (tool !== "Bash" && tool !== "PowerShell" || !/^gh\s+api\s/.test(raw) || /[\r\n]/.test(raw)) return check;
-    const rest = raw.replace(/^gh\s+api\s/, "");
-    const pwsh = tool === "PowerShell";
-    if (pwsh && /''|""/.test(rest)) return check;
-    const words = unmodelled(rest, pwsh) ? null : pairedWords(rest, pwsh);
-    const create = words === null ? null : draftCreateOf(words, CCV3_REPO);
+    const create = loneDraftOf(input, CCV3_REPO);
     if (create === null || create.head !== branch) return check;
     check = "checkout";
     if (!isCcv3Checkout(deps, dir)) return check;
@@ -5753,7 +5818,7 @@ function standingYes(input, deps, dir, branch, head) {
     const top = deps.git(dir, ["rev-parse", "--show-toplevel"]);
     if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === "") return check;
     check = "body file";
-    const body = deps.readFile(resolve3(dir, pwsh ? create.bodyPath : gitBashPath(create.bodyPath)));
+    const body = draftBody(input, deps, dir, create);
     const stampFile = join9(top.stdout.trim(), ".claude", "cache", "pre-pr", "stamp.json");
     if (body === null) return check;
     check = "pre-pr stamp";
@@ -5765,9 +5830,50 @@ function standingYes(input, deps, dir, branch, head) {
     return check;
   }
 }
+function contractOnMain(deps, repo) {
+  const main3 = deps.git(join9(deps.home, "continuous-claude"), ["show", "refs/heads/main:review-router.config.json"]);
+  return appContractIn(main3.status === 0 ? main3.stdout : null, repo);
+}
+var NO_APP_FORM = /* @__PURE__ */ new Set(["app contract", "main session only", "answer of Dave"]);
+function appStandingYes(input, deps, dir, place, repo, branch, head) {
+  let check = "main session only";
+  try {
+    if (input.agent_id) return check;
+    check = "answer of Dave";
+    if (decisionHeld2({ step: "open-pr", keys: ["main", null].map((base) => openPrKey2({ repo: repo.key, branch, base })), head, isYes: isOpenPrLabel })) return check;
+    check = "app contract";
+    const contract = contractOnMain(deps, repo.key);
+    if (contract === null || contract.remote !== repo.offer.remote) return check;
+    check = "command form";
+    const create = loneDraftOf(input, repo.key);
+    if (create === null || create.head !== branch) return check;
+    check = "pushed head";
+    const to = pushKey2(gitIn(deps, dir), { remote: contract.remote, branch, entryKey: place.entryKey, github: place.github });
+    const pushed = deps.git(dir, ["rev-parse", "--verify", "--quiet", `refs/remotes/${contract.remote}/${branch}^{commit}`]);
+    if (!to.ok || to.key !== repo.key || pushed.status !== 0 || pushed.stdout.trim() !== head) return check;
+    check = "body file";
+    const body = draftBody(input, deps, dir, create);
+    if (body === null) return check;
+    check = "pre-pr stamp";
+    const stampFile = join9(repoRoots(deps, dir).top, ".claude", "cache", "pre-pr", "stamp.json");
+    const stamp = deps.readFile(stampFile);
+    const voidFile = `${stampFile}.void`;
+    const marker = deps.readFile(voidFile) ?? (deps.fileExists?.(voidFile) === true ? "" : null);
+    if (stampProves(stamp, head, body, (deps.now ?? Date.now)(), marker, { cliReview: contract.cliReview })) return null;
+    return bodyDiffers(stamp, head, body) ? "body file" : check;
+  } catch {
+    return check;
+  }
+}
+var APP_FORM_FIX = {
+  "pushed head": "Push this head to the remote of the app contract first.",
+  "body file": "The body file is not the one that pre-pr checked: run pre-pr again with this body file.",
+  "pre-pr stamp": "Run pre-pr on the pushed head with this body file first. Its summary must pass too (.claude/cache/pre-pr/summary.md)."
+};
+var appStandingWhy = (check, repo) => `No-tap form: ${check} did not pass. ${APP_FORM_FIX[check] ?? "Run the form alone, from the app folder."} Then this draft needs no question to Dave. The form: gh api repos/${ghRepoArg(repo)}/pulls -X POST -F draft=true -F head=<branch> -F base=main -F body=@<file> -f title=<title>. Else: `;
 function judgeCreate(s, deps, dir, cmd, input) {
   const route = routeOf(deps, dir, cmd);
-  if (route === "app") return judgeAppCreate(s.tail ?? s.ftext ?? s.text, s.pwsh === true, deps, dir, cmd, s.read);
+  if (route === "app") return judgeAppCreate(s.tail ?? s.ftext ?? s.text, s.pwsh === true, deps, dir, cmd, input, s.read);
   if (route === "foreign") return deny("repo-foreign", goThereWhy(cmd.repo));
   const tool = input.tool_name || input.tool || "Bash";
   const shellText = readShellCommand(input);
@@ -5861,8 +5967,8 @@ function judgeLand(shape, deps, dir, cmd, landText = "") {
   if (allowing.length === 0) return deny("land", landWhy(shape.pr, "repo" in target ? target.repo : void 0));
   return shape.api ? deny("merge-raw", RAW_CCV3_WHY(shape.pr)) : ALLOW;
 }
-function judgeAppCreate(text, pwsh, deps, dir, cmd, read) {
-  return homeRead(inApp(deps, () => appCreate(text, pwsh, deps, dir, cmd, read)));
+function judgeAppCreate(text, pwsh, deps, dir, cmd, input, read) {
+  return homeRead(inApp(deps, () => appCreate(text, pwsh, deps, dir, cmd, input, read)));
 }
 var homeRead = (d) => d.action === "deny" ? { ...d, homeFlags: true } : d;
 function coveredCall(deps, dir, body) {
@@ -5879,10 +5985,10 @@ function coveredCall(deps, dir, body) {
     throw new AppScopeError(err instanceof AppScopeError ? err.inner : err, false);
   }
 }
-function appCreate(text, pwsh, deps, dir, cmd, read) {
-  return coveredCall(deps, dir, (place) => appCreateIn(text, pwsh, deps, dir, cmd, place, read));
+function appCreate(text, pwsh, deps, dir, cmd, input, read) {
+  return coveredCall(deps, dir, (place) => appCreateIn(text, pwsh, deps, dir, cmd, place, input, read));
 }
-function appCreateIn(text, pwsh, deps, dir, cmd, place, read) {
+function appCreateIn(text, pwsh, deps, dir, cmd, place, input, read) {
   const cr = read ?? createRead(text, pwsh);
   if (cr.bad !== null) return deny("head-unresolved", createBadWhy(dir, cr.bad));
   const heads = cr.heads;
@@ -5899,7 +6005,13 @@ function appCreateIn(text, pwsh, deps, dir, cmd, place, read) {
   if (r.status !== 0) return deny("head-unresolved", appHeadReadWhy(dir, branch));
   const head = r.stdout.trim();
   const d = decisionRead2({ step: "open-pr", key: openPrKey2({ repo: repo.key, branch, base }), head });
-  return d && isOpenPrLabel(d.label) ? ALLOW : deny("open-pr", appOpenPrWhy(deps, dir, repo, branch, head, base));
+  if (d && isOpenPrLabel(d.label)) return ALLOW;
+  const why = appOpenPrWhy(deps, dir, repo, branch, head, base);
+  const failed = appStandingYes(input, deps, dir, place, repo, branch, head);
+  const noForm = failed !== null && (NO_APP_FORM.has(failed) || CLI_CREATE_RE.test(text) || base !== null && base !== "main");
+  if (failed !== null) return deny("open-pr", noForm ? why : appStandingWhy(failed, repo.key) + why);
+  STANDING.set(deps, `standing open-pr yes: ${repo.key}@${branch} at ${head.slice(0, 7)} (app contract and pre-pr stamp), no tap`);
+  return ALLOW;
 }
 function judgeAppMerge(shape, deps, dir, cmd) {
   return homeRead(inApp(deps, () => appMerge(shape, deps, dir, cmd)));
@@ -5925,6 +6037,16 @@ function judgeReady(shape, deps, dir, cmd) {
   if (route === "ccv3") return ALLOW;
   return homeRead(inApp(deps, () => coveredCall(deps, dir, (place) => appReadyIn(shape, deps, dir, cmd, place))));
 }
+function landFirstWhy(deps, repo, pr) {
+  const script = `${fwd2(deps.home)}/continuous-claude/scripts/github/ship-ask.mjs`;
+  if (!/^\d+$/.test(pr) || ghRepoArg(repo) !== repo || !SAFE_DIR.test(script)) return "";
+  try {
+    if (contractOnMain(deps, repo) === null) return "";
+  } catch {
+    return "";
+  }
+  return `One click covers ready and land: when the online checks are green, run node '${script}' land --pr ${pr} --repo ${repo} --json, ${ASK_HOW}, then run this command again after his Land click. Only when the pull request must be ready before that: `;
+}
 function appReadyIn(shape, deps, dir, cmd, place) {
   if (shape.many === true) return deny("ready-many", `this command holds more than one "gh pr ready" call (folder ${at(dir)}), and Dave's ready tap names one PR. Run one ready per command: gh pr ready <n>, with its own tap.`);
   if (shape.pr === null) return deny("no-pr", `the PR number cannot be read from this command (folder ${at(dir)}), so its ready decision cannot be found. Name the PR number in the command (gh pr ready <n>). A # anywhere in the command also gives this: remove the comment.`);
@@ -5932,11 +6054,21 @@ function appReadyIn(shape, deps, dir, cmd, place) {
   if ("action" in repo) return repo;
   const key = decisionKey2({ repo: repo.key, pr: shape.pr });
   const row = decisionRows(deps.env).find((r) => r.step === "ready" && r.key === key && isReadyLabel(r.label));
-  if (!row) return deny("ready", `no "ready" decision from Dave for PR #${prose(shape.pr)} of ${prose(repo.key)} (folder ${at(dir)}). ${askPart(deps, repo.offer, dir, (c) => `Ask him first: run ${c}, ${ASK_HOW}, then mark the PR ready only after he taps "Mark ready for review".`)} The tap is used once.`);
+  const land = row ? null : landTapOf(repo.key, key);
+  if (land !== null) {
+    STANDING.set(deps, `ready by the Land tap: ${key} (tapped at head ${land.head.slice(0, 7)})`);
+    return ALLOW;
+  }
+  if (!row) return deny("ready", `no "ready" decision from Dave for PR #${prose(shape.pr)} of ${prose(repo.key)} (folder ${at(dir)}). ${landFirstWhy(deps, repo.key, shape.pr)}${askPart(deps, repo.offer, dir, (c) => `Ask him first: run ${c}, ${ASK_HOW}, then mark the PR ready only after he taps "Mark ready for review".`)} The tap is used once.`);
   let pending = READY_PENDING.get(deps);
   if (!pending) READY_PENDING.set(deps, pending = /* @__PURE__ */ new Map());
   pending.set(key, { key, head: row.head });
   return ALLOW;
+}
+function landTapOf(repo, key) {
+  if (repo.toLowerCase() === CCV3_REPO.toLowerCase()) return null;
+  const d = decisionNewest2({ steps: ["land", "ready"], key });
+  return d?.step === "land" && d.label !== null && isLandLabel(d.label) && d.label !== LAND_PICK_LABEL2 ? { head: d.head } : null;
 }
 var READY_PENDING = /* @__PURE__ */ new WeakMap();
 function useReadyTaps(call, d) {
@@ -5949,7 +6081,7 @@ function useReadyTaps(call, d) {
     if (!used.ok) return deny("ready", `Dave's ready tap for ${prose(t.key)} could not be used up (${prose(used.reason)}), so the step does not run. Ask him again.`);
     audit.push(`ready tap used: ${t.key} (offered at head ${t.head.slice(0, 7)})`);
   }
-  return { ...d, audit: audit.join("; ") };
+  return { ...d, audit: [...d.audit ? [d.audit] : [], ...audit].join("; ") };
 }
 function resolveDir(base, value, shell) {
   const raw = value.includes("\\") ? unquotePath(value, shell) : value;
@@ -6973,6 +7105,7 @@ function realDeps(opts = {}) {
         return null;
       }
     },
+    fileExists: existsSync5,
     env: process.env,
     home: homedir6(),
     tapScope: { registry: () => registry ??= readRegistry({ env: process.env }) },
