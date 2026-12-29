@@ -690,8 +690,8 @@ test('PA12 M10 puts a Land question of another repo at most 24 hours old into me
   });
   expect(group(view, 'old').items).toEqual([]);
   expect(group(view, 'merge').items).toMatchObject([{
-    id: 'land:made-up/other/17', kind: 'merge', section: 'pulls', project: null, words_of: null, opens: null,
-    sentence: 'made-up/other, pull request 17: the Land question is open',
+    id: 'land:other/17', kind: 'merge', section: 'pulls', project: null, words_of: null, opens: null,
+    sentence: 'other, pull request 17: the Land question is open',
     source: 'Land questions', since: iso(NOW - DAY),
   }]);
 });
@@ -703,8 +703,8 @@ test('PA13 M11 moves a Land question of another repo older than 24 hours to old'
   });
   expect(group(view, 'merge').items).toEqual([]);
   expect(group(view, 'old').items).toMatchObject([{
-    id: 'land:made-up/other/23', kind: 'old', section: 'pulls', project: null, words_of: null, opens: null,
-    sentence: 'made-up/other, pull request 23: the Land question is open',
+    id: 'land:other/23', kind: 'old', section: 'pulls', project: null, words_of: null, opens: null,
+    sentence: 'other, pull request 23: the Land question is open',
     source: 'Land questions', since: iso(NOW - DAY - 1),
   }]);
 });
@@ -787,7 +787,7 @@ test('PA19 words_of is null on M10 and D1 while plain M5 and plain lane marks ke
   });
   const byId = Object.fromEntries(allItems(view).map((item) => [item.id, [item.project, item.words_of]]));
   expect(byId).toEqual({
-    'land:made-up/other/17': [null, null],
+    'land:other/17': [null, null],
     'land:23': [CC, CC],
     [`lane:${CC}/chart-colors`]: [CC, null],
     [`lane:${CC}/plain-card`]: [CC, CC],
@@ -895,7 +895,7 @@ test('PG6 typed row land:<n> joins M1 and M5 merge rows of this repo and never a
   expect(allItems(m5)[0]).toMatchObject({ id: 'land:17', source: 'Pull requests', words_of: null, recommend: 'Land it', condition: 'After checks' });
 
   const other = home({ landAsks: read([landPr(17, { repo: 'made-up/other', atMs: NOW - HOUR })]), typed: read([seat]) });
-  expect(allItems(other).map((item) => item.id).sort()).toEqual(['land:17', 'land:made-up/other/17']);
+  expect(allItems(other).map((item) => item.id).sort()).toEqual(['land:17', 'land:other/17']);
 });
 
 test('PG7 a listed number in M1 and M10 and a listed word in an M10 repo name are masked and open nothing', () => {
@@ -908,13 +908,13 @@ test('PG7 a listed number in M1 and M10 and a listed word in an M10 repo name ar
 
   const m10 = home({ landAsks: read([landPr(Number(PR), { repo: 'made-up/other', atMs: NOW - HOUR })]) });
   expect(group(m10, 'merge').items).toMatchObject([{
-    id: 'land:made-up/other/masked-id', sentence: 'made-up/other, pull request masked-id: the Land question is open', opens: null,
+    id: 'land:other/masked-id', sentence: 'other, pull request masked-id: the Land question is open', opens: null,
   }]);
   expect(countListed(JSON.stringify(m10), IDS_WITH_WORD)).toBe(0);
 
   const m10Repo = home({ landAsks: read([landPr(17, { repo: `made-up/${WORD_ID}`, atMs: NOW - HOUR })]) });
   expect(group(m10Repo, 'merge').items).toMatchObject([{
-    id: 'land:made-up/masked-id/17', sentence: 'made-up/masked-id, pull request 17: the Land question is open', opens: null,
+    id: 'land:masked-id/17', sentence: 'masked-id, pull request 17: the Land question is open', opens: null,
   }]);
   expect(countListed(JSON.stringify(m10Repo), IDS_WITH_WORD)).toBe(0);
 });

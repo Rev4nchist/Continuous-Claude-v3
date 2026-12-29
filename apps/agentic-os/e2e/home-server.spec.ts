@@ -180,7 +180,7 @@ test('PA20 GET /api/home reads a real store file and a real log file through rea
     expect(result.view.problems.map(({ name }) => name)).not.toContain('Your answers');
     const merge = result.view.groups.find(({ key }) => key === 'merge');
     expect(merge?.items).toMatchObject([
-      { id: 'land:made-up/other/23', source: 'Land questions', project: null, words_of: null, opens: null, sentence: 'made-up/other, pull request 23: the Land question is open' },
+      { id: 'land:other/23', source: 'Land questions', project: null, words_of: null, opens: null, sentence: 'other, pull request 23: the Land question is open' },
       { id: 'land:17', source: 'Land questions', opens: { section: 'pulls', ref: '17' }, sentence: 'Pull request 17: the Land question is open' },
     ]);
     const pulls = result.view.sections.find(({ key }) => key === 'pulls');
