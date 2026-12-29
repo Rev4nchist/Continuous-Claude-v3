@@ -10,8 +10,11 @@
 //   ON5 a plain English word is taken for a name
 //   ON6 the list shows a name in plain words
 //   ON7 a retired report type is scheduled again
+//   ON8 the script stops with a stack trace, or passes, where git gives no file list (a copy with no .git)
+//   ON9 a wrong argument runs the scan, or --key prints a hash that the scan can never find
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SCHEDULE } from '../report-registry/watchdog.mjs';
@@ -20,9 +23,9 @@ import { ROOT, keyOf, matcher, problemsOf, readList, scanTree } from './old-name
 const LIST = readList();
 const scan = scanTree({ list: LIST });
 
-// Made-up names, so the rows below show no real one: one word, one pair, and one pair that counts only with a capital.
+// Made-up names, so the rows below show no real one: two words, one pair, and one pair that counts only with a capital.
 const MADE_UP = {
-  words: [keyOf('word', 'zorbcorp')], pairs: [keyOf('pair', 'quill deck')], cased: [keyOf('cased', 'for Quill')], triggers: [keyOf('trigger', 'quill')], waits: {},
+  words: [keyOf('word', 'zorbcorp'), keyOf('word', 'rivetcorp')], pairs: [keyOf('pair', 'quill deck')], cased: [keyOf('cased', 'for Quill')], triggers: [keyOf('trigger', 'quill')], waits: {},
 };
 const linesOf = matcher(MADE_UP);
 
@@ -44,6 +47,9 @@ for (const [name, text, lines] of [
   ['one word, any case', 'a\nThe ZorbCorp plan', [2]],
   ['a word after an escaped line end', String.raw`"text\nZorbcorp"`, [1]],
   ['a word after a \\u escape', String.raw`"\u2192Zorbcorp"`, [1]],
+  ['a folder after two backslashes, as JSON writes a path', String.raw`"C:\\rivetcorp\\a.txt"`, [1]],
+  ['a folder after one backslash, as a note writes a path', String.raw`x C:\rivetcorp\a.txt`, [1]],
+  ['one name counts one time, also with an escape in the text', String.raw`\n Zorbcorp \n`, [1]],
   ['a pair with a dash', 'open quill-deck now', [1]],
   ['a pair with an underscore, upper case', 'QUILL_DECK = 1', [1]],
   ['a pair in an address', 'someone@quill.deck', [1]],
@@ -78,4 +84,40 @@ test('ON7 no retired report type is scheduled', () => {
   const ids = JSON.parse(readFileSync(join(ROOT, 'scripts/report-registry/report-runs.ids.json'), 'utf8'));
   assert.ok(ids.retiredTypes.length >= 3, 'a retired report type was taken off the list');
   assert.deepEqual(SCHEDULE.filter((entry) => ids.retiredTypes.includes(entry.type)), []);
+});
+
+// The script as a user or a gate starts it. NO_GIT gives the state of a copy with no .git folder: git answers with an error.
+const NO_GIT = { GIT_DIR: join(ROOT, 'no-such-git-folder') };
+const run = (args, env = {}) => spawnSync(process.execPath, [join(ROOT, 'scripts/skills/old-names.mjs'), ...args], { encoding: 'utf8', windowsHide: true, env: { ...process.env, ...env } });
+
+test('ON8 --help prints the usage and needs no git', () => {
+  const r = run(['--help'], NO_GIT);
+  assert.deepEqual([r.status, r.stderr], [0, '']);
+  assert.match(r.stdout, /usage: node scripts\/skills\/old-names\.mjs/);
+});
+
+test('ON8 a git failure is one line and exit 2, never a pass', () => {
+  const r = run([], NO_GIT);
+  assert.deepEqual([r.status, r.stdout], [2, '']);
+  assert.match(r.stderr, /^old-names: git gave no file list: .+\n$/);
+});
+
+for (const [name, args] of [
+  ['an unknown argument', ['--fix']],
+  ['--key with an unknown kind', ['--key', 'name', 'zorbcorp']],
+  ['--key with no text', ['--key', 'word']],
+  ['--key pair with a dash', ['--key', 'pair', 'quill-deck']],
+  ['--key pair with one word', ['--key', 'pair', 'quill']],
+  ['--key word with two words', ['--key', 'word', 'quill', 'deck']],
+]) {
+  test(`ON9 refused with the usage and exit 2: ${name}`, () => {
+    const r = run(args);
+    assert.deepEqual([r.status, r.stdout], [2, '']);
+    assert.match(r.stderr, /usage: node scripts\/skills\/old-names\.mjs/);
+  });
+}
+
+test('ON9 --key prints the hash that the scan looks up', () => {
+  assert.equal(run(['--key', 'pair', 'quill', 'deck']).stdout.trim(), keyOf('pair', 'quill deck'));
+  assert.equal(run(['--key', 'word', 'Zorbcorp']).stdout.trim(), keyOf('word', 'zorbcorp'));
 });
