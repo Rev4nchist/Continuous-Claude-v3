@@ -90,13 +90,14 @@ function landQuestions(raw: unknown[], nowMs: number): Rows<HomeLandAsk> {
   let partial = false;
   for (const row of raw) {
     if (!isRecord(row) || row.open !== true || row.step !== 'land') continue;
+    // The age comes first: a broken row that is too old waits for nobody, and it stands in the file until the next write.
+    if (typeof row.at === 'string' && nowMs - Date.parse(row.at) > ANSWER_MAX_MS) continue;
     const offer = typeof row.key === 'string' && !isPick(row.key) ? offerOf(row) : null;
     if (offer === null || !Number.isFinite(offer.atMs)) {
       partial = true;
       continue;
     }
     const { repo, pr, head, atMs } = offer;
-    if (nowMs - atMs > ANSWER_MAX_MS) continue;
     const key = `${repo}#${pr}`;
     const known = newest.get(key);
     if (!known || atMs >= known.atMs) newest.set(key, { repo, pr, head, atMs });

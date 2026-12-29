@@ -50,8 +50,9 @@ const noLandQuestion = (sources: HomeSources, pr: number): boolean => sources.la
  * Has Dave answered this typed row? Every label is an answer. Without the feed or the log nobody knows, and the row stays. Three ways:
  * - at the head that the feed holds;
  * - a Land answer that is newer than the feed, at any head, when no Land question waits: the feed does not know the head of the question yet;
- * - at any head from before a whole feed that does not hold the number: else the row would come back after the land. A newer answer does not count there,
+ * - at any head from before the feed, when it does not hold the number: else the row would come back after the land. A newer answer does not count there,
  *   because a pull request that was opened after the export is not in it yet.
+ * The last two need a whole feed of now: for one that stopped, every answer looks new, and the row can belong to a later push.
  */
 export function isAnswered(row: HomeTyped, sources: HomeSources): boolean {
   const key = TAP_ID.exec(row.id);
@@ -60,10 +61,10 @@ export function isAnswered(row: HomeTyped, sources: HomeSources): boolean {
   const pull = sources.pulls.value.find((one) => one.pr === pr);
   if (pull && answersAtHead(sources, step, pull).length > 0) return true;
   const feedMs = listMs(sources);
-  if (feedMs === null) return false;
+  if (feedMs === null || !sources.pullListWhole) return false;
   const answers = answersOf(sources, step, pr);
   if (step === 'land' && noLandQuestion(sources, pr) && answers.some(({ atMs }) => atMs >= feedMs)) return true;
-  return !pull && sources.pullListWhole && answers.some(({ atMs }) => atMs < feedMs);
+  return !pull && answers.some(({ atMs }) => atMs < feedMs);
 }
 
 /** What Home says about the Land step of the pull requests. */
@@ -109,9 +110,9 @@ function withoutQuestion(sources: HomeSources, pull: HomePull, table: LandTable)
   }
   const feedMs = listMs(sources);
   const last = answers.reduce<TapAnswer | null>((a, b) => (!a || b.atMs >= a.atMs ? b : a), null);
-  const stuck = last !== null && isLandYes(last.label) && feedMs !== null && last.atMs < feedMs;
-  // An answer that is not surely older than the feed can belong to a head that the feed does not know: then somebody did ask.
+  // An answer that is not surely older than the feed can belong to a head that the feed does not know: then somebody did ask, and an earlier yes is history.
   const answeredSince = answersOf(sources, 'land', pull.pr).some(({ atMs }) => feedMs === null || atMs >= feedMs);
+  const stuck = last !== null && isLandYes(last.label) && !answeredSince;
   if (stuck) table.stuck.add(pull.pr);
   if (!landAsks.ok || landAsks.partial || !taps.ok || taps.partial) table.counts.passed += 1;
   else if (stuck) table.counts.answered += 1;
