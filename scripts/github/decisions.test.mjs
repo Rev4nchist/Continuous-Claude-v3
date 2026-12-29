@@ -317,6 +317,75 @@ test('D19: decisionRowRead names the card of a tap and never the git tree of a s
   }
 });
 
+// Card app-one-click: the ready step of an app pull request reads Dave's newest word over every head.
+// Ways it can fail: an older yes wins over a later "Keep open"; an open question is not seen, so the answer it dropped is lost; a torn time is skipped.
+const setTime = (file, group, id, at) => {
+  const store = JSON.parse(readFileSync(file, 'utf8'));
+  Object.assign(store[group][id], { at, ...(group === 'decisions' ? { tapAt: at } : {}) });
+  writeFileSync(file, JSON.stringify(store));
+};
+const hoursAgo = (h) => new Date(Date.now() - h * 3_600_000).toISOString();
+
+test('D21: decisionNewest gives the newest word on a key over the steps and every head: an answer, or an open question; nothing when a time cannot be read', async () => {
+  const d = await load();
+  const file = fresh();
+  const newest = (steps = ['land', 'ready']) => d.decisionNewest({ steps, key: KEY });
+  const ask = (head, h, over = {}) => { assert.equal(offer(d, { head, ...over }).ok, true); setTime(file, 'offers', [over.step ?? 'land', over.key ?? KEY, head].join('\n'), hoursAgo(h)); };
+  const put = (head, label, h, over = {}) => {
+    ask(head, h, over);
+    assert.equal(d.decisionRecord({ ...triple({ head, ...over }), label }).ok, true);
+    setTime(file, 'decisions', [over.step ?? 'land', over.key ?? KEY, head].join('\n'), hoursAgo(h));
+  };
+  const OLD = 'b'.repeat(40);
+  assert.equal(newest(), null, 'an empty store');
+  put(HEAD, 'Land now (Recommended)', 9);
+  put(OLD, 'Keep open', 8);
+  assert.deepEqual([newest().step, newest().label, newest().head], ['land', 'Keep open', OLD]);
+  ask(OLD, 7); // the same question once more: offerWrite drops the "Keep open"
+  assert.deepEqual([newest().label, newest().head], [null, OLD], 'the open question, never the older yes');
+  put(HEAD, 'Land now (Recommended)', 6);
+  assert.equal(newest().label, 'Land now (Recommended)');
+  put(HEAD, 'Keep open', 5, { step: 'ready' });
+  assert.equal(newest().step, 'ready');
+  assert.equal(newest(['land']).label, 'Land now (Recommended)', 'only the steps that were asked for count');
+  put(HEAD, 'Land now (Recommended)', 4);
+  put('c'.repeat(40), 'Keep open', 1, { key: `${KEY}0` });
+  put('c'.repeat(40), 'Keep open', 1, { step: 'review' });
+  assert.deepEqual([newest().step, newest().head], ['land', HEAD], 'another key and another step do not count');
+  setTime(file, 'decisions', `ready\n${KEY}\n${HEAD}`, 'no time');
+  assert.equal(newest(), null, 'nobody can say which word is the newest');
+  setTime(file, 'decisions', `ready\n${KEY}\n${HEAD}`, hoursAgo(5));
+  assert.equal(newest().step, 'land', 'the control');
+  ask('d'.repeat(40), 3);
+  setTime(file, 'offers', `land\n${KEY}\n${'d'.repeat(40)}`, 'no time');
+  assert.equal(newest(), null, 'the same for an open question');
+  writeFileSync(file, '{torn');
+  assert.equal(newest(), null, 'a broken store');
+});
+
+test('D22: decisionHeld is true for an open question, an answer that is no yes and a store that cannot be read, at this head and for one of the keys', async () => {
+  const d = await load();
+  const file = fresh();
+  const held = (keys = [KEY, `${KEY}:main`], head = HEAD) => d.decisionHeld({ step: 'land', keys, head, isYes: (label) => label.startsWith('Land now') });
+  assert.equal(held(), false, 'no store file');
+  for (const key of [KEY, `${KEY}:main`]) {
+    fresh();
+    assert.equal(offer(d, { key }).ok, true);
+    assert.equal(held(), true, `${key}: the question is open`);
+    assert.equal(held(undefined, 'b'.repeat(40)), false, 'another head');
+    assert.equal(d.decisionRecord({ ...triple({ key }), label: 'Keep open' }).ok, true);
+    assert.equal(held(), true, `${key}: the answer is no yes`);
+    assert.equal(offer(d, { key }).ok, true);
+    assert.equal(held(), true, `${key}: the question is asked again`);
+    assert.equal(offer(d, { key, head: 'c'.repeat(40) }).ok, true);
+    assert.equal(held(), true, `${key}: a question at another head closed it, and there is still no yes`);
+    assert.equal(offer(d, { key }).ok, true);
+    assert.equal(d.decisionRecord({ ...triple({ key }), label: 'Land now (Recommended)' }).ok, true);
+    assert.equal(held(), false, `${key}: a yes`);
+  }
+  process.env.CCV3_DECISIONS_FILE = file;
+  for (const text of ['{torn', '[]', '{"decisions":[]}']) { writeFileSync(file, text); assert.equal(held(), true, text); }
+});
 test('D20: the built push gate takes a ship tap for the tree of the push and nothing else: a tap on a card, or a ship tap that names a card, opens no push', async () => {
   const d = await load();
   const repo = makeTempDir('decisions-push-');

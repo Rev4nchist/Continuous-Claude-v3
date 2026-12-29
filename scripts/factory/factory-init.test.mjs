@@ -138,6 +138,25 @@ test('FI-C1: the printed land command names -Remote origin and the CCv3 land scr
   assert.match(land.command, /-Remote origin\b/);
 });
 
+// Card app-one-click: the printed steps of one app pull request ask for one click. The change that breaks it: the ready question comes back, or the ready
+// step stands before the Land question (then the gate has no tap to read).
+test('FI-P1: the printed pull request steps hold one question, the Land question, and it stands before the ready step', () => {
+  const dir = scratchRepo();
+  const plan = planInit({ root: dir, name: 'Rev4nchist/Scratch-App' });
+  const steps = plan.pullRequestSteps;
+  assert.ok(Array.isArray(steps) && steps.length >= 5, 'the plan holds the steps');
+  const at = (re) => steps.findIndex((s) => re.test(s));
+  assert.ok(at(/pulls -X POST -F draft=true .*-F base=main/) >= 0, steps.join('\n'));
+  assert.ok(at(/pulls -X POST/) < at(/ship-ask\.mjs land --pr <N> --repo rev4nchist\/scratch-app --json/), 'the draft opens first');
+  assert.ok(at(/ship-ask\.mjs land/) < at(/gh pr ready <N> -R rev4nchist\/scratch-app/), 'the Land question stands before the ready step');
+  assert.ok(at(/gh pr ready/) < at(/land-pr\.ps1 -Pr <N> -Repo Rev4nchist\/Scratch-App .*-Remote origin -NoSync/i), 'the land script is the last step');
+  assert.doesNotMatch(steps.join('\n'), /app-ask\.mjs (?:open-pr|ready|merge)/, 'no second question');
+  assert.match(steps[at(/land-pr\.ps1/)], /-RepoPath '[^']+' -Remote/, 'a folder with a space still lands');
+  const out = cli(['--repo', dir, '--name', 'Rev4nchist/Scratch-App']).stdout;
+  for (const s of steps) assert.ok(out.includes(s), s);
+  for (const wr of plan.writes) assert.ok(!wr.content.includes('ship-ask.mjs'), `${wr.path}: the steps are printed, never written into the app`);
+});
+
 test('FI-C2: the printed appRepos block passes the contract validator and names the jobs of the written workflows; CCv3 is not written', () => {
   const dir = scratchRepo();
   const ccv3Config = path.join(REPO_ROOT, 'review-router.config.json');

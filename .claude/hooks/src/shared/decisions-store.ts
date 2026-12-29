@@ -36,6 +36,10 @@ export const decisionRecord: (t: Triple & { label: string; entry?: string | null
 export interface DecisionStamp { label: string; at: string; tapAt: string | null; entry: string | null }
 /** The label, the row time and the stamp of a decision, or null. */
 export const decisionRowRead: (t: Triple) => DecisionStamp | null = store.decisionRowRead;
+/** True when Dave has a word at this head that a step with no tap must not pass by: an open question or an answer that is no yes, for one of the keys, or a store that cannot be read. */
+export const decisionHeld: (a: { step: Step; keys: string[]; head: string; isYes: (label: string) => boolean }) => boolean = store.decisionHeld;
+/** The newest word of Dave on a key over the steps and every head: an answer, or an open question (label null). Null: no word, or a time that cannot be read. */
+export const decisionNewest: (t: { steps: Step[]; key: string }) => { step: string; label: string | null; head: string; at: string } | null = store.decisionNewest;
 /** The cap in whole cents that a label names with "up to $X", or null (no price, no paid yes). */
 export const capCentsOfLabel: (label: unknown) => number | null = store.capCentsOfLabel;
 /** Writes the paid-round row of a paid pick (the confirm script writes it, with the stamp of the tap it used up). */

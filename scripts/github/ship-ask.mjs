@@ -39,6 +39,7 @@ import { DECISIONS_ENV, LAND_PICK_LABEL, decisionKey, decisionRowRead, decisions
 import { cardForQuestion, cardTapProblem } from './lib/live-card.mjs';
 import { bandOf, makeGh } from './review-router.mjs';
 import { CR_CENTS_PER_FILE, CR_RUN_LIMIT, carriesNewCode, crPaths, makeGit, runUsesSlot, standingFor } from './pre-pr.mjs';
+import { DRAFT_REASON } from './review-status.mjs';
 import { SUMMARY_REL, changeOf, hashOf, summaryFieldsOf } from './lib/pr-summary.mjs';
 import { canonRepo, repoOfFolder } from './lib/repo-of-folder.mjs';
 import { checkGo, readRows } from '../coordination/seat-facts.mjs';
@@ -405,6 +406,31 @@ export function suggestionsOf(results) {
  * made), or the band now is not one of the three low ones. A missing word counts as true.
  */
 const holdsFirst = (d) => d.card.row?.hold !== false || !['LOW', 'MID', 'ELEVATED'].includes(d.band?.band);
+
+// Card app-one-click (Dave, 2026-12-27): the Land click of an app PR also marks its draft ready (the decision gate reads the tap, land-pr.ps1 still waits for READY).
+const GREPTILE_WAITS_FOR_READY = /^no Greptile check on the head commit yet\b/;
+/** A reason that a draft carries only because it is a draft: it ends when the PR is ready. GitHub answers clean, draft or blocked for the merge state of a green draft. */
+const isDraftOnly = (reason) => reason === DRAFT_REASON || /^mergeable_state is "(?:draft|blocked)"$/.test(reason) || GREPTILE_WAITS_FOR_READY.test(reason);
+
+/** Why no Land question is asked for a draft, or null for an app draft that only waits for its ready step. A CCv3 draft always gets the old text. */
+function draftRefusal(data, pr) {
+  if (!data.repo) return `PR #${pr} is a draft. Call pr_checkpoint {pr} first: land needs a ready PR.`;
+  const reasons = [].concat(data.reasons ?? []);
+  if (!reasons.includes(DRAFT_REASON)) return `PR #${pr} is a draft, and its status does not say so. Read node '${HERE.replace(/\\/g, '/')}/review-status.mjs' ${pr} --repo ${data.repo} first.`;
+  const open = reasons.filter((r) => !isDraftOnly(r));
+  return open.length === 0 ? null : `PR #${pr} is a draft that is not green yet: ${open.map(plainOf).join('; ')}. Ask the Land question again when this is done.`;
+}
+
+/** The Land question of an app draft with green checks: the question of landSpec, with a last line and a first option that name the ready step. */
+function draftLandSpec(d) {
+  const spec = landSpec(d);
+  const review = d.reasons.some((r) => GREPTILE_WAITS_FOR_READY.test(r)) ? ' The Greptile review starts then, and the land waits for it.' : '';
+  const lines = [...spec.question.split('\n').slice(0, -1), `This is a draft with green checks. The Land click also marks it ready.${review}`];
+  return { ...spec, question: lines.join('\n'), options: [
+    opt('Land when READY', 'Marks the draft ready for review, then runs land-pr.ps1 once READY is true for this head. The land is for this head only: a push needs a new Land click.', true),
+    opt('Keep open', 'Nothing runs. The PR stays a draft.'),
+  ] };
+}
 
 /** land. With `card` ({ text, tree, row }, lib/live-card.mjs) the card text stands in place of the description lines. data: { pr, head, ready, reasons, mergeable, unresolved, pathway, by, summary, band, suggestions }. summary is { problem, change, youWillSee, impact, notIncluded } of the pre-pr summary that binds to this exact head and branch, or null (the NO_SUMMARY line). band is the bandOf result for the PR files, or null. suggestions is suggestionsOf of the stamp, or null. */
 export function landSpec(d) {
@@ -1006,8 +1032,10 @@ export function planOf(step, data, args) {
   }
   const key = decisionKey({ repo: data.repo, pr: args.pr }); // data.repo is the repo of the folder (land); unset keeps the CCv3 default
   if (step === 'paid-round') return { spec: paidRoundSpec(data), key, head: data.head, tree: null };
-  if (data.isDraft) return { refuse: `PR #${args.pr} is a draft. Call pr_checkpoint {pr} first: land needs a ready PR.` };
+  const draft = data.isDraft ? draftRefusal(data, args.pr) : null;
+  if (draft !== null) return { refuse: draft };
   if (data.prState && data.prState !== 'open') return { refuse: `PR #${args.pr} is ${data.prState}, not open.` };
+  if (data.isDraft) return { spec: draftLandSpec(data), key, head: data.head, tree: null };
   if (data.pickLand === true) return { refuse: `No question needed: Dave's review pick for PR #${args.pr} at ${String(data.head).slice(0, 7)} already says "land when READY". Land once READY is true, with the seat's go. A push voids it and the Land question comes back.` };
   return { spec: landSpec(data), key, head: data.head, tree: data.card?.tree ?? null }; // "card:<sha256>" binds the tap to the card text (offerWrite in lib/decisions.mjs)
 }
