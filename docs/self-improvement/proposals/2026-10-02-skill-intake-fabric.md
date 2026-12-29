@@ -69,12 +69,12 @@ Artifacts: `.claude/cache/e2e/<date>-intake-<source>-<stage>.*`.
 - Eval sources: upstream `prompt_examples/` (13 prompts); the playbook "never" items; the 8 Learn failure modes
   (`FabricOpenAI`, wrong PySpark import, `temperature` on GPT-5, `ds.select("dbo", t)`, service-principal
   management of a data agent, T-SQL `UPDATE` without `ISNULL`, no cost sample, LLM judge); real
-  FourthCompanyBrain tasks.
+  CompanyBrain tasks.
 - Bar. Keep: skill-on beats no-skill on at least 2 of 3 models and breaks no "never". Adapt: it wins but one
   overlay line is needed (re-run must pass). Reject: no lift, or needs more than about 5 overlay lines.
 
 (d) Live smoke, only where safe
-- In the FourthCompanyBrain playground, with Dave present, after the project preflight (it covers the 4 token
+- In the CompanyBrain playground, with Dave present, after the project preflight (it covers the 4 token
   audiences and MFA expiry). One read-only call per kept skill. Stop on the first 429 or capacity error. Never
   pause, resume or resize a capacity. No `evaluate_data_agent` runs (they bill AI Query capacity).
 
@@ -94,7 +94,7 @@ Artifacts: `.claude/cache/e2e/<date>-intake-<source>-<stage>.*`.
   unless the trigger probe shows the hub hop loses them.
 - Overlay entries are keyed by topic and the conflict-scan regex, not by line number (weekly renames would make
   line refs stale).
-- Rules: `fabric-playbook.md` stays global; replace its FourthCompanyBrain-specific preflight path with "run
+- Rules: `fabric-playbook.md` stays global; replace its CompanyBrain-specific preflight path with "run
   the preflight the project's CLAUDE.md names". Widen its manifest triggers to the hub skill, `sqlcmd` and Kusto
   hosts.
 - Hooks: no new hook. Add `destructive-command-guard` patterns for capacity suspend/resume/resize and bulk
@@ -105,8 +105,8 @@ Artifacts: `.claude/cache/e2e/<date>-intake-<source>-<stage>.*`.
 - Global (synced to `~/.claude`): the hub, the vendored tree, authored skills, the playbook rule, the guards.
 - Per project: a CLAUDE.md "Working in Fabric" block (workspace, lakehouse, tenant, data rule, preflight
   command); a project `.mcp.json` only when that project needs the Fabric MCP servers.
-- FourthCompanyBrain: the demo itself uses no Fabric (`docs/demo/demo-runbook.md:10`); the Fabric need is the
-  playground and the hand-over to the Fourth test space. Its registry entry says "TypeScript, Node.js" but the
+- CompanyBrain: the demo itself uses no Fabric (`docs/demo/demo-runbook.md:10`); the Fabric need is the
+  playground and the hand-over to the work test space. Its registry entry says "TypeScript, Node.js" but the
   code is Python and Fabric notebooks. Its reusable Fabric code (preflight, incident log, retry wrapper, SP
   runner) has hard-coded ids that break at the hand-over: a later phase moves it to shared `scripts/fabric/`.
 
@@ -125,7 +125,7 @@ Artifacts: `.claude/cache/e2e/<date>-intake-<source>-<stage>.*`.
 0. Probe (about 10 minutes, no PR): does Claude Code list a nested `_vendor/x/skills/probe/SKILL.md` under
    `~/.claude/skills`? Read the session's init skill list. If it does, rename vendored files `SKILL.vendor.md`
    with a scripted, hash-checked transform.
-1. Rules first: playbook project-neutral; manifest widened; destructive-guard patterns; FourthCompanyBrain
+1. Rules first: playbook project-neutral; manifest widened; destructive-guard patterns; CompanyBrain
    CLAUDE.md Fabric block. Evidence: `rule-router-probe.mjs`, the guard fed real payloads, context budget.
 2. Tooling: gate `--profile vendor` + pre-commit trigger + conflict scan; G26/G12 fixes; run_eval
    `--companion` and the third arm. Evidence: deliberate-failure tests.
@@ -155,7 +155,7 @@ telemetry header).
 - [Speculation] The hub hop may lower lift against first-class skills; stage (c) compares hub vs direct.
 - The Data Agent SDK is alpha (0.1.32a0) and renames methods between versions; the authored skill pins it.
 - Learn pages disagree on the data agent token audience; stage (d) tests both.
-- F2 capacity throttles hard (FourthCompanyBrain lost 27 of 40 answers in one pass); stage (d) stays at one
+- F2 capacity throttles hard (CompanyBrain lost 27 of 40 answers in one pass); stage (d) stays at one
   read call per skill.
 - Eval spend: about 3 models x 3 arms x 3+ evals per skill on the subscription; dry-run first.
 - The Codex mirror (`~/.agents/skills`) is stale; Codex parity is out of scope.

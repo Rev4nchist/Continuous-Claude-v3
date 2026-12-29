@@ -196,5 +196,5 @@ A scheduled deployment fires **unattended**, so the interactive confirm-gates DO
 `cma-operator` writes to the same `.claude/cache/agents/<name>/latest-output.md` convention as local agents and is
 spawnable from the same `claude -p` / Task Scheduler substrate. Any CMA job can move back to a local `claude -p`
 wrapper by swapping the invocation line — no downstream consumer rewrite. Existing recurring jobs
-(FourthOS weekly, weekly-report) **stay local**; CMA is additive for net-new off-box jobs only.
+(WorkHub weekly, weekly-report) **stay local**; CMA is additive for net-new off-box jobs only.
 ````

@@ -184,7 +184,7 @@ Write the settings now, do not apply them (they are inert here). Park them in th
 
 | Setting | Value | Why |
 |---|---|---|
-| `isolatePeerMachines` | `true` | Requires explicit approval before any message leaves the machine. Our sessions handle client and Fourth-internal content. A `true` from any scope wins and cannot be turned off downstream |
+| `isolatePeerMachines` | `true` | Requires explicit approval before any message leaves the machine. Our sessions handle client and work-internal content. A `true` from any scope wins and cannot be turned off downstream |
 | `crossSessionInbound` (interactive) | leave unset | The permission-mode default is the right behaviour and it degrades safe |
 | `crossSessionInbound` (headless `-p`) | `"accept"` via `--settings` | **Required.** A `-p` session cannot show the approval dialog, so a held message stays held forever. Our Ralph and scheduled-report workers would silently never receive |
 | `permissions.deny: ["SendMessage"]` | **never** | It also kills subagent and agent-team messaging, which we use daily. The org-wide off switch is not usable for us |

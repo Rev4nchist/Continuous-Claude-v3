@@ -236,14 +236,6 @@
     "reason": "Dated review record from the 2026-06-10 review. Historical finding, not a live route."
   },
   {
-    "path": "docs/reviews/2026-06-10/harvest/pr-10.diff",
-    "reason": "Dated review record from the 2026-06-10 review. Historical finding, not a live route."
-  },
-  {
-    "path": "docs/reviews/2026-06-10/harvest/pr-9.diff",
-    "reason": "Dated review record from the 2026-06-10 review. Historical finding, not a live route."
-  },
-  {
     "path": "docs/reviews/2026-06-10/harvest/snapshot/agent-recall.jsonl",
     "reason": "Dated review record from the 2026-06-10 review. Historical finding, not a live route."
   },
@@ -472,10 +464,6 @@
     "reason": "Dated self-improvement record. Historical proposal or audit, not a live route."
   },
   {
-    "path": "opc/tests/backfill-2026-05-21-pre-rows.csv",
-    "reason": "Dated 2026-05-21 backfill fixture. Historical learning text, not a live route."
-  },
-  {
     "path": "opc/tests/recall_eval_report.json",
     "reason": "Dated recall eval report, restored byte-exact from base e613eea4. Recorded run, not a live route."
   },
@@ -652,11 +640,6 @@
   },
   {
     "path": "docs/architecture/system-visualization/state-of-rework/_maps/narrative.json",
-    "reason": "dated record, never edited",
-    "frozen": true
-  },
-  {
-    "path": "docs/claude-for-sales/research/sko-plan-artifact.html",
     "reason": "dated record, never edited",
     "frozen": true
   },

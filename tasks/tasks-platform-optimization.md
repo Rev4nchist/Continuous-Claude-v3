@@ -169,7 +169,7 @@
 
 - [x] 11.0 Project Registry (Skill + Data)
   - [x] 11.1 Create `.claude/project-registry.json` — structured JSON with known projects
-  - [x] 11.2 Initial data: continuous-claude (path, no port, infrastructure), NorthStar (path, port 3002, northstar.localhost, Next.js), Fourth Platform (path, port 3000), LinkMap, agent-factory
+  - [x] 11.2 Initial data: continuous-claude (path, no port, infrastructure), NorthStar (path, port 3002, northstar.localhost, Next.js), Work Platform (path, port 3000), LinkMap, agent-factory
   - [x] 11.3 Create `.claude/skills/project-registry/SKILL.md` — skill with triggers: "project registry", "what port", "project info"
   - [x] 11.4 Query operations: lookup by name, list all, filter by stack
   - [x] 11.5 Update operations: add project, update port/URL, mark inactive

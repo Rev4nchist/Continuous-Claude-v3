@@ -22,4 +22,4 @@ not a multi-user product.
 | [Engineering principles](principles.md) | The rules the harness holds itself to. |
 | [Repository map](repo-map.md) | Where each part lives in the repository. |
 | [Testing and gates](gates.md) | What "done" means per surface, and the static gates with their current output. |
-| [Related work](related-work.md) | FourthBot, a separate repository that applies the same harness shape. |
+| [Related work](related-work.md) | WorkBot, a separate repository that applies the same harness shape. |

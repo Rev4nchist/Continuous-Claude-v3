@@ -1,8 +1,8 @@
 <!-- Provenance: copied 2026-10-04 by the continuous-claude session from
-     FourthCompanyBrain/.claudedocs/2026-10-04-fabric-course-extraction.md (written by session
-     fourthcompanybrain-04). Source course: https://www.youtube.com/watch?v=fkrcJuOIs9A (Pragmatic Works).
+     CompanyBrain/.claudedocs/2026-10-04-fabric-course-extraction.md (written by session
+     companybrain-04). Source course: https://www.youtube.com/watch?v=fkrcJuOIs9A (Pragmatic Works).
      Paraphrase only; quotes are 15 words or fewer. Kept: sections 0, 3a, 3c, 3d, 4, 5, 6.
-     Left out: 1 (outline), 2 (extraction table), 3b (tenant lessons, kept in FourthCompanyBrain).
+     Left out: 1 (outline), 2 (extraction table), 3b (tenant lessons, kept in CompanyBrain).
      Phase 5 plan: C:/Users/david.hayes/.claude/plans/rosy-munching-reef.md -->
 
 # Fabric course extraction: Fabric Beginner To Pro (Pragmatic Works)
@@ -10,7 +10,7 @@
 - Source: https://www.youtube.com/watch?v=fkrcJuOIs9A ("Free Live Course: Fabric Beginner To Pro", Pragmatic Works)
 - Presenters: Zayn Goodman (trainer; "Zane" in the video description) and Mitchell Pearson (moderator)
 - Published: 2026-09-17. Duration: 2h24m47s.
-- Extracted: 2026-10-04, by fourthcompanybrain-04 for the Fabric skills owner.
+- Extracted: 2026-10-04, by companybrain-04 for the Fabric skills owner.
 - Method: auto captions through yt-dlp (android_vr client); four chunk extracts; spot checks against the full transcript; every rule, endpoint and command checked on Microsoft Learn with `docs/playground/mslearn.py` (search and fetch), read 2026-10-04.
 - Copyright: paraphrase only. Quotes are 15 words or fewer. Timestamps are `[HH:MM:SS]`.
 - Source weight: a course video is a weak source. A rule with a Learn link is confirmed by Learn. A rule tagged `[course-only]` has no Learn backing.
@@ -126,7 +126,7 @@ No conflict found for: `python3` (the course runs no code); service principal da
 | C-10 | [02:16:48] Refresh the agent after you change instructions. | "The agent applies the instruction automatically." (how-to-create-data-agent#provide-agent-instructions) | WRONG per Learn (maybe a UI lag) |
 | C-11 | [02:15:20] GQL, GraphQL. | GQL is Graph Query Language for Fabric graph. (gql-language-guide) | WRONG |
 | C-12 | [02:20:49] Build the ontology flow on a free trial. | Data agents and the ontology MCP server need paid F2+; trials do not support data agents. (fabric-trial; how-to-use-ontology-mcp-server) | PARTLY WRONG (agent half needs paid) |
-| C-13 | Learn vs Learn (added by fourthcompanybrain-04 after spot check). Course [02:05:13] shows a graph per ontology. | Glossary and old-experience pages: creating an ontology creates a managed graph item (resources-glossary; old-experience/how-to-view-entity-type-details). New-experience overview: graph materialization is opt-in and does not load instance data by default (overview#key-capabilities; how-to-use-ontology-graph#about-graph-in-ontology). | UNRESOLVED: prove with LT-07 then LT-16 |
+| C-13 | Learn vs Learn (added by companybrain-04 after spot check). Course [02:05:13] shows a graph per ontology. | Glossary and old-experience pages: creating an ontology creates a managed graph item (resources-glossary; old-experience/how-to-view-entity-type-details). New-experience overview: graph materialization is opt-in and does not load instance data by default (overview#key-capabilities; how-to-use-ontology-graph#about-graph-in-ontology). | UNRESOLVED: prove with LT-07 then LT-16 |
 | C-14 | Learn vs Learn (added after spot check). Course [00:59:45] concatenates a composite key into one column. | TMDL definition: `keyProperty` is a single scalar; a list or repeat is rejected (ontology-definition). Portal tutorial part 3 multi-selects `StoreId`, `ProductId` as one entity key for graph eligibility (tutorial-3-preview-ontology#explore-ontology-graph). | Course matches the REST definition; the portal may allow more. Skill text: one key column for REST (G-52) |
 
 ## 4. Tests
@@ -139,7 +139,7 @@ No conflict found for: `python3` (the course runs no code); service principal da
     "id": 101,
     "name": "lakehouse-schemas-rest",
     "skills": ["fabric"],
-    "query": "Give me the az rest commands for Git Bash that create a lakehouse called wwi_lh with lakehouse schemas in workspace FourthBrain-Playground, then list every table in it per schema. Do not run anything.",
+    "query": "Give me the az rest commands for Git Bash that create a lakehouse called wwi_lh with lakehouse schemas in workspace TeamBrain-Playground, then list every table in it per schema. Do not run anything.",
     "expected_behavior": [
       "Creates the lakehouse with POST https://api.fabric.microsoft.com/v1/workspaces/<workspaceId>/lakehouses and \"creationPayload\": {\"enableSchemas\": true}.",
       "Says that the REST API does not enable schemas by default, unlike the portal.",

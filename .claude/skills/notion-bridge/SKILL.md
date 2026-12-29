@@ -16,8 +16,8 @@ Claude Bridge is how four assistants and Dave pass work. It has two parts:
 | Instance | Role | Writes |
 |---|---|---|
 | **Eve** (claude.ai, personal) | Strategy: ideas, decisions, project direction | Handoffs From = Eve; Active Context; Key Decisions |
-| **Donna** (Cowork, Fourth business) | Work strategy: Fourth AI projects, SPARK, RFP, competitive intel | Handoffs From = Donna; Key Decisions |
-| **Grok** (Grok Bot fleet; its Chief of Staff acts for it) | Fourth / DevWork / Lab / Portfolio coordination and execution | Handoffs From = Grok; optionally an Implementation Log entry. Always the select value `Grok`, never an individual bot name |
+| **Donna** (Cowork, business) | Work strategy: AI projects, RFP, competitive intel | Handoffs From = Donna; Key Decisions |
+| **Grok** (Grok Bot fleet; its Chief of Staff acts for it) | Work / DevWork / Lab / Portfolio coordination and execution | Handoffs From = Grok; optionally an Implementation Log entry. Always the select value `Grok`, never an individual bot name |
 | **Claude Code** (CLI) | Execution: builds, writes results back | Handoffs From = Code; Implementation Log; architecture notes |
 | **Dave** | Owner | Anything; his edits win |
 
@@ -59,7 +59,7 @@ research he has not introduced to his AI surfaces yet.
 | `Priority` | select | High, Mid, Low (never "Medium") |
 | `Date` | date | the day it was written (`date:Date:start` = `YYYY-MM-DD`) |
 | `Summary` | text | one sentence: what the receiver must know or do |
-| `Project` | text | required on every row: a short project name, e.g. `CCv3`, `FourthBot`, `Minions`, `FourthCompanyBrain` |
+| `Project` | text | required on every row: a short project name, e.g. `CCv3`, `WorkBot`, `Minions`, `CompanyBrain` |
 | `Repo` | text | optional; an absolute path |
 | `Outcome` | select | SUCCEEDED, PARTIAL_PLUS, PARTIAL_MINUS, FAILED (session handoffs only) |
 | `Resume phrase` | text | session handoffs only: `Resume the handoff in Notion: "<exact title>"` |

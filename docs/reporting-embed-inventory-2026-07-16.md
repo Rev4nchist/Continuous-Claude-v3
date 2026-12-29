@@ -16,7 +16,7 @@ by a read-only ntn sweep over all job-owned pages (recon agent, 2026-07-16).
 | Overview page `39376fd7-ac82-81ec-a734-d56cdd390c22` | The Portfolio Cockpit | `2ea80357-a524-4fc1-82e2-d1fb1c58a7e9` | **tracked** (as of 2026-07-16) | sweep.mjs overview-examples step (`state.overviewExamples.cockpit`) |
 | Overview page | A project card | `981abc0e-ee82-427e-98bf-a822705d1de7` | **tracked** (as of 2026-07-16) | sweep.mjs overview-examples step (`state.overviewExamples.card`) |
 | connector-ecosystem card host `38776fd7ac8281c7a286ce6ae478b6be` | 📊 Living Status Card | `931223b7-47cb-4fbf-a429-b4373d0d2b26` | **tracked** | sweep.mjs card publish (`state.cards['connector-ecosystem']`) |
-| 6 report child pages (VP Weekly / FourthOS Sponsor / Team Dashboard / System Health / Project Portfolio / Self-Improvement) | — | — | n/a | no embed blocks exist; their `## Current run` sections are ntn text callouts (refresh-pages.mjs) |
+| 6 report child pages (VP Weekly / Sponsor / Team Dashboard / System Health / Project Portfolio / Self-Improvement) | — | — | n/a | no embed blocks exist; their `## Current run` sections are ntn text callouts (refresh-pages.mjs) |
 
 Result: **6 embeds found workspace-wide; 5 tracked, 1 dated-snapshot, 0 orphans**
 (the two overview examples were the last orphans; the sweep now owns them).

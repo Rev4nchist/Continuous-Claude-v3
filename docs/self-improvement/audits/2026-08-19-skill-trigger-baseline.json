@@ -454,9 +454,9 @@
    }
   },
   {
-   "prompt": "build the weekly FourthOS sponsor update",
+   "prompt": "build the weekly WorkHub sponsor update",
    "expect": [
-    "fourthos-weekly"
+    "workhub-weekly"
    ],
    "hook": {
     "fired": [],
@@ -464,26 +464,26 @@
     "falseFires": []
    },
    "native": {
-    "fired": "fourthos-weekly",
+    "fired": "workhub-weekly",
     "hit": true,
     "falseFire": false
    }
   },
   {
-   "prompt": "make a Fourth-branded pptx for the QBR",
+   "prompt": "make a company-branded pptx for the QBR",
    "expect": [
-    "fourth-presentation-builder",
-    "fourth-presentation-suite"
+    "brand-deck-builder",
+    "brand-deck-suite"
    ],
    "hook": {
     "fired": [
-     "fourth-presentation-suite"
+     "brand-deck-suite"
     ],
     "hit": true,
     "falseFires": []
    },
    "native": {
-    "fired": "fourth-presentation-builder",
+    "fired": "brand-deck-builder",
     "hit": true,
     "falseFire": false
    }
@@ -715,7 +715,7 @@
    }
   },
   {
-   "prompt": "refresh the project card for iQ360",
+   "prompt": "refresh the project card for the event store",
    "expect": [
     "project-card"
    ],

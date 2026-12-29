@@ -1,6 +1,6 @@
 # Notion System — Autonomous Improvement Loop
 
-**Goal (north star):** a reliable, self-maintaining Notion "operating picture" for the CCv3/FourthOS portfolio — every project has a living, data-rich status card; a portfolio rollup answers "what needs my attention?" at a glance; the system self-heals (monitors its own sweep, surfaces failures), is idempotent + reversible, and is genuinely useful day-to-day.
+**Goal (north star):** a reliable, self-maintaining Notion "operating picture" for the CCv3/WorkHub portfolio — every project has a living, data-rich status card; a portfolio rollup answers "what needs my attention?" at a glance; the system self-heals (monitors its own sweep, surfaces failures), is idempotent + reversible, and is genuinely useful day-to-day.
 
 **Mode:** autonomous loop (Dave away) — review → design → deploy → verify, iterating until reliable + useful. All work on `feature/notion-platform`, reversible, tested before live writes.
 

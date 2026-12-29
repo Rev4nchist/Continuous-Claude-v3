@@ -12,7 +12,7 @@ timestamp when that task's `LastTaskResult == 0`; link tokens in the cell are
 preserved, and rows with non-text tokens (page mentions) or no mapping are
 skipped. Everything else on that page (the intro + "Last reviewed", the
 report descriptions/status/where cells, "⚠️ Reporting health", "📥 Latest
-reports", "📇 FourthOS Project Cards") is hand-maintained and left
+reports", "📇 Project Cards") is hand-maintained and left
 **byte-for-byte untouched**.
 
 ## Files
@@ -53,7 +53,7 @@ read first so fixed-pending annotations are honored).
 **"Genuine fresh run" exclusions.** Result codes `0x41301` (still running) and
 `0x800710E0` (operator refused the launch request) are **not** terminal script
 runs and never flip a fixed-pending task. This is exactly the live
-AIWeeklyReport / FourthOS-Weekly case: a batch launch attempt was refused on
+AIWeeklyReport / WorkHub-Weekly case: a batch launch attempt was refused on
 7/2 (code `0x800710E0`), their real next runs are Thu 7/9, so they hold their
 annotated 🟢 / 🟡 rather than being (wrongly) marked 🔴.
 
@@ -107,7 +107,7 @@ pwsh -File scripts/sync-tasks-dashboard-deterministic.ps1
 ## Known deviations / notes
 
 - **`CCv3-Project-Cards`** appears in `Get-ScheduledTask` but is **not** a row
-  in the current section (it feeds the separate "📇 FourthOS Project Cards"
+  in the current section (it feeds the separate "📇 Project Cards"
   gallery). Preview lists it under "inventory tasks not in section"; the script
   makes **no** structural change (adding a row is a human decision).
 - `LastRunTime` is rendered `yyyy-MM-dd HH:mm`. The live page shows date-only

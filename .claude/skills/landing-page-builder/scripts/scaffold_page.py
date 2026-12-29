@@ -9,12 +9,12 @@ Usage:
 
     # With customization
     python scaffold_page.py \
-        --name "HotSchedules" \
+        --name "AcmeSchedule" \
         --primary-color "#2563EB" \
         --dark-bg "#1A1A2E" \
         --page-type lead-capture \
         --sections hero,proof,problem,features,how,testimonials,faq,final-cta \
-        --output hotschedules-landing.html
+        --output acmeschedule-landing.html
 
 Or import and use programmatically:
     from scaffold_page import generate_page

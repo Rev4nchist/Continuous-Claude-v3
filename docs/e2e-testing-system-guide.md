@@ -193,7 +193,7 @@ The deployer agent automatically runs `e2e/smoke.spec.ts` against the deploy URL
 
 ---
 
-## For the Fourth Workbook Testing Session
+## For the Workbook Testing Session
 
 
 **Now available (from this work):**

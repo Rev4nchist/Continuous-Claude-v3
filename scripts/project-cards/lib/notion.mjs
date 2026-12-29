@@ -11,7 +11,7 @@ import {
 
 const NTN = NTN_EXE;
 
-// FourthOS data source ids (databases). Re-exported from config (single source
+// Work data source ids (databases). Re-exported from config (single source
 // of truth) so existing importers of these names keep working.
 export const PROJECTS_DS = PROJECTS_DS_ID;
 export const DECISIONS_DS = DECISIONS_DS_ID;
@@ -168,7 +168,7 @@ export function queryProjects({ filter, sorts } = {}) {
 // not-found.
 export function resolveProjectMatch(results, name) {
   const rows = results || [];
-  if (rows.length === 0) throw new Error(`No FourthOS project matched "${name}"`);
+  if (rows.length === 0) throw new Error(`No work project matched "${name}"`);
   const lower = String(name).toLowerCase();
   const exact = rows.find((r) => title(r.properties?.Project).toLowerCase() === lower);
   if (exact) return exact;

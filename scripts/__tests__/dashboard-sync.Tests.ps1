@@ -48,7 +48,7 @@ Describe 'Resolve-TaskStatus state-machine (prompt step 5)' {
 Describe 'Resolve-TaskStatus - launch-refusal / running are not genuine runs' {
 
     It '0x800710E0 (refused launch) after fix date does NOT flip a fixed-pending task' {
-        # Mirrors live AIWeeklyReport/FourthOS-Weekly: refused-launch code, LastRun after fix date.
+        # Mirrors live AIWeeklyReport/WorkHub-Weekly: refused-launch code, LastRun after fix date.
         (Resolve-TaskStatus -State 'Ready' -Result 2147946720 -LastRunTime ([datetime]'2026-07-02') `
             -PreviousStatusText "$Y restored 6/30, verifies 7/9").Emoji | Should -Be $Y
     }

@@ -240,7 +240,7 @@
       ]
     },
     {
-      "prompt": "find the lakehouse called FourthBrain_Gold, I do not know which workspace it is in",
+      "prompt": "find the lakehouse called TeamBrain_Gold, I do not know which workspace it is in",
       "expect": [
         "fabric"
       ]

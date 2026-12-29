@@ -45,7 +45,7 @@ if (!connectionString) {
  * Being a good neighbour on a shared database.
  *
  * Read-only is not the same as harmless. A missing LIMIT, a sequential scan over
- * `sessions`, or a lock wait taken by this dashboard is felt by Fourth Canvas,
+ * `sessions`, or a lock wait taken by this dashboard is felt by Work Canvas,
  * the ai-reporting MCP server and vibe-trading, which share these 40 tables. The
  * timeouts below make a runaway read fail fast and locally instead of degrading
  * three other applications, and they are set on the connection rather than left

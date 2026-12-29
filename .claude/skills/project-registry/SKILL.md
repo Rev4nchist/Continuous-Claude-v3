@@ -60,7 +60,7 @@ Present as a table:
 |---------|------|-----|-------|
 | continuous-claude | -- | -- | TypeScript, Node.js, PostgreSQL, esbuild |
 | NorthStar Transformation | 3002 | https://northstar.localhost/ | Next.js, TypeScript, Tailwind, Drizzle, Neon |
-| Fourth Connect | 3000 | https://fourth-connect.localhost/ | Next.js, TypeScript, Tailwind |
+| Project A | 3000 | https://project-a.localhost/ | Next.js, TypeScript, Tailwind |
 | agent-factory | 3001 | -- | Next.js, AI SDK v6, OpenRouter, Docker |
 
 ### Filter by Stack
@@ -73,7 +73,7 @@ Example: "Which projects use TypeScript?" returns all projects with "TypeScript"
 
 Read the registry and find the entry where `port` matches the queried number.
 
-Example: "What's on port 3000?" returns Fourth Connect.
+Example: "What's on port 3000?" returns Project A.
 
 ## Update Operations
 

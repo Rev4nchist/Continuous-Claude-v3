@@ -437,7 +437,7 @@
               <tr><td class="mono">Embedding-Daemon-Daily</td><td class="mono">07-26 07:25</td><td><span class="pill p-ok">ok</span></td></tr>
               <tr><td class="mono">Finance-Eval-Weekly</td><td class="mono">07-26 03:17</td><td><span class="pill p-ok">ok</span></td></tr>
               <tr><td class="mono">Embedding-Daemon</td><td class="mono">07-25 20:52</td><td><span class="pill p-ok">ok</span></td></tr>
-              <tr><td class="mono">FourthOS-Weekly</td><td class="mono">07-23 07:00</td><td><span class="pill p-ok">ok</span></td></tr>
+              <tr><td class="mono">WorkHub-Weekly</td><td class="mono">07-23 07:00</td><td><span class="pill p-ok">ok</span></td></tr>
             </tbody>
           </table>
         </div>
@@ -591,12 +591,12 @@
               <td>Externally blocked — corp egress to <span class="mono">*.x.ai</span>. Needs an IT ticket.</td>
             </tr>
             <tr>
-              <td>Claude for Sales pilot<span class="src">thoughts/shared/handoffs/claude-for-sales/2026-07-13_build-complete.yaml</span></td>
+              <td>Sales pilot<span class="src">thoughts/shared/handoffs/sales-pilot/2026-07-13_build-complete.yaml</span></td>
               <td><span class="pill p-idle">human-gated</span></td>
               <td>All artifacts built. Remaining steps are all human actions.</td>
             </tr>
             <tr>
-              <td>FourthOS v4 report build<span class="src">~/.claude/plans/adaptive-wishing-spindle.md</span></td>
+              <td>WorkHub v4 report build<span class="src">~/.claude/plans/adaptive-wishing-spindle.md</span></td>
               <td><span class="pill p-idle">parked</span></td>
               <td>Design-approved, staged, not built. 4 open choices first.</td>
             </tr>
@@ -716,7 +716,7 @@
       done:'Lanes seeded from the 18-project registry; board usable from psql.' },
 
     { id:'reporting-phase-2', proj:'continuous-claude', grp:'ccv3', sev:'warn', state:'backlog', statec:'p-warn',
-      scope:'scripts/report-registry · scripts/fourthos-weekly',
+      scope:'scripts/report-registry · scripts/workhub-weekly',
       branch:'—', age:'9d', flags:[], sess:null,
       why:'Batched STDIN bind and meaning-based hash gates. Fully spec’d with premortem mitigations. The dashboard-sync deterministic repoint stays blocked on four named gaps.',
       done:'Phase 2 shipped; repoint still explicitly deferred.' },
@@ -757,7 +757,7 @@
       why:'Explicitly gated on a live spike of the auto-cancel bug before Phase 1 can start.',
       done:'Spike resolved, or the approach abandoned.' },
 
-    { id:'sf-mcp-semantic', proj:'fourth-salesforce-mcp', grp:'other', sev:'idle', state:'unknown', statec:'p-idle',
+    { id:'sf-mcp-semantic', proj:'crm-mcp', grp:'other', sev:'idle', state:'unknown', statec:'p-idle',
       scope:'semantic layer / data dictionary',
       branch:'—', age:'18d', flags:['untriaged'], sess:null,
       why:'Two plans exist; neither was cross-checked against that repo’s own state this session. Status genuinely unknown.',
