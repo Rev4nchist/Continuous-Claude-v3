@@ -221,18 +221,18 @@ cloud-deploy/
 
 ```markdown
 ---
-name: fourth-excel-templates
-description: Builds Fourth-branded Excel reports with company colours, fonts, formulas and logo. Use when the user asks for a P&L, budget template or sales dashboard spreadsheet.
+name: acme-excel-templates
+description: Builds Acme-branded Excel reports with company colours, fonts, formulas and logo. Use when the user asks for a P&L, budget template or sales dashboard spreadsheet.
 ---
 
-# Fourth Excel Templates
+# Acme Excel Templates
 
 1. Read [brand_guidelines.md](references/brand_guidelines.md) for colours, fonts and logo rules.
 2. Run `scripts/excel_builder.py` with the title and the data as JSON. It writes the workbook.
 3. Open the result and check the totals. If a formula shows an error, fix the data and rerun.
 4. Return the file to the user.
 
-Example input: "Create a Q4 budget template with Fourth branding."
+Example input: "Create a Q4 budget template with Acme branding."
 Example output: `Q4_Budget_Template.xlsx` with header styling, a logo in the top right and total formulas.
 ```
 

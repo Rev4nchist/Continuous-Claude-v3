@@ -86,7 +86,7 @@ Run these read-only checks before any authoring step. Stop and report if one fai
   off by default. Unverified (LT-07, then LT-16): count graph items before and after.
   Learn: https://learn.microsoft.com/fabric/iq/ontology/resources-glossary
 - Where a graph exists, a save re-ingests it and a refresh uses capacity (G-49, G-50, Learn).
-- Graph calls, measured on the FourthCompanyBrain tenant (`docs/playground/fabric/iq.py` in that repo):
+- Graph calls, measured on the CompanyBrain tenant (`docs/playground/fabric/iq.py` in that repo):
   - Create: `POST https://api.fabric.microsoft.com/v1/workspaces/<workspaceId>/graphModels` with the
     definition. A new graph starts its own first refresh job: wait for it before you start another.
   - Change: `POST .../graphModels/<graphId>/updateDefinition`.

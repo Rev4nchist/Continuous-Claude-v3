@@ -29,7 +29,6 @@ for (const p of active) {
 ```bash
 for PROJECT_PATH in \
   "$HOME/Projects/northstar-transformation" \
-  "$HOME/Projects/fourth-connect" \
   "$HOME/Projects/agent-factory"; do
 
   PROJECT_NAME=$(basename "$PROJECT_PATH")
@@ -52,7 +51,6 @@ done
 ```bash
 for PROJECT_PATH in \
   "$HOME/Projects/northstar-transformation" \
-  "$HOME/Projects/fourth-connect" \
   "$HOME/Projects/agent-factory"; do
 
   PROJECT_NAME=$(basename "$PROJECT_PATH")

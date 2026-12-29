@@ -1,8 +1,8 @@
 # Fabric data agent
 
 CCv3-authored. Upstream `skills-for-fabric` has no data agent skill, so nothing here is vendored.
-A fact marked "measured" comes from one tenant, the FourthCompanyBrain playground. The `L-NN` id names
-the lesson in that project's lessons log. A measurement with no `L-NN` id comes from FourthCompanyBrain
+A fact marked "measured" comes from one tenant, the CompanyBrain playground. The `L-NN` id names
+the lesson in that project's lessons log. A measurement with no `L-NN` id comes from CompanyBrain
 `.claudedocs/2026-10-01-phase5-proof.md` ("proof:NNN" names its line). Treat a measurement as evidence,
 not as a universal rule.
 
@@ -84,7 +84,7 @@ Learn: https://learn.microsoft.com/en-us/fabric/data-science/data-agent-mcp-serv
   no cap. The agent is not a bulk data path.
 - Measured: the result is one text block. Put a references line in the agent instructions, for example
   `REFS: <id>, <id>`. Score each answer by its references in code, never by an LLM judge (L-14).
-- Pin the client: `python -m pip install mcp==1.26.0`. Source: FourthCompanyBrain `iq.py agent-score`
+- Pin the client: `python -m pip install mcp==1.26.0`. Source: CompanyBrain `iq.py agent-score`
   imports `mcp` from this machine's Python 3.13, which has `mcp-1.26.0.dist-info` (installed 2026-02-10).
   Pass 2 ran on it (proof:154). The project has no lock file.
 - Ask one question at a time on an F2. Bound each call with a timeout. Count a lost answer or a tool

@@ -457,7 +457,7 @@ The code still holds the pick "CodeRabbit + Greptile" and a question about Grept
    "Paid PR reviews (Dave, 2026-10-30)". Then wait.
 7. Post the outcome to the user: finding count, fixed count, dismissed count and
    CI status.
-8. For FourthBot, add a Sync row in the Grok↔Claude comms hub.
+8. For WorkBot, add a Sync row in the Grok↔Claude comms hub.
 
 Never merge the PR. That is a separate, confirmed decision. Before Dave says merge, check three facts: you
 read the newest round in full, the fix push is verified (`review-status.mjs` on the pushed head), and the carry
