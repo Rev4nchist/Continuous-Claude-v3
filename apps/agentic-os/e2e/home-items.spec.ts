@@ -237,7 +237,8 @@ test('6 a typed row goes with the answer at this head, and stays with any other'
     ['an answer for another pull request', { pulls: open, taps: read([answer({ pr: 29 })]) }, 'question'],
     ['the pull request left the feed, and it had an answer', { taps: read([answer({ head: OTHER_HEAD })]) }, 'gone'],
     ['the pull request left the feed, with no answer', {}, 'question'],
-    ['the feed was read in part', { pulls: read([], { partial: true }), taps: read([answer()]) }, 'question'],
+    ['the list of the feed was cut', { pulls: read([], { partial: true }), pullListWhole: false, taps: read([answer()]) }, 'question'],
+    ['only the checks of another pull request are not known', { pulls: read([pull(29, { ready: null })], { partial: true }), taps: read([answer()]) }, 'gone'],
     ['the feed was not read', { pulls: failed(AT_0105), taps: read([answer()]) }, 'question'],
     ['the log was not read', { pulls: open, taps: failed(AT_0105) }, 'question'],
     ['the end time has passed', { pulls: open, typed: read([{ ...row, untilMs: NOW - 60_000 }]) }, 'old'],
@@ -592,8 +593,8 @@ test('PA3 M2 shows an open Land question when the feed was not read at all, and 
   }]);
 });
 
-test('PA4 M3 hides a Land question older than F when the feed holds the pull request at another head', () => {
-  // Breaks when M3 leaves a dead Land question in merge or lets a ready pull request without a matching question show words.
+test('PA4 M3 a question for another head is dead: no merge row, and the new head counts as not asked', () => {
+  // Breaks when M3 leaves a dead Land question in merge, or when it hides that nobody asked for the new head.
   const view = home({
     pulls: read([pull(17, { head: OTHER_HEAD, ready: true })]),
     landAsks: read([landPr(17, { head: HEAD, atMs: NOW - 10 * MIN })]),
@@ -601,7 +602,7 @@ test('PA4 M3 hides a Land question older than F when the feed holds the pull req
   });
   expect(group(view, 'merge').items).toEqual([]);
   expect(group(view, 'stall').items).toEqual([]);
-  expect(section(view, 'pulls')).toMatchObject({ state: 'plain', line: '1 open', more: ['0 landed today'] });
+  expect(section(view, 'pulls')).toMatchObject({ state: 'plain', line: '1 passed its checks, no Land question yet', more: ['1 open', '0 landed today'] });
 });
 
 test('PA5 M6 shows an open Land question older than F when the feed has ready null at the same head', () => {
@@ -735,6 +736,7 @@ test('PA17 an unread Land questions store marks merge as part and names Land que
   });
   expect(group(view, 'merge').state).toBe('part');
   expect(group(view, 'merge').items).toMatchObject([{ id: 'land:17', source: 'Pull requests', since: null, sentence: 'card/made-up-17: ready to merge' }]);
+  expect(section(view, 'pulls').line, 'a question can wait that nobody read').toBe('at least 1 ready to merge');
   expect(view.problems).toEqual([{ name: 'Land questions', text: 'not read since 01:05' }]);
   expect(view.sources).toEqual({ total: 17, ok: 16 });
 
@@ -768,6 +770,10 @@ test('PA18 the pulls section line drops the feed time when a merge row comes fro
     facts: { ...FACTS, ...oldPulls },
   });
   expect(section(fromFeed, 'pulls').line).toBe('1 ready to merge at 01:17');
+
+  // The time belongs to all these words: "1 passed its checks at 01:17" would name another moment.
+  const notAsked = home({ pulls: read([pull(23, { ready: true })], { atMs: oldAt }), facts: { ...FACTS, ...oldPulls } });
+  expect(section(notAsked, 'pulls').line).toBe('1 passed its checks, no Land question yet at 01:17');
 });
 
 test('PA19 words_of is null on M10 and D1 while plain M5 and plain lane marks keep their board', () => {
