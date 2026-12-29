@@ -69,6 +69,11 @@ describe('R1: the field repo holds the path through the path mask, without a cut
     expect(repoOf(long)).toBe(long);
   });
   it('R1c: two spaces in a row are not joined', () => expect(repoOf('C:/w/two  spaces')).toBe('C:/w/two  spaces'));
+  it('R1e: project and branch keep a long name with letters and digits', () => {
+    const yaml = fallbackYaml({ ...base, repo: `C:/w/${LONG_NAME}`, branch: LONG_NAME });
+    const field = (name: string): unknown => JSON.parse(yaml.split('\n').find((l) => l.startsWith(`${name}: `))!.slice(name.length + 2));
+    expect([field('project'), field('branch')]).toEqual([LONG_NAME, LONG_NAME]);
+  });
   it('R1d (guard): a credential in the path is masked', () => expect(repoOf(`C:/w/${SECRET_PART}example`)).toBe(`C:/w/${SECRET_PART}***`));
 });
 
@@ -156,6 +161,18 @@ describe('R3: files names each file one time, from the top of the checkout', () 
     const mine = put(path.join(top, 'zz-mine.ts'), 'x');
     const got = files(top, [edit(mine)]);
     expect([got.length, got[0]]).toEqual([40, 'zz-mine.ts']);
+  }, 30_000);
+  it('R3l: with more than 40 own edits the newest 40 stay, by the last edit of a file', () => {
+    const top = temp();
+    const names = Array.from({ length: 45 }, (_, i) => `f${i}.ts`);
+    const got = files(top, [...names, names[0]].map((n) => edit(path.join(top, n))));
+    expect(got).toEqual([...names.slice(6), names[0]]);
+  });
+  it('R3m: git status does not run the fsmonitor program of the checkout', () => {
+    const top = checkout();
+    git(top, 'config', 'core.fsmonitor', 'echo ran > fsmonitor-ran #');
+    files(top, []);
+    expect(fs.existsSync(path.join(top, 'fsmonitor-ran'))).toBe(false);
   }, 30_000);
   // A "git status" that takes the optional lock rewrites the index here. Stopped by its timeout, it leaves index.lock.
   it('R3k: git status takes no optional lock, so the index stays as it is', () => {

@@ -63,7 +63,8 @@ function toolUse(b: Block, work: Work, tasks: Tasks, files: Set<string>): void {
   const input = b.input ?? {};
   if (/^(Edit|Write|NotebookEdit)$/.test(name)) {
     const file = input.file_path || input.notebook_path;
-    if (file) files.add(file);
+    // Added again at the end: the order is by the last edit, so a cut keeps the newest.
+    if (file) { files.delete(file); files.add(file); }
   }
   if (name === 'TaskCreate' && typeof input.subject === 'string' && b.id) tasks.pending.set(b.id, input.subject);
   if (name === 'TaskUpdate') updateTask(tasks, input);
@@ -174,8 +175,9 @@ const gitLines = (cwd: string, args: string[]): string[] => {
  * second field, the old path. Git with no answer gives nothing.
  */
 function gitChanges(cwd: string): { files: string[]; renamed: string[] } {
-  // No optional lock: a status that the timeout stops must not leave index.lock behind.
-  const r = spawnSync('git', ['--no-optional-locks', 'status', '--porcelain=v1','-z', '--untracked-files=all'], { cwd, encoding: 'utf8', timeout: 1500, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  // No optional lock: a status that the timeout stops must not leave index.lock behind. No fsmonitor: the config of
+  // the checkout must not start a program from this hook.
+  const r = spawnSync('git', ['-c', 'core.fsmonitor=false', '--no-optional-locks', 'status', '--porcelain=v1','-z', '--untracked-files=all'], { cwd, encoding: 'utf8', timeout: 1500, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
   const out = { files: [] as string[], renamed: [] as string[] };
   if (r.status !== 0) return out;
   const fields = r.stdout.split('\0');
@@ -190,7 +192,8 @@ function gitChanges(cwd: string): { files: string[]; renamed: string[] } {
   return out;
 }
 
-/** Each file one time, from the top of the checkout with "/". The own edits come first, and the cut comes last. */
+/** Each file one time, from the top of the checkout with "/". The own edits come first, and the cut at 40 comes last.
+ * With more than 40 own edits, the newest 40 stay. */
 function filesOf(cwd: string, top: string | undefined, edited: string[]): string[] {
   const base = path.resolve(top ?? cwd);
   const short = (abs: string): string => {
@@ -203,9 +206,10 @@ function filesOf(cwd: string, top: string | undefined, edited: string[]): string
   const gone = new Set(git.renamed.map((f) => key(short(path.resolve(base, f)))));
   const own = edited.map((f) => short(path.resolve(cwd, f))).filter((f) => !gone.has(key(f)));
   const seen = new Map<string, string>();
-  for (const file of [...own, ...git.files.map((f) => short(path.resolve(base, f)))]) {
-    if (!seen.has(key(file))) seen.set(key(file), file);
-  }
+  const add = (file: string): void => { if (!seen.has(key(file))) seen.set(key(file), file); };
+  own.forEach(add);
+  if (seen.size > 40) return [...seen.values()].slice(-40);
+  git.files.forEach((f) => add(short(path.resolve(base, f))));
   return [...seen.values()].slice(0, 40);
 }
 

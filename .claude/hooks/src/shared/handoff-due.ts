@@ -249,7 +249,7 @@ const listWith = (quote: (s: string) => string, name: string, items: string[]): 
   `${name}:${items.length ? `\n${items.map((i) => `  - ${quote(i)}`).join('\n')}` : ' []'}`;
 export const yamlList = (name: string, items: string[]): string => listWith(q, name, items);
 
-/** A path keeps every character: only the path mask runs, with no cut and no joined spaces. */
+/** A path, a folder name or a branch keeps every character: only the path mask runs, with no cut and no joined spaces. */
 const qPath = (s: string): string => JSON.stringify(maskedPath(s, Number.MAX_SAFE_INTEGER) ?? '');
 
 /** The YAML that code writes when the compact passes with no handoff of the model. */
@@ -262,9 +262,9 @@ export function fallbackYaml(f: FallbackFacts): string {
     'status: partial',
     'outcome: PARTIAL_MINUS',
     'notion: pending',
-    `project: ${q(path.basename(f.repo ?? '') || 'unknown')}`,
+    `project: ${qPath(path.basename(f.repo ?? '') || 'unknown')}`,
     `repo: ${qPath(f.repo ?? '')}`,
-    `branch: ${q(f.branch ?? '')}`,
+    `branch: ${qPath(f.branch ?? '')}`,
     'priority: Mid',
     `notion_title: ${q(`[Code→Next session] automatic compact of ${f.sessionId.slice(0, 8)} — ${f.date}`)}`,
     'written_by: code, at an automatic compact with no handoff',

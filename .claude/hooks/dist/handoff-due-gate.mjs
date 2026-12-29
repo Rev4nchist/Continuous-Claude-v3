@@ -743,9 +743,9 @@ function fallbackYaml(f) {
     "status: partial",
     "outcome: PARTIAL_MINUS",
     "notion: pending",
-    `project: ${q(path2.basename(f.repo ?? "") || "unknown")}`,
+    `project: ${qPath(path2.basename(f.repo ?? "") || "unknown")}`,
     `repo: ${qPath(f.repo ?? "")}`,
-    `branch: ${q(f.branch ?? "")}`,
+    `branch: ${qPath(f.branch ?? "")}`,
     "priority: Mid",
     `notion_title: ${q(`[Code\u2192Next session] automatic compact of ${f.sessionId.slice(0, 8)} \u2014 ${f.date}`)}`,
     "written_by: code, at an automatic compact with no handoff",
@@ -798,7 +798,10 @@ function toolUse(b, work, tasks, files) {
   const input = b.input ?? {};
   if (/^(Edit|Write|NotebookEdit)$/.test(name)) {
     const file = input.file_path || input.notebook_path;
-    if (file) files.add(file);
+    if (file) {
+      files.delete(file);
+      files.add(file);
+    }
   }
   if (name === "TaskCreate" && typeof input.subject === "string" && b.id) tasks.pending.set(b.id, input.subject);
   if (name === "TaskUpdate") updateTask(tasks, input);
@@ -891,7 +894,7 @@ var gitLines = (cwd, args) => {
   return r.status === 0 ? r.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : [];
 };
 function gitChanges(cwd) {
-  const r = spawnSync("git", ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd, encoding: "utf8", timeout: 1500, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  const r = spawnSync("git", ["-c", "core.fsmonitor=false", "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd, encoding: "utf8", timeout: 1500, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
   const out = { files: [], renamed: [] };
   if (r.status !== 0) return out;
   const fields = r.stdout.split("\0");
@@ -917,9 +920,12 @@ function filesOf(cwd, top, edited) {
   const gone = new Set(git.renamed.map((f) => key(short(path3.resolve(base, f)))));
   const own = edited.map((f) => short(path3.resolve(cwd, f))).filter((f) => !gone.has(key(f)));
   const seen = /* @__PURE__ */ new Map();
-  for (const file of [...own, ...git.files.map((f) => short(path3.resolve(base, f)))]) {
+  const add = (file) => {
     if (!seen.has(key(file))) seen.set(key(file), file);
-  }
+  };
+  own.forEach(add);
+  if (seen.size > 40) return [...seen.values()].slice(-40);
+  git.files.forEach((f) => add(short(path3.resolve(base, f))));
   return [...seen.values()].slice(0, 40);
 }
 function lanesOf(home, sid) {
