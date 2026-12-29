@@ -190,3 +190,27 @@ test('PA20 GET /api/home reads a real store file and a real log file through rea
     delete holder.__agenticOsHomeStore;
   }
 });
+
+test('PA26 a feed with no time, or with a time of tomorrow, hides no Land question', async () => {
+  // Breaks when home.ts lets the time of the read, or a time in the future, stand for the time of the feed.
+  test.setTimeout(60_000);
+  const [head, newHead] = ['a1b2c3d4'.repeat(5), '9f8e7d6c'.repeat(5)];
+  const now = Date.now();
+  const at = (ms: number) => new Date(ms).toISOString();
+  const offer = (pr: number) => ({ step: 'land', key: `Rev4nchist/Continuous-Claude-v3#${pr}`, head: newHead, at: at(now - 10 * MIN), open: true });
+  /** The feed holds 29 at the head before the push, and does not hold 31. */
+  const mergesWith = (exportedAt: string | undefined) => withServer({
+    'dash/open-prs.json': {
+      schema: 1, exportedAt, repo: 'Rev4nchist/Continuous-Claude-v3', rows: [{ pr: 29, headRef: 'card/made-up-29', head, draft: false, ready: true, ci: [], status: 'ok' }],
+      landed: { source: 'none', rows: [] },
+    },
+    'taps/store.json': { version: 1, offers: { a: offer(29), b: offer(31) }, decisions: {}, misses: {} },
+  }, async () => {
+    const { getHomeView } = await import('../src/server/queries/home');
+    const view = await getHomeView(now, good(IDS));
+    return [view.groups.find(({ key }) => key === 'merge')?.items.map(({ id }) => id).sort(), view.problems.find(({ name }) => name === 'Pull requests')?.text];
+  });
+  expect(await mergesWith(undefined), 'no time').toEqual([['land:29', 'land:31'], 'read in part']);
+  expect(await mergesWith(at(now + 24 * 60 * MIN)), 'tomorrow').toEqual([['land:29', 'land:31'], 'read in part']);
+  expect(await mergesWith(at(now - MIN)), 'control: a feed that is newer than both questions').toEqual([[], undefined]);
+});

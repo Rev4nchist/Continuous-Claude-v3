@@ -54,7 +54,7 @@ const FACTS: HomeFacts = {
 };
 const sources = (patch: Partial<HomeSources> = {}, facts: Partial<HomeFacts> = {}): HomeSources => ({
   nowMs: NOW, feedRepo: 'rev4nchist/continuous-claude-v3', asks: ok([]), dialogs: ok([]), laneAsks: ok([]), typed: ok([]), olderTyped: null, finish: ok([]), pulls: ok([]), landAsks: ok([]),
-  pullListWhole: true, taps: ok([]), reminders: ok([]), stalls: ok([]), silent: [], facts: { ...FACTS, ...facts }, ...patch,
+  pullListWhole: true, pullTimeKnown: true, taps: ok([]), reminders: ok([]), stalls: ok([]), silent: [], facts: { ...FACTS, ...facts }, ...patch,
 });
 const lines = (facts: Partial<HomeFacts>) => Object.fromEntries(buildHome(sources({}, facts), plain).sections.map(({ key, line, state }) => [key, `${state}: ${line}`]));
 
@@ -387,7 +387,7 @@ test('PA7 M8 reads a review-pick Land yes from the store with tapAt, dedupes a l
       { step: 'land', repo: REPO, pr: 23, head: HEAD, label: 'Land now', atMs: NOW - 15 * MIN },
     ]);
     const both = await readTapSources({ log, store }, NOW);
-    expect(both).toEqual({ taps: fromAnswers, landAsks: [] });
+    expect(both).toEqual({ taps: fromAnswers, landAsks: { rows: [], partial: false } });
     const view = buildHome(sources({ pulls: ok([pull(17)]), taps: ok(both.taps?.rows ?? [], { partial: both.taps?.partial ?? true }) }, { pulls: ok({ open: 1, landedToday: 0 }) }), plain);
     expect(view.groups.find(({ key: k }) => k === 'merge')?.items).toEqual([]);
     expect(view.sections.find(({ key: k }) => k === 'pulls')).toMatchObject({ state: 'plain', line: '1 answered, not landed', more: ['1 open', '0 landed today'] });
@@ -444,7 +444,8 @@ test('PG9 readTapSources reads a good store when the log is missing, and fails l
     }));
     const noLog = await readTapSources({ log: missingLog, store }, NOW);
     expect(noLog.taps).toBeNull();
-    expect(noLog.landAsks?.sort((a, b) => a.repo.localeCompare(b.repo))).toEqual([
+    expect(noLog.landAsks?.partial).toBe(false);
+    expect(noLog.landAsks?.rows.sort((a, b) => a.repo.localeCompare(b.repo))).toEqual([
       { repo: 'made-up/other', pr: 17, head: HEAD, atMs: NOW - 2 * MIN },
       { repo: 'made-up/repo', pr: 17, head: HEAD, atMs: NOW - MIN },
     ]);
@@ -456,5 +457,46 @@ test('PG9 readTapSources reads a good store when the log is missing, and fails l
       writeFileSync(store, broken);
       expect(await readTapSources({ log, store }, NOW), `store of length ${broken.length}`).toEqual({ taps: { rows: [], partial: true }, landAsks: null });
     }
+  });
+});
+
+test('PA25 the reader uses no row that it cannot trust, and says that a part is missing', async () => {
+  // Breaks when an answer dated in the future hides a question that waits, when an open Land row that cannot be used is lost in silence, or when the rows have no limit.
+  const at = (ms: number) => new Date(ms).toISOString();
+  const key = (pr: number | string, repo = 'Made-Up/Repo') => `${repo}#${pr}`;
+  const offer = (patch: object = {}) => ({ step: 'land', key: key(17), head: HEAD, at: at(NOW - MIN), open: true, ...patch });
+  const yes = (tapAtMs: number) => ({ label: 'Land now', at: at(NOW - MIN), tapAt: at(tapAtMs), entry: 'tap', tree: null, nonce: null });
+  await withEnv({}, async (dir) => {
+    const [log, store] = [join(dir, 'taps.jsonl'), join(dir, 'store.json')];
+    const readWith = ({ offers = [], decisions = {}, taps = [] }: { offers?: object[]; decisions?: object; taps?: [number, number][] }) => {
+      writeFileSync(log, taps.map(([pr, atMs]) => `${JSON.stringify({ v: 1, kind: 'tap', at: at(atMs), step: 'land', repo: 'Made-Up/Repo', pr, head: HEAD, label: 'Land now' })}\n`).join(''));
+      writeFileSync(store, JSON.stringify({ version: 1, offers: Object.fromEntries(offers.map((one, i) => [i, one])), decisions, misses: {} }));
+      return readTapSources({ log, store }, NOW);
+    };
+
+    // Two clocks can differ by some minutes. An answer of later than that is no answer yet.
+    const ahead = await readWith({ taps: [[1, NOW - MIN], [2, NOW + 4 * MIN], [3, NOW + 6 * MIN]] });
+    expect([ahead.taps?.rows.map(({ pr }) => pr), ahead.taps?.partial]).toEqual([[1, 2], true]);
+    expect((await readWith({ decisions: { [`land\n${key(5)}\n${HEAD}`]: yes(NOW + DAY) } })).taps).toEqual({ rows: [], partial: true });
+    expect((await readWith({ taps: [[1, NOW - MIN]] })).taps?.partial, 'control').toBe(false);
+
+    const broken: [string, object][] = [
+      ['a short head', { head: HEAD.slice(0, 12) }], ['no time', { at: 'no time' }], ['a branch', { key: 'Made-Up/Repo@feat/x' }], ['a pick key', { key: key('17!pick:x') }],
+      ['8 digits', { key: key(12345678) }], ['a long name', { key: key(17, `Made-Up/${'a'.repeat(101)}`) }], ['a long owner', { key: key(17, `${'a'.repeat(40)}/repo`) }],
+    ];
+    const good = { repo: 'made-up/repo', pr: 18, head: HEAD, atMs: NOW - MIN };
+    for (const [name, patch] of broken) {
+      expect((await readWith({ offers: [offer({ key: key(18) }), offer(patch)] })).landAsks, name).toEqual({ rows: [good], partial: true });
+      const settled = await readWith({ offers: [offer({ key: key(18) }), offer({ ...patch, open: false }), offer({ ...patch, step: 'review' })] });
+      expect(settled.landAsks, `${name}, closed or of another step`).toEqual({ rows: [good], partial: false });
+    }
+    expect((await readWith({ decisions: { [`land\n${key('17!pick:x')}\n${HEAD}`]: yes(NOW - MIN) } })).taps?.rows, 'a pick key is no yes for the pull request').toEqual([]);
+
+    // 101 questions, the newest first: the oldest one goes, and the list says so.
+    const cut = (await readWith({ offers: Array.from({ length: 101 }, (_, i) => offer({ key: key(i + 1), at: at(NOW - (i + 1) * MIN) })) })).landAsks;
+    expect([cut?.rows.length, cut?.partial, cut?.rows.some(({ pr }) => pr === 101)]).toEqual([100, true, false]);
+
+    // The server log names the class of the error, so the reader hands it on.
+    expect((await readTapSources({ log: join(dir, 'none.jsonl'), store }, NOW)).error).toBeInstanceOf(Error);
   });
 });

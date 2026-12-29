@@ -61,7 +61,7 @@ const REPO = 'made-up/repo';
 /** Every source read whole, with nothing in it. A test gives only the field that it is about. */
 const sources = (patch: Partial<HomeSources> = {}): HomeSources => ({
   nowMs: NOW, feedRepo: REPO, asks: read([]), dialogs: read([]), laneAsks: read([]), typed: read([]), olderTyped: null, finish: read([]), pulls: read([]), landAsks: read([]),
-  pullListWhole: true, taps: read([]), reminders: read([]), stalls: read([]), facts: FACTS, silent: [], ...patch,
+  pullListWhole: true, pullTimeKnown: true, taps: read([]), reminders: read([]), stalls: read([]), facts: FACTS, silent: [], ...patch,
 });
 const mask = (text: string): string => maskString(text, IDS_WITH_WORD).text;
 const home = (patch: Partial<HomeSources> = {}, with_ = mask): HomeView => buildHome(sources(patch), with_);
@@ -118,7 +118,7 @@ const EACH_SOURCE: [GroupSource, string, Partial<Record<HomeGroupKey, 'part' | '
   ['typed', 'The list of the seat', { question: 'part', todo: 'part', old: 'part' }, 'gives'],
   ['finish', 'Finish Line', { old: 'part' }, 'gives'],
   ['pulls', 'Pull requests', { merge: 'part' }, 'gives'],
-  ['landAsks', 'Land questions', { merge: 'part' }, 'gives'],
+  ['landAsks', 'Land questions', { merge: 'part', old: 'part' }, 'gives'],
   ['taps', 'Your answers', { question: 'part', merge: 'part', todo: 'part' }, 'closes'],
   ['reminders', 'Reminders', { todo: 'part' }, 'gives'],
   ['stalls', 'Stalls', { stall: 'failed' }, 'gives'],
@@ -854,8 +854,8 @@ test('PG3 M5 shows ready to merge from the feed when the Land question is older 
   }]);
 });
 
-test('PG4 M12 falls back to the ready rule when landAsks is not read, with since null and no passed count', () => {
-  // Breaks when M12 drops ready pull requests without an answer, sets since, or counts them under passed.
+test('PG4 M12 falls back to the ready rule when landAsks is not read, with since null, and only the answered one counts as passed', () => {
+  // Breaks when M12 drops ready pull requests without an answer, sets since, or counts a row of the group a second time under passed.
   const view = home({
     landAsks: failed(AT_0105),
     pulls: read([pull(17, { ready: true }), pull(23, { ready: true }), pull(29, { ready: false })]),
@@ -866,7 +866,7 @@ test('PG4 M12 falls back to the ready rule when landAsks is not read, with since
   expect(group(view, 'merge').items).toMatchObject([{
     id: 'land:17', source: 'Pull requests', since: null, sentence: 'card/made-up-17: ready to merge',
   }]);
-  expect(section(view, 'pulls').more.join(' ')).not.toContain('passed');
+  expect(section(view, 'pulls').more).toEqual(['1 passed its checks', '3 open', '0 landed today']);
 });
 
 test('PG5 D2 keeps the typed row separate in every case that does not match D1', () => {
@@ -955,4 +955,59 @@ test('PG8 landCounts words keep their order, say at least when pulls is partial,
     facts: { ...FACTS, pulls: read({ open: 1, landedToday: 0 }) },
   });
   expect(section(oneUnreadTaps, 'pulls')).toMatchObject({ state: 'plain', line: '1 passed its checks' });
+});
+
+// ---------------------------------------------------------------- package A: the points of the two reviews (rows PA21-PA23)
+
+test('PA21 a Land answer at a head that the feed does not know yet counts at once', () => {
+  // Breaks when the line or the typed row looks only at the head of the feed: just after his tap Home says that nobody asked, or asks him again.
+  const seat = typed({ id: 'land:17', text: 'Land the chart card', kind: 'question' });
+  const at = (atMs: number, patch: Partial<HomeSources> = {}) => {
+    const view = home({
+      pulls: read([pull(17)]), typed: read([seat]), taps: read([answer({ step: 'land', pr: 17, head: OTHER_HEAD, label: 'Land now', atMs })]),
+      facts: { ...FACTS, pulls: read({ open: 1, landedToday: 0 }) }, ...patch,
+    });
+    return [placeOf(view, 'land:17'), section(view, 'pulls').line];
+  };
+  const JUST_NOW = NOW - 5 * MIN;
+  expect(at(JUST_NOW)).toEqual(['gone', '1 open']);
+  expect(at(JUST_NOW, { pulls: read([]) })[0], 'the feed does not hold the pull request yet').toBe('gone');
+  // The offer of the store can still stand open in the second after the tap (M0).
+  expect(at(JUST_NOW, { landAsks: read([landPr(17, { head: OTHER_HEAD, atMs: NOW - 6 * MIN })]) })[0]).toBe('gone');
+
+  // Controls: an answer from before the feed belongs to an earlier head, and nothing leaves while a question can wait.
+  expect(at(NOW - 10 * MIN)).toEqual(['question', '1 passed its checks, no Land question yet']);
+  expect(at(JUST_NOW, { landAsks: read([landPr(17, { atMs: NOW - 4 * MIN })]) })[0], 'asked again at another head').toBe('merge');
+  const notReady = read([pull(17, { ready: false })]);
+  expect(at(JUST_NOW, { pulls: notReady, landAsks: failed(AT_0105) })[0], 'the questions were not read').toBe('question');
+  expect(at(JUST_NOW, { pulls: notReady, landAsks: read([], { partial: true }) })[0], 'the questions were read in part').toBe('question');
+  const review = home({ pulls: read([pull(17)]), typed: read([typed({ id: 'review:17', kind: 'question' })]), taps: read([answer({ pr: 17, head: OTHER_HEAD, atMs: JUST_NOW })]) });
+  expect(placeOf(review, 'review:17'), 'only the step land has a list of its open questions').toBe('question');
+});
+
+test('PA22 M10 hides a listed number inside the name of another repo, and tells the same name of another owner apart', () => {
+  // Breaks when the repo name passes the mask without the "#" that a short number needs, or when the repo of another owner reads like this one.
+  const listed = home({ landAsks: read([landPr(17, { repo: `made-up/app-${PR}` })]) });
+  expect(group(listed, 'merge').items).toMatchObject([{ id: 'land:app-masked-id/17', sentence: 'app-masked-id, pull request 17: the Land question is open', opens: null }]);
+  expect(JSON.stringify(listed)).not.toContain(PR);
+
+  const twin = home({ pulls: read([pull(17)]), landAsks: read([landPr(17), landPr(17, { repo: 'other-owner/repo' })]) });
+  expect(group(twin, 'merge').items.map(({ id, sentence }) => [id, sentence]).sort()).toEqual([
+    ['land:17', 'card/made-up-17: ready to merge'], ['land:repo/17', 'repo (another owner), pull request 17: the Land question is open'],
+  ]);
+});
+
+test('PA23 a feed with no usable time proves nothing about a question, an answer or a typed row', () => {
+  // Breaks when the time of the read stands in for the time of the feed: then each question looks older than the feed, and a feed of an earlier head hides it.
+  const noTime = { pullTimeKnown: false, pullListWhole: false, facts: { ...FACTS, pulls: read({ open: 1, landedToday: 0 }) } };
+  const question = home({ ...noTime, pulls: read([pull(17, { head: OTHER_HEAD })]), landAsks: read([landPr(17)]) });
+  expect(group(question, 'merge').items).toMatchObject([{ id: 'land:17', source: 'Land questions', sentence: 'card/made-up-17: the Land question is open' }]);
+
+  const yes = home({
+    ...noTime, pulls: read([pull(17)]), taps: read([answer({ step: 'land', pr: 17, label: 'Land now' })]), stalls: read([stall({ kind: 'pr-green', subject: 'PR 17', certainty: 'guessed' })]),
+  });
+  expect([group(yes, 'stall').items, section(yes, 'pulls').line], 'nobody knows whether the land is late').toEqual([[], '1 open']);
+
+  const row = { pulls: read([pull(17, { ready: false })]), typed: read([typed({ id: 'land:17', kind: 'question' })]), taps: read([answer({ step: 'land', pr: 17, head: OTHER_HEAD, label: 'Land now' })]) };
+  expect(placeOf(home({ ...noTime, ...row }), 'land:17'), 'an answer at another head closes nothing').toBe('question');
 });

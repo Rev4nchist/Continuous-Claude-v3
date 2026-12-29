@@ -174,3 +174,13 @@ test('PA18 feedTime is omitted from Ready to merge when any merge item comes fro
   expect(lines(old([item('land:1', 'merge', { source: 'Pull requests' })]))).toEqual([['merge', 'Ready to merge at 09:36']]);
   expect(groupWord(old([]), READ)?.text).toBe('none at 09:36');
 });
+
+test('PA24 rows of the feed show the time of the feed, not the last good read of a store that failed', () => {
+  // Breaks when feedTime takes last_ok of the group: with the Land questions unread it is the time of that store, or null.
+  const minutesAgo = (minutes: number) => new Date(Date.parse(READ) - minutes * 60_000).toISOString();
+  const rows = [item('land:1', 'merge', { source: 'Pull requests', source_at: minutesAgo(13) })];
+  const part = (last_ok: string | null, items = rows): HomeGroup => ({ ...group('merge', items, 'part'), last_ok });
+  expect(lines(part(minutesAgo(100)))).toEqual([['merge', 'Ready to merge at 09:36']]);
+  expect(lines(part(null)), 'the store was never read').toEqual([['merge', 'Ready to merge at 09:36']]);
+  expect(lines(part(minutesAgo(100), [item('land:1', 'merge', { source: 'Pull requests', source_at: minutesAgo(2) })])), 'a feed of now').toEqual([['merge', 'Ready to merge']]);
+});
