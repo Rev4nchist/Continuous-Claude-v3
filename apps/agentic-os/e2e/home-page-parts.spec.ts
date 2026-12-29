@@ -50,8 +50,8 @@ test('14 the group "Ready to merge" says of what time its feed is when it is old
   expect([groupWord(at(13), READ)?.text, groupWord(at(5), READ)?.text]).toEqual(['none at 09:36', 'none']);
   // With an old feed it is no "none" of now, so it does not stand in one line with groups that were read now.
   expect(lines(at(13), group('todo'), group('stall'))).toEqual([['merge', 'Ready to merge'], ['todo stall', 'To do for you, stalls']]);
-  expect(lines(at(13, [item('land:1', 'merge')]), group('todo')), 'with rows the time stands behind the name').toEqual([['merge', 'Ready to merge at 09:36'], ['todo', 'To do for you']]);
-  expect(lines(at(5, [item('land:1', 'merge')]))).toEqual([['merge', 'Ready to merge']]);
+  expect(lines(at(13, [item('land:1', 'merge', { source: 'Pull requests' })]), group('todo')), 'with rows the time stands behind the name').toEqual([['merge', 'Ready to merge at 09:36'], ['todo', 'To do for you']]);
+  expect(lines(at(5, [item('land:1', 'merge', { source: 'Pull requests' })]))).toEqual([['merge', 'Ready to merge']]);
   // Control: the other groups come from reads of now. Their last_ok says something else when a source failed.
   expect(groupWord({ ...at(13), key: 'stall' }, READ)?.text).toBe('none');
 });

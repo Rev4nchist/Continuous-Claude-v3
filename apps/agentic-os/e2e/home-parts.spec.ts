@@ -7,7 +7,7 @@ import { expect, test } from '@playwright/test';
 
 import { buildHome } from '../src/lib/home-items';
 import { centralTime } from '../src/lib/home-sentence';
-import type { HomeFacts, HomeRead, HomeSources, HomeStall, HomeTyped, HomeView, TapAnswer } from '../src/lib/home-types';
+import type { HomeFacts, HomeLandAsk, HomeRead, HomeSources, HomeStall, HomeTyped, HomeView, TapAnswer } from '../src/lib/home-types';
 import { maskString } from '../src/lib/listed-id-mask';
 import { askSince, noteOf } from '../src/server/queries/home-lane-asks';
 import type { StateFiles, StateSnapshot } from '../src/server/sources/state-files';
@@ -93,9 +93,10 @@ test('3 the plain lines: one and many, the 80 percent line, and what is no news 
 
 test('4 a listed number of a pull request does not go out in the id, the sentence or the address', () => {
   const mask = (text: string): string => maskString(text, IDS).text;
-  const pull = { pr: Number(PR), head: null, draft: false, ready: true, lane: null, branch: null };
+  const pull = { pr: Number(PR), head: 'a1b2c3d4'.repeat(5), draft: false, ready: true, lane: null, branch: null };
+  const ask = { repo: 'rev4nchist/continuous-claude-v3', pr: Number(PR), head: pull.head, atMs: NOW - 60 * MIN };
   const typed = { id: `review:${PR}`, text: 'Pick a review.', recommend: null, kind: null, when: null, condition: null, untilMs: null };
-  const view = buildHome(sources({ pulls: ok([pull]), typed: ok([typed]) }), mask);
+  const view = buildHome(sources({ pulls: ok([pull]), landAsks: ok([ask]), typed: ok([typed]) }), mask);
   const items = view.groups.flatMap((group) => group.items);
   expect(items.map(({ id, sentence, opens }) => [id, sentence, opens])).toEqual([['land:masked-id', 'Pull request masked-id: ready to merge', null], ['review:masked-id', 'Pick a review.', null]]);
   expect(JSON.stringify(view)).not.toContain(PR);
@@ -146,6 +147,7 @@ const REPO = 'rev4nchist/continuous-claude-v3';
 const HEAD = 'a1b2c3d4'.repeat(5);
 const tap = (patch: Partial<TapAnswer> = {}): TapAnswer => ({ step: 'land', repo: REPO, pr: 17, head: HEAD, label: 'Land', atMs: NOW - HOUR, ...patch });
 const pull = (pr: number) => ({ pr, head: HEAD, draft: false, ready: true, lane: null, branch: `card/${pr}` });
+const landPr = (pr: number, patch: Partial<HomeLandAsk> = {}): HomeLandAsk => ({ repo: REPO, pr, head: HEAD, atMs: NOW - HOUR, ...patch });
 
 /** `server-only` exists only in a Next server build. Here it is an empty module, so that the real readers load in plain Node. */
 const withServerFiles = (): void => {
@@ -280,19 +282,20 @@ test('15 an answer that is newer than the feed closes no row of a pull request t
 test('16 a green pull request that he has answered and that still stands open is a stall', () => {
   // Breaks when pr-green never becomes an item, when it stands beside the merge item, or when its line says that a check failed.
   const green = (pr: number): HomeStall => ({ kind: 'pr-green', subject: `PR ${pr}`, board: null, sentence: 'Ready and not landed.', certainty: 'guessed', sinceMs: NOW - HOUR });
-  const view = buildHome(sources({ pulls: ok([pull(17), pull(18)]), taps: ok([tap()]), stalls: ok([green(17), green(18), green(19)]) }), plain);
+  const view = buildHome(sources({ pulls: ok([pull(17), pull(18)]), landAsks: ok([landPr(18)]), taps: ok([tap({ label: 'Land now' })]), stalls: ok([green(17), green(18), green(19)]) }), plain);
   expect(itemsOf(view).map(({ id, section, opens }) => [id, section, opens?.ref])).toEqual([['land:18', 'pulls', '18'], ['stall:pr-green:PR 17', 'pulls', '17']]);
   expect(view.sections.find(({ key }) => key === 'pulls')?.line).toBe('1 ready to merge, 1 stuck');
-  expect(itemsOf(buildHome(sources({ pulls: { ok: false, lastOkMs: null }, taps: ok([tap()]), stalls: ok([green(17)]) }), plain)), 'an unread feed holds nothing').toEqual([]);
+  expect(itemsOf(buildHome(sources({ pulls: { ok: false, lastOkMs: null }, taps: ok([tap({ label: 'Land now' })]), stalls: ok([green(17)]) }), plain)), 'an unread feed holds nothing').toEqual([]);
   // The feed is up to 15 minutes old: a land that worked after its last read still stands open in it.
-  const landing = (minutes: number) => itemsOf(buildHome(sources({ pulls: ok([pull(17)], { atMs: NOW - 10 * MIN }), taps: ok([tap({ atMs: NOW - minutes * MIN })]), stalls: ok([green(17)]) }), plain)).length;
+  const landing = (minutes: number) => itemsOf(buildHome(sources({ pulls: ok([pull(17)], { atMs: NOW - 10 * MIN }), taps: ok([tap({ label: 'Land now', atMs: NOW - minutes * MIN })]), stalls: ok([green(17)]) }), plain)).length;
   expect([landing(5), landing(16), landing(18)], 'an answer that is newer than the list of the feed proves no stuck land').toEqual([0, 0, 1]);
 });
 
 test('21 an answer of more than 7 days ago closes nothing while the pull request stands open at that head', () => {
   // Breaks when an old answer counts for ever: the store forgets an open offer after 7 days, so nothing says any more that the question was asked again.
   const at = (days: number) => itemsOf(buildHome(sources({
-    pulls: ok([pull(17), pull(18)]), typed: ok([typedRow({ id: 'review:18', kind: 'question' })]), taps: ok([tap({ atMs: NOW - days * DAY }), tap({ step: 'review', pr: 18, atMs: NOW - days * DAY })]),
+    pulls: ok([pull(17), pull(18)]), landAsks: ok([landPr(17, { atMs: NOW - 6 * DAY - HOUR }), landPr(18)]),
+    typed: ok([typedRow({ id: 'review:18', kind: 'question' })]), taps: ok([tap({ label: 'Land now', atMs: NOW - days * DAY }), tap({ step: 'review', pr: 18, atMs: NOW - days * DAY })]),
     stalls: ok([{ kind: 'pr-green', subject: 'PR 17', board: null, sentence: 'Ready and not landed.', certainty: 'guessed', sinceMs: NOW - HOUR }]),
   }), plain)).map(({ id }) => id).sort();
   expect([at(6), at(8)]).toEqual([['land:18', 'stall:pr-green:PR 17'], ['land:17', 'land:18', 'review:18']]);

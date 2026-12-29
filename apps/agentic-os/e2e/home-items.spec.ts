@@ -109,7 +109,7 @@ const statesOf = (view: HomeView) => Object.fromEntries(view.groups.map((g) => [
 // ---------------------------------------------------------------- the lines of section 6
 
 const ALL_OK = { question: 'ok', merge: 'ok', todo: 'ok', stall: 'ok', old: 'ok' };
-type GroupSource = 'asks' | 'dialogs' | 'laneAsks' | 'typed' | 'finish' | 'pulls' | 'taps' | 'reminders' | 'stalls';
+type GroupSource = 'asks' | 'dialogs' | 'laneAsks' | 'typed' | 'finish' | 'pulls' | 'landAsks' | 'taps' | 'reminders' | 'stalls';
 /** Each source, its name in `problems`, the groups that miss it, and whether it gives items to them or only closes them. */
 const EACH_SOURCE: [GroupSource, string, Partial<Record<HomeGroupKey, 'part' | 'failed'>>, 'gives' | 'closes'][] = [
   ['asks', 'Open questions', { question: 'part', old: 'part' }, 'gives'],
@@ -117,7 +117,8 @@ const EACH_SOURCE: [GroupSource, string, Partial<Record<HomeGroupKey, 'part' | '
   ['laneAsks', 'Lane marks', { question: 'part', old: 'part' }, 'gives'],
   ['typed', 'The list of the seat', { question: 'part', todo: 'part', old: 'part' }, 'gives'],
   ['finish', 'Finish Line', { old: 'part' }, 'gives'],
-  ['pulls', 'Pull requests', { merge: 'failed' }, 'gives'],
+  ['pulls', 'Pull requests', { merge: 'part' }, 'gives'],
+  ['landAsks', 'Land questions', { merge: 'part' }, 'gives'],
   ['taps', 'Your answers', { question: 'part', merge: 'part', todo: 'part' }, 'closes'],
   ['reminders', 'Reminders', { todo: 'part' }, 'gives'],
   ['stalls', 'Stalls', { stall: 'failed' }, 'gives'],
@@ -129,7 +130,7 @@ const EACH_FACT: [HomeSectionKey, string][] = [
 test('1 a source that failed makes its groups part or failed, and nothing says that nothing waits', () => {
   // Breaks when a failed read becomes an empty list, a failed group counts 0, a source that only closes items fails its group, or the time of the last read is lost.
   const good = home();
-  expect([sentenceOf(good), good.sources, good.problems], 'control: all read, nothing waits').toEqual(['Nothing waits for you.', { total: 16, ok: 16 }, []]);
+  expect([sentenceOf(good), good.sources, good.problems], 'control: all read, nothing waits').toEqual(['Nothing waits for you.', { total: 17, ok: 17 }, []]);
   for (const [source, name, hit, role] of EACH_SOURCE) {
     const view = home({ [source]: failed(AT_0105) });
     expect(statesOf(view), source).toEqual({ ...ALL_OK, ...hit });
@@ -137,7 +138,7 @@ test('1 a source that failed makes its groups part or failed, and nothing says t
       expect(g.count, `${source}: the count of ${g.key}`).toBe(g.state === 'failed' ? null : g.items.length);
       expect(g.last_ok, `${source}: the last read of ${g.key}`).toBe(iso(g.state !== 'ok' && role === 'gives' ? AT_0105 : NOW));
     }
-    expect([view.problems, view.sources], source).toEqual([[{ name, text: 'not read since 01:05' }], { total: 16, ok: 15 }]);
+    expect([view.problems, view.sources], source).toEqual([[{ name, text: 'not read since 01:05' }], { total: 17, ok: 16 }]);
     // A group that was not read has its own words. Else the sentence says that a part is missing.
     expect(sentenceOf(view), source).toContain(Object.values(hit).includes('failed') ? 'have not been checked since 01:05' : 'No question found, but not everything was read');
   }
@@ -145,7 +146,7 @@ test('1 a source that failed makes its groups part or failed, and nothing says t
     const view = home({ facts: { ...FACTS, [fact]: failed(AT_0105) } });
     expect(statesOf(view), fact).toEqual(ALL_OK);
     expect(section(view, fact), fact).toMatchObject({ state: 'not_checked', line: 'not checked since 01:05' });
-    expect([view.problems, view.sources], fact).toEqual([[{ name, text: 'not read since 01:05' }], { total: 16, ok: 15 }]);
+    expect([view.problems, view.sources], fact).toEqual([[{ name, text: 'not read since 01:05' }], { total: 17, ok: 16 }]);
     expect(sentenceOf(view), fact).toContain('No question found, but not everything was read');
   }
 
@@ -166,7 +167,7 @@ test('1 a source that failed makes its groups part or failed, and nothing says t
   expect(none.groups.map((g) => [g.key, g.state, g.count, g.last_ok, g.items])).toEqual(HOME_GROUPS.map((key) => [key, 'failed', null, null, []]));
   expect(none.sections.map((s) => [s.key, s.state, s.line])).toEqual(HOME_SECTIONS.map((key) => [key, 'not_checked', 'not checked yet']));
   expect(none.problems).toEqual([...EACH_SOURCE, ...EACH_FACT].map(([, name]) => ({ name, text: 'not read yet' })));
-  expect(none.sources).toEqual({ total: 16, ok: 0 });
+  expect(none.sources).toEqual({ total: 17, ok: 0 });
   expect(sentenceOf(none)).toContain('have not been checked yet');
   expect(sentenceOf(none)).not.toMatch(/nothing waits|no question/i);
 });
@@ -174,7 +175,7 @@ test('1 a source that failed makes its groups part or failed, and nothing says t
 test('4 a ready pull request stands once, not as a stall and not as a typed row too', () => {
   // Breaks when the stall pr-green becomes an item, or the row land:<pr> of the seat is not joined with the feed row.
   const view = home({
-    pulls: read([pull(17, { lane: { id: 'chart-colors', title: 'Chart colors' } })]), facts: { ...FACTS, pulls: read({ open: 1, landedToday: 0 }) },
+    pulls: read([pull(17, { lane: { id: 'chart-colors', title: 'Chart colors' } })]), landAsks: read([landPr(17)]), facts: { ...FACTS, pulls: read({ open: 1, landedToday: 0 }) },
     typed: read([typed({ id: 'land:17', text: 'Land the chart card tonight', recommend: 'Land it' })]),
     stalls: read([stall({ kind: 'pr-green', subject: '#17', certainty: 'guessed' }), stall({ kind: 'pr-green', subject: '#29', certainty: 'guessed' })]),
   });
@@ -187,7 +188,10 @@ test('4 a ready pull request stands once, not as a stall and not as a typed row 
   expect(item.detail, 'the words of the seat stay').toContain('Land the chart card tonight');
   expect(section(view, 'pulls')).toMatchObject({ state: 'merge', line: '1 ready to merge', items: ['land:17'] });
   // The name: the branch when no lane is sure, the number when the feed has no branch. A draft and one that is not ready wait for nothing.
-  const names = home({ pulls: read([pull(17), pull(23, { branch: null }), pull(29, { draft: true }), pull(31, { ready: false }), pull(37, { ready: null })]) });
+  const names = home({
+    pulls: read([pull(17), pull(23, { branch: null }), pull(29, { draft: true }), pull(31, { ready: false }), pull(37, { ready: null })]),
+    landAsks: read([landPr(17), landPr(23), landPr(29), landPr(31)]),
+  });
   expect(allItems(names).map((i) => i.sentence).sort()).toEqual(['Pull request 23: ready to merge', 'card/made-up-17: ready to merge']);
 });
 
@@ -243,10 +247,11 @@ test('6 a typed row goes with the answer at this head, and stays with any other'
   expect(cases.map(([name, patch]) => [name, placeOf(home({ typed: read([row]), ...patch }), 'review:23')])).toEqual(cases.map(([name, , place]) => [name, place]));
   expect(placeOf(home({ typed: read([typed({ kind: 'question' })]), taps: read([answer()]) }), 'pick-color'), 'an id that names no pull request').toBe('question');
 
-  // The same rule for the pull request itself. With no head in the feed it stands.
+  // The same rule for the pull request itself. With no head in the feed it stands (M12).
   const landed = read([answer({ step: 'land', pr: 17 })]);
-  const merges = (one: HomePull) => placeOf(home({ pulls: read([one]), taps: landed }), 'land:17');
-  expect([merges(pull(17)), merges(pull(17, { head: OTHER_HEAD })), merges(pull(17, { head: null }))]).toEqual(['gone', 'merge', 'merge']);
+  const merges = (one: HomePull, landAsks: HomeRead<HomeLandAsk[]> = read([landPr(17, { head: one.head ?? HEAD })])) =>
+    placeOf(home({ pulls: read([one]), taps: landed, landAsks }), 'land:17');
+  expect([merges(pull(17)), merges(pull(17, { head: OTHER_HEAD })), merges(pull(17, { head: null }), failed(AT_0105))]).toEqual(['gone', 'merge', 'merge']);
 });
 
 test('7 an ask of a session that is silent for 25 hours is old, not lost', () => {
@@ -303,7 +308,7 @@ test('9 the groups add up to the distinct ids, and a section lists only ids that
     asks: read([ask(), ask({ sid8: OTHER_SID, session: 'Quiet one', lastSignMs: NOW - 25 * HOUR })]), dialogs: read([dialog({ sid8: 'cccc3333', session: 'Third one' })]),
     laneAsks: read([laneAsk(), laneAsk({ lane: 'chart-size', title: 'Chart size', sinceMs: NOW - 8 * DAY })]),
     typed: read([typed({ kind: 'question' }), typed({ id: 'read-plan', text: 'Read the plan' }), typed({ id: 'too-late', text: 'Pick a day', kind: 'question', untilMs: NOW - HOUR })]),
-    finish: read([finish()]), pulls: read([pull(17), pull(23, { ready: false })]), reminders: read([reminder()]),
+    finish: read([finish()]), pulls: read([pull(17), pull(23, { ready: false })]), landAsks: read([landPr(17)]), reminders: read([reminder()]),
     stalls: read([stall(), stall({ kind: 'ci-failed', subject: '#23' }), stall({ kind: 'pr-green', subject: '#17' })]),
   });
   const shape = (key: HomeGroupKey) => group(view, key).items.map((i) => i.id.replace(/^(ask:.{8}:)[0-9a-f]{8}$/, '$1hash')).sort();
@@ -364,7 +369,7 @@ test('11 a text with a listed id comes out masked, and an id that the mask chang
   expect(countListed(JSON.stringify(view), IDS_WITH_WORD), 'listed ids in the answer').toBe(0);
 
   // A listed number in the feed. The joins still see it, and it does not go out: "land:4242" and "Pull request 4242" have no mark that the mask knows.
-  const listed = home({ pulls: read([pull(Number(PR), { branch: null })]), typed: read([typed({ id: `land:${PR}`, text: 'Land it' })]) });
+  const listed = home({ pulls: read([pull(Number(PR), { branch: null })]), landAsks: read([landPr(Number(PR))]), typed: read([typed({ id: `land:${PR}`, text: 'Land it' })]) });
   expect(allItems(listed)).toHaveLength(1);
   expect.soft(JSON.stringify(listed).includes(PR), 'the listed number stands in the answer').toBe(false);
   expect.soft(allItems(listed)[0].opens, 'an item with a listed number opens nothing').toBeNull();
@@ -381,7 +386,7 @@ test('14 the answer holds no path, no full session id, no key and no head', () =
     asks: read([ask({ text: dirty, recommend: dirty, session: dirty, project: dirty }), ask({ text: `${'word '.repeat(28)}${dirty}`, sinceMs: null })]),
     dialogs: read([dialog({ sid8: OTHER_SID, session: dirty, project: dirty })]), laneAsks: read([laneAsk({ title: dirty, ask: dirty }), laneAsk({ lane: 'held', title: dirty, holderSid8: SID })]),
     typed: read([typed({ text: dirty, recommend: dirty, condition: dirty }), typed({ id: 'land:17', text: dirty })]), finish: read([finish({ question: dirty, recommend: dirty })]),
-    pulls: read([pull(17, { lane: { id: 'chart-colors', title: dirty } }), pull(23, { branch: dirty })]), taps: read([answer({ head: OTHER_HEAD, label: dirty })]),
+    pulls: read([pull(17, { lane: { id: 'chart-colors', title: dirty } }), pull(23, { branch: dirty })]), landAsks: read([landPr(17), landPr(23)]), taps: read([answer({ head: OTHER_HEAD, label: dirty })]),
     reminders: read([reminder({ title: dirty })]), stalls: read([stall({ subject: dirty, sentence: dirty })]), silent: [dirty],
     facts: { ...FACTS, clock: read([{ kind: 'job', label: dirty, atMs: NOW + HOUR }]) },
   }, clean);
@@ -448,7 +453,7 @@ test('F3 each kind of stall stands in its section, and the line of the section s
   const lines = (v: HomeView) => (['pulls', 'seat', 'lanes'] as const).map((key) => [section(v, key).state, section(v, key).line]);
   expect(lines(view)).toEqual([['stall', '1 failed'], ['stall', '2 lanes wait on it'], ['stall', '1 stuck']]);
   expect(section(view, 'lanes').more.join(' '), 'the plain count is still there').toContain('4 in progress');
-  expect(lines(home({ stalls, pulls: read([pull(17)]) }))[0], 'a merge and a stall stand together').toEqual(['merge', '1 ready to merge, 1 failed']);
+  expect(lines(home({ stalls, pulls: read([pull(17)]), landAsks: read([landPr(17)]) }))[0], 'a merge and a stall stand together').toEqual(['merge', '1 ready to merge, 1 failed']);
   expect(section(home({ stalls: read([stall({ kind: 'start-no-end' })]) }), 'lanes').state).toBe('stall');
 });
 
@@ -483,13 +488,13 @@ test('A1 the question and the dialog of a session name no board in words_of, a l
 
 test('A2 a merge item carries the feed board in words_of only when no seat row joined it', () => {
   // Breaks when mergeRow keeps words_of after a typed row of today or an earlier day joins it, or drops the feed board with none.
-  const one = (patch: Partial<HomeSources> = {}) => group(home({ feedRepo: CC_REPO, pulls: read([pull(17)]), ...patch }), 'merge').items[0];
+  const one = (patch: Partial<HomeSources> = {}) => group(home({ feedRepo: CC_REPO, pulls: read([pull(17)]), landAsks: read([landPr(17, { repo: CC_REPO })]), ...patch }), 'merge').items[0];
   const seat = typed({ id: 'land:17', text: 'Land the chart card' });
   expect([one().project, one().words_of], 'no seat row').toEqual([CC, CC]);
   expect([one({ typed: read([seat]) }).project, one({ typed: read([seat]) }).words_of], 'typed row of today').toEqual([CC, null]);
   const old = one({ typed: failed(null), olderTyped: { day: '2026-12-23', rows: [seat] } });
   expect([old.project, old.words_of], 'row of an earlier day only').toEqual([CC, null]);
-  const unknown = group(home({ feedRepo: REPO, pulls: read([pull(17)]) }), 'merge').items[0];
+  const unknown = group(home({ feedRepo: REPO, pulls: read([pull(17)]), landAsks: read([landPr(17)]) }), 'merge').items[0];
   expect([unknown.project, unknown.words_of], 'unknown feed repo').toEqual([null, null]);
 });
 
