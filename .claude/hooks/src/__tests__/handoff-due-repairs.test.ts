@@ -37,7 +37,15 @@ const create = (useId: string, taskId: string, subject: string, over: Record<str
   use('TaskCreate', { subject }, useId, over),
   line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: useId, content: 'ok' }] }, toolUseResult: { task: { id: taskId } }, ...over }),
 ];
-const update = (input: Record<string, unknown>, over: Record<string, unknown> = {}): string => use('TaskUpdate', input, 'up', over);
+/** A TaskUpdate with its answer, as a real transcript holds them: the call and the next user line. */
+let updates = 0;
+const update = (input: Record<string, unknown>, answer: { error?: true; result?: unknown } = {}): string[] => {
+  const id = `up${++updates}`;
+  return [
+    use('TaskUpdate', input, id),
+    line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok', is_error: answer.error }] }, toolUseResult: answer.result ?? { success: true } }),
+  ];
+};
 const todos = (items: [string, string][]): string => use('TodoWrite', { todos: items.map(([content, status]) => ({ content, status })) });
 
 /** The YAML that code writes when the compact passes at the ceiling. Code writes it at the top of the checkout (root). */
@@ -80,26 +88,38 @@ describe('R1: the field repo holds the path through the path mask, without a cut
 describe('R2: done and next hold the last todo list and the tasks together', () => {
   const lists = (lines: string[]) => { const y = yamlOfCode(temp(), lines); return { done: listOf(y, 'done_this_session'), next: listOf(y, 'next') }; };
   it('R2a: a completed task is done, a task with no update is next', () => {
-    expect(lists([...create('a', '1', 'read the code'), ...create('b', '2', 'write the fix'), update({ taskId: '1', status: 'completed' })]))
+    expect(lists([...create('a', '1', 'read the code'), ...create('b', '2', 'write the fix'), ...update({ taskId: '1', status: 'completed' })]))
       .toEqual({ done: ['read the code'], next: ['write the fix'] });
   });
   it('R2b: a deleted task stands in no field, and a task in progress is next', () => {
-    expect(lists([...create('a', '1', 'old idea'), ...create('b', '2', 'run the test'), update({ taskId: '1', status: 'deleted' }), update({ taskId: '2', status: 'in_progress' })]))
+    expect(lists([...create('a', '1', 'old idea'), ...create('b', '2', 'run the test'), ...update({ taskId: '1', status: 'deleted' }), ...update({ taskId: '2', status: 'in_progress' })]))
       .toEqual({ done: [], next: ['run the test'] });
   });
   it('R2c: an update for an unknown task counts only when it names a subject', () => {
-    expect(lists([update({ taskId: '7', status: 'completed' }), update({ taskId: '8', status: 'completed', subject: 'named task' })]))
+    expect(lists([...update({ taskId: '7', status: 'completed' }), ...update({ taskId: '8', status: 'completed', subject: 'named task' })]))
       .toEqual({ done: ['named task'], next: [] });
   });
   it('R2d: the tasks of a subagent do not count', () => {
     expect(lists([...create('a', '1', 'main task'), ...create('b', '2', 'side task', { isSidechain: true })])).toEqual({ done: [], next: ['main task'] });
   });
   it('R2e: the two lists stand together and each text stands one time', () => {
-    expect(lists([todos([['ship it', 'completed'], ['check it', 'pending']]), ...create('a', '1', 'ship it'), ...create('b', '2', 'tell the seat'), update({ taskId: '1', status: 'completed' })]))
+    expect(lists([todos([['ship it', 'completed'], ['check it', 'pending']]), ...create('a', '1', 'ship it'), ...create('b', '2', 'tell the seat'), ...update({ taskId: '1', status: 'completed' })]))
       .toEqual({ done: ['ship it'], next: ['check it', 'tell the seat'] });
   });
   it('R2f: a text that is open in one list and done in the other stands only in next', () => {
     expect(lists([todos([['ship it', 'completed']]), ...create('a', '1', 'ship it')])).toEqual({ done: [], next: ['ship it'] });
+  });
+  const made1 = create('a', '1', 'write the fix');
+  it('R2g: a TaskUpdate that was refused does not mark the task done', () => {
+    const refused = update({ taskId: '1', status: 'completed' }, { error: true, result: 'Error: refused' });
+    expect(lists([...made1, ...refused])).toEqual({ done: [], next: ['write the fix'] });
+  });
+  it('R2h: a TaskUpdate answered with success false does not count', () => {
+    const failed = update({ taskId: '1', status: 'completed' }, { result: { success: false, taskId: '1' } });
+    expect(lists([...made1, ...failed])).toEqual({ done: [], next: ['write the fix'] });
+  });
+  it('R2i: a TaskUpdate with no answer in the tail does not count', () => {
+    expect(lists([...made1, use('TaskUpdate', { taskId: '1', status: 'completed' }, 'alone')])).toEqual({ done: [], next: ['write the fix'] });
   });
 });
 
@@ -166,6 +186,12 @@ describe('R3: files names each file one time, from the top of the checkout', () 
     const top = temp();
     const names = Array.from({ length: 45 }, (_, i) => `f${i}.ts`);
     const got = files(top, [...names, names[0]].map((n) => edit(path.join(top, n))));
+    expect(got).toEqual([...names.slice(6), names[0]]);
+  });
+  it('R3n: one file under two spellings counts by its last edit, also with more than 40 own edits', () => {
+    const top = temp();
+    const names = Array.from({ length: 45 }, (_, i) => `f${i}.ts`);
+    const got = files(top, [...names.map((n) => edit(path.join(top, n))), edit(names[0])]);
     expect(got).toEqual([...names.slice(6), names[0]]);
   });
   it('R3m: git status does not run the fsmonitor program of the checkout', () => {
