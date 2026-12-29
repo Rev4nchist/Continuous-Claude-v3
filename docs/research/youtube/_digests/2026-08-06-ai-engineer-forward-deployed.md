@@ -14,17 +14,17 @@ corpus_path: docs/research/youtube/ai-engineer
 # The FDE track the last pass missed — and what it changes in Pillar 1
 
 **Scope.** The `@aiDotEngineer` channel and Dave's Notion "Video Learnings" picks, read against
-Pillar 1 of the FourthOS sponsor briefing (`briefing.html#action-01`). All 23 Notion picks were
+Pillar 1 of the WorkHub sponsor briefing (`briefing.html#action-01`). All 23 Notion picks were
 already in the corpus from the 08-05 pass — nothing to add there. The channel was the gap: 22
 talks on disk of 983, and only 4 of those 22 ever cited. This pass ingested 33 more (55 total,
 all with transcripts), read 6 at depth, swept the rest by search. Out of scope: the
-post-training, data-curation and benchmark clusters — real content, no Fourth consumer.
+post-training, data-curation and benchmark clusters — real content, no consumer here.
 
 **The headline is a correction.** The 2026-07-30 digest recorded that its brief's premise of
 "~8 forward-deployed-engineering talks" was false and that the theme therefore shipped zero
 cards. The premise was right and the corpus was wrong: the FDE track had been published on
 2026-07-28 and simply never pulled. It is now in full — Anthropic, Sierra, Cognition, Ramp,
-Decagon, Kepler, Varick. It is the closest analogue on this channel to Fourth's connector
+Decagon, Kepler, Varick. It is the closest analogue on this channel to the company's connector
 programme, and it produces one new decision and materially changes three others.
 
 ## 1. What the source actually demonstrates
@@ -66,7 +66,7 @@ the trajectory has to be enriched and made queryable [vid:2aS7aKoXn64 @12:35, @1
 
 ## 2. Gap vs what Pillar 1 said before
 
-Verified against `docs/research/session-prep-2026-08-06/pillar1-research.md` as it stood.
+Verified against the Pillar 1 research file as it stood. That file left the repo on 2026-12-29.
 
 | Card | Gap the new corpus closes |
 |---|---|
@@ -88,7 +88,7 @@ Verified against `docs/research/session-prep-2026-08-06/pillar1-research.md` as 
 
 ## 4. Integration sketch
 
-1. `docs/research/session-prep-2026-08-06/pillar1-research.md` — **done this session.** D-12 added;
+1. The Pillar 1 research file (left the repo on 2026-12-29) — **done this session.** D-12 added;
    D-8, D-9, D-10, D-11 re-evidenced; the MCP-tasks WATCH attached to carried-forward D-1;
    evidence rows 3 D · 8 R → 3 D · 13 R.
 2. The briefing artifact at `#action-01` is generated from that file — it needs a republish to

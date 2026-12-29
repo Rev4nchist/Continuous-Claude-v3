@@ -248,37 +248,37 @@
   },
   {
     "id": "D7b-03",
-    "title": "Fourth presentation skill family carries ~46MB across 3 overlapping skills, including a bit-identical 6.2MB brand PDF in two skills and a redundant 5.6MB zip of the skill inside itself",
+    "title": "Brand deck skill family carries ~46MB across 3 overlapping skills, including a bit-identical 6.2MB brand PDF in two skills and a redundant 5.6MB zip of the skill inside itself",
     "severity": "S2",
     "confidence": "VERIFIED",
     "proposed_class": "simplify",
     "seed_ref": null,
     "evidence": [
       {
-        "file": ".claude/skills/fourth-presentation-builder/SKILL.md",
+        "file": ".claude/skills/brand-deck-builder/SKILL.md",
         "lines": "3",
-        "quote": "description: Expert guidance for creating Fourth-branded PowerPoint presentations (PPTX files only) using official brand guidelines, templates, colors, typography, and layout principles. Ensures professional, on-brand presentations every time."
+        "quote": "description: Expert guidance for creating company-branded PowerPoint presentations (PPTX files only) using official brand guidelines, templates, colors, typography, and layout principles. Ensures professional, on-brand presentations every time."
       },
       {
-        "file": ".claude/skills/fourth-presentation-suite/SKILL.md",
+        "file": ".claude/skills/brand-deck-suite/SKILL.md",
         "lines": "3",
-        "quote": "description: Generate Fourth-branded EBR/QBR and sales presentations using a two-phase workflow. Phase 1 builds a stunning animated HTML presentation for design review and approval. Phase 2 converts the approved HTML to PPTX for distribution. HTML is always built first -- PPTX is never built until the user explicitly approves the HTML design. Uses the bundled html-engine for visual quality with Fourth brand identity. v6 adds Fourth Midnight palette, 4-color glow rotation, and corrected brand colors."
+        "quote": "description: Generate company-branded EBR/QBR and sales presentations using a two-phase workflow. Phase 1 builds a stunning animated HTML presentation for design review and approval. Phase 2 converts the approved HTML to PPTX for distribution. HTML is always built first -- PPTX is never built until the user explicitly approves the HTML design. Uses the bundled html-engine for visual quality with company brand identity. v6 adds Midnight palette, 4-color glow rotation, and corrected brand colors."
       },
       {
-        "file": ".claude/skills/fourth-brand-guidelines/SKILL.md",
+        "file": ".claude/skills/brand-guidelines/SKILL.md",
         "lines": "3",
-        "quote": "description: Expert guidance for creating Fourth-branded content across all formats (excluding PowerPoint). Covers brand voice, messaging, visual identity, Fourth iQ branding, tone principles, color systems, typography, and photography for marketing materials, documents, web content, and all communications."
+        "quote": "description: Expert guidance for creating company-branded content across all formats (excluding PowerPoint). Covers brand voice, messaging, visual identity, product branding, tone principles, color systems, typography, and photography for marketing materials, documents, web content, and all communications."
       }
     ],
     "dedup_keys": [
-      ".claude/skills/fourth-presentation-builder",
-      ".claude/skills/fourth-presentation-suite",
-      ".claude/skills/fourth-brand-guidelines",
-      "Fourth Brand guidelines.pdf"
+      ".claude/skills/brand-deck-builder",
+      ".claude/skills/brand-deck-suite",
+      ".claude/skills/brand-guidelines",
+      "Brand guidelines.pdf"
     ],
     "causal_links": [],
     "leverage": "structural",
-    "observe_how": "du -sk: fourth-presentation-builder 22.8MB, fourth-presentation-suite 12.0MB, fourth-brand-guidelines 11.6MB (~46MB total — by far the heaviest skills in the tree). md5sum confirms 'fourth-presentation-builder/references/Fourth Brand guidelines.pdf' and 'fourth-brand-guidelines/references/Fourth Brand guidelines.pdf' are bit-identical (e1cd86add850965da2c9d40fba80c331, 6,208,470 bytes each). fourth-brand-guidelines additionally stores fourth-brand-guidelines.zip (5,620,402 bytes) — a packaging artifact of itself. Functionally, the suite's two-phase workflow (HTML then PPTX, with its own Fourth_2025_Template.pptx) covers the builder's PPTX-only role, and only the suite is registered in skill-rules.json; the builder (last commit 2026-03-07, referenced only by fourth-brand-guidelines) plus its 2 PPTX/POTX templates duplicates that capability. All ~46MB rides every repo->~/.claude sync and the git history. Simplify: single shared assets/references dir (or keep the PDF in one skill and cross-reference), delete the self-zip, and fold/retire the builder into the suite.",
+    "observe_how": "du -sk: brand-deck-builder 22.8MB, brand-deck-suite 12.0MB, brand-guidelines 11.6MB (~46MB total — by far the heaviest skills in the tree). md5sum confirms 'brand-deck-builder/references/Brand guidelines.pdf' and 'brand-guidelines/references/Brand guidelines.pdf' are bit-identical (e1cd86add850965da2c9d40fba80c331, 6,208,470 bytes each). brand-guidelines additionally stores brand-guidelines.zip (5,620,402 bytes) — a packaging artifact of itself. Functionally, the suite's two-phase workflow (HTML then PPTX, with its own Brand_2025_Template.pptx) covers the builder's PPTX-only role, and only the suite is registered in skill-rules.json; the builder (last commit 2026-03-07, referenced only by brand-guidelines) plus its 2 PPTX/POTX templates duplicates that capability. All ~46MB rides every repo->~/.claude sync and the git history. Simplify: single shared assets/references dir (or keep the PDF in one skill and cross-reference), delete the self-zip, and fold/retire the builder into the suite.",
     "telemetry": "Repo size of .claude/skills/ (currently dominated by these 3 dirs); sync-to-active.sh copy volume.",
     "_dim": "D7b",
     "cluster_id": "C074"

@@ -646,7 +646,7 @@ Every one of these cost real time already.
   returned "Repository not found", a 404, not a permissions problem.
 
   `~/.gitconfig` now pins `credential."https://github.com".username = Rev4nchist`
-  plus a `url."https://david-hayes44@github.com/fourth/".insteadOf` rewrite; the
+  plus a `url."https://david-hayes44@github.com/work-org/".insteadOf` rewrite; the
   global `wincred` helper is removed and only the system `manager` (GCM) remains.
   Bare `gh` routes itself by directory via `scripts/github/gh-shim.ps1`,
   dot-sourced from both PowerShell profiles (explicit `GH_CONFIG_DIR` beats

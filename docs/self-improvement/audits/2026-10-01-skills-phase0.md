@@ -21,7 +21,7 @@ agents (1 docs diff, 8 batch reviewers), 146 of 146 skills reviewed, 0 missing, 
 
 ## Tier A (the 11 skills Phase 3 evaluates with 3 evals x 3 models)
 
-databases, systematic-debugging, create_handoff, fourth-brand-guidelines, mcp-guidance, notion-dashboard,
+databases, systematic-debugging, create_handoff, brand-guidelines, mcp-guidance, notion-dashboard,
 notion-bridge, personas, premortem, code-review, skill-forge. Five are fix-minor, six fix-major. Dave may add
 skills by name (artifact-design and workflow-authoring are the top two by use but are bundled or plugin skills,
 outside scope).
@@ -73,7 +73,7 @@ baselines. They are the Phase 1 spec: `phase0-results.json` -> `docs.gateRules`.
 - research and search: explore, research, research-external, repo-research-analyst, repoprompt,
   search-router, tldr-code, ast-grep-find, morph-search, exa-code-search, nia-docs, perplexity-search,
   firecrawl-scrape, github-search
-- Fourth decks: fourth-presentation-suite, fourth-presentation-builder, fourth-brand-guidelines, frontend-slides
+- Brand decks: brand-deck-suite, brand-deck-builder, brand-guidelines, frontend-slides
 - handoffs: create_handoff, resume_handoff, continuity_ledger, notion-bridge
 - deploy: vercel-cli, railway-cli, azure-deployment
 
@@ -99,7 +99,7 @@ baselines. They are the Phase 1 spec: `phase0-results.json` -> `docs.gateRules`.
 |---|---|---|---|---|---|---|---|
 | code-review | A | 8 | 1 | fix-major | 2 | too-rigid | 'Integration with SuperClaude' section and persona alignment (SKILL.md:128-147). |
 | create_handoff | A | 4 | 8 | fix-major | 2 | right | SKILL.v6.md:58 root_span_id/turn_span_id (Braintrust, retired 2026-09-30). |
-| fourth-brand-guidelines | A | 4 | 1 | fix-major | 3 | right | Stray 5.6 MB `fourth-brand-guidelines.zip` in the skill folder duplicates the content. |
+| brand-guidelines | A | 4 | 1 | fix-major | 3 | right | Stray 5.6 MB `brand-guidelines.zip` in the skill folder duplicates the content. |
 | mcp-guidance | A | 1 | 1 | fix-major | 1 | too-loose | claude-in-chrome (SKILL.md:87,158,201) |
 | personas | A | 0 | 2 | fix-major | 2 | too-loose | SKILL.md:131-134 maps personas to /user:scan, /user:analyze, /user:improve, /user:build etc.; none exist in ~/.claude/commands. |
 | skill-forge | A | 0 | 0 | fix-major | 3 | right | references/authoring-guide.md:215 and references/schemas.md:228 pin model claude-sonnet-4-20250514 and beta headers (time-sensitive). |
@@ -119,8 +119,8 @@ baselines. They are the Phase 1 spec: `phase0-results.json` -> `docs.gateRules`.
 | discovery-interview | B | 0 | 2 | fix-major | 3 | too-rigid | metadata.model claude-opus-4-5-20251101 (line 6), and model under metadata is probably inert [Speculation]. |
 | explore | B | 0 | 2 | fix-major | 2 | too-rigid | 'Task tool' for agent spawn (references/depth-procedures.md:47, :66, :73) |
 | fix | B | 0 | 3 | fix-major | 3 | too-rigid | allowed-tools lists `Task` (SKILL.md:4); the spawn tool is Agent. |
-| fourth-presentation-suite | B | 0 | 1 | fix-major | 3 | right | 7 reference files over 100 lines lack a table of contents: html-engine/STYLE_PRESETS.md (570), references/brand-essentials.md (378), references/fourth |
-| fourthos-weekly | B | 0 | 1 | fix-major | 2 | right | GitHub Pages publish and public decks repo (SKILL.md:282-283) superseded by OneDrive local publish (SKILL.md:101-105, 352-354). |
+| brand-deck-suite | B | 0 | 1 | fix-major | 3 | right | 7 reference files over 100 lines lack a table of contents: html-engine/STYLE_PRESETS.md (570), references/brand-essentials.md (378), references/brand |
+| workhub-weekly | B | 0 | 1 | fix-major | 2 | right | GitHub Pages publish and public decks repo (SKILL.md:282-283) superseded by OneDrive local publish (SKILL.md:101-105, 352-354). |
 | grok | B | 0 | 6 | fix-major | 2 | right | Grok active-use guidance while Grok is parked (flag, not wrong) |
 | hook-audit | B | 0 | 1 | fix-major | 3 | too-loose | references/audit-commands.md (288 lines) has no ToC. |
 | hook-scaffold | B | 0 | 1 | fix-major | 3 | right | Shared-module table (hook-templates.md:493-510) omits outputDeny, the correct PreToolUse helper (shared/output.ts:97). |
@@ -129,7 +129,7 @@ baselines. They are the Phase 1 spec: `phase0-results.json` -> `docs.gateRules`.
 | memory-stats | B | 0 | 1 | fix-major | 3 | right | PROACTIVE_INJECTION_FLOOR and LOCAL_SCORE_NORMALIZE (gone from .claude/hooks/src/memory-awareness.ts). |
 | plan-agent | B | 0 | 1 | fix-major | 2 | right | Hardcoded year 2025 (SKILL.md:6). |
 | shadcn-create | B | 0 | 3 | fix-major | 1 | too-rigid | claude-in-chrome (deprecated; use @playwright/mcp). |
-| sync-drift | B | 0 | 3 | fix-major | 2 | right | Hardcoded NorthStar, fourth-connect, agent-factory loop (cross-project-check.md:31-34); NorthStar is archived in the registry. |
+| sync-drift | B | 0 | 3 | fix-major | 2 | right | Hardcoded NorthStar, project-a, agent-factory loop (cross-project-check.md:31-34); NorthStar is archived in the registry. |
 | tdd | B | 0 | 4 | fix-major | 3 | too-rigid | Orphan duplicates: tdd/deep-modules.md and tdd/mocking-boundaries.md are byte-identical to the references/ copies (diff -> IDENTICAL); SKILL.md links  |
 | test | B | 0 | 8 | fix-major | 2 | too-rigid | `Task(...)` / 'TaskOutput' naming (SKILL.md:86,117). |
 | tldr-code | B | 0 | 1 | fix-major | 2 | right | rules.md:9-24 names layers call_graph/cfg/dfg/pdg that are not CLI commands; rules.md:34 says 'The PreToolUse:Task hook automatically injects TLDR con |
@@ -140,7 +140,7 @@ baselines. They are the Phase 1 spec: `phase0-results.json` -> `docs.gateRules`.
 | mot | B | 0 | 0 | merge | 3 | right | haiku as valid model (references/audit-scripts.md:52) |
 | research | B | 0 | 5 | merge | 2 | too-rigid | metadata.model: claude-opus-4-5-20251101 (L5), a stale model pin |
 | help | B | 0 | 0 | archive-candidate | 2 | too-rigid | SKILL.md:205 lists the skill-activation-prompt hook (retired 2026-08-19). |
-| iq360-event-audit | B | 0 | 0 | archive-candidate | 3 | right | evals/trigger_eval.json exists (good practice) but no behaviour evals. |
+| event-audit | B | 0 | 0 | archive-candidate | 3 | right | evals/trigger_eval.json exists (good practice) but no behaviour evals. |
 | migrate | B | 0 | 0 | archive-candidate | 2 | too-loose | 'Task(' agent spawn syntax (SKILL.md:58-141) |
 | system_overview | B | 0 | 0 | archive-candidate | 2 | too-rigid | skill-activation-prompt hook |
 | tdd-migrate | B | 0 | 0 | archive-candidate | 3 | too-rigid | No 'Use when' clause (inventory descHasUseWhen=false); 'Use "/tdd-migrate" or say' is not the convention. |
@@ -194,7 +194,7 @@ baselines. They are the Phase 1 spec: `phase0-results.json` -> `docs.gateRules`.
 | dead-code | C | 0 | 0 | merge | 2 | right | Overlaps tldr-code, whose description already lists 'dead code' (tldr-code/SKILL.md:3,6). |
 | debug-hooks | C | 0 | 0 | merge | 3 | right | Shell-wrapper hook model. |
 | extract-v2 | C | 0 | 0 | merge | 3 | right | Frontmatter uses a top-level `user-invocable: true` key instead of the CCv3 `disable-model-invocation` convention. |
-| fourth-presentation-builder | C | 0 | 0 | merge | 3 | right | references/brand-standards.md:24 lists 'Sunrise Orange #062A3C'; #062A3C is a dark navy, not orange. Wrong hex in a brand reference. |
+| brand-deck-builder | C | 0 | 0 | merge | 3 | right | references/brand-standards.md:24 lists 'Sunrise Orange #062A3C'; #062A3C is a dark navy, not orange. Wrong hex in a brand reference. |
 | hook-developer | C | 0 | 0 | merge | 3 | right | Debugging checklist repeats debug-hooks (SKILL.md:126-134 vs debug-hooks SKILL.md:111-118). |
 | remember | C | 0 | 0 | merge | 4 | right | 'remember this' and 'store this learning' triggers are already in the memory skill description (all-skills.md:68). |
 | sub-agents | C | 0 | 0 | merge | 3 | n/a | Haiku model option and 'Explore / Haiku' built-in row. |

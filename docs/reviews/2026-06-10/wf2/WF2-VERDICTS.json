@@ -3061,7 +3061,7 @@
     "D7b-03": {
       "id": "D7b-03",
       "dimension": "D7b",
-      "title": "Fourth presentation skill family carries ~46MB across 3 overlapping skills, including a bit-identical 6.2MB brand PDF in two skills and a redundant 5.6MB zip of the skill inside itself",
+      "title": "Brand deck skill family carries ~46MB across 3 overlapping skills, including a bit-identical 6.2MB brand PDF in two skills and a redundant 5.6MB zip of the skill inside itself",
       "orig_sev": "S2",
       "leverage": "structural",
       "proposed_class": "simplify",
@@ -3069,7 +3069,7 @@
       "final_verdict": "CONFIRM",
       "final_sev": "S2",
       "source": "lo-ops",
-      "reason": "All three SKILL.md descriptions content-match exactly. Every quantitative claim independently verified: du -sk gives builder 22840KB (~22.8MB), suite 11992KB (~12.0MB), brand-guidelines 11592KB (~11.6MB), ~46.4MB total. md5sum of the two 'Fourth Brand guidelines.pdf' copies are both e1cd86add850965da2c9d40fba80c331 (bit-identical, exactly as claimed), each 6,208,470 bytes (exact match). fourth-bra",
+      "reason": "All three SKILL.md descriptions content-match exactly. Every quantitative claim independently verified: du -sk gives builder 22840KB (~22.8MB), suite 11992KB (~12.0MB), brand-guidelines 11592KB (~11.6MB), ~46.4MB total. md5sum of the two 'Brand guidelines.pdf' copies are both e1cd86add850965da2c9d40fba80c331 (bit-identical, exactly as claimed), each 6,208,470 bytes (exact match). brand-gui",
       "unreachable": false
     },
     "D7b-04": {
@@ -3117,7 +3117,7 @@
     "D7b-07": {
       "id": "D7b-07",
       "dimension": "D7b",
-      "title": "iq360-event-audit description defers single-query asks to sibling skill `iq360-events` which does not exist in the repo or active ~/.claude/skills",
+      "title": "event-audit description defers single-query asks to sibling skill `event-queries` which does not exist in the repo or active ~/.claude/skills",
       "orig_sev": "S3",
       "leverage": "quick-win",
       "proposed_class": "fix",
@@ -3125,7 +3125,7 @@
       "final_verdict": "CONFIRM",
       "final_sev": "S3",
       "source": "lo-ops",
-      "reason": "Quote content-matches iq360-event-audit/SKILL.md description (line within frontmatter). Verified iq360-events is NOT a loadable skill: zero tracked files under .claude/skills/iq360-events/ at 86b8f60, no SKILL.md, absent from working tree AND from active ~/.claude/skills. The description explicitly tells the model to 'defer to iq360-events' for single counts/one-liner queries — routing to a skill ",
+      "reason": "Quote content-matches event-audit/SKILL.md description (line within frontmatter). Verified event-queries is NOT a loadable skill: zero tracked files under .claude/skills/event-queries/ at 86b8f60, no SKILL.md, absent from working tree AND from active ~/.claude/skills. The description explicitly tells the model to 'defer to event-queries' for single counts/one-liner queries — routing to a skill ",
       "unreachable": false
     },
     "D7c-02": {
@@ -3187,7 +3187,7 @@
     "D7c-06": {
       "id": "D7c-06",
       "dimension": "D7c",
-      "title": "Project-specific rules (`northstar-local-dev.md`, NorthStar/Fourth/ECG ports in `dev-server-cleanup.md`) live in the continuous-claude repo's `.claude/rules/` and forward-sync into every global session — context for projects that are separate repos",
+      "title": "Project-specific rules (`northstar-local-dev.md`, NorthStar/Project A/ECG ports in `dev-server-cleanup.md`) live in the continuous-claude repo's `.claude/rules/` and forward-sync into every global session — context for projects that are separate repos",
       "orig_sev": "S3",
       "leverage": "quick-win",
       "proposed_class": "document",

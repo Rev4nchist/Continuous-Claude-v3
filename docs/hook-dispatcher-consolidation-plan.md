@@ -102,7 +102,7 @@ JSON result on stdout + an exit code. The dispatcher must preserve that faithful
 
 ## EDR / Defender note (why Lever A matters independently)
 
-This is a Fourth-managed machine: `Get-MpComputerStatus` reports
+This is a company-managed machine: `Get-MpComputerStatus` reports
 `IsTamperProtected=True`, `AMRunningMode="EDR Block Mode"`. A local
 `Add-MpPreference -ExclusionPath` reports "ADDED OK" but **EDR Block Mode enforces
 centrally and Tamper Protection blocks local changes from sticking**, so the AV

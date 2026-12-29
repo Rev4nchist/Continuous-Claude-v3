@@ -2,7 +2,7 @@
 
 Plan: `C:\Users\david.hayes\.claude\plans\rosy-munching-reef.md` (approved, Codex pre-mortem: 14 findings, 9
 mitigations adopted). Proposal: `docs/self-improvement/proposals/2026-10-02-skill-intake-fabric.md` section 3.
-Branch `feat/fabric-phase5-refs`. Source: the Fabric course extraction from session fourthcompanybrain-04
+Branch `feat/fabric-phase5-refs`. Source: the Fabric course extraction from session companybrain-04
 (generic sections copied to `docs/research/fabric/2026-10-04-fabric-course-extraction.md`).
 
 **Verdict: KEEP.** Stages a, b, c (Sonnet + Opus), d and e pass. Fable stage c waits for the 7-day
@@ -25,7 +25,7 @@ conflicts and wrong API details. Vendor `semantic-model-authoring` in Phase 5b.
 - `scripts/skills/trigger-probe.mjs`: `--alias <name>=<copy>` (see stage b).
 - Evals 101-111 and 31 routing cases.
 
-A FourthCompanyBrain review (`.claudedocs/2026-10-04-fabric-skill-review.md` in that repo) found 14
+A CompanyBrain review (`.claudedocs/2026-10-04-fabric-skill-review.md` in that repo) found 14
 continuous-claude gaps mid-phase. 12 are fixed here (H3-H7, M5-M8, L3-L5). H2 and M2 are hook and
 manifest changes: a separate harness PR after 5a (Dave).
 
@@ -132,7 +132,7 @@ Scores: `.claude/cache/skills-intake/phase5/score-c-p5a-recheck.txt`. Run folder
 ## Stage d: live smoke
 
 PASS, 2026-10-04 23:04 UTC, Dave present.
-- `python docs/playground/deploy.py preflight` (FourthCompanyBrain): 8 of 8. Capacity Active F2, no
+- `python docs/playground/deploy.py preflight` (CompanyBrain): 8 of 8. Capacity Active F2, no
   running job, GraphModel 0.
 - Calls, read-only and one at a time: 8 calls, statuses 200 ×7 and 202 ×1, no 429.
 

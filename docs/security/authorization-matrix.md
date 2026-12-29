@@ -1,6 +1,6 @@
 # Authorization matrix: who may run a destructive operation, on which surface
 
-Written 2026-09-23 (Opus 5.5 eval, P42). The FourthBot demo folder (45 files) was lost on
+Written 2026-09-23 (Opus 5.5 eval, P42). The WorkBot demo folder (45 files) was lost on
 2026-09-17 to `git stash -u` and later orphaned by `reset --hard origin/main`. Both ran through
 surfaces nothing gated. This page lists every surface that can run a command on this machine and
 what stops a destructive operation on each. Keep it current when a guard or surface changes.
