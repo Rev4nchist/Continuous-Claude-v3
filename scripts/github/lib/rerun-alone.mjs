@@ -170,7 +170,8 @@ export async function rerunAlone({ gate, first, root, exec, log = () => {}, limi
     (passedAlone(r, found.names.get(file)) ? flaky : broken).push(name);
     output += `\n---------- alone: ${name} ----------\n${textOf(r)}`;
   }
-  const names = first.notes.filter((n) => n.startsWith('failing: '));
+  // The error text stays with the names: the flake ledger can turn this PASS into a FAIL, and the gate log cuts the middle of a long output.
+  const names = first.notes.filter((n) => n.startsWith('failing: ') || n.startsWith('error: '));
   const flakes = flaky.length ? { flakes: flaky } : {};
   if (broken.length === 0) {
     return { ...first, ...flakes, output, status: 'PASS', detail: `FLAKE ${flaky.join(', ')} (passed alone; the suite run said ${first.detail})`, notes: [...flaky.map(flakeNote), ...names] };
