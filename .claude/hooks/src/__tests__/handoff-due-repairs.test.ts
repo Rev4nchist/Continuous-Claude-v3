@@ -109,6 +109,9 @@ describe('R2: done and next hold the last todo list and the tasks together', () 
   it('R2f: a text that is open in one list and done in the other stands only in next', () => {
     expect(lists([todos([['ship it', 'completed']]), ...create('a', '1', 'ship it')])).toEqual({ done: [], next: ['ship it'] });
   });
+  it('R2l (guard): one odd line costs only that line, the handoff is still written', () => {
+    expect(lists([use('TodoWrite', { todos: [null] }), ...create('a', '1', 'write the fix')])).toEqual({ done: [], next: ['write the fix'] });
+  });
   const made1 = create('a', '1', 'write the fix');
   /** A task list with a refusal as its answer. */
   const refusedList = (name: string, input: unknown): string[] => [
