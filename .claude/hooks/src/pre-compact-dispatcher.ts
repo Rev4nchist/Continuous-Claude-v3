@@ -66,7 +66,7 @@ export interface DispatchDeps {
   runHooks: (input: DispatchInput) => Promise<string[]>;
   logRow: (row: BlockRow) => void;
   /** Card compact-auto-handoff: stops the compact until the handoff is written. `after` runs after the four hooks of an allow. */
-  handoffGate?: (input: DispatchInput) => Promise<{ stop: boolean; first: boolean; reason?: string; after?: () => void }>;
+  handoffGate?: (input: DispatchInput) => Promise<{ stop: boolean; first: boolean; reason?: string; after?: () => void; forget?: () => void }>;
   /** Ends the handoff mark at a compact that is not automatic. */
   handoffClear?: (input: DispatchInput) => void;
 }
@@ -102,8 +102,10 @@ export async function runDispatcher(input: DispatchInput, deps: DispatchDeps): P
     try { deps.logRow({ t: new Date(deps.now()).toISOString(), session, trigger, decision, reasons, ctx, window: win }); } catch { /* a log fault never changes the decision */ }
   };
   let after: (() => void) | undefined;
+  let forget: (() => void) | undefined;
   const allow = async (runFour: boolean): Promise<DispatchResult> => {
     let messages: string[] = [];
+    try { forget?.(); } catch { /* the memory ends after 2 hours */ }
     if (runFour) {
       try { messages = await deps.runHooks(input); } catch { /* one hook fault must not stop the compact */ }
       try { after?.(); } catch { /* the handoff texts never change the decision */ }
@@ -129,6 +131,7 @@ export async function runDispatcher(input: DispatchInput, deps: DispatchDeps): P
         }
         gateReason = g.reason;
         after = g.after;
+        forget = g.forget;
       } catch { /* a fault in the handoff rule never blocks */ }
     }
 
