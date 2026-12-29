@@ -72,9 +72,10 @@ export function groupRows({ items }: HomeGroup): GroupRows {
   return { open, rest: items.filter((item) => !open.includes(item)) };
 }
 
-/** " at 11:00" when the pull requests come from a feed that is not of now. The other groups are read at the time of the list. */
-function feedTime({ key, state, last_ok }: HomeGroup, readAt: string): string {
-  const old = key === 'merge' && state !== 'failed' && (passed(last_ok, readAt) ?? 0) > DATA_NOW_MS;
+/** " at 11:00" when the group is empty or every row comes from a feed that is not of now. The other groups are read at the time of the list. */
+function feedTime({ key, state, last_ok, items }: HomeGroup, readAt: string): string {
+  const fromFeed = items.every(({ source }) => source === 'Pull requests');
+  const old = key === 'merge' && state !== 'failed' && fromFeed && (passed(last_ok, readAt) ?? 0) > DATA_NOW_MS;
   return old ? ` at ${timeOf(last_ok, readAt)}` : '';
 }
 

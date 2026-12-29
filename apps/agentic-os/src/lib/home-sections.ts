@@ -1,11 +1,12 @@
+import { landCounts } from './home-answers';
 import { centralTime } from './home-sentence';
 import { DATA_NOW_MS, HOME_SECTIONS, type HomeFacts, type HomeGroup, type HomeItem, type HomeRead, type HomeSection, type HomeSectionKey, type HomeSources, type HomeView } from './home-types';
 
 /**
  * The seven lines of Home, and the list of what was not read (card app-home-page). PURE: no file, no clock, no server.
  *
- * One line holds one fact, and the first match wins: not checked, a question, a ready pull request, a stall, else the plain count. What was not read never
- * reads as a 0. The items of a section stand in `items` in every case.
+ * One line holds one fact, and the first match wins: not checked, a question, a ready pull request, a stall, pull requests that wait on checks or a Land
+ * question, else the plain count. What was not read never reads as a 0. The items of a section stand in `items` in every case.
  *
  * A PARTIAL READ says so in its line: a number is "at least" that number, and a zero is no fact, so it is left out. With nothing found the line says that
  * not everything was read.
@@ -18,7 +19,7 @@ const TITLES: Record<HomeSectionKey, string> = {
 /** The sources of the items, in the order of HomeSources, with the name that Dave reads. */
 export const SOURCE_NAMES = {
   asks: 'Open questions', dialogs: 'Dialog flags', laneAsks: 'Lane marks', typed: 'The list of the seat', finish: 'Finish Line', pulls: 'Pull requests',
-  taps: 'Your answers', reminders: 'Reminders', stalls: 'Stalls',
+  landAsks: 'Land questions', taps: 'Your answers', reminders: 'Reminders', stalls: 'Stalls',
 } as const;
 export type SourceKey = keyof typeof SOURCE_NAMES;
 
@@ -118,12 +119,26 @@ function itemLine(key: HomeSectionKey, items: readonly HomeItem[], limit: Limit)
   return stalls > 0 ? { state: 'stall', line: stuck } : null;
 }
 
+/** The words of pull requests that are not merge rows (M7, M8, M9), or null when none fits. */
+function landWords(sources: HomeSources, limit: Limit): string | null {
+  const { asked, answered, unasked, passed } = landCounts(sources);
+  const parts = [
+    ...(asked > 0 ? [`${asked} asked, checks not done`] : []),
+    ...(answered > 0 ? [`${answered} answered, not landed`] : []),
+    ...(unasked > 0 ? [`${unasked} passed ${unasked === 1 ? 'its' : 'their'} checks, no Land question yet`] : []),
+    ...(passed > 0 ? [`${passed} passed ${passed === 1 ? 'its' : 'their'} checks`] : []),
+  ];
+  return parts.length === 0 ? null : `${limit(['pulls'])}${parts.join(', ')}`;
+}
+
 /**
  * The words about pull requests with the time of their feed, when it is not of now: "1 ready to merge at 16:41, 1 failed". The time stands behind the first
- * fact, because on the phone a long line breaks at its comma. A line with no fact gets no time.
+ * fact, because on the phone a long line breaks at its comma. A merge line gets no time when any merge item came from Land questions. A line with no fact gets
+ * no time.
  */
-function withFeedTime(key: HomeSectionKey, line: string, atMs: number, nowMs: number): string {
+function withFeedTime(key: HomeSectionKey, state: HomeSection['state'], line: string, items: readonly HomeItem[], atMs: number, nowMs: number): string {
   if (key !== 'pulls' || line === NOT_WHOLE || nowMs - atMs <= DATA_NOW_MS) return line;
+  if (state === 'merge' && items.some(({ kind, source }) => kind === 'merge' && source !== SOURCE_NAMES.pulls)) return line;
   const [first, ...rest] = line.split(', ');
   return [`${first} at ${centralTime(atMs, nowMs)}`, ...rest].join(', ');
 }
@@ -139,11 +154,15 @@ export function homeSections(sources: HomeSources, groups: readonly HomeGroup[])
       const lastOkMs = fact.ok ? null : fact.lastOkMs;
       return { key, line: `not checked ${notSince(lastOkMs, nowMs)}`, state: 'not_checked', scope: null, at: isoOf(lastOkMs), more: [], items };
     }
-    const found = itemLine(key, mine, limitOf(fact.partial, sources));
+    const limit = limitOf(fact.partial, sources);
+    const found = itemLine(key, mine, limit);
+    const extra = key === 'pulls' ? landWords(sources, limit) : null;
     const { line, scope, more, warn } = plain;
-    const base = { key, scope, at: isoOf(fact.atMs), items };
-    const words = withFeedTime(key, found?.line ?? line, fact.atMs, nowMs);
-    return found ? { ...base, state: found.state, line: words, more: [line, ...more] } : { ...base, line: words, state: warn ? 'stall' : 'plain', more };
+    const head = found ?? (extra === null ? null : { state: 'plain' as const, line: extra });
+    const state: HomeSection['state'] = head?.state ?? (warn ? 'stall' : 'plain');
+    const words = withFeedTime(key, state, head?.line ?? line, mine, fact.atMs, nowMs);
+    const tail = found && extra !== null ? [extra, line, ...more] : head ? [line, ...more] : more;
+    return { key, scope, at: isoOf(fact.atMs), items, state, line: words, more: tail };
   });
 }
 
