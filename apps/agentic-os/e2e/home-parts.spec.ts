@@ -492,6 +492,10 @@ test('PA25 the reader uses no row that it cannot trust, and says that a part is 
     }
     expect((await readWith({ decisions: { [`land\n${key('17!pick:x')}\n${HEAD}`]: yes(NOW - MIN) } })).taps?.rows, 'a pick key is no yes for the pull request').toEqual([]);
 
+    // A broken row stands in the store until the next write. After 7 days it is no question any more, so it does not make the list a part for ever.
+    const old = await readWith({ offers: [offer({ key: key(18) }), offer({ head: HEAD.slice(0, 12), at: at(NOW - 8 * DAY) })] });
+    expect(old.landAsks).toEqual({ rows: [good], partial: false });
+
     // 101 questions, the newest first: the oldest one goes, and the list says so.
     const cut = (await readWith({ offers: Array.from({ length: 101 }, (_, i) => offer({ key: key(i + 1), at: at(NOW - (i + 1) * MIN) })) })).landAsks;
     expect([cut?.rows.length, cut?.partial, cut?.rows.some(({ pr }) => pr === 101)]).toEqual([100, true, false]);

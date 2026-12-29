@@ -978,11 +978,22 @@ test('PA21 a Land answer at a head that the feed does not know yet counts at onc
   // Controls: an answer from before the feed belongs to an earlier head, and nothing leaves while a question can wait.
   expect(at(NOW - 10 * MIN)).toEqual(['question', '1 passed its checks, no Land question yet']);
   expect(at(JUST_NOW, { landAsks: read([landPr(17, { atMs: NOW - 4 * MIN })]) })[0], 'asked again at another head').toBe('merge');
+  // A feed that stopped yesterday makes every answer of today look new. The seat can have typed the row after a later push.
+  expect(at(NOW - 3 * HOUR, { pulls: read([pull(17)], { atMs: NOW - DAY }), pullListWhole: false })[0], 'the feed is old').toBe('question');
   const notReady = read([pull(17, { ready: false })]);
   expect(at(JUST_NOW, { pulls: notReady, landAsks: failed(AT_0105) })[0], 'the questions were not read').toBe('question');
   expect(at(JUST_NOW, { pulls: notReady, landAsks: read([], { partial: true }) })[0], 'the questions were read in part').toBe('question');
   const review = home({ pulls: read([pull(17)]), typed: read([typed({ id: 'review:17', kind: 'question' })]), taps: read([answer({ pr: 17, head: OTHER_HEAD, atMs: JUST_NOW })]) });
   expect(placeOf(review, 'review:17'), 'only the step land has a list of its open questions').toBe('question');
+
+  // His yes for the earlier head is history as soon as he answers for the new one: nothing is late.
+  const taps = (...later: TapAnswer[]) => home({
+    pulls: read([pull(17)]), taps: read([answer({ step: 'land', pr: 17, label: 'Land now' }), ...later]), stalls: read([stall({ kind: 'pr-green', subject: 'PR 17', certainty: 'guessed' })]),
+    facts: { ...FACTS, pulls: read({ open: 1, landedToday: 0 }) },
+  });
+  const late = (view: HomeView) => [group(view, 'stall').items.length, section(view, 'pulls').more];
+  expect(late(taps()), 'control').toEqual([1, ['1 answered, not landed', '1 open', '0 landed today']]);
+  expect(late(taps(answer({ step: 'land', pr: 17, head: OTHER_HEAD, label: 'Keep open', atMs: JUST_NOW })))).toEqual([0, ['0 landed today']]);
 });
 
 test('PA22 M10 hides a listed number inside the name of another repo, and tells the same name of another owner apart', () => {
