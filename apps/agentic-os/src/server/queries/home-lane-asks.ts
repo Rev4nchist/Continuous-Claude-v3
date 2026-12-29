@@ -77,17 +77,20 @@ export function noteOf(event: Pick<NoteRow, 'kind' | 'body' | 'state' | 'reason'
 const keyOf = (board: string, lane: string): string => `${board}/${lane}`;
 
 /**
- * Since when a lane asks what it asks now, with its reminder. A reminder asks from its due time on. The notes only say if the lane asked something else after
- * that: a note from before it is no start, or a new question would be an old mark after 7 days.
+ * Since when a lane asks what it asks now, with its reminder. A reminder asks from its due time on. When a note broke the run of the reminder ask after the
+ * due time, the start is the first note after that break. When no read note broke the run and older notes were not read, an oldest read note younger than the
+ * due time gives "at least" since that note. Otherwise the start is the due time.
  */
 function markTime(lane: LaneNow, notes: NoteEvent[], whole: boolean, askOf: BoardModules['columns']['askOf']): MarkTime {
   const { remind_state, due_ms } = lane;
   const ask = askOf({ note: lane.note, remind_state });
   if (ask === null) return { sinceMs: null, atLeast: false };
-  const mark = askSince(ask, notes, (note) => askOf({ note, remind_state }), whole);
+  const askWith = (note: string): string | null => askOf({ note, remind_state });
+  const mark = askSince(ask, notes, askWith, whole);
   if (due_ms === null || askOf({ note: lane.note }) !== null) return mark;
   const dueMs = Number(due_ms);
-  return mark.sinceMs !== null && mark.sinceMs > dueMs ? mark : { sinceMs: dueMs, atLeast: false };
+  const broken = notes.some(({ note }) => askWith(note) !== ask);
+  return mark.sinceMs !== null && mark.sinceMs > dueMs && (broken || mark.atLeast) ? mark : { sinceMs: dueMs, atLeast: false };
 }
 
 /** The time of each mark, by board and lane. The compare runs on the raw notes: two listed numbers have the same masked text. */

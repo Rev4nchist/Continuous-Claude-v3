@@ -1,10 +1,13 @@
 import { cleanText } from '../server/queries/lane-coord';
 import { stripControl } from '../server/sources/safe-message';
 
-import { answersAtHead, FEED_RUN_MS, isAnswered, isMerge, valueOf } from './home-answers';
+import { isAnswered, isLandStuck, landRows, valueOf, type LandRow } from './home-answers';
 import { dayWords, homeProblems, homeSections, isoOf, SOURCE_NAMES, type SourceKey } from './home-sections';
 import { homeSentence } from './home-sentence';
-import { HOME_GROUPS, type HomeAsk, type HomeGroup, type HomeGroupKey, type HomeItem, type HomeLaneAsk, type HomePull, type HomeRead, type HomeSectionKey, type HomeSources, type HomeStall, type HomeTyped, type HomeView } from './home-types';
+import {
+  HOME_GROUPS, type HomeAsk, type HomeGroup, type HomeGroupKey, type HomeItem, type HomeLaneAsk, type HomeRead, type HomeSectionKey,
+  type HomeSources, type HomeStall, type HomeTyped, type HomeView,
+} from './home-types';
 import { cutOutsideNumber } from './reader-sources';
 import { textHash } from './waiting-list';
 
@@ -88,7 +91,7 @@ const placeOf = ({ session, sid8 }: { session: string | null; sid8: string }, ma
  * The asks of the sessions, their dialog flags and the lane marks. An ask that waits now wins over the flag of its session, and takes the mark of a lane
  * that its session holds: that is one thing for Dave, not two. An old ask or an old mark joins nothing.
  */
-function sessionRows({ asks, dialogs, laneAsks, nowMs }: HomeSources, make: Maker): Row[] {
+function sessionRows({ asks, dialogs, laneAsks, nowMs }: HomeSources, make: Maker): { rows: Row[]; marks: HomeLaneAsk[] } {
   const isOld = (ask: HomeAsk): boolean => nowMs - ask.lastSignMs > ASK_OLD_MS;
   const first = new Map<string, HomeAsk>();
   for (const ask of valueOf(asks)) {
@@ -101,14 +104,14 @@ function sessionRows({ asks, dialogs, laneAsks, nowMs }: HomeSources, make: Make
     if (ask) notes.set(ask, [...(notes.get(ask) ?? []), `Lane ${make.write(mark.board)}/${make.write(mark.lane)}, ${make.write(mark.title)}: ${make.write(mark.ask)}`]);
     return ask === undefined;
   });
-  return [
+  const rows = [
     ...valueOf(asks).map((ask) => askRow(ask, isOld(ask), notes.get(ask) ?? [], make)),
     ...valueOf(dialogs).filter(({ sid8 }) => !first.has(sid8)).map((flag) => make.row({
       ...make.idOf('dialog', [flag.sid8]), kind: flag.sinceMs !== null && nowMs - flag.sinceMs > FLAG_OLD_MS ? 'old' : 'question', section: 'sessions', source: 'dialogs', ref: flag.sid8,
       text: `A dialog${(flag.questions ?? 1) > 1 ? ` with ${flag.questions} questions` : ''} is open in ${make.orNull(flag.session) ?? 'a session with no name'}`, project: make.orNull(flag.project), sinceMs: flag.sinceMs, certainty: flag.certainty, answer_in: placeOf(flag, make),
     })),
-    ...marks.map((mark) => markRow(mark, isOldMark(mark, nowMs), make)),
   ];
+  return { rows, marks };
 }
 
 const askRow = (ask: HomeAsk, old: boolean, notes: string[], make: Maker): Row => make.row({
@@ -118,47 +121,83 @@ const askRow = (ask: HomeAsk, old: boolean, notes: string[], make: Maker): Row =
 
 const isOldMark = (mark: HomeLaneAsk, nowMs: number): boolean => mark.sinceMs !== null && nowMs - mark.sinceMs > LANE_OLD_MS;
 /** Guessed: the rule reads the words of a note. */
-const markRow = (mark: HomeLaneAsk, old: boolean, make: Maker): Row => {
+const markRow = (mark: HomeLaneAsk, old: boolean, make: Maker, seat?: HomeTyped): Row => {
   const board = make.write(mark.board);
   return make.row({
-    ...make.idOf('lane', [mark.board, mark.lane], '/'), kind: old ? 'old' : 'question', section: 'lanes', source: 'laneAsks', text: `${make.write(mark.title)}: ${make.write(mark.ask)}`,
-    ref: `${mark.board}/${mark.lane}`, typed: true, project: board, words_of: board, sinceMs: mark.sinceMs, since_at_least: mark.atLeast, certainty: 'guessed',
+    ...make.idOf('lane', [mark.board, mark.lane], '/'), kind: old ? 'old' : 'question', section: 'lanes', source: 'laneAsks',
+    text: `${make.write(mark.title)}: ${make.write(mark.ask)}`, ref: `${mark.board}/${mark.lane}`, typed: true, project: board, words_of: seat ? null : board,
+    sinceMs: mark.sinceMs, since_at_least: mark.atLeast, certainty: 'guessed', notes: seat ? [make.write(seat.text)] : [],
+    recommend: make.orNull(seat?.recommend ?? null), condition: make.orNull(seat?.condition ?? null),
   });
 };
+
+/** Only standalone marks reach here. Match the raw id before the mask can make two lane names equal. */
+function joinMarks(marks: HomeLaneAsk[], typed: HomeTyped[], nowMs: number, make: Maker) {
+  const questions = new Map(typed.filter((row) => row.kind === 'question' && !hasEnded(row, nowMs)).map((row) => [row.id, row]));
+  const joined = new Set<HomeTyped>();
+  const lanes = marks.map((mark) => {
+    const old = isOldMark(mark, nowMs);
+    const seat = !old && mark.board === 'continuous-claude' ? questions.get(`lane:${mark.lane}`) : undefined;
+    if (seat) {
+      joined.add(seat);
+      questions.delete(seat.id);
+    }
+    return markRow(mark, old, make, seat);
+  });
+  return { lanes, open: typed.filter((row) => !joined.has(row)) };
+}
 
 // ---------------------------------------------------------------- pull requests and the list of the seat
 
 /**
- * The pull requests that he can merge, and the typed rows. A typed row about the merge of such a pull request goes into its item. The rows of an earlier day
- * are old marks, and in the item of a merge their words stand with their day: they are no recommendation for today.
+ * Only a Land item of the feed repo takes a typed row. Join before checking answers at the feed head, which can predate the question.
+ * The words of an earlier day stand with their day. They are no recommendation for today.
  */
-function pullAndTypedRows(sources: HomeSources, make: Maker): Row[] {
-  const { nowMs, olderTyped } = sources;
-  const waits = (rows: HomeTyped[]): HomeTyped[] => rows.filter((row) => !isAnswered(row, sources));
-  const [open, older] = [waits(valueOf(sources.typed)), waits(olderTyped?.rows ?? [])];
-  const merges = valueOf(sources.pulls).filter((pull) => isMerge(pull, sources));
-  const mergeIds = new Set(merges.map(({ pr }) => `land:${pr}`));
-  const about = (rows: HomeTyped[], { pr }: HomePull): HomeTyped[] => rows.filter(({ id }) => id === `land:${pr}`);
+function pullAndTypedRows(sources: HomeSources, marks: HomeLaneAsk[], make: Maker): Row[] {
+  const { nowMs, olderTyped, feedRepo } = sources;
+  const { lanes, open } = joinMarks(marks, valueOf(sources.typed), nowMs, make);
+  const older = olderTyped?.rows ?? [];
+  const lands = landRows(sources);
+  const local = ({ repo }: LandRow): boolean => repo.toLowerCase() === feedRepo.toLowerCase();
+  const mergeIds = new Set(lands.filter(local).map(({ pr }) => `land:${pr}`));
+  const waits = (row: HomeTyped): boolean => !mergeIds.has(row.id) && !isAnswered(row, sources);
+  const about = (rows: HomeTyped[], { pr }: LandRow): HomeTyped[] => rows.filter(({ id }) => id === `land:${pr}`);
   const day = dayWords(olderTyped?.day ?? '');
   const oldNote = (row: HomeTyped): string => {
     const advice = adviceOf(row, make);
     return `The list of ${day}: ${make.write(row.text)}${advice ? ` (${advice})` : ''}`;
   };
   return [
-    ...merges.map((pull) => mergeRow(pull, about(open, pull), about(older, pull).map(oldNote), sources, make)),
-    ...open.filter(({ id }) => !mergeIds.has(id)).map((row) => typedRow(row, nowMs, make)),
-    ...older.filter(({ id }) => !mergeIds.has(id)).map((row) => olderRow(row, day, make)),
+    ...lanes,
+    ...lands.map((row) => (local(row) ? mergeRow(row, about(open, row), about(older, row).map(oldNote), make) : otherRepoRow(row, feedRepo, make))),
+    ...open.filter(waits).map((row) => typedRow(row, nowMs, make)),
+    ...older.filter(waits).map((row) => olderRow(row, day, make)),
   ];
 }
 
-function mergeRow(pull: HomePull, typed: HomeTyped[], oldNotes: string[], { feedRepo }: HomeSources, make: Maker): Row {
-  const number = make.numberOf(pull.pr);
-  const name = make.orNull(pull.lane?.title ?? null) ?? make.orNull(pull.branch) ?? `Pull request ${number}`;
-  const board = make.orNull(FEED_BOARDS[feedRepo.toLowerCase()] ?? null);
+const shortName = (repo: string): string => repo.slice(repo.lastIndexOf('/') + 1).toLowerCase();
+
+/** Home knows neither a board nor a page to open for another repo. Only its name goes out, with each number in it asked as the number of a pull request. */
+function otherRepoRow({ repo, pr, place, sinceMs }: LandRow, feedRepo: string, make: Maker): Row {
+  const name = make.write(shortName(repo)).replace(/\d+/g, make.numberOf);
+  const number = make.numberOf(pr);
   return make.row({
-    id: `land:${number}`, kind: 'merge', section: 'pulls', source: 'pulls', text: `${name}: ready to merge`, notes: [...typed.map(({ text }) => make.write(text)), ...oldNotes],
-    ref: number, hidden: number !== String(pull.pr), project: board, words_of: typed.length === 0 && oldNotes.length === 0 ? board : null,
-    recommend: make.orNull(typed.find(({ recommend }) => recommend !== null)?.recommend ?? null), condition: make.orNull(typed.find(({ condition }) => condition !== null)?.condition ?? null),
+    ...make.idOf('land', [name, number], '/'), kind: place, section: 'pulls', source: 'landAsks', sinceMs, hidden: true,
+    text: `${name}${shortName(repo) === shortName(feedRepo) ? ' (another owner)' : ''}, pull request ${number}: the Land question is open`,
+  });
+}
+
+function mergeRow({ pull, repo, pr, words, sinceMs }: LandRow, typed: HomeTyped[], oldNotes: string[], make: Maker): Row {
+  const number = make.numberOf(pr);
+  const name = make.orNull(pull?.lane?.title ?? null) ?? make.orNull(pull?.branch ?? null) ?? `Pull request ${number}`;
+  const board = make.orNull(FEED_BOARDS[repo.toLowerCase()] ?? null);
+  const ready = words === 'ready';
+  return make.row({
+    id: `land:${number}`, kind: 'merge', section: 'pulls', source: ready ? 'pulls' : 'landAsks', sinceMs,
+    text: `${name}: ${ready ? 'ready to merge' : 'the Land question is open'}`, notes: [...typed.map(({ text }) => make.write(text)), ...oldNotes],
+    ref: number, hidden: number !== String(pr), project: board, words_of: typed.length === 0 && oldNotes.length === 0 ? board : null,
+    recommend: make.orNull(typed.find(({ recommend }) => recommend !== null)?.recommend ?? null),
+    condition: make.orNull(typed.find(({ condition }) => condition !== null)?.condition ?? null),
   });
 }
 
@@ -172,9 +211,11 @@ function typedId({ id, text }: HomeTyped, make: Maker): { id: string; hidden: bo
   return { id: shown, hidden: shown !== id };
 }
 
+const hasEnded = (row: HomeTyped, nowMs: number): boolean => row.untilMs !== null && row.untilMs < nowMs;
+
 /** A row with no kind is a to do for later: it is never dropped. A row whose end is past goes to the old marks. */
 function typedRow(row: HomeTyped, nowMs: number, make: Maker): Row {
-  const ended = row.untilMs !== null && row.untilMs < nowMs;
+  const ended = hasEnded(row, nowMs);
   return make.row({
     ...typedId(row, make), kind: ended ? 'old' : (row.kind ?? 'todo'), section: 'seat', source: 'typed', text: make.write(row.text), typed: true, recommend: make.orNull(row.recommend),
     when: row.when ?? (row.kind === 'question' ? null : 'later'), condition: make.orNull(row.condition),
@@ -197,15 +238,11 @@ function olderRow(row: HomeTyped, day: string, make: Maker): Row {
 
 const pullNumber = (stall: HomeStall): string | null => /(\d+)$/.exec(stall.subject)?.[1] ?? null;
 
-/**
- * A green pull request is a merge item already, so it is no stall too. One case is left: the feed holds it and it is no merge item, because Dave has
- * answered. It still stands open in a feed that is newer than his answer, so his land can be stuck.
- */
+/** Green checks alone are no stall. The feed must still hold the pull request after Dave said yes. */
 function isStall(stall: HomeStall, sources: HomeSources): boolean {
   if (stall.kind !== 'pr-green') return true;
-  const { pulls } = sources;
-  const pull = valueOf(pulls).find(({ pr }) => String(pr) === pullNumber(stall));
-  return pulls.ok && pull !== undefined && answersAtHead(sources, 'land', pull).some(({ atMs }) => atMs < pulls.atMs - FEED_RUN_MS);
+  const number = pullNumber(stall);
+  return number !== null && isLandStuck(sources, Number(number));
 }
 
 function stallRow(stall: HomeStall, feedRepo: string, make: Maker): Row {
@@ -273,10 +310,10 @@ function finished(rows: Row[], mask: Mask): Map<HomeGroupKey, HomeItem[]> {
 /** Which sources give items to a group, and which can only close them. */
 const FEEDS: Record<HomeGroupKey, { gives: SourceKey[]; closes: SourceKey[] }> = {
   question: { gives: ['asks', 'dialogs', 'laneAsks', 'typed'], closes: ['taps'] },
-  merge: { gives: ['pulls'], closes: ['taps'] },
+  merge: { gives: ['pulls', 'landAsks'], closes: ['taps'] },
   todo: { gives: ['typed', 'reminders'], closes: ['taps'] },
   stall: { gives: ['stalls'], closes: [] },
-  old: { gives: ['asks', 'dialogs', 'laneAsks', 'typed', 'finish'], closes: [] },
+  old: { gives: ['asks', 'dialogs', 'laneAsks', 'typed', 'finish', 'landAsks'], closes: [] },
 };
 
 /** The state of a group says what an empty list means: only `ok` means that nothing is there. A group with a row (of an earlier day) is not failed. */
@@ -293,7 +330,8 @@ function groupOf(key: HomeGroupKey, items: HomeItem[], sources: HomeSources): Ho
 /** All sources in, the answer of Home out. `mask` takes the listed ids out of a text. */
 export function buildHome(sources: HomeSources, mask: Mask): HomeView {
   const make = rowMaker(sources, mask);
-  const items = finished([...sessionRows(sources, make), ...pullAndTypedRows(sources, make), ...otherRows(sources, make)], mask);
+  const { rows, marks } = sessionRows(sources, make);
+  const items = finished([...rows, ...pullAndTypedRows(sources, marks, make), ...otherRows(sources, make)], mask);
   const groups = HOME_GROUPS.map((key) => groupOf(key, items.get(key) ?? [], sources));
   const { sources: read, problems } = homeProblems(sources);
   // The ids are masked already. A second pass over an id with ":2" at its end could give another text than the id of its item.
