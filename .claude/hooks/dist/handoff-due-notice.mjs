@@ -387,6 +387,7 @@ var FRESH_MS = 10 * 60 * 1e3;
 var STOP_MS = 10 * 60 * 1e3;
 var HARD_MS = 30 * 60 * 1e3;
 var CYCLE_FRESH_MS = 15 * 60 * 1e3;
+var PASSED_MS = 2 * 60 * 60 * 1e3;
 var BEFORE_STOP_MS = 10 * 60 * 1e3;
 var CYCLE_PHASES = /* @__PURE__ */ new Set(["handoff", "ready", "compacting", "resuming"]);
 var TOKEN_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -458,13 +459,14 @@ function takeNotice(home, sid, nowMs = Date.now()) {
 // src/handoff-due-notice.ts
 function main() {
   const input = JSON.parse(fs3.readFileSync(0, "utf8"));
-  if (input.agent_id) return;
+  if (input.agent_id) return {};
   const text = takeNotice(process.env.CCV3_USER_HOME || os.homedir(), String(input.session_id ?? ""));
-  const hookEventName = input.hook_event_name === "UserPromptSubmit" ? "UserPromptSubmit" : "PostToolUse";
-  if (text) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: text } })}
-`);
+  const hookEventName = (input.hook_event_name ?? "UserPromptSubmit") === "UserPromptSubmit" ? "UserPromptSubmit" : "PostToolUse";
+  return text ? { hookSpecificOutput: { hookEventName, additionalContext: text } } : {};
 }
+var answer = {};
 try {
-  main();
+  answer = main();
 } catch {
 }
+console.log(JSON.stringify(answer));

@@ -9,8 +9,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
-import { fallbackYaml, takeNotice } from '../shared/handoff-due.js';
-import { handoffGate } from '../handoff-due-gate.js';
+import { fallbackYaml, recallPass, rememberPass, takeNotice } from '../shared/handoff-due.js';
+import { handoffClear, handoffGate } from '../handoff-due-gate.js';
 import { runDispatcher, type DispatchDeps, type Safety } from '../pre-compact-dispatcher.js';
 
 const SID = 'aaaaaaaa-1111-2222-3333-444444444444';
@@ -157,6 +157,23 @@ describe('R3: files names each file one time, from the top of the checkout', () 
     const got = files(top, [edit(mine)]);
     expect([got.length, got[0]]).toEqual([40, 'zz-mine.ts']);
   }, 30_000);
+  // A "git status" that takes the optional lock rewrites the index here. Stopped by its timeout, it leaves index.lock.
+  it('R3k: git status takes no optional lock, so the index stays as it is', () => {
+    const top = checkout();
+    fs.utimesSync(path.join(top, 'src', 'old.ts'), 1_000_000, 1_000_000);
+    const index = path.join(top, '.git', 'index');
+    const before = fs.readFileSync(index);
+    files(top, []);
+    expect(fs.readFileSync(index).equals(before)).toBe(true);
+  }, 30_000);
+  // A broken index: Git still names the top of the checkout, but "status" fails.
+  it('R3j (guard): when git status fails, the own edits stand alone', () => {
+    const top = checkout();
+    put(path.join(top, 'src', 'unsaid.ts'), 'x');
+    const mine = put(path.join(top, 'src', 'mine.ts'), 'x');
+    put(path.join(top, '.git', 'index'), 'not an index');
+    expect(files(top, [edit(mine)])).toEqual(['src/mine.ts']);
+  }, 30_000);
 });
 
 describe('R4 and R5: the built notice hook', () => {
@@ -225,5 +242,23 @@ describe('R6: a handoff that let the gate pass stays good until the compact has 
   it('R6f (guard): the memory ends after 2 hours', () => {
     const r = passed();
     expect(r.at(r.t + 121 * MIN).stop).toBe(true);
+  });
+  it('R6g (guard): a compact that is not automatic ends the memory', () => {
+    const r = passed();
+    handoffClear({ session_id: SID }, r.home);
+    expect(r.at(r.t + 15 * MIN).stop).toBe(true);
+  });
+  it('R6h: a pass at the ceiling does not take the remembered handoff, so code writes one', () => {
+    const r = passed();
+    expect(r.at(r.t + 15 * MIN, reply([])).reason).toBe('ceiling');
+    const dir = path.join(r.cwd, 'thoughts', 'shared', 'handoffs', 'general');
+    expect(fs.existsSync(dir) ? fs.readdirSync(dir) : []).toHaveLength(1);
+  });
+  it('R6i: a memory from the future, after a clock step back, does not count', () => {
+    const home = temp();
+    const file = put(path.join(temp(), 'h.yaml'), 'goal: x\n');
+    const now = Date.now();
+    rememberPass(home, SID, file, now + 24 * 60 * MIN);
+    expect(recallPass(home, SID, now, 0)).toBeNull();
   });
 });
