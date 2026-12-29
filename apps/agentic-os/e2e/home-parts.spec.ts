@@ -11,7 +11,7 @@ import type { HomeFacts, HomeRead, HomeSources, HomeStall, HomeTyped, HomeView, 
 import { maskString } from '../src/lib/listed-id-mask';
 import { askSince, noteOf } from '../src/server/queries/home-lane-asks';
 import type { StateFiles, StateSnapshot } from '../src/server/sources/state-files';
-import { readTapLog } from '../src/server/sources/tap-log';
+import { readAnswers, readTapLog, readTapSources } from '../src/server/sources/tap-log';
 import { COMMENT, IDS, IDS_WITH_WORD, PR, WORD_ID } from './listed-id-fixtures';
 
 /**
@@ -53,8 +53,8 @@ const FACTS: HomeFacts = {
   seat: ok({ live: true, unread: 0, compactsIn24h: 1 }), projects: ok({ total: 12, open: 2, done: 5, noEnd: 1 }), spend: ok({ weekPct: 79.9, resetsAtMs: NOW + DAY }), clock: ok([]),
 };
 const sources = (patch: Partial<HomeSources> = {}, facts: Partial<HomeFacts> = {}): HomeSources => ({
-  nowMs: NOW, feedRepo: 'rev4nchist/continuous-claude-v3', asks: ok([]), dialogs: ok([]), laneAsks: ok([]), typed: ok([]), olderTyped: null, finish: ok([]), pulls: ok([]), taps: ok([]), reminders: ok([]), stalls: ok([]),
-  silent: [], facts: { ...FACTS, ...facts }, ...patch,
+  nowMs: NOW, feedRepo: 'rev4nchist/continuous-claude-v3', asks: ok([]), dialogs: ok([]), laneAsks: ok([]), typed: ok([]), olderTyped: null, finish: ok([]), pulls: ok([]), landAsks: ok([]),
+  pullListWhole: true, taps: ok([]), reminders: ok([]), stalls: ok([]), silent: [], facts: { ...FACTS, ...facts }, ...patch,
 });
 const lines = (facts: Partial<HomeFacts>) => Object.fromEntries(buildHome(sources({}, facts), plain).sections.map(({ key, line, state }) => [key, `${state}: ${line}`]));
 
@@ -354,4 +354,104 @@ test('20 the read of all sources uses these rules, also while the database is aw
   expect(itemsOf(views.full).map(({ id }) => id.replace(/^(ask:.*:).*/, '$1hash')).filter((id) => /^(ask|dialog|land):/.test(id))).toEqual(['ask:2222bbbb:hash', 'dialog:1111aaaa', 'land:17']);
   expect(itemsOf(views.full)[0]).toMatchObject({ answer_in: { name: 'lion', handle: '2222bbbb' }, project: null });
   expect(['Open questions', 'Dialog flags', 'Pull requests', 'Your answers'].map((name) => problem(views.full, name))).toEqual(['read in part', 'read in part', 'read in part', 'read']);
+});
+
+// ---------------------------------------------------------------- package A: the store reader (rows PA7, PA8 and guard PG9)
+
+test('PA7 M8 reads a review-pick Land yes from the store with tapAt, dedupes a logged yes, and prints answered not landed', async () => {
+  // Breaks when readAnswers or readTapSources ignores store land decisions, reads at instead of tapAt, accepts Keep open or review steps, or duplicates a logged yes.
+  const at = (ms: number) => new Date(ms).toISOString();
+  const key = (pr: number) => `Rev4nchist/Continuous-Claude-v3#${pr}`;
+  const decision = (label: string, atMs: number, tapAtMs: number) => ({ label, at: at(atMs), tapAt: at(tapAtMs), entry: 'tap', tree: null, nonce: null });
+  await withEnv({}, async (dir) => {
+    const [log, store] = [join(dir, 'taps.jsonl'), join(dir, 'store.json')];
+    writeFileSync(log, `${JSON.stringify({ v: 1, kind: 'tap', at: at(NOW - 15 * MIN), step: 'land', repo: 'Rev4nchist/Continuous-Claude-v3', pr: 23, head: HEAD, label: 'Land now' })}\n`);
+    writeFileSync(store, JSON.stringify({
+      version: 1,
+      offers: {},
+      decisions: {
+        [`land\n${key(17)}\n${HEAD}`]: decision('Land when READY (from the review pick)', NOW - 5 * MIN, NOW - 12 * MIN),
+        [`land\n${key(23)}\n${HEAD}`]: decision('Land now', NOW - 15 * MIN, NOW - 15 * MIN),
+        [`land\n${key(29)}\n${HEAD}`]: decision('Keep open', NOW - 15 * MIN, NOW - 15 * MIN),
+        [`review\n${key(31)}\n${HEAD}`]: decision('Land when READY', NOW - 15 * MIN, NOW - 15 * MIN),
+      },
+      misses: {},
+    }));
+    const fromAnswers = await readAnswers({ log, store });
+    expect(fromAnswers.partial).toBe(false);
+    expect([...fromAnswers.rows].sort((a, b) => a.pr - b.pr)).toEqual([
+      { step: 'land', repo: REPO, pr: 17, head: HEAD, label: 'Land when READY (from the review pick)', atMs: NOW - 12 * MIN },
+      { step: 'land', repo: REPO, pr: 23, head: HEAD, label: 'Land now', atMs: NOW - 15 * MIN },
+    ]);
+    const both = await readTapSources({ log, store }, NOW);
+    expect(both).toEqual({ taps: fromAnswers, landAsks: [] });
+    const view = buildHome(sources({ pulls: ok([pull(17)]), taps: ok(both.taps?.rows ?? [], { partial: both.taps?.partial ?? true }) }, { pulls: ok({ open: 1, landedToday: 0 }) }), plain);
+    expect(view.groups.find(({ key: k }) => k === 'merge')?.items).toEqual([]);
+    expect(view.sections.find(({ key: k }) => k === 'pulls')).toMatchObject({ state: 'plain', line: '1 answered, not landed', more: ['1 open', '0 landed today'] });
+  });
+});
+
+test('PA8 M8 reads a carried Land yes from the store even though the log holds only a carry line', async () => {
+  // Breaks when readTapSources skips carried store decisions because parseTapLog ignores kind carry lines.
+  const otherHead = 'f0e1d2c3'.repeat(5);
+  const at = (ms: number) => new Date(ms).toISOString();
+  await withEnv({}, async (dir) => {
+    const [log, store] = [join(dir, 'taps.jsonl'), join(dir, 'store.json')];
+    writeFileSync(log, `${JSON.stringify({ v: 1, kind: 'carry', at: at(NOW - 30 * MIN), key: 'Rev4nchist/Continuous-Claude-v3#17', from: HEAD, to: otherHead, steps: ['land'] })}\n`);
+    writeFileSync(store, JSON.stringify({
+      version: 1,
+      offers: {},
+      decisions: {
+        [`land\nRev4nchist/Continuous-Claude-v3#17\n${otherHead}`]: { label: 'Land now', at: at(NOW - HOUR), tapAt: at(NOW - HOUR), entry: 'tap', tree: null, nonce: null, carriedFrom: HEAD },
+      },
+      misses: {},
+    }));
+    const both = await readTapSources({ log, store }, NOW);
+    expect(both.taps).toEqual({
+      rows: [{ step: 'land', repo: REPO, pr: 17, head: otherHead, label: 'Land now', atMs: NOW - HOUR }],
+      partial: false,
+    });
+    const view = buildHome(sources({
+      pulls: ok([{ pr: 17, head: otherHead, draft: false, ready: true, lane: null, branch: 'card/17' }]),
+      taps: ok(both.taps?.rows ?? [], { partial: both.taps?.partial ?? true }),
+    }, { pulls: ok({ open: 1, landedToday: 0 }) }), plain);
+    expect(view.groups.find(({ key: k }) => k === 'merge')?.items).toEqual([]);
+    expect(view.sections.find(({ key: k }) => k === 'pulls')).toMatchObject({ state: 'plain', line: '1 answered, not landed' });
+  });
+});
+
+test('PG9 readTapSources reads a good store when the log is missing, and fails landAsks on an unreadable store', async () => {
+  // Breaks when readTapSources throws on a missing log before reading the store, keeps closed, non-land, or over-7-day offers, or returns [] for a broken store.
+  const at = (ms: number) => new Date(ms).toISOString();
+  const offer = (step: string, key: string, agoMs: number, open = true, head = HEAD.toUpperCase()) => ({ step, key, head, at: at(NOW - agoMs), open });
+  await withEnv({}, async (dir) => {
+    const [log, missingLog, store] = [join(dir, 'taps.jsonl'), join(dir, 'none.jsonl'), join(dir, 'store.json')];
+    writeFileSync(store, JSON.stringify({
+      version: 1,
+      offers: {
+        ok: offer('land', 'Made-Up/Repo#17', MIN),
+        closed: offer('land', 'Made-Up/Repo#23', MIN, false),
+        review: offer('review', 'Made-Up/Repo#29', MIN),
+        tooOld: offer('land', 'Made-Up/Repo#31', 7 * DAY + 1),
+        olderDup: offer('land', 'Made-Up/Other#17', HOUR),
+        newerDup: offer('land', 'Made-Up/Other#17', 2 * MIN),
+      },
+      decisions: {},
+      misses: {},
+    }));
+    const noLog = await readTapSources({ log: missingLog, store }, NOW);
+    expect(noLog.taps).toBeNull();
+    expect(noLog.landAsks?.sort((a, b) => a.repo.localeCompare(b.repo))).toEqual([
+      { repo: 'made-up/other', pr: 17, head: HEAD, atMs: NOW - 2 * MIN },
+      { repo: 'made-up/repo', pr: 17, head: HEAD, atMs: NOW - MIN },
+    ]);
+    await expect(readAnswers({ log: missingLog, store })).rejects.toThrow();
+
+    writeFileSync(log, `${JSON.stringify({ v: 1, kind: 'tap', at: at(NOW - HOUR), step: 'review', repo: 'Made-Up/Repo', pr: 23, head: HEAD, label: 'Free review' })}\n`);
+    expect(await readTapSources({ log, store: join(dir, 'absent.json') }, NOW)).toEqual({ taps: { rows: [], partial: true }, landAsks: null });
+    for (const broken of ['{', '[]', '{"version":1,"offers":[]}', '{"version":2,"offers":{}}', ' '.repeat(1024 * 1024 + 1)]) {
+      writeFileSync(store, broken);
+      expect(await readTapSources({ log, store }, NOW), `store of length ${broken.length}`).toEqual({ taps: { rows: [], partial: true }, landAsks: null });
+    }
+  });
 });

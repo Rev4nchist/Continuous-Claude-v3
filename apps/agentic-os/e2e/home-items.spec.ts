@@ -5,7 +5,7 @@ import { expect, test } from '@playwright/test';
 
 import { buildHome } from '../src/lib/home-items';
 import {
-  HOME_GROUPS, HOME_SECTIONS, type HomeAsk, type HomeDialog, type HomeFacts, type HomeFinish, type HomeGroupKey, type HomeItem, type HomeLaneAsk, type HomePull, type HomeRead,
+  HOME_GROUPS, HOME_SECTIONS, type HomeAsk, type HomeDialog, type HomeFacts, type HomeFinish, type HomeGroupKey, type HomeItem, type HomeLandAsk, type HomeLaneAsk, type HomePull, type HomeRead,
   type HomeReminder, type HomeSectionKey, type HomeSources, type HomeStall, type HomeTyped, type HomeView, type TapAnswer,
 } from '../src/lib/home-types';
 import { countListed, maskString } from '../src/lib/listed-id-mask';
@@ -45,6 +45,7 @@ const NOW = Date.parse('2026-12-24T07:30:00.000Z');
 /** The same Central day, and the evening before it. Both are 24 December in UTC. */
 const AT_0105 = Date.parse('2026-12-24T07:05:00.000Z');
 const WED_2331 = Date.parse('2026-12-24T05:31:00.000Z');
+const MIN = 60_000;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -59,8 +60,8 @@ const FACTS: HomeFacts = {
 const REPO = 'made-up/repo';
 /** Every source read whole, with nothing in it. A test gives only the field that it is about. */
 const sources = (patch: Partial<HomeSources> = {}): HomeSources => ({
-  nowMs: NOW, feedRepo: REPO, asks: read([]), dialogs: read([]), laneAsks: read([]), typed: read([]), olderTyped: null, finish: read([]), pulls: read([]), taps: read([]), reminders: read([]),
-  stalls: read([]), facts: FACTS, silent: [], ...patch,
+  nowMs: NOW, feedRepo: REPO, asks: read([]), dialogs: read([]), laneAsks: read([]), typed: read([]), olderTyped: null, finish: read([]), pulls: read([]), landAsks: read([]),
+  pullListWhole: true, taps: read([]), reminders: read([]), stalls: read([]), facts: FACTS, silent: [], ...patch,
 });
 const mask = (text: string): string => maskString(text, IDS_WITH_WORD).text;
 const home = (patch: Partial<HomeSources> = {}, with_ = mask): HomeView => buildHome(sources(patch), with_);
@@ -82,6 +83,7 @@ const typed = (patch: Partial<HomeTyped> = {}): HomeTyped =>
   ({ id: 'pick-color', text: 'Pick the color of the chart', recommend: 'Blue', kind: null, when: null, condition: null, untilMs: null, ...patch });
 const finish = (patch: Partial<HomeFinish> = {}): HomeFinish => ({ id: 'aos-1', question: 'Start the app at logon?', recommend: 'Yes', ...patch });
 const pull = (pr: number, patch: Partial<HomePull> = {}): HomePull => ({ pr, head: HEAD, draft: false, ready: true, lane: null, branch: `card/made-up-${pr}`, ...patch });
+const landPr = (pr: number, patch: Partial<HomeLandAsk> = {}): HomeLandAsk => ({ repo: REPO, pr, head: HEAD, atMs: NOW - HOUR, ...patch });
 const answer = (patch: Partial<TapAnswer> = {}): TapAnswer => ({ step: 'review', repo: REPO, pr: 23, head: HEAD, label: 'Free review', atMs: NOW - HOUR, ...patch });
 const reminder = (patch: Partial<HomeReminder> = {}): HomeReminder => ({ board: 'made-up-board', lane: 'renew-pass', title: 'Renew the pass', dueMs: NOW - HOUR, ...patch });
 const stall = (patch: Partial<HomeStall> = {}): HomeStall =>
@@ -544,4 +546,402 @@ test('A6 a listed word in a board name is masked in words_of as in project', () 
   expect(items).toHaveLength(3);
   for (const item of items) expect([item.project, item.words_of], item.id).toEqual(['masked-id', 'masked-id']);
   expect(countListed(JSON.stringify(view), IDS_WITH_WORD)).toBe(0);
+});
+
+// ---------------------------------------------------------------- package A: the list tells the truth (rows PA1-PA19 and guards)
+
+test('PA1 M1 shows an open Land question newer than F even when the feed is not ready, a draft, and another head', () => {
+  // Breaks when M1 checks ready, draft, or head of a feed that is older than the Land question.
+  const view = home({
+    pulls: read([pull(17, { head: OTHER_HEAD, ready: false, draft: true })]),
+    landAsks: read([landPr(17, { atMs: NOW - 5 * MIN })]),
+  });
+  expect(group(view, 'merge').items).toMatchObject([{
+    id: 'land:17', kind: 'merge', section: 'pulls', sentence: 'card/made-up-17: the Land question is open',
+    source: 'Land questions', since: iso(NOW - 5 * MIN), opens: { section: 'pulls', ref: '17' },
+  }]);
+});
+
+test('PA2 M1 shows an open Land question newer than F when the pull request is not in the feed', () => {
+  // Breaks when M1 drops an open Land question that is not in the feed yet, or gives it the wrong name.
+  const view = home({
+    pulls: read([]), pullListWhole: true,
+    landAsks: read([landPr(23, { atMs: NOW - 5 * MIN })]),
+  });
+  expect(group(view, 'merge').items).toMatchObject([{
+    id: 'land:23', kind: 'merge', section: 'pulls', sentence: 'Pull request 23: the Land question is open',
+    source: 'Land questions', since: iso(NOW - 5 * MIN), opens: { section: 'pulls', ref: '23' },
+  }]);
+});
+
+test('PA3 M2 shows an open Land question when the feed was not read at all, and marks merge as part', () => {
+  // Breaks when a failed feed hides open Land questions or marks the merge group failed instead of part.
+  const view = home({
+    pulls: failed(AT_0105), pullListWhole: false,
+    landAsks: read([landPr(17, { atMs: NOW - 2 * HOUR })]),
+  });
+  expect(group(view, 'merge').state).toBe('part');
+  expect(group(view, 'merge').items).toMatchObject([{
+    id: 'land:17', kind: 'merge', section: 'pulls', sentence: 'Pull request 17: the Land question is open',
+    source: 'Land questions', since: iso(NOW - 2 * HOUR), opens: { section: 'pulls', ref: '17' },
+  }]);
+});
+
+test('PA4 M3 hides a Land question older than F when the feed holds the pull request at another head', () => {
+  // Breaks when M3 leaves a dead Land question in merge or lets a ready pull request without a matching question show words.
+  const view = home({
+    pulls: read([pull(17, { head: OTHER_HEAD, ready: true })]),
+    landAsks: read([landPr(17, { head: HEAD, atMs: NOW - 10 * MIN })]),
+    facts: { ...FACTS, pulls: read({ open: 1, landedToday: 0 }) },
+  });
+  expect(group(view, 'merge').items).toEqual([]);
+  expect(group(view, 'stall').items).toEqual([]);
+  expect(section(view, 'pulls')).toMatchObject({ state: 'plain', line: '1 open', more: ['0 landed today'] });
+});
+
+test('PA5 M6 shows an open Land question older than F when the feed has ready null at the same head', () => {
+  // Breaks when M6 drops a Land question whose feed ready value is null, or says ready to merge.
+  const view = home({
+    pulls: read([pull(17, { ready: null, draft: false })]),
+    landAsks: read([landPr(17, { atMs: NOW - 10 * MIN })]),
+  });
+  expect(group(view, 'merge').items).toMatchObject([{
+    id: 'land:17', kind: 'merge', section: 'pulls', sentence: 'card/made-up-17: the Land question is open',
+    source: 'Land questions', since: iso(NOW - 10 * MIN), opens: { section: 'pulls', ref: '17' },
+  }]);
+});
+
+test('PA6 M7 puts asked checks-not-done words in the pulls line, and first in more beside a merge row', () => {
+  // Breaks when M7 drops unready or draft Land questions from landCounts or puts the words after the plain count.
+  const asked = [landPr(17, { atMs: NOW - 10 * MIN }), landPr(23, { atMs: NOW - 10 * MIN })];
+  const alone = home({
+    pulls: read([pull(17, { ready: false }), pull(23, { draft: true, ready: true })]),
+    landAsks: read(asked),
+    facts: { ...FACTS, pulls: read({ open: 2, landedToday: 0 }) },
+  });
+  expect(group(alone, 'merge').items).toEqual([]);
+  expect(section(alone, 'pulls')).toMatchObject({ state: 'plain', line: '2 asked, checks not done', more: ['2 open', '0 landed today'] });
+
+  const withMerge = home({
+    pulls: read([pull(17, { ready: false }), pull(23, { draft: true, ready: true }), pull(29, { ready: true })]),
+    landAsks: read([...asked, landPr(29, { atMs: NOW - 10 * MIN })]),
+    facts: { ...FACTS, pulls: read({ open: 3, landedToday: 0 }) },
+  });
+  expect(section(withMerge, 'pulls')).toMatchObject({ state: 'merge', line: '1 ready to merge', more: ['2 asked, checks not done', '3 open', '0 landed today'] });
+});
+
+test('PA9 M8 prints no words when a yes answer is younger than F', () => {
+  // Breaks when M8 counts a yes answer younger than F as answered and not landed.
+  const view = home({
+    pulls: read([pull(17, { ready: true })]),
+    landAsks: read([]),
+    taps: read([answer({ step: 'land', pr: 17, label: 'Land now', atMs: NOW - 5 * MIN })]),
+    stalls: read([stall({ kind: 'pr-green', subject: 'PR 17', certainty: 'guessed' })]),
+    facts: { ...FACTS, pulls: read({ open: 1, landedToday: 0 }) },
+  });
+  expect(group(view, 'merge').items).toEqual([]);
+  expect(group(view, 'stall').items).toEqual([]);
+  expect(section(view, 'pulls')).toMatchObject({ state: 'plain', line: '1 open', more: ['0 landed today'] });
+});
+
+test('PA10 M9 gives no merge row and no stall, and names the unasked ready pull requests in the pulls line', () => {
+  // Breaks when M9 makes a merge row, raises a pr-green stall, or uses the wrong singular or plural words.
+  const one = home({
+    pulls: read([pull(17, { ready: true })]),
+    landAsks: read([]),
+    taps: read([]),
+    stalls: read([stall({ kind: 'pr-green', subject: 'PR 17', certainty: 'guessed' })]),
+    facts: { ...FACTS, pulls: read({ open: 1, landedToday: 0 }) },
+  });
+  expect(group(one, 'merge').items).toEqual([]);
+  expect(group(one, 'stall').items).toEqual([]);
+  expect(section(one, 'pulls')).toMatchObject({ state: 'plain', line: '1 passed its checks, no Land question yet', more: ['1 open', '0 landed today'] });
+
+  const two = home({
+    pulls: read([pull(17, { ready: true }), pull(23, { ready: true })]),
+    landAsks: read([]),
+    facts: { ...FACTS, pulls: read({ open: 2, landedToday: 0 }) },
+  });
+  expect(section(two, 'pulls')).toMatchObject({ state: 'plain', line: '2 passed their checks, no Land question yet', more: ['2 open', '0 landed today'] });
+});
+
+test('PA11 Keep open gives no pr-green stall, while a yes answer older than F still does', () => {
+  // Breaks when isStall accepts any land answer instead of only "Land now" or "Land when READY".
+  const check = (label: string) => group(home({
+    pulls: read([pull(17, { ready: true })]),
+    landAsks: read([]),
+    taps: read([answer({ step: 'land', pr: 17, label, atMs: NOW - HOUR })]),
+    stalls: read([stall({ kind: 'pr-green', subject: 'PR 17', certainty: 'guessed' })]),
+  }), 'stall').items.map((item) => item.id);
+  expect(check('Keep open')).toEqual([]);
+  expect(check('Land now')).toEqual(['stall:pr-green:PR 17']);
+  expect(check('Land when READY (from the review pick)')).toEqual(['stall:pr-green:PR 17']);
+});
+
+test('PA12 M10 puts a Land question of another repo at most 24 hours old into merge with null board fields and opens null', () => {
+  // Breaks when M10 drops another repo, sets project, words_of, or opens, or moves a 24-hour-old question to old too early.
+  const view = home({
+    landAsks: read([landPr(17, { repo: 'made-up/other', atMs: NOW - DAY })]),
+  });
+  expect(group(view, 'old').items).toEqual([]);
+  expect(group(view, 'merge').items).toMatchObject([{
+    id: 'land:made-up/other/17', kind: 'merge', section: 'pulls', project: null, words_of: null, opens: null,
+    sentence: 'made-up/other, pull request 17: the Land question is open',
+    source: 'Land questions', since: iso(NOW - DAY),
+  }]);
+});
+
+test('PA13 M11 moves a Land question of another repo older than 24 hours to old', () => {
+  // Breaks when M11 keeps another repo question over 24 hours old in merge or drops it.
+  const view = home({
+    landAsks: read([landPr(23, { repo: 'made-up/other', atMs: NOW - DAY - 1 })]),
+  });
+  expect(group(view, 'merge').items).toEqual([]);
+  expect(group(view, 'old').items).toMatchObject([{
+    id: 'land:made-up/other/23', kind: 'old', section: 'pulls', project: null, words_of: null, opens: null,
+    sentence: 'made-up/other, pull request 23: the Land question is open',
+    source: 'Land questions', since: iso(NOW - DAY - 1),
+  }]);
+});
+
+test('PA14 D1 joins a typed question lane:<id> onto the live continuous-claude mark and clears words_of', () => {
+  // Breaks when a typed question with id lane:<lane id> stays beside the lane mark of continuous-claude, or loses its words, recommend, or condition.
+  const view = home({
+    laneAsks: read([laneAsk({ board: CC, lane: 'chart-colors', title: 'Chart colors', ask: 'Dave picks the color', sinceMs: NOW - DAY })]),
+    typed: read([typed({ id: 'lane:chart-colors', text: 'Seat note on chart colors', kind: 'question', recommend: 'Blue', condition: 'After the run', untilMs: NOW + HOUR })]),
+  });
+  expect(allItems(view)).toHaveLength(1);
+  const [item] = group(view, 'question').items;
+  expect(item).toMatchObject({
+    id: `lane:${CC}/chart-colors`, kind: 'question', section: 'lanes', source: 'Lane marks',
+    sentence: 'Chart colors: Dave picks the color', project: CC, words_of: null,
+    recommend: 'Blue', condition: 'After the run', opens: { section: 'lanes', ref: `${CC}/chart-colors` },
+  });
+  expect(item.detail).toContain('Seat note on chart colors');
+  expect(section(view, 'lanes').items).toEqual([`lane:${CC}/chart-colors`]);
+  expect(section(view, 'seat').items).toEqual([]);
+});
+
+test('PA17 an unread Land questions store marks merge as part and names Land questions in problems', () => {
+  // Breaks when landAsks is missing from SOURCE_NAMES, homeProblems, or FEEDS.merge.gives.
+  const view = home({
+    landAsks: failed(AT_0105),
+    pulls: read([pull(17, { ready: true })]),
+  });
+  expect(group(view, 'merge').state).toBe('part');
+  expect(group(view, 'merge').items).toMatchObject([{ id: 'land:17', source: 'Pull requests', since: null, sentence: 'card/made-up-17: ready to merge' }]);
+  expect(view.problems).toEqual([{ name: 'Land questions', text: 'not read since 01:05' }]);
+  expect(view.sources).toEqual({ total: 17, ok: 16 });
+
+  const empty = home({ landAsks: failed(null) });
+  expect(group(empty, 'merge').state).toBe('part');
+  expect(empty.problems).toEqual([{ name: 'Land questions', text: 'not read yet' }]);
+  expect(sentenceOf(empty)).toContain('No question found, but not everything was read');
+});
+
+test('PA18 the pulls section line drops the feed time when a merge row comes from Land questions', () => {
+  // Breaks when withFeedTime appends the feed time although a merge item has source Land questions.
+  const oldAt = NOW - 13 * MIN; // 01:17 Central
+  const oldPulls = { pulls: read({ open: 2, landedToday: 0 }, { atMs: oldAt }) };
+  const fromQuestion = home({
+    pulls: read([], { atMs: oldAt }),
+    landAsks: read([landPr(17, { atMs: NOW - 5 * MIN })]),
+    facts: { ...FACTS, ...oldPulls },
+  });
+  expect(section(fromQuestion, 'pulls').line).toBe('1 ready to merge');
+
+  const mixed = home({
+    pulls: read([pull(23, { ready: true })], { atMs: oldAt }),
+    landAsks: read([landPr(17, { atMs: NOW - 5 * MIN }), landPr(23, { atMs: NOW - HOUR })]),
+    facts: { ...FACTS, ...oldPulls },
+  });
+  expect(section(mixed, 'pulls').line).toBe('2 ready to merge');
+
+  const fromFeed = home({
+    pulls: read([pull(23, { ready: true })], { atMs: oldAt }),
+    landAsks: read([landPr(23, { atMs: NOW - HOUR })]),
+    facts: { ...FACTS, ...oldPulls },
+  });
+  expect(section(fromFeed, 'pulls').line).toBe('1 ready to merge at 01:17');
+});
+
+test('PA19 words_of is null on M10 and D1 while plain M5 and plain lane marks keep their board', () => {
+  // Breaks when M10 assigns a board or D1 keeps the mark board in words_of after joining the seat words.
+  const view = home({
+    feedRepo: CC_REPO,
+    pulls: read([pull(23, { ready: true })]),
+    landAsks: read([
+      landPr(17, { repo: 'made-up/other', atMs: NOW - HOUR }),
+      landPr(23, { repo: CC_REPO, atMs: NOW - HOUR }),
+    ]),
+    laneAsks: read([
+      laneAsk({ board: CC, lane: 'chart-colors', sinceMs: NOW - DAY }),
+      laneAsk({ board: CC, lane: 'plain-card', sinceMs: NOW - DAY }),
+    ]),
+    typed: read([typed({ id: 'lane:chart-colors', kind: 'question', text: 'Seat words' })]),
+  });
+  const byId = Object.fromEntries(allItems(view).map((item) => [item.id, [item.project, item.words_of]]));
+  expect(byId).toEqual({
+    'land:made-up/other/17': [null, null],
+    'land:23': [CC, CC],
+    [`lane:${CC}/chart-colors`]: [CC, null],
+    [`lane:${CC}/plain-card`]: [CC, CC],
+  });
+});
+
+test('PG1 M0 hides a Land question when an answer at its head is not older than the question', () => {
+  // Breaks when M0 ignores an answer at the exact time of the question or drops an answer older than the question.
+  const atSame = home({
+    pulls: read([pull(17, { ready: false })]),
+    landAsks: read([landPr(17, { atMs: NOW - 5 * MIN })]),
+    taps: read([answer({ step: 'land', pr: 17, label: 'Land now', atMs: NOW - 5 * MIN })]),
+  });
+  expect(group(atSame, 'merge').items).toEqual([]);
+
+  const newer = home({
+    pulls: read([pull(17, { ready: false })]),
+    landAsks: read([landPr(17, { atMs: NOW - 5 * MIN })]),
+    taps: read([answer({ step: 'land', pr: 17, label: 'Land now', atMs: NOW - 4 * MIN })]),
+  });
+  expect(group(newer, 'merge').items).toEqual([]);
+
+  const older = home({
+    pulls: read([pull(17, { ready: false })]),
+    landAsks: read([landPr(17, { atMs: NOW - 5 * MIN })]),
+    taps: read([answer({ step: 'land', pr: 17, label: 'Land now', atMs: NOW - 5 * MIN - 1 })]),
+  });
+  expect(group(older, 'merge').items.map((item) => item.id)).toEqual(['land:17']);
+});
+
+test('PG2 M4 uses pullListWhole, not pulls.partial, when a Land question older than F is missing from the feed', () => {
+  // Breaks when M4 ignores pullListWhole or checks pulls.partial instead.
+  const whole = home({
+    pulls: read([], { partial: true }), pullListWhole: true,
+    landAsks: read([landPr(17, { atMs: NOW - 10 * MIN })]),
+  });
+  expect(group(whole, 'merge').items).toEqual([]);
+
+  const notWhole = home({
+    pulls: read([], { partial: false }), pullListWhole: false,
+    landAsks: read([landPr(17, { atMs: NOW - 10 * MIN })]),
+  });
+  expect(group(notWhole, 'merge').items).toMatchObject([{
+    id: 'land:17', source: 'Land questions', since: iso(NOW - 10 * MIN),
+    sentence: 'Pull request 17: the Land question is open',
+  }]);
+});
+
+test('PG3 M5 shows ready to merge from the feed when the Land question is older than F at the same head', () => {
+  // Breaks when M5 uses Land questions as source or drops the time of the question.
+  const view = home({
+    pulls: read([pull(17, { ready: true, draft: false })]),
+    landAsks: read([landPr(17, { atMs: NOW - 10 * MIN })]),
+  });
+  expect(group(view, 'merge').items).toMatchObject([{
+    id: 'land:17', source: 'Pull requests', since: iso(NOW - 10 * MIN),
+    sentence: 'card/made-up-17: ready to merge', opens: { section: 'pulls', ref: '17' },
+  }]);
+});
+
+test('PG4 M12 falls back to the ready rule when landAsks is not read, with since null and no passed count', () => {
+  // Breaks when M12 drops ready pull requests without an answer, sets since, or counts them under passed.
+  const view = home({
+    landAsks: failed(AT_0105),
+    pulls: read([pull(17, { ready: true }), pull(23, { ready: true }), pull(29, { ready: false })]),
+    taps: read([answer({ step: 'land', pr: 23, label: 'Land now', atMs: NOW - HOUR })]),
+    facts: { ...FACTS, pulls: read({ open: 3, landedToday: 0 }) },
+  });
+  expect(group(view, 'merge').state).toBe('part');
+  expect(group(view, 'merge').items).toMatchObject([{
+    id: 'land:17', source: 'Pull requests', since: null, sentence: 'card/made-up-17: ready to merge',
+  }]);
+  expect(section(view, 'pulls').more.join(' ')).not.toContain('passed');
+});
+
+test('PG5 D2 keeps the typed row separate in every case that does not match D1', () => {
+  // Breaks when D1 joins a typed row that is not a live question of today with id lane:<id> on a live non-old continuous-claude mark.
+  const liveMark = laneAsk({ board: CC, lane: 'chart-colors', title: 'Chart colors', ask: 'Dave picks the color', sinceMs: NOW - DAY });
+  const cases: [string, Partial<HomeSources>, string[]][] = [
+    ['no mark', { laneAsks: read([]), typed: read([typed({ id: 'lane:chart-colors', kind: 'question' })]) }, ['lane:chart-colors']],
+    ['old mark', { laneAsks: read([{ ...liveMark, sinceMs: NOW - 8 * DAY }]), typed: read([typed({ id: 'lane:chart-colors', kind: 'question' })]) }, [`lane:${CC}/chart-colors`, 'lane:chart-colors']],
+    ['mark held by session ask', { asks: read([ask({ sid8: SID })]), laneAsks: read([{ ...liveMark, holderSid8: SID }]), typed: read([typed({ id: 'lane:chart-colors', kind: 'question' })]) }, [`ask:${SID}:hash`, 'lane:chart-colors']],
+    ['todo row', { laneAsks: read([liveMark]), typed: read([typed({ id: 'lane:chart-colors', kind: 'todo' })]) }, [`lane:${CC}/chart-colors`, 'lane:chart-colors']],
+    ['ended row', { laneAsks: read([liveMark]), typed: read([typed({ id: 'lane:chart-colors', kind: 'question', untilMs: NOW - MIN })]) }, [`lane:${CC}/chart-colors`, 'lane:chart-colors']],
+    ['earlier day row', { laneAsks: read([liveMark]), typed: failed(null), olderTyped: { day: '2026-12-23', rows: [typed({ id: 'lane:chart-colors', kind: 'question' })] } }, [`lane:${CC}/chart-colors`, 'lane:chart-colors']],
+    ['other id with same words', { laneAsks: read([liveMark]), typed: read([typed({ id: 'board-proposal', text: 'Chart colors: Dave picks the color', kind: 'question' })]) }, ['board-proposal', `lane:${CC}/chart-colors`]],
+    ['mark on another board', { laneAsks: read([{ ...liveMark, board: OTHER_BOARD }]), typed: read([typed({ id: 'lane:chart-colors', kind: 'question' })]) }, [`lane:${OTHER_BOARD}/chart-colors`, 'lane:chart-colors']],
+  ];
+  for (const [label, patch, want] of cases) {
+    const got = allItems(home(patch)).map((item) => item.id.replace(/^(ask:.{8}:)[0-9a-f]{8}$/, '$1hash')).sort();
+    expect(got, label).toEqual([...want].sort());
+  }
+});
+
+test('PG6 typed row land:<n> joins M1 and M5 merge rows of this repo and never another repo', () => {
+  // Breaks when land:<n> stops joining this repo merge row or joins another repo row with the same number.
+  const seat = typed({ id: 'land:17', text: 'Land card 17 tonight', recommend: 'Land it', condition: 'After checks' });
+  const m1 = home({ feedRepo: CC_REPO, pulls: read([]), landAsks: read([landPr(17, { repo: CC_REPO, atMs: NOW - 5 * MIN })]), typed: read([seat]) });
+  expect(allItems(m1)).toHaveLength(1);
+  expect(allItems(m1)[0]).toMatchObject({ id: 'land:17', source: 'Land questions', words_of: null, recommend: 'Land it', condition: 'After checks' });
+  expect(allItems(m1)[0].detail).toContain('Land card 17 tonight');
+
+  const m5 = home({ feedRepo: CC_REPO, pulls: read([pull(17)]), landAsks: read([landPr(17, { repo: CC_REPO, atMs: NOW - HOUR })]), typed: read([seat]) });
+  expect(allItems(m5)).toHaveLength(1);
+  expect(allItems(m5)[0]).toMatchObject({ id: 'land:17', source: 'Pull requests', words_of: null, recommend: 'Land it', condition: 'After checks' });
+
+  const other = home({ landAsks: read([landPr(17, { repo: 'made-up/other', atMs: NOW - HOUR })]), typed: read([seat]) });
+  expect(allItems(other).map((item) => item.id).sort()).toEqual(['land:17', 'land:made-up/other/17']);
+});
+
+test('PG7 a listed number in M1 and M10 and a listed word in an M10 repo name are masked and open nothing', () => {
+  // Breaks when M1 or M10 skips make.numberOf or make.idOf, leaking a listed id or leaving opens set.
+  const m1 = home({ pulls: read([]), landAsks: read([landPr(Number(PR), { atMs: NOW - 5 * MIN })]) });
+  expect(group(m1, 'merge').items).toMatchObject([{
+    id: 'land:masked-id', sentence: 'Pull request masked-id: the Land question is open', opens: null,
+  }]);
+  expect(countListed(JSON.stringify(m1), IDS_WITH_WORD)).toBe(0);
+
+  const m10 = home({ landAsks: read([landPr(Number(PR), { repo: 'made-up/other', atMs: NOW - HOUR })]) });
+  expect(group(m10, 'merge').items).toMatchObject([{
+    id: 'land:made-up/other/masked-id', sentence: 'made-up/other, pull request masked-id: the Land question is open', opens: null,
+  }]);
+  expect(countListed(JSON.stringify(m10), IDS_WITH_WORD)).toBe(0);
+
+  const m10Repo = home({ landAsks: read([landPr(17, { repo: `made-up/${WORD_ID}`, atMs: NOW - HOUR })]) });
+  expect(group(m10Repo, 'merge').items).toMatchObject([{
+    id: 'land:made-up/masked-id/17', sentence: 'made-up/masked-id, pull request 17: the Land question is open', opens: null,
+  }]);
+  expect(countListed(JSON.stringify(m10Repo), IDS_WITH_WORD)).toBe(0);
+});
+
+test('PG8 landCounts words keep their order, say at least when pulls is partial, and say passed when taps is unread', () => {
+  // Breaks when landCounts reorders its parts, drops "at least", or reports answered or unasked while taps cannot be read.
+  const ordered = home({
+    pulls: read([
+      pull(17, { ready: false }), pull(23, { ready: true }), pull(29, { ready: true }), pull(31, { ready: true }),
+    ], { partial: true }),
+    landAsks: read([landPr(17, { atMs: NOW - 10 * MIN })]),
+    taps: read([answer({ step: 'land', pr: 23, label: 'Land now', atMs: NOW - HOUR })]),
+    facts: { ...FACTS, pulls: read({ open: 4, landedToday: 0 }) },
+  });
+  expect(section(ordered, 'pulls')).toMatchObject({
+    state: 'plain',
+    line: 'at least 1 asked, checks not done, 1 answered, not landed, 2 passed their checks, no Land question yet',
+  });
+
+  const unreadTaps = home({
+    pulls: read([pull(17, { ready: true }), pull(23, { ready: true })]),
+    landAsks: read([]),
+    taps: failed(AT_0105),
+    facts: { ...FACTS, pulls: read({ open: 2, landedToday: 0 }) },
+  });
+  expect(section(unreadTaps, 'pulls')).toMatchObject({ state: 'plain', line: '2 passed their checks' });
+
+  const oneUnreadTaps = home({
+    pulls: read([pull(17, { ready: true })]),
+    landAsks: read([]),
+    taps: failed(AT_0105),
+    facts: { ...FACTS, pulls: read({ open: 1, landedToday: 0 }) },
+  });
+  expect(section(oneUnreadTaps, 'pulls')).toMatchObject({ state: 'plain', line: '1 passed its checks' });
 });

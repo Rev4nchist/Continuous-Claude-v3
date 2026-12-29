@@ -1,10 +1,13 @@
+import { writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
 import { expect, test } from '@playwright/test';
 
 import { createHomeStore } from '../src/lib/home-store';
 import type { HomeView } from '../src/lib/home-types';
 import type { ListedIds } from '../src/lib/listed-id-mask';
 import { ListedIdsUnavailable } from '../src/lib/snapshot-mask';
-import { withServer } from './home-helpers';
+import { MIN, withServer } from './home-helpers';
 import { IDS, IDS_WITH_WORD } from './listed-id-fixtures';
 
 /**
@@ -133,4 +136,57 @@ test('8 the first 8 characters of a session id open that session, and never one 
   expect(opened.none).toBeNull();
   // The database does not answer here. The page keeps the full id all the same, or no later poll could find the session: the API takes only full ids.
   expect(opened.page).toMatchObject({ initialSession: one, initialView: 'sessions', initial: { detail: null } });
+});
+
+test('PA20 GET /api/home reads a real store file and a real log file through readTapSources', async () => {
+  // Breaks when home.ts skips readTapSources, keeps the old globalThis store answer, or loses Land questions or landYes on the route.
+  test.setTimeout(60_000);
+  const holder = globalThis as typeof globalThis & { __agenticOsHomeStore?: unknown };
+  const head = 'a1b2c3d4'.repeat(5);
+  const now = Date.now();
+  const at = (ms: number) => new Date(ms).toISOString();
+  const files = {
+    'dash/open-prs.json': {
+      schema: 1, exportedAt: at(now - MIN), repo: 'Rev4nchist/Continuous-Claude-v3',
+      rows: [{ pr: 29, headRef: 'card/made-up-29', head, draft: false, ready: true, ci: [], status: 'ok' }],
+      landed: { source: 'none', rows: [] },
+    },
+    'taps/store.json': {
+      version: 1,
+      offers: {
+        cc17: { step: 'land', key: 'Rev4nchist/Continuous-Claude-v3#17', head, at: at(now - MIN), open: true },
+        other23: { step: 'land', key: 'made-up/other#23', head, at: at(now - 2 * MIN), open: true },
+      },
+      decisions: {
+        [`land\nRev4nchist/Continuous-Claude-v3#29\n${head}`]: {
+          label: 'Land when READY (from the review pick)', at: at(now - 2 * MIN), tapAt: at(now - 20 * MIN), entry: 'tap', tree: null, nonce: null,
+        },
+      },
+      misses: {},
+    },
+  };
+  try {
+    const result = await withServer(files, async () => {
+      const logPath = join(dirname(process.env.AGENTIC_OS_DECISIONS_FILE ?? ''), 'decision-log.jsonl');
+      writeFileSync(logPath, `${JSON.stringify({ v: 1, kind: 'tap', at: at(now - 5 * MIN), step: 'review', repo: 'Rev4nchist/Continuous-Claude-v3', pr: 31, branch: null, head, label: 'Free review' })}\n`);
+      delete holder.__agenticOsHomeStore;
+      const { GET } = await import('../src/app/api/home/route');
+      const response = await GET();
+      return { status: response.status, view: (await response.json()) as HomeView };
+    });
+    expect(result.status).toBe(200);
+    expect(result.view.sources.total).toBe(17);
+    expect(result.view.problems.map(({ name }) => name)).not.toContain('Land questions');
+    expect(result.view.problems.map(({ name }) => name)).not.toContain('Your answers');
+    const merge = result.view.groups.find(({ key }) => key === 'merge');
+    expect(merge?.items).toMatchObject([
+      { id: 'land:made-up/other/23', source: 'Land questions', project: null, words_of: null, opens: null, sentence: 'made-up/other, pull request 23: the Land question is open' },
+      { id: 'land:17', source: 'Land questions', opens: { section: 'pulls', ref: '17' }, sentence: 'Pull request 17: the Land question is open' },
+    ]);
+    const pulls = result.view.sections.find(({ key }) => key === 'pulls');
+    expect(pulls).toMatchObject({ state: 'merge', line: '2 ready to merge' });
+    expect(pulls?.more[0]).toBe('1 answered, not landed');
+  } finally {
+    delete holder.__agenticOsHomeStore;
+  }
 });

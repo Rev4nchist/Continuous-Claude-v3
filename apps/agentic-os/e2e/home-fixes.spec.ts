@@ -43,8 +43,8 @@ const FACTS: HomeFacts = {
   seat: ok({ live: true, unread: 0, compactsIn24h: 1 }), projects: ok({ total: 12, open: 2, done: 5, noEnd: 1 }), spend: ok({ weekPct: 40, resetsAtMs: NOW + DAY }), clock: ok([]),
 };
 const home = (patch: Partial<HomeSources> = {}, facts: Partial<HomeFacts> = {}, mask = plain): HomeView => buildHome({
-  nowMs: NOW, feedRepo: REPO, asks: ok([]), dialogs: ok([]), laneAsks: ok([]), typed: ok([]), olderTyped: null, finish: ok([]), pulls: ok([]), taps: ok([]), reminders: ok([]), stalls: ok([]),
-  silent: [], facts: { ...FACTS, ...facts }, ...patch,
+  nowMs: NOW, feedRepo: REPO, asks: ok([]), dialogs: ok([]), laneAsks: ok([]), typed: ok([]), olderTyped: null, finish: ok([]), pulls: ok([]), landAsks: ok([]), pullListWhole: true,
+  taps: ok([]), reminders: ok([]), stalls: ok([]), silent: [], facts: { ...FACTS, ...facts }, ...patch,
 }, mask);
 
 const typedRow = (patch: Partial<HomeTyped>): HomeTyped => ({ id: 'todo:x', text: 'Look at it.', recommend: null, kind: null, when: null, condition: null, untilMs: null, ...patch });
@@ -283,6 +283,30 @@ test('9b a lane that waits only because of its reminder waits since the reminder
   expect(await startOf([[1, nothing], [5, asks]], 9), 'until one hour ago it asked something else').toEqual([REMINDER, 1, false]);
   expect(await startOf([[3, nothing]], null), 'no due time: the first note').toEqual([REMINDER, 3, false]);
   expect(await startOf([[3, asks], [300, asks]], 2), 'control: the note asks, and the reminder changes nothing').toEqual(['Dave picks the color', 300, false]);
+});
+
+test('PA15 S1 a reminder whose notes after the due time ask nothing keeps the due time when all notes were read', async () => {
+  // Breaks when markTime takes a younger note that asks nothing as the start of a reminder, instead of the due time (or drops atLeast when older notes exist).
+  const modules = await createBoardLoader(COORD)();
+  const REMINDER = modules.columns.askOf({ note: '', remind_state: 'needs_dave' });
+  const nothing = 'GOAL: the chart. WAITS ON: nothing';
+  const asks = 'WAITS ON: Dave picks the color';
+  const startOf = async (notes: [number, string][], due: number) => {
+    const note = notes[0]?.[1] ?? null;
+    const row = { project_key: 'made-up-board', id: 'renew-pass', title: 'Renew the pass', note, remind_state: 'needs_dave', owner_session_id: null, due_ms: String(NOW - due * HOUR) };
+    const events = notes.map(([ago, body]) => ({ project_key: row.project_key, lane_id: row.id, kind: 'note', body, state: null, reason: null, parked: false, at_ms: String(NOW - ago * HOUR) }));
+    const board = { project: row.project_key, lanes: [{ id: row.id, column_why: modules.columns.askOf(row) }], columns: { waiting: [row.id] }, totals: { by_column: {} }, seat: { state: 'no_seat' } };
+    const read = { ...modules.read, readBoards: async () => ({ boards: [{ project: row.project_key, open: 1 }] }), readBoard: async () => board };
+    const context = { modules: { ...modules, read }, ids: IDS, nameOf: () => null, db: { query: async (sql: string) => ({ rows: sql.includes('CROSS JOIN LATERAL') ? events : [row] }) } };
+    const [mark] = (await readLaneState(context as unknown as BoardContext)).asks;
+    return [mark.ask, mark.sinceMs === null ? null : (NOW - mark.sinceMs) / HOUR, mark.atLeast];
+  };
+  expect(await startOf([[1, nothing]], 9), 'one note after the due time, all notes read').toEqual([REMINDER, 9, false]);
+  expect(await startOf([[1, nothing], [3, nothing]], 9), 'two notes after the due time, all notes read').toEqual([REMINDER, 9, false]);
+  expect(await startOf([[1, nothing], [5, asks]], 9), 'a note after the due time asked something else').toEqual([REMINDER, 1, false]);
+  const cut = Array.from({ length: 51 }, (_, i): [number, string] => [i + 1, nothing]);
+  expect(await startOf(cut, 60), 'older notes were not read and oldest note read is younger than due').toEqual([REMINDER, 50, true]);
+  expect(await startOf(cut, 9), 'older notes were not read and oldest note read is older than due').toEqual([REMINDER, 9, false]);
 });
 
 test('6b the line of a section counts questions and says so, also when one session asks three', () => {

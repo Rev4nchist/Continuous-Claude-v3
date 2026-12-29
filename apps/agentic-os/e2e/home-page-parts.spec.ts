@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { asker, dataAge, footText, goneText, groupWord, indexLines, isCut, itemFacts, itemLinkText, lineParts, problemsText, questionHidden, rowNote, sectionRows } from '../src/lib/home-page';
+import { ageText, asker, dataAge, footText, goneText, groupWord, indexLines, isCut, itemFacts, itemLinkText, lineParts, problemsText, questionHidden, rowNote, sectionRows } from '../src/lib/home-page';
 import type { HomeGroup, HomeGroupKey, HomeItem } from '../src/lib/home-types';
 
 /**
@@ -151,4 +151,26 @@ test('13 a lane mark names the place where Dave answers it, also when it is old'
   expect(place(item('lane:chart-card', 'question', { section: 'seat' }))).toBe('In the session of the seat. This page only reads.');
   expect(place(item('stall:start-no-end:card', 'stall', { section: 'lanes' })), 'a stall is no question').toBeUndefined();
   expect(place(item('q-1', 'question', { section: 'seat' }))).toBe('In the session of the seat. This page only reads.');
+});
+
+// ---------------------------------------------------------------- package A: the page words (rows PA16 and PA18)
+
+test('PA16 S2 ageText returns null for an age under one minute with at least', () => {
+  // Breaks when ageText returns "just now" for an age under one minute with atLeast true.
+  const at = (offsetMs: number) => new Date(Date.parse(READ) + offsetMs).toISOString();
+  expect(ageText(READ, true, READ)).toBeNull();
+  expect(ageText(at(-30_000), true, READ)).toBeNull();
+  expect(ageText(at(-59_000), true, READ)).toBeNull();
+  expect(ageText(at(30_000), true, READ), 'a start after the read with at least').toBeNull();
+  expect(ageText(at(-60_000), true, READ)).toBe('at least 1 min');
+  expect(ageText(at(-30_000), false, READ)).toBe('just now');
+});
+
+test('PA18 feedTime is omitted from Ready to merge when any merge item comes from Land questions', () => {
+  // Breaks when feedTime adds the feed time to Ready to merge although a merge item has source Land questions.
+  const old = (items: HomeItem[]): HomeGroup => ({ ...group('merge', items), last_ok: new Date(Date.parse(READ) - 13 * 60_000).toISOString() });
+  expect(lines(old([item('land:1', 'merge', { source: 'Land questions' })]))).toEqual([['merge', 'Ready to merge']]);
+  expect(lines(old([item('land:1', 'merge', { source: 'Pull requests' }), item('land:2', 'merge', { source: 'Land questions' })]))).toEqual([['merge', 'Ready to merge']]);
+  expect(lines(old([item('land:1', 'merge', { source: 'Pull requests' })]))).toEqual([['merge', 'Ready to merge at 09:36']]);
+  expect(groupWord(old([]), READ)?.text).toBe('none at 09:36');
 });
