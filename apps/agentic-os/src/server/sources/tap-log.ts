@@ -1,16 +1,14 @@
 import { lstat, open, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 
-import type { TapAnswer } from '../../lib/home-types';
+import { ANSWER_MAX_MS, isLandYes } from '../../lib/home-answers';
+import type { HomeLandAsk, TapAnswer } from '../../lib/home-types';
 
 /**
- * The answers of Dave to the questions about a pull request (card app-home-page), from the end of the append-only tap log. Read only. The writer is
- * decisionRecord in scripts/github/lib/decisions.mjs: one JSON object on each line, and a new kind of row can come at any time.
- *
- * An answer closes a row of Home, so a wrong one hides something that waits. A row counts only when every field is there in its exact form: kind `tap`, a
- * step, a repo, a pull request number and the FULL head. Any other row closes nothing and breaks nothing. The label is not judged: every answer is one. An
- * answer ends when the same question is asked again, and only the store of the open questions says that: so both files are read (readAnswers).
+ * Questions and answers about pull requests (card app-home-page). Read only. The writer is scripts/github/lib/decisions.mjs.
+ * Each tap in the log is an answer. Only the store knows which questions were asked again, and which Land approvals came from a review or another head.
  *
  * No 'server-only' here, as in board-shared.ts: the pure specs import this file in plain Node.
  */
@@ -53,26 +51,43 @@ export function parseTapLog(text: string): { rows: TapAnswer[]; skipped: number 
 /** An open question of the store. `atMs` is not a number when its time cannot be read: then it counts as newer than any answer. */
 type Offer = Pick<TapAnswer, 'step' | 'repo' | 'pr' | 'head' | 'atMs'>;
 /** The key of a pull request in the store: `owner/name#12`, or `owner/name#12!pick:...`. A key of a branch names no pull request. */
-const PULL_KEY = /^([^#@]+)#(\d+)(?:!|$)/;
+const PULL_KEY = /^([^#@]+)#([1-9]\d*)(?:!pick:[^\r\n]+)?$/;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-function offerOf(row: unknown): Offer | null {
-  if (!isRecord(row) || row.open !== true || typeof row.step !== 'string' || typeof row.key !== 'string' || typeof row.head !== 'string') return null;
-  const key = PULL_KEY.exec(row.key);
-  if (key === null) return null;
-  return { step: row.step, repo: key[1].toLowerCase(), pr: Number(key[2]), head: row.head.toLowerCase(), atMs: typeof row.at === 'string' ? Date.parse(row.at) : Number.NaN };
+function pullOf(key: string, head: string): Pick<Offer, 'repo' | 'pr' | 'head'> | null {
+  const match = PULL_KEY.exec(key);
+  if (!match || !REPO.test(match[1]) || !FULL_HEAD.test(head)) return null;
+  const pr = Number(match[2]);
+  return Number.isSafeInteger(pr) ? { repo: match[1].toLowerCase(), pr, head: head.toLowerCase() } : null;
 }
 
-/** The open questions of the store, or null when the text is no store of the version that this app knows. */
-function openOffers(text: string): Offer[] | null {
-  let store: unknown;
-  try {
-    store = JSON.parse(text);
-  } catch {
-    return null;
+function offerOf(row: unknown): Offer | null {
+  if (!isRecord(row) || row.open !== true || typeof row.step !== 'string' || !STEP.test(row.step)) return null;
+  if (typeof row.key !== 'string' || typeof row.head !== 'string' || typeof row.at !== 'string') return null;
+  const pull = pullOf(row.key, row.head);
+  return pull && { ...pull, step: row.step, atMs: Date.parse(row.at) };
+}
+
+/** The id holds the head that the yes applies to. The time stays that of the tap, also after a carry. */
+function landYes(id: string, row: unknown): TapAnswer | null {
+  if (!isRecord(row) || typeof row.label !== 'string' || !isLandYes(row.label) || typeof row.tapAt !== 'string') return null;
+  const parts = id.split('\n');
+  if (parts.length !== 3 || parts[0] !== 'land') return null;
+  const pull = pullOf(parts[1], parts[2]);
+  const atMs = Date.parse(row.tapAt);
+  return pull && Number.isFinite(atMs) ? { ...pull, step: 'land', label: row.label, atMs } : null;
+}
+
+/** An unreadable time can keep an old answer from closing a row, but cannot date a Land question. */
+function landQuestions(offers: Offer[], nowMs: number): HomeLandAsk[] {
+  const newest = new Map<string, HomeLandAsk>();
+  for (const { step, repo, pr, head, atMs } of offers) {
+    if (step !== 'land' || !Number.isFinite(atMs) || nowMs - atMs > ANSWER_MAX_MS) continue;
+    const key = `${repo}#${pr}`;
+    const known = newest.get(key);
+    if (!known || atMs >= known.atMs) newest.set(key, { repo, pr, head, atMs });
   }
-  if (!isRecord(store) || store.version !== 1 || !isRecord(store.offers)) return null;
-  return Object.values(store.offers).map(offerOf).filter((offer): offer is Offer => offer !== null);
+  return [...newest.values()];
 }
 
 /** Was this question asked again after the answer? Then the answer is history, and the question waits. */
@@ -93,24 +108,54 @@ async function plainFile(path: string): Promise<number> {
   return info.size;
 }
 
-async function readStore(path: string): Promise<string | null> {
+type Store = { offers: Offer[]; yes: TapAnswer[] };
+
+async function readStore(path: string): Promise<Store | null> {
   try {
-    return (await plainFile(path)) > STORE_MAX_BYTES ? null : await readFile(path, 'utf8');
+    if ((await plainFile(path)) > STORE_MAX_BYTES) return null;
+    const text = await readFile(path, 'utf8');
+    if (Buffer.byteLength(text) > STORE_MAX_BYTES) return null;
+    const store: unknown = JSON.parse(text);
+    if (!isRecord(store) || store.version !== 1 || !isRecord(store.offers)) return null;
+    if (store.decisions !== undefined && !isRecord(store.decisions)) return null;
+    if (store.misses !== undefined && !isRecord(store.misses)) return null;
+    const offers = Object.values(store.offers).map(offerOf).filter((offer) => offer !== null);
+    const yes = Object.entries(store.decisions ?? {}).map(([id, row]) => landYes(id, row)).filter((tap) => tap !== null);
+    return { offers, yes };
   } catch {
     return null;
   }
 }
 
-/**
- * The answers that still count: the end of the log, without each answer whose question stands open again in the store. It throws when the log was not read.
- * `partial`: the store was not read, so nobody knows if a question was asked again. Then no answer counts, because each one could close a question that
- * waits. The log comes first: an offer that opens between the two reads counts.
- */
-export async function readAnswers({ log, store }: { log: string; store: string } = tapPaths()): Promise<{ rows: TapAnswer[]; partial: boolean }> {
-  const answers = await readTapLog(log);
-  const text = await readStore(store);
-  const offers = text === null ? null : openOffers(text);
-  return offers === null ? { rows: [], partial: true } : { rows: answers.filter((answer) => !askedAgain(answer, offers)), partial: false };
+/** A direct Land tap can stand in both files. A carry to another head is a separate answer. */
+function currentAnswers(log: TapAnswer[], { offers, yes }: Store): TapAnswer[] {
+  const key = ({ repo, pr, head, atMs }: TapAnswer): string => `${repo}#${pr}/${head}/${atMs}`;
+  const logged = new Set(log.filter(({ step }) => step === 'land').map(key));
+  const rows = [...log, ...yes.filter((answer) => !logged.has(key(answer)))];
+  return rows.filter((answer) => !askedAgain(answer, offers));
+}
+
+type TapPaths = { log: string; store: string };
+type Answers = { rows: TapAnswer[]; partial: boolean };
+
+/** Read the log first so an offer that opens between reads counts. A writer can hold the store for a moment. */
+export async function readTapSources({ log, store }: TapPaths = tapPaths(), nowMs = Date.now()): Promise<{ taps: Answers | null; landAsks: HomeLandAsk[] | null }> {
+  const answers = await readTapLog(log).catch(() => null);
+  let data = await readStore(store);
+  if (data === null) {
+    await wait(80);
+    data = await readStore(store);
+  }
+  // Without the store any answer could hide a question that was asked again.
+  if (data === null) return { taps: answers && { rows: [], partial: true }, landAsks: null };
+  return { taps: answers && { rows: currentAnswers(answers, data), partial: false }, landAsks: landQuestions(data.offers, nowMs) };
+}
+
+/** Keep the answers-only reader's failure on a missing log. No file name leaves this reader. */
+export async function readAnswers(paths: TapPaths = tapPaths()): Promise<Answers> {
+  const { taps } = await readTapSources(paths);
+  if (!taps) throw new Error('The tap log was not read');
+  return taps;
 }
 
 /**

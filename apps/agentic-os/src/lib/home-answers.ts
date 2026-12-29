@@ -1,30 +1,36 @@
-import type { HomePull, HomeRead, HomeSources, HomeTyped, TapAnswer } from './home-types';
+import type { HomeLandAsk, HomePull, HomeRead, HomeSources, HomeTyped, TapAnswer } from './home-types';
 
 /**
- * Which answers of Dave close a row of Home (card app-home-page). PURE: no file, no clock, no server.
- *
- * An answer closes a row only when it surely belongs to it: the same step, repo, number and full head. Without the feed or the log nobody knows, and the
- * row stays.
+ * Which questions still wait for Dave (card app-home-page). No file, no clock, no server.
+ * A Land question has its own head. The feed can still hold an earlier one.
  */
 
 const DAY_MS = 24 * 60 * 60_000;
+const FULL_HEAD = /^[0-9a-f]{40}$/i;
 /** The only two typed ids that an answer of Dave can close. The word is the step of the answer. */
 const TAP_ID = /^(land|review):([1-9]\d{0,6})$/;
 /** The store of the answers forgets an open offer after 7 days, so an older answer could hide a question that was asked again. */
-const ANSWER_MAX_MS = 7 * DAY_MS;
+export const ANSWER_MAX_MS = 7 * DAY_MS;
 /** The export of the feed reads its list first, and writes its time at the end of a run of 7 minutes at most (scripts/github/open-prs.mjs). */
 export const FEED_RUN_MS = 7 * 60_000;
 
 /** The rows of a read, and none when it failed. */
 export const valueOf = <T>(read: HomeRead<T[]>): T[] => (read.ok ? read.value : []);
 
-function answersOf({ taps, feedRepo }: HomeSources, step: string, pr: number): TapAnswer[] {
-  return valueOf(taps).filter((tap) => tap.step === step && tap.pr === pr && tap.repo.toLowerCase() === feedRepo.toLowerCase());
+/** The review pick and a carried approval keep the same start of the label as the Land dialog. */
+export const isLandYes = (label: string): boolean => /^Land (?:now|when READY)\b/.test(label);
+
+function answersOf({ taps, feedRepo }: HomeSources, step: string, pr: number, repo = feedRepo): TapAnswer[] {
+  return valueOf(taps).filter((tap) => tap.step === step && tap.pr === pr && tap.repo.toLowerCase() === repo.toLowerCase());
 }
 
-/** The answers to an open pull request at its present head. With no head in the feed there is none. */
-export const answersAtHead = (sources: HomeSources, step: string, { pr, head }: HomePull): TapAnswer[] =>
-  answersOf(sources, step, pr).filter((tap) => tap.head === head && sources.nowMs - tap.atMs <= ANSWER_MAX_MS);
+/** A missing or short head cannot identify an answer. */
+export function answersAtHead(sources: HomeSources, step: string, row: HomePull | HomeLandAsk): TapAnswer[] {
+  const head = row.head?.toLowerCase();
+  if (!head || !FULL_HEAD.test(head)) return [];
+  return answersOf(sources, step, row.pr, 'repo' in row ? row.repo : sources.feedRepo)
+    .filter((tap) => tap.head.toLowerCase() === head && sources.nowMs - tap.atMs <= ANSWER_MAX_MS);
+}
 
 /**
  * Has Dave answered this typed row? At the present head of the pull request, or, when a whole feed does not hold it any more, at any head: else the row
@@ -34,11 +40,90 @@ export const answersAtHead = (sources: HomeSources, step: string, { pr, head }: 
 export function isAnswered(row: HomeTyped, sources: HomeSources): boolean {
   const key = TAP_ID.exec(row.id);
   if (key === null || !sources.taps.ok || !sources.pulls.ok) return false;
-  const { value: pulls, atMs: feedMs, partial } = sources.pulls;
+  const { value: pulls, atMs: feedMs } = sources.pulls;
   const pull = pulls.find(({ pr }) => pr === Number(key[2]));
   if (pull) return answersAtHead(sources, key[1], pull).length > 0;
-  return !partial && answersOf(sources, key[1], Number(key[2])).some(({ atMs }) => atMs < feedMs - FEED_RUN_MS);
+  return sources.pullListWhole && answersOf(sources, key[1], Number(key[2])).some(({ atMs }) => atMs < feedMs - FEED_RUN_MS);
 }
 
-/** A ready pull request that waits for his Land answer at this head. */
-export const isMerge = (pull: HomePull, sources: HomeSources): boolean => pull.ready === true && !pull.draft && answersAtHead(sources, 'land', pull).length === 0;
+/** What Home says about the Land step of the pull requests. */
+export type LandRow = {
+  place: 'merge' | 'old';
+  /** Only the feed can say ready. */
+  words: 'ready' | 'asked';
+  repo: string; pr: number;
+  pull: HomePull | null;
+  /** Time of the question. Null when the store was not read. */
+  sinceMs: number | null;
+};
+
+type Counts = { asked: number; answered: number; unasked: number; passed: number };
+type LandTable = { rows: LandRow[]; counts: Counts; stuck: Set<number> };
+
+/** M0 comes first, even for another repo. A feed that may predate the question cannot disprove it. */
+function questionResult(sources: HomeSources, ask: HomeLandAsk, pull: HomePull | null): LandRow | 'checks' | null {
+  const { pulls, feedRepo, nowMs, pullListWhole } = sources;
+  const { repo, pr, atMs } = ask;
+  if (answersAtHead(sources, 'land', ask).some((tap) => tap.atMs >= atMs)) return null;
+  const row: LandRow = { repo, pr, pull, sinceMs: atMs, place: 'merge', words: 'asked' };
+  if (repo.toLowerCase() !== feedRepo.toLowerCase()) return nowMs - atMs > DAY_MS ? { ...row, place: 'old' } : row;
+  if (!pulls.ok || atMs >= pulls.atMs - FEED_RUN_MS) return row;
+  if (!pull) return pullListWhole ? null : row;
+  // A missing or abbreviated head proves neither a change of head nor readiness at this head.
+  if (!pull.head || !FULL_HEAD.test(pull.head)) return row;
+  if (pull.head.toLowerCase() !== ask.head.toLowerCase()) return null;
+  if (pull.ready === true && !pull.draft) return { ...row, words: 'ready' };
+  return pull.ready === null ? row : 'checks';
+}
+
+/** M8 and M9. A refusal is an answer, but no land is due. A newer tap replaces the earlier one. */
+function withoutQuestion(sources: HomeSources, pull: HomePull, table: LandTable): void {
+  const { pulls, landAsks, taps, feedRepo } = sources;
+  if (!pulls.ok || pull.ready !== true || pull.draft) return;
+  const answers = answersAtHead(sources, 'land', pull);
+  if (!landAsks.ok && answers.length === 0) {
+    // M12 falls back to the feed. The same pull request must not also count as passed.
+    table.rows.push({ repo: feedRepo, pr: pull.pr, pull, sinceMs: null, place: 'merge', words: 'ready' });
+    return;
+  }
+  const last = answers.reduce<TapAnswer | null>((a, b) => (!a || b.atMs >= a.atMs ? b : a), null);
+  const stuck = last && isLandYes(last.label) && last.atMs < pulls.atMs - FEED_RUN_MS;
+  if (stuck) table.stuck.add(pull.pr);
+  if (!landAsks.ok || landAsks.partial || !taps.ok || taps.partial) table.counts.passed += 1;
+  else if (stuck) table.counts.answered += 1;
+  else if (!last) table.counts.unasked += 1;
+}
+
+/** The items, section line and stalls share one result for each read of Home. */
+const tables = new WeakMap<HomeSources, LandTable>();
+
+function landTable(sources: HomeSources): LandTable {
+  const known = tables.get(sources);
+  if (known) return known;
+  const table: LandTable = { rows: [], counts: { asked: 0, answered: 0, unasked: 0, passed: 0 }, stuck: new Set() };
+  const remaining = new Map(valueOf(sources.pulls).map((pull) => [pull.pr, pull]));
+  for (const ask of valueOf(sources.landAsks)) {
+    const local = ask.repo.toLowerCase() === sources.feedRepo.toLowerCase();
+    const pull = local ? remaining.get(ask.pr) ?? null : null;
+    // Even a dead question has had its turn. M3 must not fall through to M9.
+    if (local) remaining.delete(ask.pr);
+    const result = questionResult(sources, ask, pull);
+    if (result === 'checks') table.counts.asked += 1;
+    else if (result) table.rows.push(result);
+  }
+  for (const pull of remaining.values()) withoutQuestion(sources, pull, table);
+  tables.set(sources, table);
+  return table;
+}
+
+export function landRows(sources: HomeSources): LandRow[] {
+  return landTable(sources).rows;
+}
+
+export function landCounts(sources: HomeSources): Counts {
+  return landTable(sources).counts;
+}
+
+export function isLandStuck(sources: HomeSources, pr: number): boolean {
+  return landTable(sources).stuck.has(pr);
+}

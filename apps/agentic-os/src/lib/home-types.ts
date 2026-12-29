@@ -154,7 +154,10 @@ export type HomePull = {
   branch: string | null;
 };
 
-/** An answer in the tap log: kind `tap`, a step, a repo, a pull request and the FULL head (40 hex, lower case). */
+/** The newest open Land question per repo and number, at most 7 days old. Repo and full head in lower case. */
+export type HomeLandAsk = { repo: string; pr: number; head: string; atMs: number };
+
+/** A tap from the log or a Land yes from the store. Each has the full head (40 hex, lower case). */
 export type TapAnswer = { step: string; repo: string; pr: number; head: string; label: string; atMs: number };
 
 /** A lane reminder that is due. */
@@ -183,7 +186,7 @@ export type HomeFacts = {
 
 export type HomeSources = {
   nowMs: number;
-  /** The repo of the feed in lower case ("owner/name"). An answer for another repo closes nothing. */
+  /** The repo of the feed in lower case ("owner/name"). An answer closes rows of its own repo only. */
   feedRepo: string;
   asks: HomeRead<HomeAsk[]>;
   dialogs: HomeRead<HomeDialog[]>;
@@ -193,6 +196,9 @@ export type HomeSources = {
   olderTyped: { day: string; rows: HomeTyped[] } | null;
   finish: HomeRead<HomeFinish[]>;
   pulls: HomeRead<HomePull[]>;
+  landAsks: HomeRead<HomeLandAsk[]>;
+  /** The list of the feed is fresh, not cut and has a time: a number that it does not hold is not open any more. */
+  pullListWhole: boolean;
   taps: HomeRead<TapAnswer[]>;
   reminders: HomeRead<HomeReminder[]>;
   stalls: HomeRead<HomeStall[]>;
