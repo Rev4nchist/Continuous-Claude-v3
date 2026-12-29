@@ -9,6 +9,7 @@ import type { HomeLandAsk, TapAnswer } from '../../lib/home-types';
 /**
  * Questions and answers about pull requests (card app-home-page). Read only. The writer is scripts/github/lib/decisions.mjs.
  * Each tap in the log is an answer. Only the store knows which questions were asked again, and which Land approvals came from a review or another head.
+ * An answer closes a row of Home, so a wrong one hides something that waits: a row counts only when every field is there in its exact form.
  *
  * No 'server-only' here, as in board-shared.ts: the pure specs import this file in plain Node.
  */
@@ -51,7 +52,7 @@ export function parseTapLog(text: string): { rows: TapAnswer[]; skipped: number 
 /** An open question of the store. `atMs` is not a number when its time cannot be read: then it counts as newer than any answer. */
 type Offer = Pick<TapAnswer, 'step' | 'repo' | 'pr' | 'head' | 'atMs'>;
 /** The key of a pull request in the store: `owner/name#12`, or `owner/name#12!pick:...`. A key of a branch names no pull request. */
-const PULL_KEY = /^([^#@]+)#([1-9]\d*)(?:!pick:[^\r\n]+)?$/;
+const PULL_KEY = /^([^#@]+)#([1-9]\d*)(?:!|$)/;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 function pullOf(key: string, head: string): Pick<Offer, 'repo' | 'pr' | 'head'> | null {
@@ -63,9 +64,9 @@ function pullOf(key: string, head: string): Pick<Offer, 'repo' | 'pr' | 'head'> 
 
 function offerOf(row: unknown): Offer | null {
   if (!isRecord(row) || row.open !== true || typeof row.step !== 'string' || !STEP.test(row.step)) return null;
-  if (typeof row.key !== 'string' || typeof row.head !== 'string' || typeof row.at !== 'string') return null;
+  if (typeof row.key !== 'string' || typeof row.head !== 'string') return null;
   const pull = pullOf(row.key, row.head);
-  return pull && { ...pull, step: row.step, atMs: Date.parse(row.at) };
+  return pull && { ...pull, step: row.step, atMs: typeof row.at === 'string' ? Date.parse(row.at) : Number.NaN };
 }
 
 /** The id holds the head that the yes applies to. The time stays that of the tap, also after a carry. */
@@ -118,7 +119,6 @@ async function readStore(path: string): Promise<Store | null> {
     const store: unknown = JSON.parse(text);
     if (!isRecord(store) || store.version !== 1 || !isRecord(store.offers)) return null;
     if (store.decisions !== undefined && !isRecord(store.decisions)) return null;
-    if (store.misses !== undefined && !isRecord(store.misses)) return null;
     const offers = Object.values(store.offers).map(offerOf).filter((offer) => offer !== null);
     const yes = Object.entries(store.decisions ?? {}).map(([id, row]) => landYes(id, row)).filter((tap) => tap !== null);
     return { offers, yes };

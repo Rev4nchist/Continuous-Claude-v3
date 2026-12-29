@@ -1,8 +1,10 @@
 import type { HomeLandAsk, HomePull, HomeRead, HomeSources, HomeTyped, TapAnswer } from './home-types';
 
 /**
- * Which questions still wait for Dave (card app-home-page). No file, no clock, no server.
- * A Land question has its own head. The feed can still hold an earlier one.
+ * Which questions still wait for Dave (card app-home-page). PURE: no file, no clock, no server.
+ *
+ * An answer closes a row only when it surely belongs to it: the same step, repo, number and full head. Without the feed or the log nobody knows, and the
+ * row stays. A Land question names its own head. The feed can still hold an earlier one.
  */
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -94,25 +96,20 @@ function withoutQuestion(sources: HomeSources, pull: HomePull, table: LandTable)
   else if (!last) table.counts.unasked += 1;
 }
 
-/** The items, section line and stalls share one result for each read of Home. */
-const tables = new WeakMap<HomeSources, LandTable>();
-
+/** The items, the section line and the stalls all ask this one table. A pull request stands in it one time: with its question, or without one. */
 function landTable(sources: HomeSources): LandTable {
-  const known = tables.get(sources);
-  if (known) return known;
   const table: LandTable = { rows: [], counts: { asked: 0, answered: 0, unasked: 0, passed: 0 }, stuck: new Set() };
   const remaining = new Map(valueOf(sources.pulls).map((pull) => [pull.pr, pull]));
   for (const ask of valueOf(sources.landAsks)) {
     const local = ask.repo.toLowerCase() === sources.feedRepo.toLowerCase();
     const pull = local ? remaining.get(ask.pr) ?? null : null;
-    // Even a dead question has had its turn. M3 must not fall through to M9.
-    if (local) remaining.delete(ask.pr);
     const result = questionResult(sources, ask, pull);
+    // A dead question is no question: for the new head nobody has asked yet.
+    if (local && result) remaining.delete(ask.pr);
     if (result === 'checks') table.counts.asked += 1;
     else if (result) table.rows.push(result);
   }
   for (const pull of remaining.values()) withoutQuestion(sources, pull, table);
-  tables.set(sources, table);
   return table;
 }
 
