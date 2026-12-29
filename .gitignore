@@ -217,8 +217,8 @@ opc/.python-version
 test-screenshots/
 presentations/
 
-# ai-report-card is version-controlled (pipeline + templates). Its build artifacts,
-# caches, logs, and snapshots are ignored via ai-report-card/.gitignore.
+# Output of a retired report tool that left the repo
+ai-report-card/
 
 # Orphan screenshot artifacts (one-off dashboard/landing-page review captures)
 review-*.png
@@ -264,9 +264,6 @@ x-article-*
 # Large local binaries / profilers (kept on disk, not in the repo)
 tools/PerfView.exe
 tools/*.exe
-
-# claude-for-sales packaged-skill build artifacts (SKILL.md is the source; zip is a repackage)
-docs/claude-for-sales/skills/**/*.zip
 
 # project-cards sweep + shared hub-page write locks (machine-local transient runtime state)
 scripts/project-cards/.sweep.lock

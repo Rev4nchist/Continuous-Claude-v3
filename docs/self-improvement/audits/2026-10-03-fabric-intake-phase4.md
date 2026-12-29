@@ -297,7 +297,7 @@ PASS, 2026-10-04 12:39 UTC, Dave present. Artifact: `.claude/cache/e2e/2026-10-0
 
 - Preflight first: `python docs/playground/deploy.py preflight` in CompanyBrain gave 8 of 8 PASS.
   Capacity Active, SKU F2. No running job. Throttle probe `SELECT 1` in 9.5 s.
-- A REST GET listed 1 DataAgent in kb-playground: `brain_agent` (82308491-6101-4190-8db1-fa5795f12848).
+- A REST GET listed 1 DataAgent in kb-playground: `brain_agent`.
 - One MCP question over streamable HTTP with `mcp==1.26.0`: initialize, tools/list, tools/call. The tool
   was `DataAgent_brain_agent`. The agent answered in 31.8 s, `isError` false, no 429 and no capacity error.
 - Token scope: a signed-in user token for `https://api.fabric.microsoft.com` works. The service principal

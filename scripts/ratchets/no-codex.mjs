@@ -52,7 +52,6 @@ const FROZEN_SPECS = [
   'docs/grok-integration/DESIGN-RESEARCH.md',
   'docs/architecture/system-visualization/state-of-rework/state-of-rework.html',
   'docs/architecture/system-visualization/state-of-rework/_maps/narrative.json',
-  'docs/claude-for-sales/research/sko-plan-artifact.html',
   'docs/fable-manual/redteam',
 ];
 

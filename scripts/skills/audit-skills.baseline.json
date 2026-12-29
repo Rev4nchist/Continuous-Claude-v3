@@ -428,10 +428,9 @@
      }
     },
     "G28": {
-     "count": 7,
+     "count": 5,
      "skills": {
       "databases": 1,
-      "iq360-event-audit": 2,
       "neonctl": 1,
       "shadcn-create": 2,
       "weekly-report": 1
