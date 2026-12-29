@@ -213,7 +213,7 @@ opc/.python-version
 .scratch/
 
 # Large or one-off artifacts (kept on disk, not in git)
-fourth-transformation/
+*-transformation/
 test-screenshots/
 presentations/
 
