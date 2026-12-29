@@ -110,6 +110,19 @@ describe('R2: done and next hold the last todo list and the tasks together', () 
     expect(lists([todos([['ship it', 'completed']]), ...create('a', '1', 'ship it')])).toEqual({ done: [], next: ['ship it'] });
   });
   const made1 = create('a', '1', 'write the fix');
+  /** A task list with a refusal as its answer. */
+  const refusedList = (name: string, input: unknown): string[] => [
+    use(name, input, 'no'),
+    line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'no', content: 'refused', is_error: true }] }, toolUseResult: 'Error: refused' }),
+  ];
+  it('R2j: a TodoWrite that was refused keeps the list before it', () => {
+    const refused = refusedList('TodoWrite', { todos: [{ content: 'ship it', status: 'completed' }] });
+    expect(lists([todos([['ship it', 'pending']]), ...refused])).toEqual({ done: [], next: ['ship it'] });
+  });
+  it('R2k: an update_plan that was refused keeps the list before it', () => {
+    const refused = refusedList('mcp__ccd_turn__update_plan', { items: [{ content: 'ship it', status: 'completed' }] });
+    expect(lists([todos([['ship it', 'pending']]), ...refused])).toEqual({ done: [], next: ['ship it'] });
+  });
   it('R2g: a TaskUpdate that was refused does not mark the task done', () => {
     const refused = update({ taskId: '1', status: 'completed' }, { error: true, result: 'Error: refused' });
     expect(lists([...made1, ...refused])).toEqual({ done: [], next: ['write the fix'] });
