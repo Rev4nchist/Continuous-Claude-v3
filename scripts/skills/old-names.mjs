@@ -4,10 +4,13 @@
  *
  *   node scripts/skills/old-names.mjs                    list file:line of each hit outside the waiting list. Exit 1 when there is one,
  *                                                        or when a waiting file has no hit any more (take it off the list then).
+ *                                                        Exit 2 when git gives no file list, or for a wrong argument: never a pass.
  *   node scripts/skills/old-names.mjs --key word <text>  print the hash of a new entry (word, pair, cased or trigger). Writes nothing.
+ *                                                        word and trigger take one word, pair and cased take two words with a space.
  *
  * How a text is read: runs of letters and digits, so "-", "_", "/", "@" and a line end all divide words. The two-letter escapes of JSON and code
- * (backslash n, r, t and u with four digits) count as a space, or the letter after the backslash would join the word.
+ * (backslash n, r, t and u with four digits) count as a space, or the letter after the backslash would join the word. The text is also read as it
+ * is written, because the same letter can start a folder name in a path.
  *   words     one word, any case.
  *   pairs     two words side by side, any case.
  *   cased     two words side by side, in this exact case. One old name is also a plain English word: only its capital form after some words counts.
@@ -23,7 +26,11 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const ROOT = resolve(HERE, '..', '..');
 export const LIST_FILE = join(HERE, 'old-names.json');
-const KINDS = ['word', 'pair', 'cased', 'trigger'];
+const WORDS_OF = { word: 1, pair: 2, cased: 2, trigger: 1 };
+const USAGE = `usage: node scripts/skills/old-names.mjs [--help | --key <${Object.keys(WORDS_OF).join('|')}> <text>]
+  no argument  list each old name outside the waiting list
+  --key        print the hash of a new entry: one word, or two words with a space for pair and cased`;
+const ESCAPES = /\\(?:[nrt]|u[0-9a-fA-F]{4})/g;
 const BINARY_HEAD = 8000;
 
 /** The hash of one entry. `kind` is part of it, so a word and a trigger with the same text differ. */
@@ -46,10 +53,9 @@ export function matcher(list) {
     if (rank === undefined) seen.set(word, (rank = has('word', word) ? 2 : has('trigger', word) ? 1 : 0));
     return rank;
   };
-  return (text) => {
-    const clean = text.replace(/\\(?:[nrt]|u[0-9a-fA-F]{4})/g, (m) => ' '.repeat(m.length));
-    const tokens = [...clean.matchAll(/[A-Za-z0-9]+/g)];
-    const lines = [];
+  // hits: the end of the word in the text -> its line. An escape is replaced by spaces of the same length, so both readings share the places.
+  const readInto = (hits, text) => {
+    const tokens = [...text.matchAll(/[A-Za-z0-9]+/g)];
     let line = 1;
     let from = 0;
     tokens.forEach((token, i) => {
@@ -57,16 +63,22 @@ export function matcher(list) {
       const rank = rankOf(word);
       if (rank === 0) return;
       if (rank === 1 && !pairHit(tokens[i - 1]?.[0], word) && !pairHit(word, tokens[i + 1]?.[0])) return;
-      line += clean.slice(from, token.index).split('\n').length - 1;
+      line += text.slice(from, token.index).split('\n').length - 1;
       from = token.index;
-      lines.push(line);
+      hits.set(token.index + word.length, line);
     });
-    return lines;
+  };
+  return (text) => {
+    const hits = new Map();
+    const spaced = text.replace(ESCAPES, (m) => ' '.repeat(m.length));
+    readInto(hits, text);
+    if (spaced !== text) readInto(hits, spaced);
+    return [...hits].sort((x, y) => x[0] - y[0]).map(([, line]) => line);
   };
 }
 
 /** The tracked files of a checkout. A git failure throws: a scan of nothing must never pass. */
-export const trackedFiles = (root = ROOT) => execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 }).split('\0').filter(Boolean);
+export const trackedFiles = (root = ROOT) => execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }).split('\0').filter(Boolean);
 
 /** The text of a file, '' for a binary file, a submodule folder or a file that a commit in work removed. Any other read error throws. */
 function textOf(file) {
@@ -97,18 +109,33 @@ export function problemsOf({ hits }, waits) {
   return { found, done };
 }
 
+function refuse(text) {
+  console.error(`old-names: ${text}`);
+  return 2;
+}
+
+/** A text that the scan would read as other words gives a hash that never matches, so it is refused. */
+function printKey(kind, words) {
+  const text = words.join(' ');
+  const tokens = text.match(/[A-Za-z0-9]+/g) ?? [];
+  if (!Object.hasOwn(WORDS_OF, kind ?? '') || tokens.length !== WORDS_OF[kind] || tokens.join(' ') !== text) return refuse(USAGE);
+  console.log(keyOf(kind, text));
+  return 0;
+}
+
 function main(argv) {
-  if (argv[0] === '--key') {
-    const [, kind, ...words] = argv;
-    if (!KINDS.includes(kind) || words.length === 0) {
-      console.error(`old-names: usage: --key <${KINDS.join('|')}> <text>`);
-      return 2;
-    }
-    console.log(keyOf(kind, words.join(' ')));
+  if (argv[0] === '--help') {
+    console.log(USAGE);
     return 0;
   }
+  if (argv[0] === '--key') return printKey(argv[1], argv.slice(2));
+  if (argv.length > 0) return refuse(USAGE);
+  let files;
+  try { files = trackedFiles(); } catch (err) {
+    return refuse(`git gave no file list: ${String(err.stderr || err.message).trim().split('\n')[0]}`);
+  }
   const list = readList();
-  const scan = scanTree({ list });
+  const scan = scanTree({ files, list });
   const { found, done } = problemsOf(scan, list.waits);
   console.log(`old-names: ${scan.scanned} files read, ${found.length} with an old name, ${Object.keys(list.waits).length} on the waiting list`);
   for (const row of found) console.log(`  ${row}`);
