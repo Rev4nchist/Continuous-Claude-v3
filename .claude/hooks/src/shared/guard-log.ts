@@ -197,7 +197,7 @@ const PATH_MASKS: Array<[RegExp, string]> = [
  * cannot leak its head. A standalone UUID path segment is kept, because a replay needs it.
  * A 32+ character hex or alphanumeric segment, such as a git SHA, is masked. Pure.
  */
-function maskedPath(value: unknown, max = PATH_CHARS): string | undefined {
+export function maskedPath(value: unknown, max = PATH_CHARS): string | undefined {
   if (typeof value !== 'string' || !value) return undefined;
   const kept: string[] = [];
   const shielded = boundedForMask(value).replace(UUID_SEGMENT,(_m, sep: string, uuid: string) => {

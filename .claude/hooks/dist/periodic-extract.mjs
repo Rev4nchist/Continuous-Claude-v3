@@ -5810,6 +5810,7 @@ init_guard_log();
 var STOP_MS = 10 * 60 * 1e3;
 var HARD_MS = 30 * 60 * 1e3;
 var CYCLE_FRESH_MS = 15 * 60 * 1e3;
+var PASSED_MS = 2 * 60 * 60 * 1e3;
 var BEFORE_STOP_MS = 10 * 60 * 1e3;
 var CYCLE_PHASES = /* @__PURE__ */ new Set(["handoff", "ready", "compacting", "resuming"]);
 var TOKEN_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
