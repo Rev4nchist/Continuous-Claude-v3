@@ -72,11 +72,15 @@ export function groupRows({ items }: HomeGroup): GroupRows {
   return { open, rest: items.filter((item) => !open.includes(item)) };
 }
 
-/** " at 11:00" when the group is empty or every row comes from a feed that is not of now. The other groups are read at the time of the list. */
+/**
+ * " at 11:00" when the group is empty or every row comes from a feed that is not of now. The other groups are read at the time of the list. A row holds the
+ * time of the feed itself: `last_ok` can be the last good read of the Land questions.
+ */
 function feedTime({ key, state, last_ok, items }: HomeGroup, readAt: string): string {
   const fromFeed = items.every(({ source }) => source === 'Pull requests');
-  const old = key === 'merge' && state !== 'failed' && fromFeed && (passed(last_ok, readAt) ?? 0) > DATA_NOW_MS;
-  return old ? ` at ${timeOf(last_ok, readAt)}` : '';
+  const at = items[0]?.source_at ?? last_ok;
+  const old = key === 'merge' && state !== 'failed' && fromFeed && (passed(at, readAt) ?? 0) > DATA_NOW_MS;
+  return old ? ` at ${timeOf(at, readAt)}` : '';
 }
 
 /** The number of the rows behind a line, with the word that is true for every one of them. */

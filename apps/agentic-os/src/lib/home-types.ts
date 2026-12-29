@@ -199,6 +199,8 @@ export type HomeSources = {
   landAsks: HomeRead<HomeLandAsk[]>;
   /** The list of the feed is fresh, not cut and has a time: a number that it does not hold is not open any more. */
   pullListWhole: boolean;
+  /** `pulls.atMs` is the time of the feed. False: the feed gave no time, or one in the future, and `atMs` is only the time of the read. */
+  pullTimeKnown: boolean;
   taps: HomeRead<TapAnswer[]>;
   reminders: HomeRead<HomeReminder[]>;
   stalls: HomeRead<HomeStall[]>;

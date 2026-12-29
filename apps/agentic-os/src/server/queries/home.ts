@@ -2,6 +2,7 @@ import 'server-only';
 
 import { join } from 'node:path';
 
+import { CLOCK_SKEW_MS } from '@/lib/home-answers';
 import { buildHome } from '@/lib/home-items';
 import { createReadMemory } from '@/lib/home-reads';
 import { notSeen, sessionWaits, toAsks, toDialogs, weekOf } from '@/lib/home-sessions';
@@ -116,23 +117,26 @@ function landedToday({ landed }: OpenPrFeed, nowMs: number): number | null {
 }
 
 /**
- * A missing number proves a pull request closed only on a whole list. Unknown checks on another row do not cut the list.
+ * A missing number proves a pull request closed only on a whole list. Unknown checks on another row do not cut the list. A feed with no time, or with one in
+ * the future, is neither older nor newer than a question.
  *
  * The rows of an old feed still show, as "read in part": a pull request that waits must not vanish. Its number does not: "none open" from an old file is no
  * fact, so the line says since when it is not checked.
  */
-function pullReads(read: Settled<Awaited<ReturnType<typeof readHomePulls>>>, nowMs: number): Pick<HomeSources, 'pulls' | 'pullListWhole'> & { fact: HomeFacts['pulls'] } {
+function pullReads(read: Settled<Awaited<ReturnType<typeof readHomePulls>>>, nowMs: number): Pick<HomeSources, 'pulls' | 'pullListWhole' | 'pullTimeKnown'> & { fact: HomeFacts['pulls'] } {
   if (!read.ok || read.value.feed.status !== 'ok') {
-    return { pulls: readOf('pulls', nowMs, null, errorOf(read)), pullListWhole: false, fact: readOf('open pulls', nowMs, null, errorOf(read)) };
+    return { pulls: readOf('pulls', nowMs, null, errorOf(read)), pullListWhole: false, pullTimeKnown: false, fact: readOf('open pulls', nowMs, null, errorOf(read)) };
   }
   const { feed, pulls } = read.value;
   const madeMs = feed.exportedAt === null ? null : Date.parse(feed.exportedAt);
   const fresh = prFeedFresh(feed, nowMs, STALE_MINUTES * 60_000);
-  const cut = prFeedPartial(feed) !== null || madeMs === null;
+  const pullTimeKnown = madeMs !== null && madeMs <= nowMs + CLOCK_SKEW_MS;
+  const atMs = pullTimeKnown ? madeMs : nowMs;
+  const cut = prFeedPartial(feed) !== null || !pullTimeKnown;
   return {
-    pullListWhole: fresh && !cut,
-    pulls: readOf('pulls', nowMs, { value: pulls, partial: !fresh || cut || pulls.some(({ draft, ready }) => !draft && ready === null), atMs: madeMs ?? nowMs }),
-    fact: readOf('open pulls', nowMs, fresh ? { value: { open: pulls.length, landedToday: landedToday(feed, nowMs) }, partial: cut, atMs: madeMs ?? nowMs } : null, { madeMs }),
+    pullListWhole: fresh && !cut, pullTimeKnown,
+    pulls: readOf('pulls', nowMs, { value: pulls, partial: !fresh || cut || pulls.some(({ draft, ready }) => !draft && ready === null), atMs }),
+    fact: readOf('open pulls', nowMs, fresh ? { value: { open: pulls.length, landedToday: landedToday(feed, nowMs) }, partial: cut, atMs } : null, { madeMs }),
   };
 }
 
@@ -192,7 +196,7 @@ async function readHomeSources(nowMs: number): Promise<HomeSources> {
     active, files, fleet, settle(files.then((f) => readReaders(f.ok ? f.value : null, nowMs))), readBoardParts(), settle(readHomePulls()),
     settle(readTapSources(undefined, nowMs)), settle(readHomeLists()), readProjects(nowMs),
   ]);
-  const { taps, landAsks } = answers.ok ? answers.value : { taps: null, landAsks: null };
+  const { taps, landAsks, error: tapError } = answers.ok ? answers.value : { taps: null, landAsks: null, error: answers.error };
   const { asks, dialogs, sessions, spend, silent } = await sessionReads(activeRead, filesRead, fleetRead, nowMs);
   const lanes = laneReads(board.lanes, nowMs);
   const pull = pullReads(pulls, nowMs);
@@ -201,9 +205,9 @@ async function readHomeSources(nowMs: number): Promise<HomeSources> {
     stalls: readOf<HomeStall[]>('stalls', nowMs, null, readers), clock: readOf<never[]>('clock', nowMs, null, readers), seat: readOf<never>('seat', nowMs, null, readers),
   };
   return {
-    nowMs, feedRepo: FEED_REPO, asks, dialogs, laneAsks: lanes.laneAsks, ...listReads(lists, nowMs), pulls: pull.pulls, pullListWhole: pull.pullListWhole,
-    landAsks: readOf('landAsks', nowMs, landAsks && { value: landAsks }, errorOf(answers)),
-    taps: readOf('taps', nowMs, taps && { value: taps.rows, partial: taps.partial }, errorOf(answers)),
+    nowMs, feedRepo: FEED_REPO, asks, dialogs, laneAsks: lanes.laneAsks, ...listReads(lists, nowMs), pulls: pull.pulls, pullListWhole: pull.pullListWhole, pullTimeKnown: pull.pullTimeKnown,
+    landAsks: readOf('landAsks', nowMs, landAsks && { value: landAsks.rows, partial: landAsks.partial }, errorOf(answers)),
+    taps: readOf('taps', nowMs, taps && { value: taps.rows, partial: taps.partial }, { error: tapError }),
     reminders: readOf('reminders', nowMs, board.reminders.ok ? { value: board.reminders.value.rows, partial: board.reminders.value.partial } : null, errorOf(board.reminders)),
     stalls: cockpit.stalls, silent,
     facts: { lanes: lanes.fact, sessions, pulls: pull.fact, seat: cockpit.seat, projects, spend, clock: cockpit.clock },

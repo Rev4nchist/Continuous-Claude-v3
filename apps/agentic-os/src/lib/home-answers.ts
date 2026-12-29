@@ -15,6 +15,8 @@ const TAP_ID = /^(land|review):([1-9]\d{0,6})$/;
 export const ANSWER_MAX_MS = 7 * DAY_MS;
 /** The export of the feed reads its list first, and writes its time at the end of a run of 7 minutes at most (scripts/github/open-prs.mjs). */
 export const FEED_RUN_MS = 7 * 60_000;
+/** Two clocks can differ by some minutes (reader-sources.ts has the same limit). A time that is later than this proves nothing. */
+export const CLOCK_SKEW_MS = 5 * 60_000;
 
 /** The rows of a read, and none when it failed. */
 export const valueOf = <T>(read: HomeRead<T[]>): T[] => (read.ok ? read.value : []);
@@ -34,18 +36,34 @@ export function answersAtHead(sources: HomeSources, step: string, row: HomePull 
     .filter((tap) => tap.head.toLowerCase() === head && sources.nowMs - tap.atMs <= ANSWER_MAX_MS);
 }
 
+/** When the export read its list, at the earliest. Null: no feed, or one with no usable time. Then nothing is surely older than the feed. */
+const listMs = ({ pulls, pullTimeKnown }: HomeSources): number | null => (pulls.ok && pullTimeKnown ? pulls.atMs - FEED_RUN_MS : null);
+
+/** M0. The log is read before the store, so an offer can still stand open there for a moment after the tap. */
+const isQuestionAnswered = (sources: HomeSources, ask: HomeLandAsk): boolean => answersAtHead(sources, 'land', ask).some(({ atMs }) => atMs >= ask.atMs);
+
+/** Surely no Land question of this repo waits for this number. A read in part proves nothing. */
+const noLandQuestion = (sources: HomeSources, pr: number): boolean => sources.landAsks.ok && !sources.landAsks.partial
+  && !sources.landAsks.value.some((ask) => ask.pr === pr && ask.repo.toLowerCase() === sources.feedRepo.toLowerCase() && !isQuestionAnswered(sources, ask));
+
 /**
- * Has Dave answered this typed row? At the present head of the pull request, or, when a whole feed does not hold it any more, at any head: else the row
- * would come back after the land. There only an answer from before the feed counts: a pull request that was opened after the export is not in it yet.
- * Every label is an answer. Without the feed or the log nobody knows, and the row stays.
+ * Has Dave answered this typed row? Every label is an answer. Without the feed or the log nobody knows, and the row stays. Three ways:
+ * - at the head that the feed holds;
+ * - a Land answer that is newer than the feed, at any head, when no Land question waits: the feed does not know the head of the question yet;
+ * - at any head from before a whole feed that does not hold the number: else the row would come back after the land. A newer answer does not count there,
+ *   because a pull request that was opened after the export is not in it yet.
  */
 export function isAnswered(row: HomeTyped, sources: HomeSources): boolean {
   const key = TAP_ID.exec(row.id);
   if (key === null || !sources.taps.ok || !sources.pulls.ok) return false;
-  const { value: pulls, atMs: feedMs } = sources.pulls;
-  const pull = pulls.find(({ pr }) => pr === Number(key[2]));
-  if (pull) return answersAtHead(sources, key[1], pull).length > 0;
-  return sources.pullListWhole && answersOf(sources, key[1], Number(key[2])).some(({ atMs }) => atMs < feedMs - FEED_RUN_MS);
+  const [step, pr] = [key[1], Number(key[2])];
+  const pull = sources.pulls.value.find((one) => one.pr === pr);
+  if (pull && answersAtHead(sources, step, pull).length > 0) return true;
+  const feedMs = listMs(sources);
+  if (feedMs === null) return false;
+  const answers = answersOf(sources, step, pr);
+  if (step === 'land' && noLandQuestion(sources, pr) && answers.some(({ atMs }) => atMs >= feedMs)) return true;
+  return !pull && sources.pullListWhole && answers.some(({ atMs }) => atMs < feedMs);
 }
 
 /** What Home says about the Land step of the pull requests. */
@@ -64,12 +82,13 @@ type LandTable = { rows: LandRow[]; counts: Counts; stuck: Set<number> };
 
 /** M0 comes first, even for another repo. A feed that may predate the question cannot disprove it. */
 function questionResult(sources: HomeSources, ask: HomeLandAsk, pull: HomePull | null): LandRow | 'checks' | null {
-  const { pulls, feedRepo, nowMs, pullListWhole } = sources;
+  const { feedRepo, nowMs, pullListWhole } = sources;
   const { repo, pr, atMs } = ask;
-  if (answersAtHead(sources, 'land', ask).some((tap) => tap.atMs >= atMs)) return null;
+  const feedMs = listMs(sources);
+  if (isQuestionAnswered(sources, ask)) return null;
   const row: LandRow = { repo, pr, pull, sinceMs: atMs, place: 'merge', words: 'asked' };
   if (repo.toLowerCase() !== feedRepo.toLowerCase()) return nowMs - atMs > DAY_MS ? { ...row, place: 'old' } : row;
-  if (!pulls.ok || atMs >= pulls.atMs - FEED_RUN_MS) return row;
+  if (feedMs === null || atMs >= feedMs) return row;
   if (!pull) return pullListWhole ? null : row;
   // A missing or abbreviated head proves neither a change of head nor readiness at this head.
   if (!pull.head || !FULL_HEAD.test(pull.head)) return row;
@@ -88,12 +107,15 @@ function withoutQuestion(sources: HomeSources, pull: HomePull, table: LandTable)
     table.rows.push({ repo: feedRepo, pr: pull.pr, pull, sinceMs: null, place: 'merge', words: 'ready' });
     return;
   }
+  const feedMs = listMs(sources);
   const last = answers.reduce<TapAnswer | null>((a, b) => (!a || b.atMs >= a.atMs ? b : a), null);
-  const stuck = last && isLandYes(last.label) && last.atMs < pulls.atMs - FEED_RUN_MS;
+  const stuck = last !== null && isLandYes(last.label) && feedMs !== null && last.atMs < feedMs;
+  // An answer that is not surely older than the feed can belong to a head that the feed does not know: then somebody did ask.
+  const answeredSince = answersOf(sources, 'land', pull.pr).some(({ atMs }) => feedMs === null || atMs >= feedMs);
   if (stuck) table.stuck.add(pull.pr);
   if (!landAsks.ok || landAsks.partial || !taps.ok || taps.partial) table.counts.passed += 1;
   else if (stuck) table.counts.answered += 1;
-  else if (!last) table.counts.unasked += 1;
+  else if (!last && !answeredSince) table.counts.unasked += 1;
 }
 
 /** The items, the section line and the stalls all ask this one table. A pull request stands in it one time: with its question, or without one. */

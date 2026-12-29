@@ -169,19 +169,21 @@ function pullAndTypedRows(sources: HomeSources, marks: HomeLaneAsk[], make: Make
   };
   return [
     ...lanes,
-    ...lands.map((row) => (local(row) ? mergeRow(row, about(open, row), about(older, row).map(oldNote), make) : otherRepoRow(row, make))),
+    ...lands.map((row) => (local(row) ? mergeRow(row, about(open, row), about(older, row).map(oldNote), make) : otherRepoRow(row, feedRepo, make))),
     ...open.filter(waits).map((row) => typedRow(row, nowMs, make)),
     ...older.filter(waits).map((row) => olderRow(row, day, make)),
   ];
 }
 
-/** Home knows neither a board nor a page to open for another repo. Only its name goes out. */
-function otherRepoRow({ repo, pr, place, sinceMs }: LandRow, make: Maker): Row {
-  const name = make.write(repo.slice(repo.lastIndexOf('/') + 1));
+const shortName = (repo: string): string => repo.slice(repo.lastIndexOf('/') + 1).toLowerCase();
+
+/** Home knows neither a board nor a page to open for another repo. Only its name goes out, with each number in it asked as the number of a pull request. */
+function otherRepoRow({ repo, pr, place, sinceMs }: LandRow, feedRepo: string, make: Maker): Row {
+  const name = make.write(shortName(repo)).replace(/\d+/g, make.numberOf);
   const number = make.numberOf(pr);
   return make.row({
     ...make.idOf('land', [name, number], '/'), kind: place, section: 'pulls', source: 'landAsks', sinceMs, hidden: true,
-    text: `${name}, pull request ${number}: the Land question is open`,
+    text: `${name}${shortName(repo) === shortName(feedRepo) ? ' (another owner)' : ''}, pull request ${number}: the Land question is open`,
   });
 }
 
