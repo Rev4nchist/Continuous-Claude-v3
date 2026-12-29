@@ -502,7 +502,8 @@ const LONG_WORD = item('merge', 'pulls', 'land:990009', `Card ${'x'.repeat(140)}
 const WIDE = withGroups(SAMPLES.busy, [group('merge', [LONG_WORD, ...SAMPLES.busy.groups[1].items])]);
 
 test('12 no sideways scroll, targets of 44 px, and the question on the first screen of the phone', async ({ page }, testInfo) => {
-  // Breaks when a long word or a long line pushes the page, when a row or a link is lower than 44 px, or when more space stands above the first group.
+  // Breaks when a long word or a long line pushes the page, when a row or a link is lower than 44 px, when more space stands above the first group, or when an open item
+  // closes while the window gets wider or smaller than 960 px.
   test.skip(testInfo.project.name === 'phone', 'this test sets its own widths: one project is enough');
   const check = async (what: string): Promise<void> => {
     for (const width of [360, 390, 768, 1280]) {
@@ -519,8 +520,11 @@ test('12 no sideways scroll, targets of 44 px, and the question on the first scr
   await itemRow(page, LONG_WORD.id).click();
   await expect(page.getByTestId('home-item')).toBeVisible();
   await check('an item is open');
+  // From 960 px up the sheet of the phone is a panel. The item that he reads stays open on both sides of that width.
+  await expect(page.getByTestId('home-item')).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByTestId('home-item')).toBeVisible();
   await openHome(page, SAMPLES.now);
   await expect(page.getByTestId('home-question')).toBeInViewport({ ratio: 1 });
   await expect(page.getByTestId('home-group').first()).toBeInViewport({ ratio: 1 });
