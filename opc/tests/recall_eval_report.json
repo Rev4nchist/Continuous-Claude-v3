@@ -1422,12 +1422,12 @@
       "verdict": "shuffled_no_change"
     },
     {
-      "query": "fourth salesforce middleware chain order",
+      "query": "salesforce middleware chain order",
       "relevant_id": "6a172c1b-68c6-40ae-918b-887279f4b524",
       "type": "CODEBASE_PATTERN",
       "scope": "GLOBAL",
       "confidence": "high",
-      "notes": "fourth-salesforce-mcp Phase 5 6-layer FastMCP governance middleware chain",
+      "notes": "crm-mcp Phase 5 6-layer FastMCP governance middleware chain",
       "baseline": {
         "top_k_ids": [
           "6a172c1b-68c6-40ae-918b-887279f4b524",

@@ -182,7 +182,7 @@ foreach ($r in $cfg.routes) {
     #
     # The distinction comes from the route's own `note`, i.e. from stated INTENT,
     # not from guessing. An unnoted missing prefix is still a finding -- that is
-    # how the stale Projects/fourth-connect route was caught and removed.
+    # how one stale project route was caught and removed.
     if ($r.note -match '(?i)reserved') {
       $row.actualEmail = '(reserved - not yet created)'
     } else {

@@ -50,12 +50,12 @@ $ErrorActionPreference = 'Stop'
 
   There is no choice here: a repo whose remote is Rev4nchist/foo can only be
   operated on by Rev4nchist. Authenticating as the company account would 404,
-  and a lot of Fourth work currently lives in the personal namespace -- so a
+  and a lot of company work currently lives in the personal namespace -- so a
   topic-based rule would break exactly the repos it was meant to help.
 
   Routes decide COMMIT IDENTITY (see apply-commit-identity.ps1). They are used
   here only as the fallback for a directory with no remote yet, e.g. the
-  reserved Projects/fourth/ root, where the owner cannot be read.
+  reserved work root under Projects, where the owner cannot be read.
 
   The resolution itself lives in accounts-lib.ps1, shared with git-for.ps1.
 #>

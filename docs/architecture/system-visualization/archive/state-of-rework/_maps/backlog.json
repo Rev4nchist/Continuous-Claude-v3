@@ -68,7 +68,7 @@
       "title": "Ghost skill-registration cleanup (28 dead entries in skill-rules.json)",
       "sev": "S1",
       "leverage": "quick-win — stops activation hook injecting for nonexistent skills on every matching prompt",
-      "action": "Remove 26 arscontexta-* (removed plugin) + 2 archived-skill registrations from skill-rules.json. Also fix railway-cli/neonctl top-level non-schema registrations (D7b-02) and dead iq360-events/tldr-search pointer (D7b-07/D8c-06). Verify every remaining key resolves to a real .claude/skills/<name>/ dir.",
+      "action": "Remove 26 arscontexta-* (removed plugin) + 2 archived-skill registrations from skill-rules.json. Also fix railway-cli/neonctl top-level non-schema registrations (D7b-02) and dead event-queries/tldr-search pointer (D7b-07/D8c-06). Verify every remaining key resolves to a real .claude/skills/<name>/ dir.",
       "finding_ids": ["D7b-01", "D7b-02", "D7b-07", "D8c-06"]
     },
     {
@@ -193,7 +193,7 @@
       "id": "SG-03",
       "title": "Elegance/pruning program: collapse duplication clusters, prune dead periphery",
       "finding_ids": ["D7d-03", "D7d-04", "D7b-03", "D7b-05", "D8c-01", "D8c-04", "D8c-05", "D7c-04", "D2F-04", "D2F-07"],
-      "why": "Elegance verdict: clean spine wrapped in dead/mis-wired periphery. Execute consolidation of named duplication clusters: sync paths (6->2), Python script-tree triplication (delete .claude/scripts/core mirror), Fourth presentation skills (~46MB->one shared asset dir), skill-lifecycle meta-skills (6->skill-forge+vet+find), testing-skill cluster (6, fix name/dir mismatch). Prune dead periphery via deletions backlog. Reconcile stale doc surfaces (code-intel/search-router/tldr-code SKILLs pre-Phase-C; workflow chains naming nonexistent skills; agent-skill-map drift). Goal: expose the elegant core by removing inert machinery."
+      "why": "Elegance verdict: clean spine wrapped in dead/mis-wired periphery. Execute consolidation of named duplication clusters: sync paths (6->2), Python script-tree triplication (delete .claude/scripts/core mirror), Brand deck skills (~46MB->one shared asset dir), skill-lifecycle meta-skills (6->skill-forge+vet+find), testing-skill cluster (6, fix name/dir mismatch). Prune dead periphery via deletions backlog. Reconcile stale doc surfaces (code-intel/search-router/tldr-code SKILLs pre-Phase-C; workflow chains naming nonexistent skills; agent-skill-map drift). Goal: expose the elegant core by removing inert machinery."
     },
     {
       "id": "SG-04",
@@ -282,9 +282,9 @@
     },
     {
       "id": "DEL-12",
-      "target": "14 zero-reference skills + Fourth presentation-builder redundancy (~46MB) + 4 memory rule-stubs loaded every session",
-      "why": "14 skills with zero refs anywhere and no skill-rules.json registration (6 confirmed-stale: task-master-workflow, meeting-brief-generator, tdd-migrate, extract-v2, implement_plan_micro, date-logic-management). Fourth presentation-builder's ~22.8MB is functionally covered by the registered fourth-presentation-suite; bit-identical 6.2MB PDF across 2 skills; 5.6MB self-zip. 4 memory rule-stubs (agent-memory-recall, dynamic-recall, memory-usage-guidelines, proactive-learning) are pure 'consolidated into memory skill' pointers yet load verbatim into every session's system prompt — confirmed empirically in review agent's loaded prompt.",
-      "quarantine": "Per-skill: re-run reference grep, then archive to _archived/ one cycle before git rm. For 4 rule-stubs: delete after confirming memory SKILL covers content (stubs' own text confirms this) — pure context-weight wins. For Fourth: dedupe shared 6.2MB PDF + drop 5.6MB self-zip rather than deleting whole skills (SG-03 consolidation). Batch ONLY after per-item static_ref_check passes.",
+      "target": "14 zero-reference skills + brand-deck-builder redundancy (~46MB) + 4 memory rule-stubs loaded every session",
+      "why": "14 skills with zero refs anywhere and no skill-rules.json registration (6 confirmed-stale: task-master-workflow, meeting-brief-generator, tdd-migrate, extract-v2, implement_plan_micro, date-logic-management). brand-deck-builder's ~22.8MB is functionally covered by the registered brand-deck-suite; bit-identical 6.2MB PDF across 2 skills; 5.6MB self-zip. 4 memory rule-stubs (agent-memory-recall, dynamic-recall, memory-usage-guidelines, proactive-learning) are pure 'consolidated into memory skill' pointers yet load verbatim into every session's system prompt — confirmed empirically in review agent's loaded prompt.",
+      "quarantine": "Per-skill: re-run reference grep, then archive to _archived/ one cycle before git rm. For 4 rule-stubs: delete after confirming memory SKILL covers content (stubs' own text confirms this) — pure context-weight wins. For the brand decks: dedupe shared 6.2MB PDF + drop 5.6MB self-zip rather than deleting whole skills (SG-03 consolidation). Batch ONLY after per-item static_ref_check passes.",
       "finding_ids": ["D7b-04", "D7b-03", "D7c-03"]
     }
   ],

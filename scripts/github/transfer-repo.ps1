@@ -148,14 +148,14 @@ else           { Write-Host "  [ok] $TargetOrg/$targetName is free" }
 #
 #     Attempt 1, initiated as the PERSONAL account (it owns the repo, so it was
 #     the obvious choice):
-#       422 "You don't have the permission to create public repositories on fourth"
+#       422 "You don't have the permission to create public repositories on <org>"
 #     That names visibility, so the apparent fix was to flip the repo private.
 #     Flipping it changed the message and nothing else:
-#       422 "You don't have the permission to create private repositories on fourth"
+#       422 "You don't have the permission to create private repositories on <org>"
 #
 #     Visibility was never the issue. A transfer is a repo CREATION in the target
 #     org, authorized against the INITIATING account -- and the personal account
-#     is not a member of the org at all (GET /orgs/fourth/members/Rev4nchist ->
+#     is not a member of the org at all (GET /orgs/<org>/members/Rev4nchist ->
 #     404). GitHub reported whichever visibility was asked for, which is what
 #     made the first message so convincingly wrong.
 #

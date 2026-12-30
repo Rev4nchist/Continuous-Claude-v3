@@ -73,9 +73,9 @@ Describe 'prune backup gate' {
             $commands = Join-Path $claude 'commands'
             New-Item -ItemType Directory -Path $commands -Force | Out-Null
             Set-Content -LiteralPath (Join-Path $commands 'chats.md') -Value 'stale' -Encoding utf8
-            $fourth = Join-Path $claude 'skills/fourth-brand'
-            New-Item -ItemType Directory -Path $fourth -Force | Out-Null
-            Set-Content -LiteralPath (Join-Path $fourth 'SKILL.md') -Value 'leave me' -Encoding utf8
+            $keptSkill = Join-Path $claude 'skills/brand-sample'
+            New-Item -ItemType Directory -Path $keptSkill -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $keptSkill 'SKILL.md') -Value 'leave me' -Encoding utf8
             New-Item -ItemType Directory -Path (Join-Path $tempHome '.claude.bak-manual') -Force | Out-Null
             $before = Get-BakCount $tempHome
 
@@ -88,14 +88,14 @@ Describe 'prune backup gate' {
             $created.Count | Should -Be 1
             $created[0].Name | Should -Match '^\.claude\.bak-prune-\d{8}-\d{6}$'
             Test-Path -LiteralPath (Join-Path $commands 'chats.md') | Should -BeFalse
-            Test-Path -LiteralPath (Join-Path $fourth 'SKILL.md') | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $keptSkill 'SKILL.md') | Should -BeTrue
             Test-Path -LiteralPath (Join-Path $tempHome '.claude.bak-manual') | Should -BeTrue
 
             $again = Invoke-PruneAt $tempHome
             $again.Code | Should -Be 0
             $again.Out | Should -Match 'backup: none \(nothing to remove\)'
             (Get-BakCount $tempHome) | Should -Be ($before + 1)
-            Test-Path -LiteralPath (Join-Path $fourth 'SKILL.md') | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $keptSkill 'SKILL.md') | Should -BeTrue
         } finally {
             Remove-Item -LiteralPath $tempHome -Recurse -Force
         }
