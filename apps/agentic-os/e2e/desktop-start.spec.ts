@@ -203,7 +203,7 @@ test('17 a backup wiped during a failed build (npm ci) is not an error', () => {
   });
 });
 
-test('18 the command lifts itself to the normal priority, and the server under it inherits that', () => {
+test('18 the command lifts itself to the normal priority', () => {
   // Breaks when start-desktop.mjs no longer raises its priority. The task has none of its own, so Windows starts it below normal.
   test.skip(process.platform !== 'win32', 'only Windows starts the command from a task, and Linux refuses a raise without root');
   const own = getPriority();

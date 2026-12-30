@@ -122,7 +122,7 @@ function itemLine(key: HomeSectionKey, items: readonly HomeItem[], limit: Limit)
 /** The words about the pull requests that are no merge item: their question waits on checks, was answered, or was never asked. Null: there is none. */
 function landWords(sources: HomeSources, limit: Limit): string | null {
   const { asked, answered, unasked, passed } = landCounts(sources);
-  // Each number has its own limit: only the first one comes from the Land questions too.
+  // Each number has its own limit. A Land question that was not read makes only the first one too low.
   const part = (count: number, from: SourceKey[], words: string): string[] => (count > 0 ? [`${limit(from)}${count} ${words}`] : []);
   const passedChecks = (count: number): string => `passed ${count === 1 ? 'its' : 'their'} checks`;
   const parts = [
