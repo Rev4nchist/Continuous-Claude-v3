@@ -54,7 +54,7 @@ export function withGroups(view: HomeAnswer, groups: HomeGroup[], patch: Partial
 function list(read_at: string, sentence: string, items: Partial<Record<HomeGroupKey, HomeItem[]>>, sections: HomeSection[]): HomeAnswer {
   const empty: HomeAnswer = {
     read_at, sentence, sections, groups: HOME_GROUPS.map((key) => group(key, [], { last_ok: read_at })), sources: { total: 16, ok: 16 }, problems: [], silent: ['Sessions of the second account'],
-    masked_since: '2026-12-24T12:00:00.000Z',
+    masked_since: '2026-12-24T12:00:00.000Z', reading_again: false,
   };
   return withGroups(empty, HOME_GROUPS.map((key) => group(key, items[key] ?? [], { last_ok: read_at })));
 }

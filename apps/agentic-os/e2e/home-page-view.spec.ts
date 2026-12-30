@@ -417,6 +417,40 @@ test('9c an item that the list does not hold is not called gone while its source
   await expect(page.getByTestId('home-item')).toHaveCount(0);
 });
 
+/** The quiet list as the server gives it while it reads again: the words are the ones of the server. */
+const OLD: HomeAnswer = {
+  ...SAMPLES.quiet, reading_again: true, sentence: 'Reading again. This is the list of 09:12.',
+  groups: SAMPLES.quiet.groups.map((one) => ({ ...one, state: 'part' as const })),
+};
+
+test('9f while the server reads again the page says "none" nowhere, and asks again after 1 second', async ({ page }) => {
+  // Breaks when an old empty list looks calm, when the page waits 5 seconds for the new one, or when it goes on asking each second after it came.
+  const given = await openHome(page, OLD, '/home?item=ask%3A00000000%3Anew');
+  await expect(groupOf(page, 'merge').getByTestId('home-group-word')).toHaveText('reading again');
+  await expect(page.getByTestId('home-page')).not.toContainText(/\bnone\b/i);
+  await expect(page.getByTestId('home-blind'), 'no alarm: the new list is on its way').toHaveCount(0);
+  await expect(page.getByTestId('home-item-gone'), 'the item can be newer than this list').toHaveText(NOT_SURE);
+  const reads = given.reads;
+  await page.waitForTimeout(3500);
+  expect(given.reads - reads, 'about one each second').toBeGreaterThanOrEqual(2);
+  given.view = SAMPLES.quiet;
+  await expect(say(page)).toHaveText(SAMPLES.quiet.sentence, { timeout: 5000 });
+  const after = given.reads;
+  await page.waitForTimeout(3500);
+  expect(given.reads - after, 'every 5 seconds again').toBeLessThanOrEqual(1);
+});
+
+test('9g a list on the screen gets old words after 15 seconds with no answer', async ({ page }, testInfo) => {
+  // Breaks when the screen goes on saying the sentence of the last list while no newer one comes: a phone that wakes up, or a server that hangs.
+  test.skip(testInfo.project.name === 'phone', 'the same code, and it takes 20 seconds');
+  await openHome(page, SAMPLES.quiet);
+  await page.waitForTimeout(1000);
+  await page.unroute('**/api/home');
+  await page.route('**/api/home', () => undefined); // no answer, no failure
+  await expect(say(page)).toHaveText('Reading again. This is the list of 09:12.', { timeout: 25_000 });
+  await expect(groupOf(page, 'merge').getByTestId('home-group-word')).toHaveText('reading again');
+});
+
 // ---------------------------------------------------------------- 10
 
 /** How bright the sentence is: the colour and the opacity of the element itself. Dim on a part around it would take the questions along. */
