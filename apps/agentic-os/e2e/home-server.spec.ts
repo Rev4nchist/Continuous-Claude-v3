@@ -126,7 +126,7 @@ async function storeAt0006() {
   const view = (sentence: string): HomeView => ({
     read_at: new Date(at.now).toISOString(), sentence, sources: { total: 1, ok: 1 }, problems: [], silent: [],
     sections: [
-      { key: 'pulls', line: 'none open', state: 'plain', scope: null, at: null, more: [], items: [] },
+      { key: 'pulls', line: 'none open', state: 'plain', scope: null, at: null, more: ['none landed'], items: [] },
       { key: 'spend', line: 'not checked yet', state: 'not_checked', scope: null, at: null, more: [], items: [] },
     ],
     groups: [
@@ -165,6 +165,7 @@ test('10b an old reading gives its time and never says that nothing waits', asyn
   expect(old.sentence).toBe('Reading again. This is the list of 00:06.');
   expect(old.groups.map(({ key, state, count }) => [key, state, count])).toEqual([['question', 'part', 0], ['merge', 'failed', null]]);
   expect(old.sections.map(({ line }) => line), 'a fact of then has its time, and what was not read stays so').toEqual(['none open, read at 00:06', 'not checked yet']);
+  expect(old.sections.map(({ more }) => more), 'the small words too').toEqual([['none landed', 'read at 00:06'], []]);
   expect(old.problems, 'a new read runs since a moment: no alarm').toEqual([]);
 });
 
@@ -237,6 +238,8 @@ test('10j after the clock went back, only readings of the new time count', async
   const { at, get } = await storeAt0006();
   at.now -= 5 * MINUTE;
   expect(await waits(get()), 'nobody knows how old the last reading is').toBe('waits');
+  at.now += 5 * MINUTE + 5000;
+  expect(await waits(get()), 'and it does not look young when the clock comes to its time again').toBe('waits');
   const other = await storeAt0006();
   other.at.now -= 5 * MINUTE;
   const newer = await other.get(async () => other.view('one question'));
@@ -273,6 +276,16 @@ test('10l after 30 seconds with no new list, the old one names that as a problem
   open[1].end();
   await new Promise((done) => setTimeout(done, 0));
   expect(await get()).toMatchObject({ reading_again: false, problems: [] });
+  // A late end of the first read says nothing about the second one, which hangs since 31 seconds.
+  const late = await storeAt0006();
+  late.at.now += MINUTE;
+  await late.get();
+  late.at.now += 90_000;
+  await late.get();
+  late.open[0].end();
+  await new Promise((done) => setTimeout(done, 0));
+  late.at.now += 30_001;
+  expect((await late.get()).problems).toMatchObject([{ name: 'Home' }]);
 });
 
 test('10h Home reads again every 3 minutes with one timer, also when nobody asks', async () => {

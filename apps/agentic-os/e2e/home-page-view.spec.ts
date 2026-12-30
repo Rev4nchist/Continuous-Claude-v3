@@ -481,6 +481,16 @@ test('9g a list on the screen gets old words after 15 seconds with no answer, an
   await expect(say(page), 'the calm words do not come back').toHaveText('This is the list of 09:12.');
 });
 
+test('9i the list of the server gets old words too when the first question of the page has no answer', async ({ page }, testInfo) => {
+  // Breaks when the age counts only from the first answer: a page that opens just before the server hangs would say "nothing waits" for as long as it is open.
+  test.skip(testInfo.project.name === 'phone', 'the same code, and it takes 20 seconds');
+  test.setTimeout(90_000);
+  await page.route('**/api/home', () => undefined);
+  await page.goto('/home');
+  await expect(say(page)).not.toHaveText(/This is the list of/);
+  await expect(say(page)).toHaveText(/^This is the list of \d\d:\d\d\.$/, { timeout: 25_000 });
+});
+
 // ---------------------------------------------------------------- 10
 
 /** How bright the sentence is: the colour and the opacity of the element itself. Dim on a part around it would take the questions along. */
