@@ -154,24 +154,35 @@ const Book = memo(function Book({ view, stopped }: { view: HomeAnswer; stopped: 
 });
 
 /**
- * The list as the screen may show it. With no new one for LIST_NOW_MS (a phone that wakes up, a server that hangs) the last one is an old one, and its words
- * say so. When the app does not answer at all, the red box says that. The age counts in whole minutes here, so the page is not drawn again each second.
+ * The list as the screen may show it. `sinceMs`: the time since `list` came.
+ *
+ * A list that the screen shows already keeps its words up to LIST_NOW_MS, also when the server gives it again with a mark: else the sentence would jump at each
+ * question on a busy computer. After that it gets the words of an old one, also when no answer comes at all (a phone that wakes up, a server that hangs).
+ * The age counts in whole minutes in the new words, so the page is not drawn again each second.
  */
-function useShownList(list: HomeAnswer | null, ageMs: number | null, stopped: boolean): HomeAnswer | null {
-  const oldMs = ageMs !== null && ageMs > LIST_NOW_MS && !stopped ? Math.floor(ageMs / MINUTE_MS) * MINUTE_MS : null;
-  return useMemo(() => (list === null || oldMs === null || list.reading_again ? list : oldReading(list, Date.parse(list.read_at) + oldMs)), [list, oldMs]);
+function useShownList(list: HomeAnswer | null, sinceMs: number): HomeAnswer | null {
+  const [calm, setCalm] = useState(list);
+  if (list !== calm && list !== null && !list.reading_again) setCalm(list);
+  const ageMs = (list?.age_ms ?? 0) + sinceMs;
+  const oldMs = ageMs > LIST_NOW_MS ? Math.floor(ageMs / MINUTE_MS) * MINUTE_MS : null;
+  return useMemo(() => {
+    if (list === null) return null;
+    if (oldMs === null) return list.reading_again && calm?.read_at === list.read_at ? calm : list;
+    return list.reading_again ? list : oldReading(list, Date.parse(list.read_at) + oldMs, 'unknown');
+  }, [list, calm, oldMs]);
 }
 
 export function HomePage({ initial, failure }: { initial: HomeAnswer | null; failure: string | null }) {
-  const { data: list, ageMs, consecutiveFailures, refresh } = useLiveData<HomeAnswer | null>({ endpoint: '/api/home', initialData: initial });
+  const { data: list, status, ageMs, consecutiveFailures, refresh } = useLiveData<HomeAnswer | null>({ endpoint: '/api/home', initialData: initial });
   const stopped = consecutiveFailures >= FAILED_READS;
-  const view = useShownList(list, ageMs, stopped);
+  const view = useShownList(list, ageMs ?? 0);
+  const hidden = status === 'paused';
 
   useEffect(() => {
-    if (!list?.reading_again) return;
+    if (!list?.reading_again || hidden) return;
     const soon = setTimeout(refresh, ASK_AGAIN_MS);
     return () => clearTimeout(soon);
-  }, [list, refresh]);
+  }, [list, hidden, refresh]);
 
   return (
     <div className={s.page} data-testid="home-page">

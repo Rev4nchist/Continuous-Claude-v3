@@ -31,7 +31,7 @@ function Blind({ children }: { children: ReactNode }) {
 }
 
 function NotRead({ view, stopped }: { view: HomeAnswer; stopped: boolean }) {
-  // A new list is on its way, and the sentence says so: that alone is no alarm. A source that was not read is one, also in an old list.
+  // An old list says so in its sentence, and that alone is no alarm. A problem is one: a source that was not read, or no new list for 30 seconds.
   const hidden = questionHidden(view.groups) && !(view.reading_again && view.problems.length === 0);
   const problems = problemsText(view.problems);
   const line = problems === null ? null : (

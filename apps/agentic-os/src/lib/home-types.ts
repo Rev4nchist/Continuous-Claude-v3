@@ -95,8 +95,9 @@ export type HomeView = {
  * kept has passed an older mask only. It is a time and nothing else: it says nothing about the list.
  *
  * `reading_again`: true when this is the list of `read_at` and not one of now, because the new read is not there yet (home-old.ts). Then no group is `ok`.
+ * `age_ms`: the time from the start of its read to this answer, by the clock of the server. The clock of a phone can be another one.
  */
-export type HomeAnswer = HomeView & { masked_since: string; reading_again: boolean };
+export type HomeAnswer = HomeView & { masked_since: string; reading_again: boolean; age_ms: number };
 
 // ---------------------------------------------------------------- the sources
 

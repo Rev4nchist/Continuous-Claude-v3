@@ -241,7 +241,7 @@ const READ_AGAIN_MS = 3 * 60_000;
 const holder = globalThis as typeof globalThis & { __agenticOsHomeStore?: HomeStore; __agenticOsHomeTimer?: NodeJS.Timeout };
 
 /**
- * The answer of Home for the route and for the page. It is of now, or it says that it is an old one (home-store.ts). It throws as getHomeView does.
+ * The answer of Home for the route and for the page. It is 3 seconds old at most, or it says that it is an old one (home-store.ts). It throws as getHomeView does.
  * The first call starts the timer. The timer keeps no process alive, and a read of it that fails is no news: the next caller reads for himself.
  */
 export async function readHome(): Promise<HomeAnswer> {

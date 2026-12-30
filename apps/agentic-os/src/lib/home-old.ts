@@ -1,18 +1,28 @@
 import { centralTime } from './home-sentence';
 import type { HomeAnswer } from './home-types';
 
-/** A list that is not of now (card app-home-page). PURE. The store of the server and the page use the same words (home-store.ts, HomePage.tsx). */
+/** A list of Home that is not of now (card app-home-page). PURE. The store of the server and the page use the same words (home-store.ts, HomePage.tsx). */
 
-/** A list of up to this age counts as one of now. Three times the pause between two questions of a page (useLiveData.ts). */
+/** A page that shows a list already keeps the words of it up to this age. Three times the pause between two questions of a page (useLiveData.ts). */
 export const LIST_NOW_MS = 15_000;
 
+/** `again`: a new read runs. `stuck`: it runs since long, so something can be broken. `unknown`: no answer came, so nobody knows whether one runs. */
+export type NewRead = 'again' | 'stuck' | 'unknown';
+
 /**
- * The same list, as one that is read again. Its items stay, because each one can still wait. But something new can be missing, and that is what the state
- * `part` says: an empty list proves nothing. A group that was not read stays `failed`. The sentence gives the time and makes no claim about what waits.
+ * The same list, with the words of an old one: `reading_again` is true. Its items stay, because each one can still wait. But something new can be missing,
+ * and that is what the state `part` says: an empty list proves nothing. A group that was not read stays `failed`. The sentence and the line of each section
+ * give the time of the list. A problem stands in it only when no new list comes, and the page takes that for an alarm.
  */
-export function oldReading(answer: HomeAnswer, nowMs: number): HomeAnswer {
+export function oldReading(answer: HomeAnswer, nowMs: number, newRead: NewRead): HomeAnswer {
   const at = Date.parse(answer.read_at);
   const time = Number.isFinite(at) ? centralTime(at, nowMs) : 'an unknown time';
-  const groups = answer.groups.map((group) => (group.state === 'ok' ? { ...group, state: 'part' as const } : group));
-  return { ...answer, groups, sentence: `Reading again. This is the list of ${time}.`, reading_again: true };
+  return {
+    ...answer,
+    reading_again: true,
+    sentence: `${newRead === 'unknown' ? '' : 'Reading again. '}This is the list of ${time}.`,
+    groups: answer.groups.map((group) => (group.state === 'ok' ? { ...group, state: 'part' as const } : group)),
+    sections: answer.sections.map((section) => (section.state === 'not_checked' ? section : { ...section, line: `${section.line}, read at ${time}` })),
+    problems: newRead === 'stuck' ? [...answer.problems, { name: 'Home', text: `no new list since ${time}` }] : answer.problems,
+  };
 }

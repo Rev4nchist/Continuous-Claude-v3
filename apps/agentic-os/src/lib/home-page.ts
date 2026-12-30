@@ -93,13 +93,13 @@ function restText(key: HomeGroupKey, rest: HomeItem[]): string {
   return `${n} more`;
 }
 
-/** The words at the right side of the line of a group. Null: every row stands in the open, so the line has no number. `again`: HomeAnswer.reading_again. */
-export function groupWord(group: HomeGroup, readAt: string, again = false): GroupWord | null {
+/** The words at the right side of the line of a group. Null: every row stands in the open, so the line has no number. `old`: HomeAnswer.reading_again. */
+export function groupWord(group: HomeGroup, readAt: string, old = false): GroupWord | null {
   if (group.state === 'failed') {
     const since = timeOf(group.last_ok, readAt);
     return { kind: 'not_checked', text: since === null ? 'not checked yet' : `not checked since ${since}` };
   }
-  if (group.items.length === 0) return group.state === 'ok' ? { kind: 'none', text: `none${feedTime(group, readAt)}` } : { kind: 'part', text: again ? 'reading again' : 'not everything was read' };
+  if (group.items.length === 0) return group.state === 'ok' ? { kind: 'none', text: `none${feedTime(group, readAt)}` } : { kind: 'part', text: old ? `read at ${readTime(readAt)}` : 'not everything was read' };
   const { rest } = groupRows(group);
   return rest.length === 0 ? null : { kind: 'rest', text: restText(group.key, rest) };
 }
@@ -151,10 +151,10 @@ export function questionHidden(groups: readonly HomeGroup[]): boolean {
 /**
  * The line for an item that the list does not hold. "Gone" is a claim, and only a whole read of its source gives it: else a question that still waits looks
  * settled. `source`: the one of the open item. Null: no list of this visit held the id, so nobody knows its source, and then everything must be read.
- * `again`: an old list proves nothing, because the item can be newer (HomeAnswer.reading_again).
+ * `old`: an old list proves nothing, because the item can be newer (HomeAnswer.reading_again).
  */
-export function goneText(problems: HomeView['problems'], source: string | null, again = false): string {
-  const unread = again || (source === null ? problems.length > 0 : problems.some(({ name }) => name === source));
+export function goneText(problems: HomeView['problems'], source: string | null, old = false): string {
+  const unread = old || (source === null ? problems.length > 0 : problems.some(({ name }) => name === source));
   return unread ? 'Not in the list now, and not everything was read. It can still wait.' : 'This is gone. It was answered or it moved.';
 }
 

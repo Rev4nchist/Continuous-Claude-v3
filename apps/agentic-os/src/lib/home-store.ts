@@ -1,4 +1,4 @@
-import { LIST_NOW_MS, oldReading } from './home-old';
+import { oldReading } from './home-old';
 import type { HomeAnswer, HomeView } from './home-types';
 import { keeper, type Keep } from './keeper';
 import type { ListedIds } from './listed-id-mask';
@@ -9,8 +9,8 @@ import { ListedIdsUnavailable } from './snapshot-mask';
  * kept answers: no file, no server.
  *
  * On a full computer one read can take much longer than a person waits. So the store remembers the last reading, and it answers when a new one is not there
- * after WAIT_MS. The new one goes on, one at a time. Up to LIST_NOW_MS old, the last reading counts as one of now. Older, it goes out as `oldReading`: it says
- * its time and never that nothing waits. Over OLDEST_MS, and after a read that failed, there is no last reading: the caller waits.
+ * after WAIT_MS. The new one goes on, one at a time. An answer from the memory is always marked and says its time (home-old.ts): only the page knows whether
+ * Dave saw that list already. Over OLDEST_MS, and after a read that failed, there is no last reading: the caller waits.
  *
  * The kept answers were masked with one id list. So a call with other ids empties the store, and a call with no usable list gets no answer at all, also not
  * a kept one. The ids are compared, not the array: a new read of the list gives a new array.
@@ -20,12 +20,18 @@ const KEEP_MS = 3000;
 /** With no reading that can answer, the caller waits for the new one. Else for this long only. */
 const WAIT_MS = 1000;
 const OLDEST_MS = 10 * 60_000;
+/** After this time with no new reading the old one names that as a problem. */
+const STUCK_MS = 30_000;
 
 export type GoodList = Extract<ListedIds, { ok: true }>;
 export type HomeStore = (list: ListedIds, read: (list: GoodList) => Promise<HomeView>) => Promise<HomeAnswer>;
 
-/** One id list in use: its ids, since when, the answer that was masked with it, and the last reading that ended well. */
-type InUse = { ids: string; sinceMs: number; keep: Keep<HomeAnswer>; last: { answer: HomeAnswer; startMs: number } | null };
+type Reading = { view: HomeView; startMs: number };
+/**
+ * One id list in use: its ids, since when, and the reading that was masked with it. `last`: the newest reading that ended, null when it failed.
+ * `started` and `ended` count the reads, because the clock can go back. `waitsSince`: when the first read started that still has no end.
+ */
+type InUse = { ids: string; sinceMs: number; keep: Keep<Reading>; last: Reading | null; started: number; ended: number; waitsSince: number | null };
 
 /** Null when `call` did not end in `ms`. A failure of `call` comes through. */
 async function inTime<T>(call: Promise<T>, ms: number): Promise<T | null> {
@@ -41,32 +47,38 @@ export function createHomeStore({ now = Date.now, keepMs = KEEP_MS, waitMs = WAI
   let inUse: InUse | null = null;
 
   /** One read. A dead one can end after a newer one: then it changes nothing. */
-  async function readInto(mine: InUse, read: () => Promise<HomeView>): Promise<HomeAnswer> {
+  async function readInto(mine: InUse, read: () => Promise<HomeView>): Promise<Reading> {
     const startMs = now();
-    const remember = (last: InUse['last']): void => { if (mine.last === null || mine.last.startMs <= startMs) mine.last = last; };
+    mine.started += 1;
+    mine.waitsSince ??= startMs;
+    const turn = mine.started;
+    const ends = (last: Reading | null): void => { if (turn > mine.ended) Object.assign(mine, { last, ended: turn, waitsSince: null }); };
     try {
-      const answer = { ...await read(), masked_since: new Date(mine.sinceMs).toISOString(), reading_again: false };
-      remember({ answer, startMs });
-      return answer;
+      const reading = { view: await read(), startMs };
+      ends(reading);
+      return reading;
     } catch (error) {
-      remember(null);
+      ends(null);
       throw error;
     }
   }
+
+  const answerOf = ({ view, startMs }: Reading, { sinceMs }: InUse): HomeAnswer =>
+    ({ ...view, masked_since: new Date(sinceMs).toISOString(), reading_again: false, age_ms: Math.max(0, now() - startMs) });
 
   return async (list, read) => {
     if (!list.ok || list.ids.length === 0) throw new ListedIdsUnavailable();
     const ids = list.ids.join('\n');
     // Always a later time than before, also for two changes in one moment. A read that runs keeps the time of the list that it was started with.
-    if (inUse?.ids !== ids) inUse = { ids, sinceMs: Math.max(now(), (inUse?.sinceMs ?? 0) + 1), keep: keeper(now, keepMs), last: null };
+    if (inUse?.ids !== ids) inUse = { ids, sinceMs: Math.max(now(), (inUse?.sinceMs ?? 0) + 1), keep: keeper(now, keepMs), last: null, started: 0, ended: 0, waitsSince: null };
     const mine = inUse;
     const reading = mine.keep(() => readInto(mine, () => read(list)));
-    if (mine.last === null) return reading;
-    const fresh = await inTime(reading, waitMs);
-    if (fresh !== null) return fresh;
-    // The clock can go back: a reading of "later than now" has no known age, so its distance counts.
-    const age = mine.last === null ? Infinity : Math.abs(now() - mine.last.startMs);
-    if (mine.last === null || age > OLDEST_MS) return reading;
-    return age <= LIST_NOW_MS ? mine.last.answer : oldReading(mine.last.answer, now());
+    const fresh = mine.last === null ? await reading : await inTime(reading, waitMs);
+    if (fresh !== null) return answerOf(fresh, mine);
+    // Below zero: the clock went back, so nobody knows how old the reading is.
+    const age = mine.last === null ? -1 : now() - mine.last.startMs;
+    if (mine.last === null || age < 0 || age > OLDEST_MS) return answerOf(await reading, mine);
+    const stuck = mine.waitsSince !== null && now() - mine.waitsSince > STUCK_MS;
+    return oldReading(answerOf(mine.last, mine), now(), stuck ? 'stuck' : 'again');
   };
 }

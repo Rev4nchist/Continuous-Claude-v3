@@ -1,7 +1,7 @@
 export type Keep<T> = (read: () => Promise<T>) => Promise<T>;
 
-/** Longer than any good read of this app, and than the 15 seconds after which a page gives up (useLiveData.ts). */
-const READ_MAX_MS = 30_000;
+/** Longer than any good read of this app: the slowest one took 53 seconds, on a full computer (2026-12-30). A shorter limit starts a second read beside it. */
+const READ_MAX_MS = 90_000;
 
 /**
  * One kept value. Calls at the same time share one read. A good value stays for `keepMs` after it came, a failed read is not kept, and a read that does not

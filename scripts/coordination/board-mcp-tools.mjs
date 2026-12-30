@@ -34,7 +34,8 @@ const tools = {
     + 'These next calls reuse the last successful read for 120 seconds. '
     + 'If read_at changes between pages, drop all items and call home again with no group. '
     + 'After two changes, give what you have and say its time. '
-    + 'When reading_again is true, this is the list of read_at and something new can be missing: call home again with no group after 5 seconds.', homeInput],
+    + 'When reading_again is true, this is the list of read_at and something new can be missing: call home again with no group after 5 seconds, two times at most. '
+    + 'Then give what you have and say its time.', homeInput],
 };
 
 const UNSUPPORTED_VERSION = -32022;
