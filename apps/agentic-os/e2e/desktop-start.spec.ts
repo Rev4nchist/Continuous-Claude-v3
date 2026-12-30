@@ -40,7 +40,8 @@ import { AUTOSTART_TASK_NAME, afterBuild, backupPath, buildKeepingOld, openServe
  *  18 a scheduled task starts the command below the normal priority, and the server keeps it
  * Measured 2026-12-30 on the running server, on a full computer: the first answer after a rest took 52.7 s at the low priorities of a task for files and memory,
  * and 2.8 to 5.1 s at the normal ones. No call of Node lifts these two, so the task itself must have the normal priority:
- *  19 the task is registered with no priority of its own (Windows takes 7), so its program reads files at a low priority
+ *  19 the task is registered with no priority of its own (Windows takes 7), so its program reads files at a low priority; or with 5 or 6, which are normal for the
+ *     processor and for files, but lower for memory (Microsoft, Task Scheduler schema, element Priority)
  */
 
 const OLD_FILE = 'BUILD_ID';
@@ -207,7 +208,7 @@ test('17 a backup wiped during a failed build (npm ci) is not an error', () => {
 });
 
 test('19 the task gives its program the normal priority', () => {
-  // Breaks when register-autostart.ps1 sets no priority, or one below normal. -WhatIf registers nothing; the script refuses a worktree, so a copy of it runs.
+  // Breaks when register-autostart.ps1 sets no priority, or another one than 4. -WhatIf registers nothing; the script refuses a worktree, so a copy of it runs.
   test.skip(process.platform !== 'win32', 'scheduled tasks are a part of Windows');
   withApp((appDir) => {
     mkdirSync(join(appDir, 'scripts'));
@@ -217,7 +218,7 @@ test('19 the task gives its program the normal priority', () => {
     const run = spawnSync('pwsh', ['-NoProfile', '-File', script, '-WhatIf'], { encoding: 'utf8', timeout: 60_000, windowsHide: true });
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toContain('What if');
-    expect(Number(/task priority (\d+)/.exec(run.stdout)?.[1]), '4, 5 and 6 are normal; 7 is what Windows takes when nobody sets one').toBe(5);
+    expect(Number(/task priority (\d+)/.exec(run.stdout)?.[1]), 'only 4 is normal for the processor, for files and for memory').toBe(4);
   });
 });
 
