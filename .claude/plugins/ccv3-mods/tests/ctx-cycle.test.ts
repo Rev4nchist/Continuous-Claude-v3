@@ -117,7 +117,8 @@ const world = (on: On, o: Opts = {}) => {
   // The atoms of hooks/agentic-os that this mod only reads. With no option the real ones answer.
   on('state.get', { plugin: 'ccv3-mods', key: 'bgTasks' } as never, ((_$: unknown, e: unknown, next: (x: unknown) => unknown) => {
     if (o.bg === undefined) return next(e)
-    if (o.bg === 'unreadable') throw new Error('state down')
+    // A read that fails. (The kit skips a mock that throws, and the real atom would answer.) The band of hooks/agentic-os reads the same list each 5 seconds: such a row keeps clear of that.
+    if (o.bg === 'unreadable') return { deny: 'state down' }
     return { value: { value: o.bg, version: 1 } }
   }) as never)
   on('state.get', { plugin: 'ccv3-mods', key: 'turn' } as never, ((_$: unknown, e: unknown, next: (x: unknown) => unknown) =>
@@ -1340,8 +1341,8 @@ describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () =>
     expect(w.seen.asks.length).toBe(2)
   })
 
-  test('U4 a question that nobody answers for 10 minutes keeps its level: the next answer turn asks nothing', async ($, on) => {
-    const w = world(on, { tokens: 550_000, answer: 'hang' })
+  test('U4 a question that nobody answers for 10 minutes keeps its level: the next answer turn of a window that works asks nothing', async ($, on) => {
+    const w = world(on, { tokens: 550_000, answer: 'hang', status: 'busy' })
     await start($)
     await turn($)
     await settle(w)
@@ -1392,7 +1393,7 @@ describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () =>
   })
 
   test('L4 a question nobody answers leaves asked, then no-answer at the deadline', async ($, on) => {
-    const w = world(on, { tokens: 550_000, answer: 'hang' })
+    const w = world(on, { tokens: 550_000, answer: 'hang', status: 'busy' })
     await start($)
     await turn($)
     await settle(w)
@@ -2150,12 +2151,13 @@ describe('ctx-cycle one question for each level (engine)', () => {
     await settle(w)
     return w.seen.asks.length
   }
-  /** A question at `tokens` that nobody answers, past its 10 minutes. */
+  /** A question at `tokens` that nobody answers, past its 10 minutes, in a window that still works: an idle one starts the cycle by itself (rows AU). */
   const unanswered = async ($: Engine, on: On, tokens: number, more: Opts = {}) => {
     const o: Opts = { tokens, answer: 'hang', ...more }
     const w = world(on, o)
     await start($)
     expect(await asksAt($, w, o, tokens)).toBe(1)
+    w.live.status = 'busy'
     await w.clock.advance(TEN)
     expect(phaseOf(w)).toBe('idle')
     return { o, w }
@@ -2764,7 +2766,7 @@ describe('ctx-cycle the resume has one owner (engine)', () => {
 
 // Card ctx-question-no-answer (Dave, 12-29 21:14, "Yes, when it is idle"): a question that nobody answers for 10 minutes no longer leaves the window silent until it
 // is full. 36 of 138 questions since 12-26 got no answer, and he typed /compact by hand 6 times in 3 days. Each row names the failure it catches.
-// AU1  the idle window does nothing after the 10 minutes, or the text and the consent say that Dave tapped
+// AU1  the idle window does nothing after the 10 minutes, or a text says that Dave tapped
 // AU2  the cycle starts before the 10 minutes are over
 // AU3  a window that works is interrupted, or the wait is forgotten when it is idle again, or it starts twice
 // AU4  the open question itself holds the window on "waiting", so the cycle never starts or never compacts
@@ -2779,6 +2781,7 @@ describe('ctx-cycle the resume has one owner (engine)', () => {
 // AU13 an old wait starts a cycle in a window that was just opened (app start, reload)
 // AU14 another copy that writes at the same moment: two handoffs
 // AU15 the log does not show which cycles started with no tap
+// AU16 a background task runs on over the compact and the handoff does not name it, so the session after it does not know its log (by hand on 12-30, 08:46)
 describe('ctx-cycle a question with no answer (engine)', () => {
   const TEN = 10 * 60_000 + 1000
   const MIN = 60_000
@@ -2817,11 +2820,9 @@ describe('ctx-cycle a question with no answer (engine)', () => {
     await pollOnce(w)
     expect(w.seen.events).toEqual(['compact', 'resume'])
     expect(resumes(w).length).toBe(1)
-    for (const s of w.seen.submits) {
-      expect(`${s.text} ${s.consent}`).not.toMatch(/tapped/i)
-      expect(s.consent).toMatch(/standing yes/i)
-    }
-    expect(handoffs(w)[0]?.text).toMatch(/no answer/i)
+    // The consent words are never given to a hook (see H1), so no row can read them: an automatic cycle passes none (submitText).
+    for (const s of w.seen.submits) expect(s.text).not.toMatch(/tapped/i)
+    expect(handoffs(w)[0]?.text).toMatch(/no answer .*standing yes of Dave/i)
   })
 
   test('AU1b the second handoff request of an automatic cycle does not say that Dave tapped', async ($, on) => {
@@ -2831,7 +2832,7 @@ describe('ctx-cycle a question with no answer (engine)', () => {
     await turn($, { turnId: 'h1' })
     await settle(w)
     expect(handoffs(w).length).toBe(2)
-    expect(`${handoffs(w)[1]?.text} ${handoffs(w)[1]?.consent}`).not.toMatch(/tapped/i)
+    expect(handoffs(w)[1]?.text).not.toMatch(/tapped/i)
   })
 
   test('AU2 nothing starts before the 10 minutes are over', async ($, on) => {
@@ -2866,10 +2867,13 @@ describe('ctx-cycle a question with no answer (engine)', () => {
   })
 
   test('AU4 the open question itself keeps the state on waiting: the cycle runs to its resume all the same', async ($, on) => {
-    const { w } = await open($, on, { turnNow: false, bg: [{ id: 's1', type: 'shell' }] })
+    const { o, w } = await open($, on)
+    // A message watch runs beside it, as in almost every dev window.
+    o.bg = [{ id: 's1', type: 'shell' }]
     w.live.status = 'waiting'
     await later(w, TEN)
     expect(handoffs(w).length).toBe(1)
+    o.bg = undefined
     await startHandoff($, w, 'h1')
     goodFile(w)
     await turn($, { turnId: 'h1' })
@@ -2878,7 +2882,7 @@ describe('ctx-cycle a question with no answer (engine)', () => {
   })
 
   test('AU4b the same in the desktop app, where the compact goes through the command', async ($, on) => {
-    const { w } = await open($, on, { turnNow: false, bg: [], refuse: 'headless', env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' } })
+    const { w } = await open($, on, { refuse: 'headless', env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' } })
     w.host.manual = () => $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'x', toolUses: [] }] } as never)
     w.live.status = 'waiting'
     await later(w, TEN)
@@ -2893,7 +2897,6 @@ describe('ctx-cycle a question with no answer (engine)', () => {
     ['a turn that runs (a question of the model is open)', { turnNow: true, bg: [] }],
     ['a workflow', { turnNow: false, bg: [{ id: 'w1', type: 'workflow' }] }],
     ['an agent', { turnNow: false, bg: [{ id: 'a1', type: 'subagent' }] }],
-    ['a task list that cannot be read', { turnNow: false, bg: 'unreadable' }],
   ] as const) {
     test(`AU5 waiting beside ${name}: nothing starts`, async ($, on) => {
       const { o, w } = await open($, on)
@@ -2905,6 +2908,38 @@ describe('ctx-cycle a question with no answer (engine)', () => {
       expect(phaseOf(w)).toBe('idle')
     })
   }
+
+  test('AU5c a question of the work itself is open (AskUserQuestion inside a turn): nothing starts; answered and idle again, the cycle starts', async ($, on) => {
+    const { w } = await open($, on)
+    // No mock here: the turn begins, hooks/agentic-os notes it, and it stays open while Dave is asked.
+    await startTurn($, 'q1', 'go on with the card')
+    w.live.status = 'waiting'
+    await later(w, TEN)
+    await later(w, 5 * MIN)
+    expect(handoffs(w)).toEqual([])
+    expect(phaseOf(w)).toBe('idle')
+    await turn($, { turnId: 'q1' })
+    w.live.status = 'idle'
+    await later(w, MIN)
+    expect(handoffs(w).length).toBe(1)
+  })
+
+  test('AU5b waiting, and the task list cannot be read at that look: nothing starts', async ($, on) => {
+    const o: Opts = { tokens: 450_000, answer: 'hang' }
+    const w = world(on, o)
+    await start($)
+    // The look then falls between two redraws of the band.
+    await w.clock.advance(2500)
+    await turn($)
+    await settle(w)
+    w.live.status = 'waiting'
+    await w.clock.advance(10 * MIN - 1000)
+    expect(phaseOf(w)).toBe('asking')
+    o.bg = 'unreadable'
+    await later(w, 1500)
+    expect(phaseOf(w)).toBe('idle')
+    expect(handoffs(w)).toEqual([])
+  })
 
   test('AU6 Not now in time: nothing starts, also an hour later', async ($, on) => {
     const { w } = await open($, on, { answer: 'Not now' })
@@ -2958,6 +2993,20 @@ describe('ctx-cycle a question with no answer (engine)', () => {
     expect(phaseOf(w)).toBe('handoff')
     expect(handoffs(w).length).toBe(1)
     expect(w.seen.toasts).toEqual([])
+  })
+
+  test('AU6e the 60 percent question comes during the wait of the 40 one and gets Not now: nothing starts', async ($, on) => {
+    const { o, w } = await open($, on)
+    w.live.status = 'busy'
+    await later(w, TEN)
+    o.tokens = 620_000
+    o.answer = 'Not now'
+    await turn($, { turnId: 't2' })
+    await settle(w)
+    expect(w.seen.asks.length).toBe(2)
+    w.live.status = 'idle'
+    await later(w, 3 * MIN)
+    expect(handoffs(w)).toEqual([])
   })
 
   test('AU7 Dave types while the window still works: no automatic cycle, the question comes again', async ($, on) => {
@@ -3031,6 +3080,19 @@ describe('ctx-cycle a question with no answer (engine)', () => {
     expect(handoffs(w)).toEqual([])
   })
 
+  test('AU9b a reading under 30 percent while the window waits: nothing starts afterwards', async ($, on) => {
+    const { o, w } = await open($, on)
+    w.live.status = 'busy'
+    await later(w, TEN)
+    o.tokens = 200_000
+    await turn($, { turnId: 't2' })
+    await settle(w)
+    expect(levelOf(w)).toBe(0)
+    w.live.status = 'idle'
+    await later(w, 3 * MIN)
+    expect(handoffs(w)).toEqual([])
+  })
+
   test('AU10 the switch turns only this part off: the question still comes, and silence follows as before', async ($, on) => {
     const { w } = await open($, on, { env: { CCV3_MOD_CTX_AUTO_OFF: '1' } })
     await later(w, TEN)
@@ -3093,6 +3155,7 @@ describe('ctx-cycle a question with no answer (engine)', () => {
     expect(handoffs(w).length).toBeLessThanOrEqual(1)
     await later(w, 2 * MIN)
     expect(handoffs(w).length).toBe(1)
+    expect(rec(w)).toMatchObject({ phase: 'handoff', auto: true })
   })
 
   test('AU15 the log shows an automatic start with its own word, and Dave gets one line in the window', async ($, on) => {
@@ -3101,6 +3164,50 @@ describe('ctx-cycle a question with no answer (engine)', () => {
     expect(outcomes(w)).toEqual(['asked', 'no-answer', 'auto'])
     expect(w.seen.logs.filter(t => /no answer/i.test(t)).length).toBe(1)
     expect(rec(w)).toMatchObject({ phase: 'handoff', level: 40 })
+  })
+})
+
+describe('ctx-cycle the handoff names what still runs (engine)', () => {
+  const TEN = 10 * 60_000 + 1000
+  const RUNS = [{ id: 'byxq1', type: 'shell' }, { id: 'm-1', type: 'monitor' }]
+  const NAMED = /byxq1 \(shell\), m-1 \(monitor\).*log/i
+
+  test('AU16 a background shell runs: the automatic cycle starts, and its text names the task and asks for its log', async ($, on) => {
+    const o: Opts = { tokens: 450_000, answer: 'hang' }
+    const w = world(on, o)
+    await start($)
+    await turn($)
+    await settle(w)
+    o.bg = RUNS
+    await w.clock.advance(TEN)
+    await settle(w)
+    expect(handoffs(w).length).toBe(1)
+    expect(handoffs(w)[0]?.text).toMatch(NAMED)
+  })
+
+  test('AU16b the same after a tap, and in the second request', async ($, on) => {
+    const o: Opts = { tokens: 450_000, bg: RUNS }
+    const w = world(on, o)
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(handoffs(w)[0]?.text).toMatch(NAMED)
+    o.bg = undefined
+    await startHandoff($, w, 'h1')
+    await turn($, { turnId: 'h1' })
+    o.bg = RUNS
+    await settle(w)
+    expect(handoffs(w).length).toBe(2)
+    expect(handoffs(w)[1]?.text).toMatch(NAMED)
+  })
+
+  test('AU16c nothing runs, or the list cannot be read: the text names no task', async ($, on) => {
+    const w = world(on, { tokens: 450_000, bg: 'unreadable' })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(handoffs(w).length).toBe(1)
+    expect(handoffs(w)[0]?.text).not.toMatch(/background/i)
   })
 })
 
@@ -3234,5 +3341,38 @@ describe('ctx-cycle small points of 12-27 (engine)', () => {
     await pollOnce(w)
     await pollOnce(w)
     expect(w.seen.events).toEqual(['compact:manual', 'resume'])
+  })
+
+  test('FP5b a compact from outside whose end meets a store that is down: no second compact, the resume goes out', async ($, on) => {
+    const o: Opts = {}
+    const w = world(on, o)
+    await toReady($, w)
+    w.live.status = 'busy'
+    o.storeFail = true
+    await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'x', toolUses: [] }] } as never)
+    o.storeFail = false
+    w.live.status = 'idle'
+    await pollOnce(w)
+    await pollOnce(w)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact:manual', 'resume'])
+  })
+
+  test('FP5c a mark that was lost with no cycle running does not reach the next cycle: that one compacts', async ($, on) => {
+    const o: Opts = { tokens: 100_000, store: { [`ctx-cycle:${SID}`]: { ...OLD, level: 40 } } }
+    const w = world(on, o)
+    await start($)
+    o.races = 3
+    await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'x', toolUses: [] }] } as never)
+    expect(o.races).toBe(0)
+    o.tokens = 620_000
+    await turn($)
+    await settle(w)
+    expect(phaseOf(w)).toBe('handoff')
+    await startHandoff($, w)
+    w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+    await turn($)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact:manual', 'compact', 'resume'])
   })
 })

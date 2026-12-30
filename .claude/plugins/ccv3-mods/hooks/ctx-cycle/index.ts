@@ -2,44 +2,55 @@
 // Stage 1 (this file so far): the ask, the tap, the record, and the handoff text. The later stages (handoff check, compact, resume) follow in the same file.
 // The record is the source of truth: $.store with a compare-and-set on every phase change, so a copy that a hot reload leaves behind cannot move a phase twice (probe P7).
 // Pure parts and every constant are in model.ts. A plugin cannot import outside its folder, so the ask rule there is a copy of the Stop rule (test D1).
-// Kill switches: CCV3_MODS_OFF=1 turns every mod off, CCV3_MOD_CTX_CYCLE_OFF=1 this one.
+// Kill switches: CCV3_MODS_OFF=1 turns every mod off, CCV3_MOD_CTX_CYCLE_OFF=1 this one, CCV3_MOD_CTX_AUTO_OFF=1 only the cycle that starts with no answer.
+import { atom, read } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
+import type { OsTurn } from '../../types'
 import { answersAsks, isModSubmission } from '../agentic-os/brief'
 import { summaryWithin } from './summary'
 import {
   DEADLINE_MS,
   GUARD_RUN_TIMEOUT_MS,
   HANDOFF_MARK,
+  HELPERS_RUNNING,
   RESUME_MARK,
   STALE_MS,
   afterCompact,
   afterDaveTyped,
   afterDone,
   afterFailed,
+  afterLateNotNow,
   afterNoAnswer,
+  afterTimeout,
   askQuestion,
+  beginCycle,
   canRearm,
+  canStopAuto,
   clearDefer,
   compactReason,
   decide,
   deferStep,
+  failedRecord,
   guardReason,
   handoffEnd,
   RESUME_COMMAND,
   handoffText,
+  helpersIn,
   isStale,
   migrateRecord,
   onDeadline,
   recover,
   resumeText,
   retryText,
+  staleReason,
   verifyHandoff,
   windowOf,
   type ActivePhase,
   type AskLevel,
   type CycleRecord,
   type HandoffCheck,
+  type ListedTask,
 } from './model'
 
 const YES = 'Yes, run the cycle (Recommended)'
@@ -53,6 +64,8 @@ const safeName = (sessionId: string): string => sessionId.replace(/[^A-Za-z0-9_-
 const isOff = async ($: EngineInterface): Promise<boolean> =>
   (await $.env.get('CCV3_MODS_OFF')) === '1' || (await $.env.get('CCV3_MOD_CTX_CYCLE_OFF')) === '1'
 
+const isAutoOff = async ($: EngineInterface): Promise<boolean> => (await $.env.get('CCV3_MOD_CTX_AUTO_OFF')) === '1'
+
 // The engine (2.1.341 and later) has these calls. The repo's copy of the types (validate-mods) is older, so each call is cast at its own call site:
 // the plugin validator needs $.noun.event(...) spelled out, and the cast leaves exactly that in the compiled code.
 type VersionedStore = {
@@ -63,8 +76,9 @@ const versionedGet = ($: EngineInterface, key: string) => ($ as unknown as { sto
 const versionedSet = ($: EngineInterface, key: string, value: unknown, version: number) => ($ as unknown as { store: VersionedStore }).store.set(key, value, { ifVersion: version })
 const sessionInfo = ($: EngineInterface): Promise<{ state?: { status?: string } }> =>
   ($ as unknown as { session: { info: () => Promise<{ state?: { status?: string } }> } }).session.info()
-const submitWithConsent = ($: EngineInterface, text: string, consent: string): Promise<unknown> =>
-  ($ as unknown as { prompt: { submit: (a: { text: string; consent: string }) => Promise<unknown> } }).prompt.submit({ text, consent })
+/** `consent` stands for an act of the person at this machine (the tap). A cycle that starts by itself has none, so it claims none: its text runs in a turn of its own. */
+const submitText = ($: EngineInterface, text: string, auto: boolean): Promise<unknown> =>
+  ($ as unknown as { prompt: { submit: (a: { text: string; consent?: string }) => Promise<unknown> } }).prompt.submit(auto ? { text } : { text, consent: CONSENT })
 
 const homeOf = async ($: EngineInterface): Promise<string> => ((await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '').replace(/\\/g, '/')
 
@@ -100,7 +114,7 @@ const OUTCOME_LOG_LINES = 2000
 
 type OutcomeFacts = { surfaces?: readonly string[]; status?: string; phase?: ActivePhase }
 
-type Outcome = 'deferred' | 'asked' | 'yes' | 'not-now' | 'no-answer' | 'throw' | 'compact-rejected' | 'deadline' | 'failed'
+type Outcome = 'deferred' | 'asked' | 'yes' | 'not-now' | 'no-answer' | 'auto' | 'throw' | 'compact-rejected' | 'deadline' | 'failed'
 
 /** When this copy of the mod loaded. A copy that keeps running after a change shows by this time (12-27: 16 typed compacts came from copies of 12-22). */
 const LOADED = new Date().toISOString()
@@ -169,16 +183,55 @@ const runGuard = async ($: EngineInterface, sessionId: string): Promise<string |
   }
 }
 
+// The atoms that hooks/agentic-os writes (same plugin and key); this module only reads them.
+const bgTasksAtom = atom({ plugin: 'ccv3-mods', key: 'bgTasks' } as const, [] as ListedTask[])
+const turnAtom = atom({ plugin: 'ccv3-mods', key: 'turn' } as const, null as OsTurn | null)
+
+/** The background tasks of this session, as the last Stop listed them. Null when the list cannot be read. */
+const listedTasks = async ($: EngineInterface): Promise<readonly ListedTask[] | null> => {
+  try {
+    return await read($, bgTasksAtom)
+  } catch {
+    return null
+  }
+}
+
+/** True while a workflow or an agent of this session works. Null when the list cannot be read: the question then comes as before, and nothing starts by itself. */
+const helpersRun = async ($: EngineInterface): Promise<boolean | null> => {
+  const tasks = await listedTasks($)
+  return tasks === null ? null : helpersIn(tasks)
+}
+
+/** How many of our own questions are on screen in this copy. */
+let openAsks = 0
+
+/**
+ * True when nothing works in this window. The engine says `waiting` while a prompt waits on the person, and our own open question is such a prompt: then the window
+ * is free when no turn runs (a question of the model is always inside one) and no helper works. A state that cannot be read is not free.
+ */
+const isFree = async ($: EngineInterface, status: string | undefined): Promise<boolean> => {
+  if (status === 'idle') return true
+  if (status !== 'waiting' || openAsks === 0) return false
+  try {
+    return (await read($, turnAtom)) === null && (await helpersRun($)) === false
+  } catch {
+    return false
+  }
+}
+const isWindowFree = async ($: EngineInterface): Promise<boolean> => isFree($, (await sessionInfo($)).state?.status)
+
 const hhmm = (ms: number): string => new Date(ms).toTimeString().slice(0, 5)
 
 /** The cycle ends in failed and Dave is told once (toast and transcript line). The old Stop-gate ask is gone, so nothing else asks. True when this copy ended it. */
 const failCycle = async ($: EngineInterface, loaded: Loaded, reason: string, now: number, row: { outcome: Outcome; facts?: OutcomeFacts } = { outcome: 'failed' }): Promise<boolean> => {
   // A lost compare-and-set means another copy moved the record: it owns the ending, so this one clears and says nothing.
-  if (loaded.rec !== null && (await save($, { ...loaded.rec, phase: 'failed', phaseAt: now, failReason: reason }, loaded.version)) === null) return false
+  if (loaded.rec !== null && (await save($, failedRecord(loaded.rec, now, reason), loaded.version)) === null) return false
   if (loaded.rec !== null) await logOutcome($, loaded.rec.sessionId, row.outcome, loaded.rec.level, null, now, compactReason(reason), row.facts)
-  await tellDave($, `Ctx cycle stopped: ${reason}. If your lane note says WAITS ON: auto /compact, rewrite it.`)
+  await tellStopped($, reason)
   return true
 }
+
+const tellStopped = ($: EngineInterface, reason: string): Promise<void> => tellDave($, `Ctx cycle stopped: ${reason}. If your lane note says WAITS ON: auto /compact, rewrite it.`)
 
 /** ui.log is newer than the repo's copy of the types, so the call is typed loosely. A line that cannot be written (an engine without ui.log) stops nothing. */
 const transcriptLine = ($: EngineInterface, text: string): void => {
@@ -310,22 +363,34 @@ const onDeadlineFire = async ($: EngineInterface, sessionId: string, loadToken: 
   // A resume turn that runs is not stuck: its own end closes the cycle (live 12-14: a resume turn went on working past five minutes).
   if (phase === 'resuming' && rec.resumeTurnId !== undefined) return
   const now = await $.clock.now()
+  // Another write came between: this deadline is armed again, and its next run stops itself when the record moved on.
+  const again = (): void => armDeadline($, sessionId, loadToken, phase, phaseAt, now, now - phaseAt + LOST_WRITE_MS)
   // Only the resume is left (a compact from outside): it waits for an idle session as long as a sent resume may wait.
   if (phase === 'ready' && rec.compactedOutside === true && now - phaseAt < DEADLINE_MS.resuming) {
     armDeadline($, sessionId, loadToken, phase, phaseAt, now, DEADLINE_MS.resuming)
     return
   }
   if (onDeadline(phase) === 'idle') {
-    // An unanswered question keeps its level: it comes again only after Dave types here, or at the next line (card team-duty-states).
-    if ((await save($, afterNoAnswer(rec, now), at.version)) !== null) await logOutcome($, sessionId, 'no-answer', rec.level, null, now)
+    // An unanswered question keeps its level: it comes again only after Dave types here, or at the next line (card team-duty-states). An idle window then runs
+    // the cycle by itself (card ctx-question-no-answer).
+    const next = (await isAutoOff($)) ? afterNoAnswer(rec, now) : afterTimeout(rec, now)
+    if ((await save($, next, at.version)) === null) {
+      again()
+      return
+    }
+    await logOutcome($, sessionId, 'no-answer', rec.level, null, now)
+    if (next.autoDue !== undefined) await runByItself($, sessionId, loadToken)
   } else {
     const reason = phase === 'handoff' && rec.handoffTurnId === undefined ? NOT_STARTED_REASON : phase === 'ready' && rec.compactedOutside === true ? NOT_SENT_REASON : phase === 'ready' && rec.guardHold !== undefined ? `the guard held the compact for 10 minutes (${rec.guardHold}); nothing was compacted, ${NOTHING_TO_TYPE}` : DEADLINE_REASON[phase]
     // A deadline leaves no other row, so nobody could count it (seat ruling 12-22). A copy that lost the write logs nothing.
-    await failCycle($, at, reason, now, { outcome: 'deadline', facts: { phase } })
+    if (!(await failCycle($, at, reason, now, { outcome: 'deadline', facts: { phase } }))) again()
   }
 }
 
-const NOT_STARTED_REASON = 'the handoff turn did not start within 30 minutes of the tap; run /create_handoff yourself'
+/** A deadline that lost its write to another one looks again after this time. */
+const LOST_WRITE_MS = 1000
+
+const NOT_STARTED_REASON = 'the handoff turn did not start within 30 minutes; run /create_handoff yourself'
 const NOT_SENT_REASON = 'the session did not go idle within 30 minutes, so the resume was not sent; run the resume command yourself'
 
 /** A turn starts: when its text is one of ours, remember its id. Only that turn's end moves the phase. */
@@ -356,7 +421,7 @@ const sendRetry = async ($: EngineInterface, loadToken: string, missing: string)
   const sessionId = await $.session.id()
   const rec = (await load($, sessionId)).rec
   if (rec === null || rec.phase !== 'handoff' || rec.loadToken !== loadToken || rec.handoffTurnId !== undefined) return
-  const dropped = await trySubmit($, retryText({ sessionId, hhmm: hhmm(rec.tapAt ?? rec.phaseAt), missing }))
+  const dropped = await trySubmit($, retryText({ sessionId, hhmm: hhmm(rec.tapAt ?? rec.phaseAt), missing, auto: rec.auto, tasks: (await listedTasks($)) ?? [] }), rec.auto)
   if (dropped === null) return
   await failCycle($, await load($, sessionId), `the handoff request was refused (${dropped}); run /create_handoff yourself`, await $.clock.now())
 }
@@ -370,7 +435,7 @@ const onHandoffTurn = async ($: EngineInterface, loadToken: string, turnId: stri
   const now = await $.clock.now()
   const nothing = rec.compactedOutside === true ? '' : '; nothing was compacted'
   if (isStale(rec, now) && rec.compactedOutside !== true) {
-    await failCycle($, at, 'the tap is older than 30 minutes; nothing was compacted', now)
+    await failCycle($, at, staleReason(rec), now)
     return
   }
   const { found, searched } = await findHandoff($, sessionId)
@@ -441,14 +506,14 @@ type CompactCheck = { clear: boolean; guard: string | null | undefined }
  * `guard` is the guard's answer when it ran (null: clear, text: why it held the compact) and undefined when an earlier check ended it first.
  */
 const canCompactNow = async ($: EngineInterface, rec: CycleRecord): Promise<CompactCheck> => {
-  if (outsideRunning > 0 || (await sessionInfo($)).state?.status !== 'idle') return { clear: false, guard: undefined }
+  if (outsideRunning > 0 || !(await isWindowFree($))) return { clear: false, guard: undefined }
   const { found } = await findHandoff($, rec.sessionId)
   // The resume text names the file recorded at ready: a newer or other file found now would clear the compact for text it never checked.
   if (found === null || (rec.handoff !== undefined && found.path !== rec.handoff.path) || !verifyHandoff(found.text, found.mtimeMs, { sessionId: rec.sessionId, tapAt: rec.tapAt ?? rec.phaseAt }).ok) return { clear: false, guard: undefined }
   const guard = await runGuard($, rec.sessionId)
   if (guard !== null) return { clear: false, guard }
   // The guard can take seconds: read the state once more, so a prompt typed meanwhile is not compacted over.
-  return { clear: (await sessionInfo($)).state?.status === 'idle' && outsideRunning === 0, guard: null }
+  return { clear: (await isWindowFree($)) && outsideRunning === 0, guard: null }
 }
 
 const pollReady = async ($: EngineInterface, sessionId: string, loadToken: string): Promise<void> => {
@@ -458,16 +523,22 @@ const pollReady = async ($: EngineInterface, sessionId: string, loadToken: strin
   // A kill switch turned on while the cycle waits stops it here; the ready deadline then ends the cycle.
   if (await isOff($)) return
   const now = await $.clock.now()
+  if (unmarkedCompact && rec.compactedOutside !== true) {
+    // The mark of a compact from outside was lost three times: without it this poll would compact a second time.
+    if ((await save($, { ...rec, compactedOutside: true, compactAt: now, compactedFrom: await oldCount($) }, at.version)) !== null) unmarkedCompact = false
+    startPoll($, sessionId, loadToken)
+    return
+  }
   // Compacted from outside already (typed, or by the engine): only the resume is left. This poll sends it, never the end of the handoff turn itself:
   // a resume sent inside that end would be closed by the same end (onResumeTurn).
   if (rec.compactedOutside === true) {
     // While the session is busy the record stays ready: a further compact then keeps the resume, where it would drop a sent one.
-    if ((await sessionInfo($)).state?.status !== 'idle') startPoll($, sessionId, loadToken)
+    if (!(await isWindowFree($))) startPoll($, sessionId, loadToken)
     else await sendResume($, at, rec, loadToken, now)
     return
   }
   if (isStale(rec, now)) {
-    await failCycle($, at, 'the tap is older than 30 minutes; nothing was compacted', now)
+    await failCycle($, at, staleReason(rec), now)
     return
   }
   const check = await canCompactNow($, rec)
@@ -497,6 +568,9 @@ const commandWatch: CommandWatch = { open: false, seen: null }
 
 /** How many compacts from outside (typed, or by the engine) run now. The poll compacts nothing meanwhile. */
 let outsideRunning = 0
+
+/** A compact from outside ended and the record could not take the mark. The next poll writes it, before anything else. A new cycle starts without it. */
+let unmarkedCompact = false
 
 /**
  * The second route (probe 12-21, card ctx-cycle-desktop-abort): a desktop session refuses $.session.compact() and compacts on /compact.
@@ -572,10 +646,10 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
     }
     await logOutcome($, sessionId, 'compact-rejected', rec.level, null, now, result.error, facts)
     // Only a desktop session, and only while it is still idle: a /compact queued behind a running turn would compact over Dave's next work.
-    if (isDesktop && facts.status === 'idle') {
+    if (isDesktop && (await isFree($, facts.status))) {
       try {
         // The log write takes time, so the state is read once more: a prompt typed meanwhile is not compacted over.
-        byCommand = (await sessionInfo($)).state?.status === 'idle'
+        byCommand = await isWindowFree($)
       } catch {
         // An unreadable session takes no command route here either.
       }
@@ -615,10 +689,10 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
   await sendResume($, after, cur, loadToken, t)
 }
 
-/** One submit with consent. A refusal, a rejection or an odd answer all come back as a drop text, so the caller fails the cycle at once. */
-const trySubmit = async ($: EngineInterface, text: string): Promise<string | null> => {
+/** One submit, with Dave's consent when he tapped. A refusal, a rejection or an odd answer all come back as a drop text, so the caller fails the cycle at once. */
+const trySubmit = async ($: EngineInterface, text: string, auto = false): Promise<string | null> => {
   try {
-    const sent = await submitWithConsent($, text, CONSENT)
+    const sent = await submitText($, text, auto)
     return typeof sent === 'object' && sent !== null && 'drop' in sent ? String((sent as { drop?: unknown }).drop) : null
   } catch (err) {
     return `the submit failed: ${err instanceof Error ? err.message : String(err)}`
@@ -653,7 +727,7 @@ const sendResume = async ($: EngineInterface, after: Loaded, cur: CycleRecord, l
   }
   if (saved === null) return
   armDeadline($, sessionId, loadToken, 'resuming', t, t)
-  const dropped = await trySubmit($, resumeText({ command: RESUME_COMMAND, ref: refOf(rec) ?? '', lane: rec.lane, token }))
+  const dropped = await trySubmit($, resumeText({ command: RESUME_COMMAND, ref: refOf(rec) ?? '', lane: rec.lane, token }), rec.auto)
   const again = await load($, sessionId)
   if (dropped !== null) {
     await failCycle($, again, `the resume request was refused (${dropped}); run /${RESUME_COMMAND} yourself`, await $.clock.now())
@@ -665,12 +739,21 @@ const sendResume = async ($: EngineInterface, after: Loaded, cur: CycleRecord, l
 
 /**
  * A tap on a question that ran out of time. Dave is here again: a Yes starts nothing (the percent is old), but it ends the silence, so the question comes at
- * the end of the next answer turn. Not now is his answer to that level: the silence stays, also when he types.
+ * the end of the next answer turn. Beside an automatic cycle that runs already a Yes changes nothing. Not now is his answer to that level: the silence stays, also
+ * when he types, and an automatic cycle that has not compacted yet stops. A late dismissal is no answer: the engine can take the question away by itself.
  */
-const onLateAnswer = async ($: EngineInterface, at: Loaded, answer: unknown): Promise<void> => {
-  if (at.rec === null || at.rec.phase !== 'idle' || at.rec.unanswered === undefined) return
-  if (answer === YES) await save($, { ...at.rec, ...afterDaveTyped(at.rec) }, at.version)
-  else if (answer === NOT_NOW) await save($, { ...at.rec, unanswered: undefined }, at.version)
+const onLateAnswer = async ($: EngineInterface, sessionId: string, askedAt: number, answer: unknown): Promise<void> => {
+  // Not now must not get lost to a write at the same moment: it reads and tries again.
+  for (let tries = 0; tries < 3; tries++) {
+    const at = await load($, sessionId)
+    if (at.rec === null || at.rec.askedAt !== askedAt) return
+    const now = await $.clock.now()
+    const next = answer === NOT_NOW ? afterLateNotNow(at.rec, now) : answer === YES && at.rec.phase === 'idle' && at.rec.unanswered !== undefined ? afterDaveTyped(at.rec, now) : null
+    if (next === null) return
+    if ((await save($, next, at.version)) === null) continue
+    if (canStopAuto(at.rec)) await tellStopped($, 'you tapped Not now')
+    return
+  }
 }
 
 /** A Yes on a question that is no longer open: Dave tapped, so he hears why nothing starts. */
@@ -690,17 +773,21 @@ const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, 
   } catch {
     question = base
   }
+  openAsks += 1
   try {
     answer = await $.ui.ask(question, { header: HEADER, options: [YES, NOT_NOW] })
   } catch {
     answer = null
     threw = true
+  } finally {
+    // A second register call resets the count while a question is open: it never goes under zero.
+    openAsks = Math.max(0, openAsks - 1)
   }
   const now = await $.clock.now()
   const at = await load($, sessionId)
   // A late answer to a question that timed out must not move the record of a newer one: askedAt names this question.
   if (at.rec === null || at.rec.phase !== 'asking' || at.rec.loadToken !== loadToken || at.rec.askedAt !== askedAt) {
-    if (at.rec?.loadToken === loadToken && at.rec.askedAt === askedAt) await onLateAnswer($, at, answer)
+    if (at.rec?.loadToken === loadToken && at.rec.askedAt === askedAt) await onLateAnswer($, sessionId, askedAt, answer)
     if (answer === YES && (at.rec?.askedAt !== askedAt || at.rec.phase === 'idle')) await tellDave($, QUESTION_CLOSED)
     return
   }
@@ -714,17 +801,60 @@ const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, 
     return
   }
   await logOutcome($, sessionId, 'yes', level, pct, now)
-  const moved = await save($, { ...at.rec, phase: 'handoff', phaseAt: now, tapAt: now, handoffTurns: 0, handoff: undefined, compactTries: undefined, compactAt: undefined, resumeSentAt: undefined, resumeToken: undefined, failReason: undefined, guardHold: undefined, handoffTurnId: undefined, handoffRetried: undefined, resumeTurnId: undefined, compactedOutside: undefined }, at.version)
+  const moved = await save($, beginCycle(at.rec, now, false), at.version)
   if (moved === null) {
     await tellDave($, QUESTION_CLOSED)
     return
   }
+  await sendHandoff($, sessionId, loadToken, now, false)
+}
+
+/** The cycle is recorded as begun: its deadline, then the one handoff text. */
+const sendHandoff = async ($: EngineInterface, sessionId: string, loadToken: string, now: number, auto: boolean): Promise<void> => {
+  unmarkedCompact = false
   armDeadline($, sessionId, loadToken, 'handoff', now, now, STALE_MS)
-  const dropped = await trySubmit($, handoffText({ sessionId, hhmm: hhmm(now) }))
-  if (dropped !== null) {
-    const again = await load($, sessionId)
-    await failCycle($, again, `the handoff request was refused (${dropped}); run /create_handoff yourself`, await $.clock.now())
+  const dropped = await trySubmit($, handoffText({ sessionId, hhmm: hhmm(now), auto, tasks: (await listedTasks($)) ?? [] }), auto)
+  if (dropped === null) return
+  await failCycle($, await load($, sessionId), `the handoff request was refused (${dropped}); run /create_handoff yourself`, await $.clock.now())
+}
+
+// ---- nobody answered: the window runs the cycle by itself (card ctx-question-no-answer) ----
+
+/** How often a window that still works is looked at. Each look at a free window starts the guard once, so this is no 2 second poll. */
+const AUTO_POLL_MS = 60_000
+
+const AUTO_LINE = 'No answer to the context question for 10 minutes: this window writes its handoff, compacts and goes on by itself. Your prompt stops it.'
+
+/** Look again later. A look that throws (a read can fail once) looks again too. */
+const lookLater = ($: EngineInterface, sessionId: string, loadToken: string): void => {
+  $.clock.after(AUTO_POLL_MS, () => {
+    void runByItself($, sessionId, loadToken).catch(() => lookLater($, sessionId, loadToken))
+  })
+}
+
+/**
+ * The 10 minutes are over. Never while something works in the window: then it looks again each minute, until the window is free or the wait is over (his prompt, a
+ * late Not now, a compact, a newer question). The compare-and-set comes before the text, so two copies cannot both send it.
+ */
+const runByItself = async ($: EngineInterface, sessionId: string, loadToken: string): Promise<void> => {
+  const at = await load($, sessionId)
+  const rec = at.rec
+  if (rec === null || rec.phase !== 'idle' || rec.autoDue === undefined || rec.loadToken !== loadToken) return
+  if ((await isOff($)) || (await isAutoOff($))) return
+  const held = outsideRunning === 0 && (await isWindowFree($)) ? await runGuard($, sessionId) : undefined
+  const now = await $.clock.now()
+  if (typeof held === 'string' && held !== rec.guardHold) {
+    // One row for each reason, not one for each look.
+    if ((await save($, { ...rec, guardHold: held }, at.version)) !== null) await logOutcome($, sessionId, 'deferred', rec.level, null, now, held)
   }
+  // The guard can take seconds, so the state is read once more. A lost write is somebody else's: the next look reads the new record.
+  if (held !== null || outsideRunning > 0 || !(await isWindowFree($)) || (await save($, beginCycle(rec, now, true), at.version)) === null) {
+    lookLater($, sessionId, loadToken)
+    return
+  }
+  await logOutcome($, sessionId, 'auto', rec.level, null, now)
+  transcriptLine($, AUTO_LINE)
+  await sendHandoff($, sessionId, loadToken, now, true)
 }
 
 /**
@@ -774,15 +904,16 @@ const onAnswerTurn = async ($: EngineInterface, loadToken: string, failedBefore:
     return
   }
   if (d.action === 'rearm') {
-    if (canRearm({ tokens, window, readAt: now, compactAt: cur.compactAt })) await save($, { ...clearDefer(cur), level: 0, unanswered: undefined, phaseAt: now, loadToken }, at.version)
+    if (canRearm({ tokens, window, readAt: now, compactAt: cur.compactAt })) await save($, { ...clearDefer(cur), level: 0, unanswered: undefined, autoDue: undefined, phaseAt: now, loadToken }, at.version)
     return
   }
-  const held = await runGuard($, sessionId)
+  // A Yes beside a running helper cannot compact: the engine is not idle until it ends.
+  const held = (await helpersRun($)) === true ? HELPERS_RUNNING : await runGuard($, sessionId)
   if (held !== null) {
     await onDeferred($, at, cur, held, d, now)
     return
   }
-  const moved = await save($, { ...clearDefer(cur), phase: 'asking', level: d.level as AskLevel, prevLevel: cur.level, unanswered: undefined, askedAt: now, phaseAt: now, loadToken }, at.version)
+  const moved = await save($, { ...clearDefer(cur), phase: 'asking', level: d.level as AskLevel, prevLevel: cur.level, unanswered: undefined, autoDue: undefined, askedAt: now, phaseAt: now, loadToken }, at.version)
   if (moved === null) return
   armDeadline($, sessionId, loadToken, 'asking', now, now)
   $.clock.after(1, () => {
@@ -809,15 +940,23 @@ const onCompacted = async ($: EngineInterface, loadToken: string, outside: boole
     }
     return
   }
+  // The record never took the mark of this compact: the poll writes it before it does anything else.
+  if (outside) unmarkedCompact = true
 }
 
-/** Dave typed in this session: a question that nobody answered may come again. It writes only then. Another write at the same moment: it reads and tries again. */
+/**
+ * Dave typed in this session: a question that nobody answered may come again, and an automatic cycle that has not compacted yet stops. It writes only then. Another
+ * write at the same moment: it reads and tries again.
+ */
 const onDavePrompt = async ($: EngineInterface): Promise<void> => {
   const sessionId = await $.session.id()
   for (let tries = 0; tries < 3; tries++) {
     const at = await load($, sessionId)
-    const next = at.rec === null ? null : afterDaveTyped(at.rec)
-    if (next === null || (await save($, next, at.version)) !== null) return
+    const next = at.rec === null ? null : afterDaveTyped(at.rec, await $.clock.now())
+    if (at.rec === null || next === null) return
+    if ((await save($, next, at.version)) === null) continue
+    if (canStopAuto(at.rec)) await tellStopped($, 'you typed, so the question comes again')
+    return
   }
 }
 
@@ -832,6 +971,8 @@ const boot = async ($: EngineInterface, loadToken: string, copy: CopyState): Pro
   if (copy.booted) return
   copy.booted = true
   copy.interactive = true
+  // Now, not at the first row: a copy that runs on after a change must log the version it was loaded with.
+  void modVersion($)
   const sessionId = await $.session.id()
   const now = await $.clock.now()
   const at = await load($, sessionId)
@@ -847,6 +988,7 @@ const boot = async ($: EngineInterface, loadToken: string, copy: CopyState): Pro
     if (saved !== null && out.phase === 'ready') startPoll($, sessionId, loadToken)
     if (saved !== null && out.phase === 'resuming') armDeadline($, sessionId, loadToken, 'resuming', out.phaseAt, now)
     if (saved !== null && out.phase === 'failed' && at.rec.phase !== 'failed') {
+      await logOutcome($, sessionId, 'failed', out.level, null, now, compactReason(out.failReason ?? 'the cycle was cut off'))
       await tellDave($, `Ctx cycle stopped: ${out.failReason ?? 'the cycle was cut off'}`)
     }
   }
@@ -855,6 +997,8 @@ const boot = async ($: EngineInterface, loadToken: string, copy: CopyState): Pro
 export const ctxCycle = (on: On) => {
   const loadToken = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
   outsideRunning = 0
+  unmarkedCompact = false
+  openAsks = 0
   version = undefined
   // Booted once per start: the recovery moves asking to idle and compacting to failed, so a second run on a reconnect attach would break a live cycle.
   const copy: CopyState = { interactive: false, booted: false }
@@ -916,7 +1060,8 @@ export const ctxCycle = (on: On) => {
           await onCompacted($, loadToken, outside)
         }
       } catch {
-        // The level is not reset; the compaction stands.
+        // The level is not reset; the compaction stands. The poll must still not compact a second time.
+        if (outside && skip === undefined) unmarkedCompact = true
       }
       return out
     } finally {

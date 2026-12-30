@@ -54,6 +54,16 @@ export type CycleRecord = {
    * (afterDaveTyped gives this level back) or the next line comes. Unset: the last question was answered (card team-duty-states).
    */
   unanswered?: AskLevel
+  /**
+   * When the 10 minutes of a question ended with no answer. The cycle then runs by itself, as soon as nothing works in the window (Dave, 2026-12-29 21:14, "Yes, when
+   * it is idle"). Unset by his prompt, a late Not now, a compact, a newer question and a new copy of the mod (card ctx-question-no-answer).
+   */
+  autoDue?: number
+  /** This cycle began with no tap (autoDue). Its texts never say that Dave tapped, and his prompt or a late Not now stops it before the compact. */
+  auto?: boolean
+  /** An automatic cycle failed: none starts again until Dave types or taps Yes, so one fault cannot repeat all night. */
+  autoStopped?: boolean
+  /** When the cycle began: Dave's tap, or the automatic start. */
   tapAt?: number
   handoffTurns?: number
   /** The id of the turn that began with the handoff text. Only that turn is the answer. Unset until it starts. */
@@ -93,10 +103,12 @@ export const migrateRecord = (rec: CycleRecord): CycleRecord => {
 }
 
 const MOVES: Readonly<Record<Phase, readonly Phase[]>> = {
-  idle: ['asking'],
+  // idle to handoff: nobody answered, and the window is idle.
+  idle: ['asking', 'handoff'],
   asking: ['handoff', 'idle'],
   handoff: ['ready', 'handoff', 'failed', 'idle'],
-  ready: ['compacting', 'resuming', 'failed'],
+  // ready to idle: Dave is back during an automatic cycle.
+  ready: ['compacting', 'resuming', 'failed', 'idle'],
   compacting: ['resuming', 'ready', 'failed'],
   resuming: ['done', 'failed', 'idle'],
   done: ['idle'],
@@ -128,19 +140,47 @@ export const onDeadline = (phase: ActivePhase): Phase => (phase === 'asking' ? '
  */
 export const afterNoAnswer = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, unanswered: rec.prevLevel ?? 0, prevLevel: undefined })
 
+/** The 10 minutes are over. As afterNoAnswer, and the window may now run the cycle by itself, unless an automatic cycle failed since Dave was last here. */
+export const afterTimeout = (rec: CycleRecord, now: number): CycleRecord => ({ ...afterNoAnswer(rec, now), autoDue: rec.autoStopped === true ? undefined : now })
+
+/** A cycle begins, by a tap or by itself: nothing of the last one carries over. */
+export const beginCycle = (rec: CycleRecord, now: number, auto: boolean): CycleRecord => ({
+  ...rec, phase: 'handoff', phaseAt: now, tapAt: now, auto: auto ? true : undefined, autoDue: undefined, autoStopped: auto ? rec.autoStopped : undefined, handoffTurns: 0,
+  handoff: undefined, compactTries: undefined, compactAt: undefined, resumeSentAt: undefined, resumeToken: undefined, failReason: undefined, guardHold: undefined,
+  handoffTurnId: undefined, handoffRetried: undefined, resumeTurnId: undefined, compactedOutside: undefined,
+})
+
+/** An automatic cycle that a person can still stop: nothing is compacted yet. After a compact from outside only the resume is left, and that one goes on. */
+export const canStopAuto = (rec: CycleRecord): boolean => rec.auto === true && (rec.phase === 'handoff' || rec.phase === 'ready') && rec.compactedOutside !== true
+
+/** The level of before the question, never up: a level that was reset meanwhile stays. */
+const levelBefore = (rec: CycleRecord): AskLevel => (rec.unanswered !== undefined && rec.unanswered < rec.level ? rec.unanswered : rec.level)
+
+/** A cycle that failed. A failed automatic one is the last until Dave is here again. */
+export const failedRecord = (rec: CycleRecord, now: number, failReason: string): CycleRecord => ({ ...rec, phase: 'failed', phaseAt: now, failReason, ...(rec.auto === true ? { autoStopped: true } : {}) })
+
 /**
- * Dave typed in this session: a question that nobody answered may come again, so the level goes back to the one of before it. Never up: a level that was reset
- * meanwhile stays. Null when no question is unanswered or a cycle runs (then nothing is written).
+ * Dave typed in this session: a question that nobody answered may come again, so the level goes back to the one of before it, and nothing starts by itself.
+ * An automatic cycle that has not compacted yet stops: he is here, so the question is his again. Null when his prompt changes nothing (then nothing is written).
  */
-export const afterDaveTyped = (rec: CycleRecord): CycleRecord | null =>
-  rec.phase !== 'idle' || rec.unanswered === undefined ? null : { ...rec, level: rec.unanswered < rec.level ? rec.unanswered : rec.level, unanswered: undefined }
+export const afterDaveTyped = (rec: CycleRecord, now: number = rec.phaseAt): CycleRecord | null => {
+  if (canStopAuto(rec)) return { ...rec, phase: 'idle', phaseAt: now, level: levelBefore(rec), unanswered: undefined, auto: undefined, autoStopped: undefined }
+  if (rec.phase === 'idle' && rec.unanswered !== undefined) return { ...rec, level: levelBefore(rec), unanswered: undefined, autoDue: undefined, autoStopped: undefined }
+  return rec.autoStopped === undefined ? null : { ...rec, autoStopped: undefined }
+}
+
+/** A late Not now: his answer to that level. Nothing starts by itself, a running automatic cycle stops, and the level stays, also when he types. Null: too late. */
+export const afterLateNotNow = (rec: CycleRecord, now: number): CycleRecord | null => {
+  if (canStopAuto(rec)) return { ...rec, phase: 'idle', phaseAt: now, unanswered: undefined, auto: undefined }
+  return rec.phase === 'idle' && rec.unanswered !== undefined ? { ...rec, unanswered: undefined, autoDue: undefined } : null
+}
 
 /**
  * A failed record on a later answer turn: idle, the reason cleared, the level reset. Before card ctx-cycle-failed-unmute only a session start ended a
  * failed cycle. Run 2 (12-17) resets the level too: a cycle that failed at level 50 left a session at 55.8 percent silent for 5 hours, because the kept
  * level was already at the first ask line. With level 0 the next reading decides at the current percent.
  */
-export const afterFailed = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined, failReason: undefined })
+export const afterFailed = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined, auto: undefined, autoDue: undefined, failReason: undefined })
 
 /**
  * A compact of this session ended. The level goes back to 0, so the next line asks again (card ctx-cycle-rearm-after-compact). Before, only a reading
@@ -156,11 +196,11 @@ export const afterCompact = (rec: CycleRecord, now: number, tokens: number | und
   if (rec.phase === 'compacting') return outside ? { ...rec, compactedOutside: true, compactAt: now, compactedFrom: tokens } : null
   if (rec.phase === 'resuming' && rec.resumeTurnId !== undefined) return null
   if (rec.phase === 'ready' || (rec.phase === 'handoff' && rec.handoffTurnId !== undefined)) return { ...rec, compactedOutside: true, compactAt: now, compactedFrom: tokens }
-  return { ...clearDefer(rec), phase: rec.phase === 'failed' ? 'failed' : 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined, compactedOutside: undefined, compactedFrom: tokens }
+  return { ...clearDefer(rec), phase: rec.phase === 'failed' ? 'failed' : 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined, auto: undefined, autoDue: undefined, compactedOutside: undefined, compactedFrom: tokens }
 }
 
 /** A finished cycle on a later answer turn: idle, the level reset. Only a completed compact leads to done, and the resume turn has given a new count. */
-export const afterDone = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined })
+export const afterDone = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: 0, prevLevel: undefined, unanswered: undefined, auto: undefined, autoDue: undefined })
 
 export const STALE_MS = 30 * 60_000
 
@@ -168,9 +208,11 @@ export const STALE_MS = 30 * 60_000
 export const isStale = (rec: CycleRecord, now: number): boolean =>
   (rec.phase === 'asking' || rec.phase === 'handoff' || rec.phase === 'ready') && now - (rec.tapAt ?? rec.phaseAt) > STALE_MS
 
+export const staleReason = (rec: CycleRecord): string => `the ${rec.auto === true ? 'automatic start' : 'tap'} is older than 30 minutes; nothing was compacted`
+
 /** What a freshly loaded copy of the mod does with the record it finds (plan 3.2 recovery rows). */
 export const recover = (rec: CycleRecord, now: number): CycleRecord => {
-  const to = (phase: Phase, failReason?: string): CycleRecord => ({ ...rec, phase, phaseAt: now, ...(failReason === undefined ? {} : { failReason }) })
+  const to = (phase: Phase, failReason?: string): CycleRecord => (failReason === undefined ? { ...rec, phase, phaseAt: now } : failedRecord(rec, now, failReason))
   switch (rec.phase) {
     case 'asking':
       // The reload took the question away before anyone answered it.
@@ -186,9 +228,10 @@ export const recover = (rec: CycleRecord, now: number): CycleRecord => {
     case 'ready':
       // After a compact from outside only the resume is left: it ages from the start of the phase, as a sent resume does, not from the tap.
       if (rec.compactedOutside === true) return now - rec.phaseAt > DEADLINE_MS.resuming ? to('failed', 'the resume was not sent in time; run the resume command yourself') : rec
-      return isStale(rec, now) ? to('failed', 'the tap is older than 30 minutes; nothing was compacted') : rec
+      return isStale(rec, now) ? to('failed', staleReason(rec)) : rec
     default:
-      return rec
+      // An old wait never starts a cycle in a window that was just opened: Dave is most likely at it.
+      return rec.autoDue === undefined ? rec : { ...rec, autoDue: undefined }
   }
 }
 
@@ -341,6 +384,21 @@ export const askQuestion = (base: string, lines: string[]): string => {
   return out
 }
 
+// ---- work beside the main turn ----
+
+/** A background task as the last Stop listed it (hooks/agentic-os keeps the id and the type only). */
+export type ListedTask = { id: string; type: string }
+
+/** The reason of a question that is held back while a helper of the session works. */
+export const HELPERS_RUNNING = 'workflow or agent running'
+
+/**
+ * The engine counts a background agent as busy and a background shell alone as idle, so only these two hold the question back: a Yes beside them ended in "the
+ * session did not go idle within 10 minutes" (3 of 25 on 12-28). A shell or a monitor does not: dev windows almost always have a message watch.
+ */
+const HELPER_TYPES: readonly string[] = ['workflow', 'subagent']
+export const helpersIn = (tasks: readonly ListedTask[]): boolean => tasks.some(t => HELPER_TYPES.includes(t.type))
+
 // ---- the guard answer ----
 
 export type GuardRaw = { rejected?: boolean; timedOut?: boolean; exitCode?: number; stdout?: string } | null
@@ -431,15 +489,33 @@ export const RESUME_COMMAND = 'resume-handoff'
 export const HANDOFF_MARK = 'Context handoff (code-sent by ctx-cycle'
 export const RESUME_MARK = 'Context resume (code-sent by ctx-cycle'
 
+/** Why the cycle runs. An automatic one has no tap, and no text may claim one. */
+const startWords = (hhmm: string, auto: boolean): string =>
+  auto ? `no answer to the question for 10 minutes and the window is idle, standing yes of Dave of 2026-12-29, started at ${hhmm}` : `Dave tapped Yes at ${hhmm}`
+
+const MAX_NAMED_TASKS = 8
+
+/**
+ * A background task lives on over the compact, but the session after it no longer knows it (done by hand on 12-30, 08:46). The mod knows its id and type only, so the
+ * model adds the rest. An id or a type with any other character never gets into a text that a session follows.
+ */
+const runningLine = (tasks: readonly ListedTask[]): string => {
+  const named = tasks.filter(t => /^[A-Za-z0-9_-]{1,60}$/.test(t.id) && /^[A-Za-z][A-Za-z _-]{0,39}$/.test(t.type)).slice(0, MAX_NAMED_TASKS)
+  if (named.length === 0) return ''
+  return `Still running in the background: ${named.map(t => `${t.id} (${t.type})`).join(', ')}. The compact does not end them. Name each one in the handoff: what it does, its log or output file, and what to do when it ends.\n`
+}
+
 /** The one second request: what the first handoff turn left out, then the same orders. */
-export const retryText = ({ sessionId, hhmm, missing }: { sessionId: string; hhmm: string; missing: string }): string =>
-  `${HANDOFF_MARK}; second request, Dave tapped Yes at ${hhmm}). The first handoff turn left no valid handoff file: ${missing}.\n` +
+export const retryText = ({ sessionId, hhmm, missing, auto = false, tasks = [] }: { sessionId: string; hhmm: string; missing: string; auto?: boolean; tasks?: readonly ListedTask[] }): string =>
+  `${HANDOFF_MARK}; second request, ${startWords(hhmm, auto)}). The first handoff turn left no valid handoff file: ${missing}.\n` +
   'Run /create_handoff in Auto mode now.\n' +
+  runningLine(tasks) +
   `No question to Dave. Write the YAML with session_id ${sessionId}, status: partial, outcome PARTIAL_PLUS or PARTIAL_MINUS.\n` +
   'Then end the turn. This is the last request: without a valid file nothing is compacted.'
 
-export const handoffText = ({ sessionId, hhmm }: { sessionId: string; hhmm: string }): string =>
-  `${HANDOFF_MARK}; Dave tapped Yes at ${hhmm}). Run /create_handoff in Auto mode now.\n` +
+export const handoffText = ({ sessionId, hhmm, auto = false, tasks = [] }: { sessionId: string; hhmm: string; auto?: boolean; tasks?: readonly ListedTask[] }): string =>
+  `${HANDOFF_MARK}; ${startWords(hhmm, auto)}). Run /create_handoff in Auto mode now.\n` +
+  runningLine(tasks) +
   `No question to Dave. Write the YAML with session_id ${sessionId}, status: partial, outcome PARTIAL_PLUS or PARTIAL_MINUS.\n` +
   'Then end the turn. Code checks the YAML, compacts this session, and starts the resume.'
 
