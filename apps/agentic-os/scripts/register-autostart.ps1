@@ -6,8 +6,8 @@
   One task, named AgenticOS (the name the health strip reads, src/server/sources/auto-start.ts). It runs at the logon of the
   current user, with no admin rights, and runs `node scripts/start-desktop.mjs` of the app folder this script sits in.
   It restarts the app up to 3 times, 1 minute apart, if the server ends. It has no time limit and runs on battery.
-  It has priority 5, which is normal. With no priority Windows takes 7, and then the program gets a low one for the processor, for files and for memory.
-  Node can lift only the first. On a full computer the first answer after a rest took 52.7 s with 7, and 2.8 to 5.1 s with normal values (2026-12-30).
+  It has priority 4: normal for the processor, for files and for memory (5 and 6 are lower for memory). With none Windows takes 7, which is low for all three.
+  Node can lift only the first. On a full computer the first answer after a rest took 52.7 s with the values of 7, and 2.8 to 5.1 s with those of 4 (2026-12-30).
   Dave's yes: AskUserQuestion tap 2026-12-03, "Scheduled task AgenticOS". Run it from the PRIMARY checkout, never from a worktree:
   a worktree is removed after its card lands and the task would point at nothing.
 
@@ -44,7 +44,7 @@ $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless `
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) `
-  -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -Priority 5
+  -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -Priority 4
 
 if ($PSCmdlet.ShouldProcess($TaskName, "Register-ScheduledTask: conhost.exe --headless $node `"$script`" at logon of $user, task priority $($settings.Priority)")) {
   Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
