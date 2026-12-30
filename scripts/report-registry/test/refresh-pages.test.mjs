@@ -103,13 +103,13 @@ test('buildCurrentRunBlocks(null) -> a single "No runs recorded yet." callout (i
 });
 
 test('buildCurrentRunBlocks(row) -> callout: bold "Latest:", run date, bold status, summary', () => {
-  const blocks = buildCurrentRunBlocks(row({ runDate: '2026-06-29', status: 'OK', summary: 'FourthOS Sponsor report 2026-W27' }));
+  const blocks = buildCurrentRunBlocks(row({ runDate: '2026-06-29', status: 'OK', summary: 'Project Portfolio report 2026-W27' }));
   const c = findCallout(blocks);
   const text = flat(c.callout.rich_text);
   assert.match(text, /Latest:/);
   assert.match(text, /2026-06-29/);
   assert.match(text, /OK/);
-  assert.match(text, /FourthOS Sponsor report 2026-W27/);
+  assert.match(text, /Project Portfolio report 2026-W27/);
   // "Latest:" segment is bold; a status segment is bold.
   const boldTexts = c.callout.rich_text.filter((s) => s.annotations?.bold).map((s) => s.text.content);
   assert.ok(boldTexts.some((t) => /Latest:/.test(t)), 'Latest label bold');
@@ -128,7 +128,7 @@ test('buildCurrentRunBlocks: http artifact becomes a link; non-http path renders
 // --- Hub launcher table builder ------------------------------------------------
 
 const CHILD = {
-  'FourthOS Sponsor': '39576fd7-ac82-8187-91ca-f012ac9728a3',
+  'Project Portfolio': '39576fd7-ac82-81eb-90b1-c022b92660ad',
   'System Health': '39576fd7-ac82-8186-bed5-f2f096dcea47',
   'Team Dashboard': '39576fd7-ac82-810b-9fc8-c2d1f4f76fc3',
 };
@@ -290,12 +290,12 @@ test('buildHubLauncherBlocks: appends the trust rollup when trustSummary is supp
     totalRowsInWindow: 1,
   };
   const withSummary = buildHubLauncherBlocks({
-    latestByType: {}, childPages: CHILD, types: ['FourthOS Sponsor'], now: HUB_NOW, trustSummary,
+    latestByType: {}, childPages: CHILD, types: ['Project Portfolio'], now: HUB_NOW, trustSummary,
   });
   assert.ok(withSummary.some((b) => b.type === 'paragraph' && flat(b.paragraph.rich_text).includes('Trust metrics')));
 
   const withoutSummary = buildHubLauncherBlocks({
-    latestByType: {}, childPages: CHILD, types: ['FourthOS Sponsor'], now: HUB_NOW,
+    latestByType: {}, childPages: CHILD, types: ['Project Portfolio'], now: HUB_NOW,
   });
   assert.equal(withoutSummary.some((b) => b.type === 'paragraph' && flat(b.paragraph.rich_text).includes('Trust metrics')), false);
 });
@@ -344,13 +344,13 @@ function mockDeps({ rowsByType = {}, failWriteFor = null, hubHasSection = false,
 }
 
 test('refreshChildPage queries with the right filter/sort and splices to "## Current run"', () => {
-  const d = mockDeps({ rowsByType: { 'FourthOS Sponsor': [row({ runDate: '2026-06-29', status: 'OK', summary: 's' })] } });
-  const res = refreshChildPage('FourthOS Sponsor', 'page-vp', {
+  const d = mockDeps({ rowsByType: { 'Project Portfolio': [row({ runDate: '2026-06-29', status: 'OK', summary: 's' })] } });
+  const res = refreshChildPage('Project Portfolio', 'page-vp', {
     query: d.query, replaceSection: d.replaceSection, dsId: 'DS',
   });
   assert.equal(res.wrote, true);
   assert.equal(res.rows, 1);
-  assert.deepEqual(d.calls.query[0].opts.filter, { property: 'Report Type', select: { equals: 'FourthOS Sponsor' } });
+  assert.deepEqual(d.calls.query[0].opts.filter, { property: 'Report Type', select: { equals: 'Project Portfolio' } });
   assert.deepEqual(d.calls.query[0].opts.sorts, [{ property: 'Run Date', direction: 'descending' }]);
   assert.equal(d.calls.replaceSection[0].pageId, 'page-vp');
   assert.equal(d.calls.replaceSection[0].heading, CURRENT_RUN_HEADING);
@@ -366,8 +366,8 @@ test('refreshChildPage with 0 rows writes the "No runs recorded yet." callout', 
 });
 
 test('refreshChildPage --dry-run queries but never writes', () => {
-  const d = mockDeps({ rowsByType: { 'FourthOS Sponsor': [row({ runDate: '2026-06-29', status: 'OK' })] } });
-  const res = refreshChildPage('FourthOS Sponsor', 'page-vp', { query: d.query, replaceSection: d.replaceSection, dryRun: true });
+  const d = mockDeps({ rowsByType: { 'Project Portfolio': [row({ runDate: '2026-06-29', status: 'OK' })] } });
+  const res = refreshChildPage('Project Portfolio', 'page-vp', { query: d.query, replaceSection: d.replaceSection, dryRun: true });
   assert.equal(res.wrote, false);
   assert.equal(d.calls.replaceSection.length, 0);
 });
@@ -375,8 +375,8 @@ test('refreshChildPage --dry-run queries but never writes', () => {
 test('refreshHub CREATES the section (heading + body) when absent, near the top', () => {
   const d = mockDeps({ hubHasSection: false });
   const res = refreshHub({
-    latestByType: { 'FourthOS Sponsor': { runDate: '2026-06-29', status: 'OK' } },
-    childPages: CHILD, types: ['FourthOS Sponsor'],
+    latestByType: { 'Project Portfolio': { runDate: '2026-06-29', status: 'OK' } },
+    childPages: CHILD, types: ['Project Portfolio'],
     getBlocks: d.getBlocks, findSection: d.findSection, replaceSection: d.replaceSection, insertAfter: d.insertAfter,
     acquireHubLock: d.acquireHubLock, releaseHubLock: d.releaseHubLock,
   });
@@ -392,8 +392,8 @@ test('refreshHub CREATES the section (heading + body) when absent, near the top'
 test('refreshHub REPLACES only the section body when it already exists (idempotent)', () => {
   const d = mockDeps({ hubHasSection: true });
   const res = refreshHub({
-    latestByType: { 'FourthOS Sponsor': { runDate: '2026-06-29', status: 'OK' } },
-    childPages: CHILD, types: ['FourthOS Sponsor'],
+    latestByType: { 'Project Portfolio': { runDate: '2026-06-29', status: 'OK' } },
+    childPages: CHILD, types: ['Project Portfolio'],
     getBlocks: d.getBlocks, findSection: d.findSection, replaceSection: d.replaceSection, insertAfter: d.insertAfter,
     acquireHubLock: d.acquireHubLock, releaseHubLock: d.releaseHubLock,
   });
@@ -407,8 +407,8 @@ test('refreshHub REPLACES only the section body when it already exists (idempote
 test('refreshHub acquires the hub lock, writes, then releases it (happy path)', () => {
   const d = mockDeps({ hubHasSection: true });
   const res = refreshHub({
-    latestByType: { 'FourthOS Sponsor': { runDate: '2026-06-29', status: 'OK' } },
-    childPages: CHILD, types: ['FourthOS Sponsor'],
+    latestByType: { 'Project Portfolio': { runDate: '2026-06-29', status: 'OK' } },
+    childPages: CHILD, types: ['Project Portfolio'],
     getBlocks: d.getBlocks, findSection: d.findSection, replaceSection: d.replaceSection, insertAfter: d.insertAfter,
     acquireHubLock: d.acquireHubLock, releaseHubLock: d.releaseHubLock,
   });
@@ -422,8 +422,8 @@ test('refreshHub acquires the hub lock, writes, then releases it (happy path)', 
 test('refreshHub --dry-run takes NO hub lock (it writes nothing)', () => {
   const d = mockDeps({ hubHasSection: true });
   const res = refreshHub({
-    latestByType: { 'FourthOS Sponsor': { runDate: '2026-06-29', status: 'OK' } },
-    childPages: CHILD, types: ['FourthOS Sponsor'], dryRun: true,
+    latestByType: { 'Project Portfolio': { runDate: '2026-06-29', status: 'OK' } },
+    childPages: CHILD, types: ['Project Portfolio'], dryRun: true,
     getBlocks: d.getBlocks, findSection: d.findSection, replaceSection: d.replaceSection, insertAfter: d.insertAfter,
     acquireHubLock: d.acquireHubLock, releaseHubLock: d.releaseHubLock,
   });
@@ -436,8 +436,8 @@ test('refreshHub --dry-run takes NO hub lock (it writes nothing)', () => {
 test('refreshHub PROCEEDS (and releases nothing) when the bounded wait times out on a live holder', () => {
   const d = mockDeps({ hubHasSection: true, hubLockAcquired: false });
   const res = refreshHub({
-    latestByType: { 'FourthOS Sponsor': { runDate: '2026-06-29', status: 'OK' } },
-    childPages: CHILD, types: ['FourthOS Sponsor'],
+    latestByType: { 'Project Portfolio': { runDate: '2026-06-29', status: 'OK' } },
+    childPages: CHILD, types: ['Project Portfolio'],
     getBlocks: d.getBlocks, findSection: d.findSection, replaceSection: d.replaceSection, insertAfter: d.insertAfter,
     acquireHubLock: d.acquireHubLock, releaseHubLock: d.releaseHubLock,
   });
@@ -452,8 +452,8 @@ test('refreshHub releases the hub lock even when the write throws', () => {
   const d = mockDeps({ hubHasSection: true });
   const boom = () => { throw new Error('simulated hub write failure'); };
   assert.throws(() => refreshHub({
-    latestByType: { 'FourthOS Sponsor': { runDate: '2026-06-29', status: 'OK' } },
-    childPages: CHILD, types: ['FourthOS Sponsor'],
+    latestByType: { 'Project Portfolio': { runDate: '2026-06-29', status: 'OK' } },
+    childPages: CHILD, types: ['Project Portfolio'],
     getBlocks: d.getBlocks, findSection: d.findSection, replaceSection: boom, insertAfter: d.insertAfter,
     acquireHubLock: d.acquireHubLock, releaseHubLock: d.releaseHubLock,
   }), /simulated hub write failure/);
@@ -463,7 +463,7 @@ test('refreshHub releases the hub lock even when the write throws', () => {
 
 test('refreshAll threads the hub lock through to refreshHub (acquired + released once)', () => {
   const d = mockDeps({
-    rowsByType: { 'FourthOS Sponsor': [row({ runDate: '2026-06-29', status: 'OK' })] },
+    rowsByType: { 'Project Portfolio': [row({ runDate: '2026-06-29', status: 'OK' })] },
     hubHasSection: true,
   });
   refreshAll({
@@ -537,7 +537,7 @@ test('refreshAll onlyType rejects an unknown report type (fail loud)', () => {
 });
 
 test('parseTypeArg: space form, = form, absent, and missing value', () => {
-  assert.equal(parseTypeArg(['--type', 'FourthOS Sponsor']), 'FourthOS Sponsor');
+  assert.equal(parseTypeArg(['--type', 'Project Portfolio']), 'Project Portfolio');
   assert.equal(parseTypeArg(['--type=Team Dashboard']), 'Team Dashboard');
   assert.equal(parseTypeArg(['--dry-run']), null);
   assert.throws(() => parseTypeArg(['--type']), /--type requires/);

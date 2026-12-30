@@ -1,7 +1,7 @@
 [
   {
     "id": "D7c-06",
-    "title": "Project-specific rules (`northstar-local-dev.md`, NorthStar/Fourth/ECG ports in `dev-server-cleanup.md`) live in the continuous-claude repo's `.claude/rules/` and forward-sync into every global session — context for projects that are separate repos",
+    "title": "Project-specific rules (`northstar-local-dev.md`, NorthStar/Project A/ECG ports in `dev-server-cleanup.md`) live in the continuous-claude repo's `.claude/rules/` and forward-sync into every global session — context for projects that are separate repos",
     "severity": "S3",
     "confidence": "VERIFIED",
     "proposed_class": "document",
@@ -16,11 +16,11 @@
       {
         "file": ".claude/rules/dev-server-cleanup.md",
         "lines": "31-35",
-        "quote": "| Fourth Connect | 3000 | fourth-connect.localhost |\n| NorthStar Transformation | 3002 | northstar.localhost |\n| ECG Lead Reactivation Engine | 3003 | ecg.localhost |"
+        "quote": "| Project A | 3000 | project-a.localhost |\n| NorthStar Transformation | 3002 | northstar.localhost |\n| ECG Lead Reactivation Engine | 3003 | ecg.localhost |"
       }
     ],
     "telemetry": "intent-pollution 24.6% — irrelevant per-session context is the same waste class.",
-    "observe_how": "Per `.claude/rules/project-registry.md`, NorthStar/Fourth/ECG are SEPARATE project dirs under `C:/Users/david.hayes/Projects/*`, not inside continuous-claude. Yet `northstar-local-dev.md` is in continuous-claude's `.claude/rules/` and `git-sync-workflow.md` forward-syncs all repo rules into active `~/.claude/`, so a NorthStar-only URL note is injected into every continuous-claude (and every other project's) session — confirmed: it is in THIS session's loaded rules. Lowest severity because global-rule injection is partly by design, but a single-project URL belongs in that project's own `.claude/`, not the global set. Payoff: trimming 2-3 project-scoped rules removes recurring off-topic context from unrelated sessions.",
+    "observe_how": "Per `.claude/rules/project-registry.md`, NorthStar/Project A/ECG are SEPARATE project dirs under `C:/Users/david.hayes/Projects/*`, not inside continuous-claude. Yet `northstar-local-dev.md` is in continuous-claude's `.claude/rules/` and `git-sync-workflow.md` forward-syncs all repo rules into active `~/.claude/`, so a NorthStar-only URL note is injected into every continuous-claude (and every other project's) session — confirmed: it is in THIS session's loaded rules. Lowest severity because global-rule injection is partly by design, but a single-project URL belongs in that project's own `.claude/`, not the global set. Payoff: trimming 2-3 project-scoped rules removes recurring off-topic context from unrelated sessions.",
     "causal_links": [],
     "dedup_keys": [
       ".claude/rules/northstar-local-dev.md",

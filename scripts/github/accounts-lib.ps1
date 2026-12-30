@@ -59,7 +59,7 @@ function Get-AccountNameForOwner($cfg, [string]$owner) {
 
 <# Longest-matching route prefix. Routes decide COMMIT IDENTITY; they are used
    for AUTH only as the fallback for a directory with no remote yet, e.g. the
-   reserved Projects/fourth/ root. Compared case-insensitively with forward
+   reserved work root under Projects. Compared case-insensitively with forward
    slashes, because Windows hands you both spellings. #>
 function Get-AccountNameForPath($cfg, [string]$forPath) {
   $norm = ($forPath -replace '\\', '/').TrimEnd('/').ToLowerInvariant()

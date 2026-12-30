@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-  Generate git conditional-include rules so commits in Fourth work directories are
-  authored with the Fourth email, from accounts.json as the single source.
+  Generate git conditional-include rules so commits in work directories are
+  authored with the work email, from accounts.json as the single source.
 
 .WHY
   Commit identity is the one identity layer that is PERMANENT. gh auth can be

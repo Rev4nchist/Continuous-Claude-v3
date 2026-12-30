@@ -2,12 +2,12 @@
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Date>2026-02-12T16:40:38</Date>
-    <Author>FOURTH\David.Hayes</Author>
+    <Author>WORK\user</Author>
     <URI>\AIWeeklyReport</URI>
   </RegistrationInfo>
   <Principals>
     <Principal id="Author">
-      <UserId>S-1-5-21-1509240184-105382818-351666723-62579</UserId>
+      <UserId>S-1-5-21-0-0-0-1000</UserId>
       <LogonType>InteractiveTokenOrPassword</LogonType>
     </Principal>
   </Principals>

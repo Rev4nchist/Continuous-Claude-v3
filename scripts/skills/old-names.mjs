@@ -15,7 +15,8 @@
  *   pairs     two words side by side, any case.
  *   cased     two words side by side, in this exact case. One old name is also a plain English word: only its capital form after some words counts.
  *   triggers  the words a pair is looked up for. A pair with no trigger in it is never found.
- * Not seen: a name inside a longer word, a name in an image or another binary file, and a name with no hash in the list.
+ * Not seen: a name inside a longer word, a name in an image or another binary file (UTF-16 text with no byte order mark counts as one),
+ * and a name with no hash in the list.
  */
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -80,11 +81,17 @@ export function matcher(list) {
 /** The tracked files of a checkout. A git failure throws: a scan of nothing must never pass. */
 export const trackedFiles = (root = ROOT) => execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }).split('\0').filter(Boolean);
 
+/** UTF-16 text holds zero bytes, so its byte order mark is read before the test for a binary file. An odd last byte is cut off. */
+function decode(raw) {
+  if (raw[0] === 0xff && raw[1] === 0xfe) return raw.toString('utf16le');
+  if (raw[0] === 0xfe && raw[1] === 0xff) return Buffer.from(raw.subarray(0, raw.length & ~1)).swap16().toString('utf16le');
+  return raw.subarray(0, BINARY_HEAD).includes(0) ? '' : raw.toString('utf8');
+}
+
 /** The text of a file, '' for a binary file, a submodule folder or a file that a commit in work removed. Any other read error throws. */
 function textOf(file) {
   try {
-    const raw = readFileSync(file);
-    return raw.subarray(0, BINARY_HEAD).includes(0) ? '' : raw.toString('utf8');
+    return decode(readFileSync(file));
   } catch (err) {
     if (err.code === 'ENOENT' || err.code === 'EISDIR') return '';
     throw err;
@@ -124,7 +131,7 @@ function printKey(kind, words) {
 }
 
 function main(argv) {
-  if (argv[0] === '--help') {
+  if (argv.length === 1 && argv[0] === '--help') {
     console.log(USAGE);
     return 0;
   }
