@@ -31,6 +31,8 @@ import { scrubPathsInText, stripControl } from './safe-message';
 
 const MAX_FILES = 200;
 const MAX_BYTES = 1024 * 1024;
+/** So many files are read side by side. At most this many texts are in memory at one time. */
+const READ_AT_ONCE = 8;
 /** A string longer than this is cut BEFORE redaction, only to bound regex work. */
 const PRE_REDACT_CAP = 20_000;
 
@@ -482,6 +484,11 @@ export async function fullSessionId(id: string | null): Promise<string | null> {
   return found.length === 1 ? found[0].slice(0, -'.json'.length) : id;
 }
 
+/** The text of each file, in the order of the list. Null: a link or a file over the size limit (never opened), or one that cannot be read. */
+function readTexts(dir: string, entries: Entry[]): Promise<(string | null)[]> {
+  return Promise.all(entries.map(({ name, size, link }) => (link || size > MAX_BYTES ? null : readFile(join(dir, name), 'utf8').catch(() => null))));
+}
+
 /**
  * Read every state file in the state dir. Never throws: a missing directory is zero files,
  * an unlistable one sets `dirUnreadable`, a broken file or a symbolic link is `unreadable`.
@@ -510,30 +517,18 @@ export async function readStateFiles(nowMs: number = Date.now()): Promise<StateF
     skipped.push({ why, mtimeMs });
   };
 
-  for (const entry of chosen) {
-    if (entry.link) {
-      skip('unreadable', entry);
-      continue;
-    }
-    if (entry.size > MAX_BYTES) {
-      skip('oversize', entry);
-      continue;
-    }
-    let text: string;
-    try {
-      text = await readFile(join(dir, entry.name), 'utf8');
-    } catch {
-      skip('unreadable', entry);
-      continue;
-    }
-    const snapshot = parseSnapshot(text);
-    if (snapshot === null) {
-      skip('unreadable', entry);
-      continue;
-    }
-    // Two files for one session (a copy, a leftover): keep the newer write.
+  const take = (entry: Entry, text: string | null): void => {
+    if (!entry.link && entry.size > MAX_BYTES) return skip('oversize', entry);
+    const snapshot = text === null ? null : parseSnapshot(text);
+    if (snapshot === null) return skip('unreadable', entry);
+    // Two files for one session (a copy, a leftover): keep the newer write. At the same time the first one stays, which is the newest file.
     const previous = bySession.get(snapshot.sessionId);
     if (previous === undefined || snapshot.at > previous.at) bySession.set(snapshot.sessionId, snapshot);
+  };
+  for (let from = 0; from < chosen.length; from += READ_AT_ONCE) {
+    const group = chosen.slice(from, from + READ_AT_ONCE);
+    const texts = await readTexts(dir, group);
+    group.forEach((entry, i) => take(entry, texts[i]));
   }
   snapshots.push(...bySession.values());
   stats.recent = recentSkips(skipped, nowMs);

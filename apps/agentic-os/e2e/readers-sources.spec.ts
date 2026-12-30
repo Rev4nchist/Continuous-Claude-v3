@@ -190,6 +190,21 @@ test.describe('a skipped state file makes a partial read only when it is young (
     expect(await partialWith(() => writeAged('old.json', 30)), '30 hours').toBeNull();
     expect(await partialWith(() => writeAged('young.json', 3)), '3 hours').toMatch(/over the file limit/);
   });
+
+  test('R13 of two files of one session with the same time the newest file counts, also when it is the slowest to read', async () => {
+    // A guard for the reads side by side (green before them too). Breaks when the files are handled as they arrive and not in their order.
+    // The newest file is big, the others are small.
+    const read = await loadReader();
+    const at = READ_AT - HOUR;
+    const text = (branch: string, pad = 0) => JSON.stringify({ sessionId: 'made-up-session', at, branch, pad: 'x'.repeat(pad) });
+    writeAged('newest.json', 1, text('newest', 900_000));
+    for (let i = 2; i < 20; i += 1) writeAged(`older-${i}.json`, i, text(`older-${i}`));
+    writeAged('broken.json', 1.5, '{');
+    writeAged('too-big.json', 1.6, text('too-big', 1_100_000));
+    const { snapshots, stats } = await read(READ_AT);
+    expect(snapshots.map(({ branch }) => branch)).toEqual(['newest']);
+    expect([stats.filesSeen, stats.unreadable, stats.oversize]).toEqual([21, 1, 1]);
+  });
 });
 
 test.describe('the corrupt decisions case, end to end', () => {
