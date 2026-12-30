@@ -175,8 +175,15 @@ function useShownList(list: HomeAnswer | null, sinceMs: number): HomeAnswer | nu
 export function HomePage({ initial, failure }: { initial: HomeAnswer | null; failure: string | null }) {
   const { data: list, status, ageMs, consecutiveFailures, refresh } = useLiveData<HomeAnswer | null>({ endpoint: '/api/home', initialData: initial });
   const stopped = consecutiveFailures >= FAILED_READS;
-  const view = useShownList(list, ageMs ?? 0);
+  // The hook counts from its first answer. When none comes, the list of the server gets old all the same.
+  const [noAnswer, setNoAnswer] = useState(false);
+  const view = useShownList(list, ageMs ?? (noAnswer ? LIST_NOW_MS + 1 : 0));
   const hidden = status === 'paused';
+
+  useEffect(() => {
+    const late = setTimeout(() => setNoAnswer(true), LIST_NOW_MS);
+    return () => clearTimeout(late);
+  }, []);
 
   useEffect(() => {
     if (!list?.reading_again || hidden) return;

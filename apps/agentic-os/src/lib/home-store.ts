@@ -29,9 +29,9 @@ export type HomeStore = (list: ListedIds, read: (list: GoodList) => Promise<Home
 type Reading = { view: HomeView; startMs: number };
 /**
  * One id list in use: its ids, since when, and the reading that was masked with it. `last`: the newest reading that ended, null when it failed.
- * `started` and `ended` count the reads, because the clock can go back. `waitsSince`: when the first read started that still has no end.
+ * `started` and `ended` count the reads, because the clock can go back. `newestMs`: when the newest read started. `waitsSince`: since when a read has no end.
  */
-type InUse = { ids: string; sinceMs: number; keep: Keep<Reading>; last: Reading | null; started: number; ended: number; waitsSince: number | null };
+type InUse = { ids: string; sinceMs: number; keep: Keep<Reading>; last: Reading | null; started: number; ended: number; newestMs: number; waitsSince: number | null };
 
 /** Null when `call` did not end in `ms`. A failure of `call` comes through. */
 async function inTime<T>(call: Promise<T>, ms: number): Promise<T | null> {
@@ -50,9 +50,10 @@ export function createHomeStore({ now = Date.now, keepMs = KEEP_MS, waitMs = WAI
   async function readInto(mine: InUse, read: () => Promise<HomeView>): Promise<Reading> {
     const startMs = now();
     mine.started += 1;
+    mine.newestMs = startMs;
     mine.waitsSince ??= startMs;
     const turn = mine.started;
-    const ends = (last: Reading | null): void => { if (turn > mine.ended) Object.assign(mine, { last, ended: turn, waitsSince: null }); };
+    const ends = (last: Reading | null): void => { if (turn > mine.ended) Object.assign(mine, { last, ended: turn, waitsSince: turn === mine.started ? null : mine.newestMs }); };
     try {
       const reading = { view: await read(), startMs };
       ends(reading);
@@ -70,14 +71,14 @@ export function createHomeStore({ now = Date.now, keepMs = KEEP_MS, waitMs = WAI
     if (!list.ok || list.ids.length === 0) throw new ListedIdsUnavailable();
     const ids = list.ids.join('\n');
     // Always a later time than before, also for two changes in one moment. A read that runs keeps the time of the list that it was started with.
-    if (inUse?.ids !== ids) inUse = { ids, sinceMs: Math.max(now(), (inUse?.sinceMs ?? 0) + 1), keep: keeper(now, keepMs), last: null, started: 0, ended: 0, waitsSince: null };
+    if (inUse?.ids !== ids) inUse = { ids, sinceMs: Math.max(now(), (inUse?.sinceMs ?? 0) + 1), keep: keeper(now, keepMs), last: null, started: 0, ended: 0, newestMs: 0, waitsSince: null };
     const mine = inUse;
     const reading = mine.keep(() => readInto(mine, () => read(list)));
     const fresh = mine.last === null ? await reading : await inTime(reading, waitMs);
     if (fresh !== null) return answerOf(fresh, mine);
-    // Below zero: the clock went back, so nobody knows how old the reading is.
-    const age = mine.last === null ? -1 : now() - mine.last.startMs;
-    if (mine.last === null || age < 0 || age > OLDEST_MS) return answerOf(await reading, mine);
+    // The clock went back: nobody knows how old the reading is, and it must not look young when the clock comes to its time again.
+    if (mine.last !== null && now() < mine.last.startMs) mine.last = null;
+    if (mine.last === null || now() - mine.last.startMs > OLDEST_MS) return answerOf(await reading, mine);
     const stuck = mine.waitsSince !== null && now() - mine.waitsSince > STUCK_MS;
     return oldReading(answerOf(mine.last, mine), now(), stuck ? 'stuck' : 'again');
   };
