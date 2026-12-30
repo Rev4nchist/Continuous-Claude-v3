@@ -34,10 +34,12 @@ export function sessionFactsOf(tail: string): { model: string | null; entrypoint
 
 interface Work { last: string; done: string[]; open: string[]; files: string[] }
 interface Input { file_path?: string; notebook_path?: string; subject?: unknown; taskId?: unknown; status?: unknown; items?: unknown; todos?: unknown }
-interface Block { type?: string; id?: string; text?: string; name?: string; tool_use_id?: string; input?: Input }
-interface Entry { type?: string; isSidechain?: boolean; message?: { model?: string; content?: unknown }; toolUseResult?: { task?: { id?: unknown } } }
+interface Block { type?: string; id?: string; text?: string; name?: string; tool_use_id?: string; is_error?: boolean; input?: Input }
+interface Entry { type?: string; isSidechain?: boolean; message?: { model?: string; content?: unknown }; toolUseResult?: { task?: { id?: unknown }; success?: unknown } }
 interface Task { subject: string; status: string }
 interface Tasks { pending: Map<string, string>; byId: Map<string, Task> }
+/** What a call got back: "refused" is is_error, "failed" is success false. A call with no answer in the tail has none. */
+type Answer = 'good' | 'refused' | 'failed';
 
 /** A TaskUpdate. An update for a task that the tail does not create, and that names no subject, is skipped. */
 function updateTask(tasks: Tasks, input: Input): void {
@@ -58,7 +60,11 @@ function createdTask(tasks: Tasks, e: Entry, blocks: Block[]): void {
   }
 }
 
-function toolUse(b: Block, work: Work, tasks: Tasks, files: Set<string>): void {
+/**
+ * One call of the main session. A TaskUpdate counts only with a good answer: a task that wrongly says done makes the next
+ * session skip open work. A task list counts unless it was refused: a lost list hurts more than one with no answer.
+ */
+function toolUse(b: Block, work: Work, tasks: Tasks, files: Set<string>, answer: Answer | undefined): void {
   const name = b.name ?? '';
   const input = b.input ?? {};
   if (/^(Edit|Write|NotebookEdit)$/.test(name)) {
@@ -67,8 +73,8 @@ function toolUse(b: Block, work: Work, tasks: Tasks, files: Set<string>): void {
     if (file) { files.delete(file); files.add(file); }
   }
   if (name === 'TaskCreate' && typeof input.subject === 'string' && b.id) tasks.pending.set(b.id, input.subject);
-  if (name === 'TaskUpdate') updateTask(tasks, input);
-  const list = /TodoWrite|update_plan/.test(name) ? input.todos ?? input.items : null;
+  if (name === 'TaskUpdate' && answer === 'good') updateTask(tasks, input);
+  const list = /TodoWrite|update_plan/.test(name) && answer !== 'refused' ? input.todos ?? input.items : null;
   if (!Array.isArray(list)) return;
   const items = list as { content?: string; status?: string }[];
   work.done = items.filter((t) => t.status === 'completed').map((t) => String(t.content));
@@ -84,24 +90,49 @@ function withTasks(work: Work, tasks: Tasks): void {
   work.done = [...done].filter((s) => !open.has(s));
 }
 
-/** The last text, the task lists and the edited files of the main session, from real transcript lines. */
-function workOf(tail: string): Work {
-  const work: Work = { last: '', done: [], open: [], files: [] };
-  const tasks: Tasks = { pending: new Map(), byId: new Map() };
-  const files = new Set<string>();
+/** The lines of the main session that hold content, from real transcript lines. */
+function entriesOf(tail: string): Entry[] {
+  const entries: Entry[] = [];
   for (const line of tail.split('\n')) {
     try {
       const e = JSON.parse(line) as Entry;
       // An error line of the engine ("<synthetic>") is not something the session said.
-      if (e.isSidechain || e.message?.model?.startsWith('<') || !Array.isArray(e.message?.content)) continue;
-      const blocks = e.message.content as Block[];
-      if (e.type === 'user') createdTask(tasks, e, blocks);
-      if (e.type !== 'assistant') continue;
-      for (const b of blocks) {
-        if (b.type === 'text' && b.text?.trim()) work.last = b.text;
-        if (b.type === 'tool_use') toolUse(b, work, tasks, files);
-      }
+      if (!e.isSidechain && !e.message?.model?.startsWith('<') && Array.isArray(e.message?.content)) entries.push(e);
     } catch { /* a partial line */ }
+  }
+  return entries;
+}
+
+const blocksOf = (e: Entry): Block[] => (e.message?.content as Block[]).filter(Boolean);
+
+/** The answer of each call, by the id of the call. It stands in a user line after the call. */
+function answersOf(entries: Entry[]): Map<string, Answer> {
+  const answers = new Map<string, Answer>();
+  for (const e of entries.filter((x) => x.type === 'user')) {
+    for (const b of blocksOf(e)) {
+      if (b.type !== 'tool_result' || !b.tool_use_id) continue;
+      answers.set(b.tool_use_id, b.is_error ? 'refused' : e.toolUseResult?.success === false ? 'failed' : 'good');
+    }
+  }
+  return answers;
+}
+
+/** The last text, the task lists and the edited files of the main session. */
+function workOf(tail: string): Work {
+  const work: Work = { last: '', done: [], open: [], files: [] };
+  const tasks: Tasks = { pending: new Map(), byId: new Map() };
+  const files = new Set<string>();
+  const entries = entriesOf(tail);
+  const answers = answersOf(entries);
+  for (const e of entries) {
+    try {
+      if (e.type === 'user') createdTask(tasks, e, blocksOf(e));
+      if (e.type !== 'assistant') continue;
+      for (const b of blocksOf(e)) {
+        if (b.type === 'text' && b.text?.trim()) work.last = b.text;
+        if (b.type === 'tool_use') toolUse(b, work, tasks, files, answers.get(b.id ?? ''));
+      }
+    } catch { /* an odd line costs only that line */ }
   }
   withTasks(work, tasks);
   work.files = [...files];
@@ -207,7 +238,8 @@ function filesOf(cwd: string, top: string | undefined, edited: string[]): string
   const own = edited.map((f) => short(path.resolve(cwd, f))).filter((f) => !gone.has(key(f)));
   const seen = new Map<string, string>();
   const add = (file: string): void => { if (!seen.has(key(file))) seen.set(key(file), file); };
-  own.forEach(add);
+  // Two spellings of one file: the later one counts, so the cut goes by the last edit.
+  own.forEach((file) => { seen.delete(key(file)); seen.set(key(file), file); });
   if (seen.size > 40) return [...seen.values()].slice(-40);
   git.files.forEach((f) => add(short(path.resolve(base, f))));
   return [...seen.values()].slice(0, 40);
