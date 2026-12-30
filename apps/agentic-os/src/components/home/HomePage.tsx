@@ -2,9 +2,10 @@
 
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useLiveData } from '@/hooks/useLiveData';
+import { LIST_NOW_MS, oldReading } from '@/lib/home-old';
 import { findItem, footText, goneText, HOME_MENU, openItemAddress } from '@/lib/home-page';
 import type { HomeAnswer, HomeItem as Item } from '@/lib/home-types';
 import { cn } from '@/lib/utils';
@@ -22,6 +23,9 @@ import { HomeVoice, NoList } from './HomeVoice';
 
 /** After this many failed reads in a row the page says that the app does not answer. One lost read is no news. */
 const FAILED_READS = 2;
+/** While the server reads again, the page asks for the new list after this pause, and not after the 5 seconds of every other list. */
+const ASK_AGAIN_MS = 1000;
+const MINUTE_MS = 60_000;
 
 export type OpenItem = (id: string, from: HTMLElement) => void;
 
@@ -132,7 +136,7 @@ const TopLine = memo(function TopLine() {
 
 const Book = memo(function Book({ view, stopped }: { view: HomeAnswer; stopped: boolean }) {
   const { item, gone, open, close } = useOpenItem(view);
-  const line = gone ? goneText(view.problems, item?.source ?? null) : null;
+  const line = gone ? goneText(view.problems, item?.source ?? null, view.reading_again) : null;
   return (
     <>
       <main className={s.book}>
@@ -149,12 +153,30 @@ const Book = memo(function Book({ view, stopped }: { view: HomeAnswer; stopped: 
   );
 });
 
+/**
+ * The list as the screen may show it. With no new one for LIST_NOW_MS (a phone that wakes up, a server that hangs) the last one is an old one, and its words
+ * say so. When the app does not answer at all, the red box says that. The age counts in whole minutes here, so the page is not drawn again each second.
+ */
+function useShownList(list: HomeAnswer | null, ageMs: number | null, stopped: boolean): HomeAnswer | null {
+  const oldMs = ageMs !== null && ageMs > LIST_NOW_MS && !stopped ? Math.floor(ageMs / MINUTE_MS) * MINUTE_MS : null;
+  return useMemo(() => (list === null || oldMs === null || list.reading_again ? list : oldReading(list, Date.parse(list.read_at) + oldMs)), [list, oldMs]);
+}
+
 export function HomePage({ initial, failure }: { initial: HomeAnswer | null; failure: string | null }) {
-  const { data: view, consecutiveFailures } = useLiveData<HomeAnswer | null>({ endpoint: '/api/home', initialData: initial });
+  const { data: list, ageMs, consecutiveFailures, refresh } = useLiveData<HomeAnswer | null>({ endpoint: '/api/home', initialData: initial });
+  const stopped = consecutiveFailures >= FAILED_READS;
+  const view = useShownList(list, ageMs, stopped);
+
+  useEffect(() => {
+    if (!list?.reading_again) return;
+    const soon = setTimeout(refresh, ASK_AGAIN_MS);
+    return () => clearTimeout(soon);
+  }, [list, refresh]);
+
   return (
     <div className={s.page} data-testid="home-page">
       <TopLine />
-      {view === null ? <NoList reason={failure} /> : <Book view={view} stopped={consecutiveFailures >= FAILED_READS} />}
+      {view === null ? <NoList reason={failure} /> : <Book view={view} stopped={stopped} />}
     </div>
   );
 }

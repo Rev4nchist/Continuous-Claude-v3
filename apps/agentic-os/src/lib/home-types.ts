@@ -93,8 +93,10 @@ export type HomeView = {
 /**
  * The answer that leaves the server. `masked_since`: since when the present list of protected ids is in use. A new time tells the page that a text which it
  * kept has passed an older mask only. It is a time and nothing else: it says nothing about the list.
+ *
+ * `reading_again`: true when this is the list of `read_at` and not one of now, because the new read is not there yet (home-old.ts). Then no group is `ok`.
  */
-export type HomeAnswer = HomeView & { masked_since: string };
+export type HomeAnswer = HomeView & { masked_since: string; reading_again: boolean };
 
 // ---------------------------------------------------------------- the sources
 

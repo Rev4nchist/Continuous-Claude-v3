@@ -464,5 +464,5 @@ export async function getMissionControlSnapshot(
   };
   // The one boundary: every string of the snapshot (values and keys) is masked for the listed ids (card agentic-os-listed-id-mask), and an
   // unreadable list throws here: the page shows no data, the route answers 503 with a fixed reason and the client keeps its last good data.
-  return maskSnapshot(snapshot, readListedIds()).value;
+  return maskSnapshot(snapshot, await readListedIds()).value;
 }

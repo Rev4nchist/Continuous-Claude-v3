@@ -191,7 +191,9 @@ test('10e a failed new reading empties the memory', async () => {
   open[0].fail();
   await new Promise((done) => setTimeout(done, 0));
   expect(await waits(get()), 'the old list does not stand in for sources that broke').toBe('waits');
-  expect(await waits((await storeAt0006()).get(() => Promise.reject(new TypeError('away'))).then(() => 0)), 'and a young one hides no failure').toBe('answers');
+  const young = await storeAt0006();
+  young.at.now += 5000;
+  expect(await waits(young.get(() => Promise.reject(new TypeError('away')))), 'a young list hides no failure either').toBe('fails');
 });
 
 test('10f the last reading belongs to its id list', async () => {
@@ -222,7 +224,9 @@ test('10h Home reads again every 3 minutes with one timer, also when nobody asks
   const timers: { run: () => void; ms: number }[] = [];
   const clean = () => { clearInterval(holder.__agenticOsHomeTimer); delete holder.__agenticOsHomeTimer; delete holder.__agenticOsHomeStore; };
   clean();
+  let ahead = 0;
   try {
+    Date.now = () => clock() + ahead; // before the store is made: it keeps the clock that it finds
     globalThis.setInterval = ((run: () => void, ms: number) => { timers.push({ run, ms }); return real(() => undefined, 1e6); }) as typeof setInterval;
     const times = await withServer({}, async () => {
       const { readHome } = await import('../src/server/queries/home');
@@ -231,7 +235,7 @@ test('10h Home reads again every 3 minutes with one timer, also when nobody asks
       const own = timers.filter(({ ms }) => ms === 3 * MINUTE);
       expect(own.length, 'one timer').toBe(1);
       expect(holder.__agenticOsHomeTimer?.hasRef(), 'it keeps no process alive').toBe(false);
-      Date.now = () => clock() + 5 * MINUTE;
+      ahead = 5 * MINUTE;
       own[0].run();
       await new Promise((done) => setTimeout(done, 50));
       const asked = Date.now();

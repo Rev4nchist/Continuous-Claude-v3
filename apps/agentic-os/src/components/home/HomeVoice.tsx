@@ -3,7 +3,7 @@
 import { memo, type ReactNode } from 'react';
 
 import { ageText, asker, groupRows, groupTitle, groupWord, problemsText, questionHidden, readTime } from '@/lib/home-page';
-import type { HomeItem, HomeView } from '@/lib/home-types';
+import type { HomeAnswer, HomeItem, HomeView } from '@/lib/home-types';
 import { cn } from '@/lib/utils';
 
 import s from './Home.module.css';
@@ -30,8 +30,9 @@ function Blind({ children }: { children: ReactNode }) {
   );
 }
 
-function NotRead({ view, stopped }: { view: HomeView; stopped: boolean }) {
-  const hidden = questionHidden(view.groups);
+function NotRead({ view, stopped }: { view: HomeAnswer; stopped: boolean }) {
+  // A new list is on its way, and the sentence says so: that alone is no alarm. A source that was not read is one, also in an old list.
+  const hidden = questionHidden(view.groups) && !(view.reading_again && view.problems.length === 0);
   const problems = problemsText(view.problems);
   const line = problems === null ? null : (
     <p className={s.missed} data-testid="home-problems">
@@ -98,7 +99,7 @@ function Questions({ view, onOpen }: { view: HomeView; onOpen: OpenItem }) {
 }
 
 type VoiceProps = {
-  view: HomeView;
+  view: HomeAnswer;
   /** The app does not answer, so all of this is the state of the last good read. */
   stopped: boolean;
   /** The words for an address with an item that no list holds. Null: there is none. */

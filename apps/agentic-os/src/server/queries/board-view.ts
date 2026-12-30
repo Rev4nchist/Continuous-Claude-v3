@@ -123,7 +123,7 @@ export function checkedNames(dir: string): (sessionId: string) => unknown {
 /** Everything that a read needs, from the running app. The id list comes before the database: with no list nothing is read. */
 export async function appBoardContext(): Promise<BoardContext> {
   const modules = await loadBoardModules();
-  const ids = listedOrStop((await import('@/server/sources/listed-ids')).readListedIds());
+  const ids = listedOrStop(await (await import('@/server/sources/listed-ids')).readListedIds());
   const { cleanName, identityDir } = await import('@/server/sources/identity-names');
   const { db } = await fromDatabase(() => import('@/db'));
   return {
