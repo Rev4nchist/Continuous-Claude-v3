@@ -44,7 +44,7 @@ $env:CCV3_GATE_HOME=$T
 & $GB -c 'H="$(cygpath -u "$CCV3_GATE_HOME")"; HOME="$H" CCV3_MACHINE_PROFILE=personal SYNC_ALLOW_BRANCH=1 "$BASH" scripts/sync-to-active.sh --skip-build; echo "sync_exit=$?";
   echo "files=$(find "$H/.claude" -type f | wc -l)";
   echo "archive_dirs=$(find "$H/.claude" -type d \( -name _snapshots -o -name _archive -o -name .archive -o -name archive -o -name _eval -o -name _sandbox \) | wc -l)";
-  for s in fourth-brand-guidelines fourth-presentation-suite fourthos-weekly weekly-report fabric kusto-cli; do test -e "$H/.claude/skills/$s" && echo "SKIPSKILL_PRESENT $s"; done;
+  for s in weekly-report fabric kusto-cli; do test -e "$H/.claude/skills/$s" && echo "SKIPSKILL_PRESENT $s"; done;
   echo "work_paths=$(grep -rIl "david[.-]hayes" "$H/.claude" | wc -l)"'
 ```
 `SYNC_ALLOW_BRANCH=1` is a prefix on that sync command only. It lets a non-main checkout copy into the temp HOME (a path under TMPDIR, TEMP or TMP). Never export or set SYNC_ALLOW_BRANCH in $env:; the live HOME refuses it.

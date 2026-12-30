@@ -229,7 +229,7 @@ the harness is tested on Windows only.
 | [Engineering principles](docs/harness/principles.md) | The rules the harness holds itself to. |
 | [Repository map](docs/harness/repo-map.md) | Where each part lives in the repository. |
 | [Testing and gates](docs/harness/gates.md) | What "done" means per surface, and the static gates with their current output. |
-| [Related work](docs/harness/related-work.md) | FourthBot, a separate repository that applies the same harness shape. |
+| [Related work](docs/harness/related-work.md) | WorkBot, a separate repository that applies the same harness shape. |
 | [BOOTSTRAP.md](BOOTSTRAP.md) | Full machine setup, including the machine profile |
 | [CONTEXT.md](CONTEXT.md) | The glossary: every term the harness uses |
 | [docs/testing-standard.md](docs/testing-standard.md) | What "done" means per surface in this repo |

@@ -47,8 +47,8 @@ test('resolveProjectMatch: ambiguous error lists the candidate names', () => {
 });
 
 test('resolveProjectMatch: zero rows THROWS not-found', () => {
-  assert.throws(() => resolveProjectMatch([], 'Missing'), /No FourthOS project matched "Missing"/);
-  assert.throws(() => resolveProjectMatch(undefined, 'Missing'), /No FourthOS project matched "Missing"/);
+  assert.throws(() => resolveProjectMatch([], 'Missing'), /No work project matched "Missing"/);
+  assert.throws(() => resolveProjectMatch(undefined, 'Missing'), /No work project matched "Missing"/);
 });
 
 console.log(`\n${pass} passed`);

@@ -6,7 +6,7 @@
 
 There is one PostgreSQL database and it is **not ours alone**. `public` holds 40 tables;
 only 6 belong to Continuous Claude, and **none of them are managed by this project**. The
-rest belong to Fourth Canvas, the ai-reporting MCP server and vibe-trading.
+rest belong to Work Canvas, the ai-reporting MCP server and vibe-trading.
 
 Two specific hazards, both verified rather than assumed:
 

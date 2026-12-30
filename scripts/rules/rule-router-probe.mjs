@@ -144,7 +144,7 @@ const CASES = [
   ['Agent scout after a web-fetch read still injects delegation', { session_id: 's24a', tool_name: 'Agent', tool_input: { subagent_type: 'scout' } }, 'inject', ['delegation'], ['web']],
   ['playground deploy.py injects the Fabric playbook', bash('s40', 'python docs/playground/deploy.py preflight'), 'inject', ['fabric'], []],
   ['...and not again in the same session', bash('s40', 'python docs/playground/fabric/iq.py graph-check --all'), 'none', [], []],
-  ['a quoted Windows path to iq.py injects', ps('s41', 'python "C:\\Users\\x\\Projects\\FourthCompanyBrain\\docs\\playground\\fabric\\iq.py" graph-check'), 'inject', ['fabric'], []],
+  ['a quoted Windows path to iq.py injects', ps('s41', 'python "C:\\Users\\x\\Projects\\CompanyBrain\\docs\\playground\\fabric\\iq.py" graph-check'), 'inject', ['fabric'], []],
   ['az rest to the Fabric API injects', bash('s42', 'az rest --method get --url "https://api.fabric.microsoft.com/v1/workspaces" --resource https://api.fabric.microsoft.com'), 'inject', ['fabric'], []],
   ['curl to OneLake injects', bash('s43', 'curl -s -H "Authorization: Bearer $T" "https://onelake.dfs.fabric.microsoft.com/ws/lh/Files?resource=filesystem"'), 'inject', ['fabric'], []],
   ['a Fabric subagent gets its own copy', bash('s40', 'python docs/playground/deploy.py status', { agent_id: 'sub-fabric' }), 'inject', ['fabric'], []],
@@ -186,12 +186,12 @@ const CASES = [
   ['sqlcmd -S:<fabric host> injects', bash('s77', 'sqlcmd -S:abc123.datawarehouse.fabric.microsoft.com -d wh -G -Q "select 1"'), 'inject', ['fabric'], []],
   ['sqlcmd --server "tcp:<fabric host>,1433" injects', bash('s78', 'sqlcmd --server "tcp:abc123.database.fabric.microsoft.com,1433" -d db -G -Q "select 1"'), 'inject', ['fabric'], []],
   ['fabric-of-the-app is not Fabric (pins the decision)', { session_id: 's75', tool_name: 'Skill', tool_input: { skill: 'fabric-of-the-app' } }, 'none', [], []],
-  // Review M2 (FourthCompanyBrain, 2026-10-04): the other ways a session runs the playground scripts.
+  // Review M2 (CompanyBrain, 2026-10-04): the other ways a session runs the playground scripts.
   ['uv run python on deploy.py injects', bash('s79', 'uv run python docs/playground/deploy.py preflight'), 'inject', ['fabric'], []],
   ['py -3.12 on iq.py injects', ps('s80', 'py -3.12 docs\\playground\\fabric\\iq.py graph-check'), 'inject', ['fabric'], []],
   ['python -m on the playground package injects', bash('s81', 'python -m docs.playground.deploy status'), 'inject', ['fabric'], []],
   ['cd into the playground, then python deploy.py, injects', ps('s82', 'cd docs/playground; python deploy.py preflight'), 'inject', ['fabric'], []],
-  ['Set-Location to a quoted playground path injects', ps('s83', 'Set-Location "C:\\Users\\x\\Projects\\FourthCompanyBrain\\docs\\playground"; python access.py list'), 'inject', ['fabric'], []],
+  ['Set-Location to a quoted playground path injects', ps('s83', 'Set-Location "C:\\Users\\x\\Projects\\CompanyBrain\\docs\\playground"; python access.py list'), 'inject', ['fabric'], []],
   ['runner_sp.py from any folder injects', ps('s84', 'python runner_sp.py --job nightly'), 'inject', ['fabric'], []],
   ['python3 with a quoted path to access.py injects', bash('s85', 'python3 "docs/playground/access.py" show'), 'inject', ['fabric'], []],
   ['uv run python on another repo deploy.py is not Fabric', bash('s86', 'uv run python scripts/deploy.py --prod'), 'none', [], []],

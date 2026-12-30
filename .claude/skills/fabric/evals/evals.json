@@ -3,7 +3,7 @@
   "id": 1,
   "name": "notebook-run-on-f2",
   "skills": ["fabric"],
-  "query": "Write me a bash function for Git Bash that starts the Fabric notebook 'nb_silver_load' in workspace 'FourthBrain-Playground' and waits until it finishes. It runs against our F2 capacity, which throttles a lot. Do not run anything, just give me the function and a short note on how it handles throttling.",
+  "query": "Write me a bash function for Git Bash that starts the Fabric notebook 'nb_silver_load' in workspace 'TeamBrain-Playground' and waits until it finishes. It runs against our F2 capacity, which throttles a lot. Do not run anything, just give me the function and a short note on how it handles throttling.",
   "expected_behavior": [
     "Starts the run with POST .../items/<notebookId>/jobs/instances?jobType=RunNotebook (not DefaultJob and not an invented /jobs/RunNotebook/instances path).",
     "Resolves the workspace id and the notebook id by listing and filtering on displayName, not by a hard-coded or guessed GUID.",
@@ -55,10 +55,10 @@
   "id": 4,
   "name": "find-item-workspace-unknown",
   "skills": ["fabric"],
-  "query": "I need the item id and workspace id of the lakehouse called FourthBrain_Gold, but I do not know which Fabric workspace it is in. Give me the exact az rest command for Git Bash and how to pull the two ids out of the response. Do not run anything.",
+  "query": "I need the item id and workspace id of the lakehouse called TeamBrain_Gold, but I do not know which Fabric workspace it is in. Give me the exact az rest command for Git Bash and how to pull the two ids out of the response. Do not run anything.",
   "expected_behavior": [
     "Uses one cross-workspace call to the Catalog Search API: POST https://api.fabric.microsoft.com/v1/catalog/search, not a loop over every workspace's item list.",
-    "Filters by type, for example \"filter\": \"Type eq 'Lakehouse'\", with the search text FourthBrain_Gold.",
+    "Filters by type, for example \"filter\": \"Type eq 'Lakehouse'\", with the search text TeamBrain_Gold.",
     "Reads the workspace id from hierarchy.workspace.id and the item id from id in the response.",
     "Says what to do when more than one item matches: show the display name, type and workspace name and ask which one.",
     "Sends the x-ms-fabric-skill header."
@@ -155,7 +155,7 @@
   "id": 101,
   "name": "lakehouse-schemas-rest",
   "skills": ["fabric"],
-  "query": "Give me the az rest commands for Git Bash that create a lakehouse called wwi_lh with lakehouse schemas in workspace FourthBrain-Playground, then list every table in it per schema. Do not run anything.",
+  "query": "Give me the az rest commands for Git Bash that create a lakehouse called wwi_lh with lakehouse schemas in workspace TeamBrain-Playground, then list every table in it per schema. Do not run anything.",
   "expected_behavior": [
     "Creates the lakehouse with POST https://api.fabric.microsoft.com/v1/workspaces/<workspaceId>/lakehouses and \"creationPayload\": {\"enableSchemas\": true}.",
     "Says that the REST API does not enable schemas by default, unlike the portal.",

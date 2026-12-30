@@ -146,7 +146,7 @@ single-session mode only; it's ignored in batch (`--scan-since`).
 
 **Cross-project recall:** the runner reads `memory-recall.jsonl` from the
 global log, the cwd, AND every project path in `~/.claude/project-registry.json`.
-So a session that ran in any registered project (NorthStar, Fourth Connect, etc.)
+So a session that ran in any registered project (NorthStar, Project A, etc.)
 has its factuality recall found, not just sessions from the runner's own cwd.
 (`closedqa`/`plan_rubric` read the Braintrust trace, so they were already
 cross-project.)

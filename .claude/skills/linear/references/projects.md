@@ -102,7 +102,7 @@ Linear Documents are project-level documentation pages (specs, RFCs, notes).
 |--------------|-------------|----------------|
 | continuous-claude | The Lab | (infrastructure) |
 | NorthStar Transformation | The Lab | NorthStar |
-| Fourth Connect | The Lab | Fourth Connect |
+| Project A | The Lab | Project A |
 | Agent Factory | The Lab | Agent Factory |
 | ECG Lead Reactivation | The Lab | ECG |
 

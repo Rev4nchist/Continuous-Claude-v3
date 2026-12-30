@@ -39,7 +39,7 @@ also `/log-work` the same item.
 | **Impact** | `High · Mid · Low` (default Mid) |
 | **Date** | the work date (today) |
 | **Dashboard Section** | drives which report section it surfaces in (table below) |
-| **Project** | relation to the relevant FourthOS Project, when one applies |
+| **Project** | relation to the relevant work project, when one applies |
 | **Commits** | SHA(s) if code shipped |
 | **Writeback URL** | the Bridge child page / PR / artifact URL, if any |
 | **Published in Report** | leave **unchecked** — the `collect_weekly_work_tracker` collector sets it |
@@ -49,9 +49,9 @@ also `/log-work` the same item.
 `Integration` (connected systems) · `Metric` (a number) · `Adoption` (usage/rollout) ·
 `Roadmap` (forward plan) · `None` (logged, not for the report).
 
-## The one-spine rule includes FourthOS work
+## The one-spine rule includes work projects
 
-Per the "one spine, two cuts" model: **any reportable FourthOS work should also land a
+Per the "one spine, two cuts" model: **any reportable result of a work project should also land a
 Tracker row** (`Source=Code`, `Dashboard Section=Highlight`) so it appears in the team report too.
 
 ## How this feeds reporting

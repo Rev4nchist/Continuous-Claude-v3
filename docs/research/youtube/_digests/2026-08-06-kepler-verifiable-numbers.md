@@ -25,7 +25,7 @@ carrying a number, that entire shape is category-wrong, and it says so in one li
 not verifiable. You cannot take a non-deterministic LLM and eval your way to something
 deterministic"* [vid:Tt2kX2sgQio @1:52].
 
-That is a dissent, not a gap. It deserves a card because Fourth's connectors return numbers.
+That is a dissent, not a gap. It deserves a card because the company's connectors return numbers.
 
 ## 1. What the source actually demonstrates
 
@@ -73,13 +73,13 @@ passes all three, because all three ask a model.
 | Provenance contract on connector numeric fields — model references, code emits | **PILOT** (card D-13, drafted in the handoff) | One `ⓥ` mechanism source plus one non-vendor row for the underlying principle. Clears PILOT, nowhere near ADOPT. | [vid:Tt2kX2sgQio @10:47], [vid:ZFxh7sqbUZo @7:33] |
 | "Evals are not verifiable" as a challenge to D-7 | **WATCH** — record the dissent, do not act | One vendor's framing against a lane with four cards already committed. Worth stating in the read so the sponsor sees the disagreement. | [vid:Tt2kX2sgQio @1:52] |
 | Derivation chains replayable per answer | WATCH (folds into D-8) | Same storage question D-8 already carries; no new evidence, just a second voice for queryable-not-flat. | [vid:Tt2kX2sgQio @14:27] |
-| Extraction allow-list (never from prose or raw tables) | SKIP for now | Real, but Fourth's connectors read structured APIs, not PDFs. No consumer. | [vid:Tt2kX2sgQio @14:56] |
+| Extraction allow-list (never from prose or raw tables) | SKIP for now | Real, but the company's connectors read structured APIs, not PDFs. No consumer. | [vid:Tt2kX2sgQio @14:56] |
 | "This generalises to every industry" | SKIP | Assertion, seller, no evidence. | [vid:Tt2kX2sgQio @15:36] |
 
 ## 4. Integration sketch
 
 Not applied. The card is written out ready to insert in
-`thoughts/shared/handoffs/fourthos-session-prep/2026-08-06_06-46_pillar1-kepler-provenance.yaml`,
+`thoughts/shared/handoffs/session-prep/2026-08-06_06-46_pillar1-kepler-provenance.yaml`,
 because another session holds the briefing. Knowing it worked: D-13 appears in the VP & CTO Pillar 1
 docket with a named connector field set, and its `Wrong if` gets answered — either connectors
 already pass figures through untouched, or they do not.

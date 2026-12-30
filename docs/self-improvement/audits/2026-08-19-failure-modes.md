@@ -46,28 +46,28 @@ Files 1194. Sessions with human turns 553. Human messages 1359. Corrections 14.
 
 ## Incidents (most recent 80; text truncated; ref = project/session)
 
-- **generic_no** | claude-fable-5 | 2026-08-14 | `C--Users-david-hayes-Projects-fourth-os/6e129d38`
-  - user: no edits - send it and update the notion page I am also meeting with with the FourthOS team to get a better understand of what they are building and how that should instruct or adjust our plans. I need you to create an artifact that Mark
+- **generic_no** | claude-fable-5 | 2026-08-14 | `C--Users-david-hayes-Projects-work-hub/6e129d38`
+  - user: no edits - send it and update the notion page I am also meeting with with the WorkHub team to get a better understand of what they are building and how that should instruct or adjust our plans. I need you to create an artifact that a colleague
   - before: Proposal updated to v4 and live at the **same URL**: https://claude.ai/code/artifact/0e71def9-efa8-411c-ba37-15ab7850d862 What changed, driven by your spec doc:
 - **misread** | claude-opus-5 | 2026-08-07 | `C--Users-david-hayes-continuous-claude/75823f04`
   - user: Yep. The CTO lives outside the platform as part of this harness or a future harness we build dedicated to this, but definitely outside of the platform itself. And I'm a solo founder for this, and I don't have a technical cofounder. So that'
   - before: On `feature/greymatter-cto`, branched from `agentic-os` HEAD. Zero divergence, so the branch point is clean. Two things to know: - **64 uncommitted files came w
 - **scope** | claude-fable-5 | 2026-08-06 | `C--agent-arch/df8b0225`
-  - user: I want you to reformat the topic page: https://fourthlimited.atlassian.net/wiki/x/P4DVhgE the table is probably not the format here - too many columns for agenda items and ANY amount of text use too much vertical space - eval how you would
+  - user: I want you to reformat the topic page: https://wiki.example.com/x/page the table is probably not the format here - too many columns for agenda items and ANY amount of text use too much vertical space - eval how you would
   - before: The Confluence page is updated to **version 6**. What changed, per the diff rule: - **Amended:** info panel note, session focus, hour-at-a-glance rows 2–3, segm
 - **format** | claude-opus-5 | 2026-08-05 | `C--agent-arch/a56b1617`
   - user: Paste what responses? Be clearer an more succinct in your asks - STOP having HAVE to read through your entire response to find out next steps... make them CRYSTAL CLEAR and put them at the end ALWAYS and while we are here - you are getting
   - before: Revision 2 is out, and the fix was better than deferring — **all ten now run today** (T10 Friday), because each broken test supplies its own input instead of as
-- **regression** | claude-opus-5 | 2026-08-05 | `C--Users-david-hayes-Projects-fourth-playwright-mcp/576fdcda`
-  - user: we have the full report here: C:\Users\david.hayes\Downloads\fourth-playwright-regression-report-2026-08-05.md
+- **regression** | claude-opus-5 | 2026-08-05 | `C--Users-david-hayes-Projects-playwright-mcp/576fdcda`
+  - user: we have the full report here: C:\Users\david.hayes\Downloads\playwright-regression-report-2026-08-05.md
   - before: Here's a re-test prompt built specifically around what changed. It covers all nine original defects plus the three bugs found in code review that the original Q
-- **no_verify** | unknown | 2026-08-03 | `C--Users-david-hayes-Projects-fourth-salesforce-mcp/c4ac8d8e`
+- **no_verify** | unknown | 2026-08-03 | `C--Users-david-hayes-Projects-crm-mcp/c4ac8d8e`
   - user: we are picking up from a previous session with this handoff: Handoff written: docs/HANDOFF-2026-08-03-dictionary-v6-tier-brand.md, plus a memory entry and a pointer at the top of MEMORY.md so a fresh session lands on it without reading the 
   - before: (none)
 - **stopped_early** | claude-opus-5 | 2026-08-03 | `C--Users-david-hayes-continuous-claude/2bf4763d`
   - user: keep going with Phase 1
-  - before: **Phase 0 shipped** — `1da21d9`. The FourthOS wrapper now emits a pessimistic `Failed` row before the long `claude -p` call, stamped so the final emit updates i
-- **regression** | unknown | 2026-07-30 | `C--Users-david-hayes-Projects-fourth-netsuite-mcp/0841d324`
+  - before: **Phase 0 shipped** — `1da21d9`. The WorkHub wrapper now emits a pessimistic `Failed` row before the long `claude -p` call, stamped so the final emit updates i
+- **regression** | unknown | 2026-07-30 | `C--Users-david-hayes-Projects-erp-mcp/0841d324`
   - user: we are picking up from a previous session with the following handoff: Resume with /resume_handoff thoughts/shared/handoffs/netsuite-connector/2026-07-15_18-45_ccv3-init-research-corrections.yaml Or just open the folder — START-HERE now r
   - before: (none)
 - **stopped_early** | claude-opus-5 | 2026-07-29 | `C--Users-david-hayes-continuous-claude/131683fe`
@@ -163,7 +163,7 @@ The regex pass above is the cheap first filter and it under-counts badly (14 hit
 - **format** | claude-fable-5 | 2026-07-24 | `C--Users-david-hayes-continuous-claude/4c4fb99c`
   - "[Image #2] look at the formatting of these section types across the page and fix"
   - artifact section formatting broken, needs fix
-- **misread** | claude-fable-5 | 2026-08-13 | `C--Users-david-hayes-Projects-fourth-os/c60fb382`
+- **misread** | claude-fable-5 | 2026-08-13 | `C--Users-david-hayes-Projects-work-hub/c60fb382`
   - "I am NOT asking for you to hook up msft workiq for live answers right now?!! We need to create WHAT THE CTO ASKED FOR - wtf... go back to square one"
   - agent built wrong deliverable, misunderstood the actual ask
 - **misread** | claude-fable-5 | 2026-08-06 | `C--Users-david-hayes-continuous-claude/683bfb27`
@@ -202,7 +202,7 @@ The regex pass above is the cheap first filter and it under-counts badly (14 hit
 - **no_verify** | claude-opus-4-8 | 2026-07-23 | `C--Users-david-hayes-continuous-claude/66a8204a`
   - "Updated Salesforce connector card ... not sure where you were seeing out of date info"
   - agent's stale-data claim unverified/incorrect
-- **no_verify** | claude-opus-4-8 | 2026-07-21 | `C--Users-david-hayes-Projects-fourth-salesforce-mcp/72153164`
+- **no_verify** | claude-opus-4-8 | 2026-07-21 | `C--Users-david-hayes-Projects-crm-mcp/72153164`
   - "I thought I had given you these docs: salesforce-data-dictionary-clean-v2 (1).md ..."
   - agent claimed dictionary content not updated; Dave says docs were already provided
 - **no_verify** | claude-opus-4-8 | 2026-07-20 | `C--Users-david-hayes-continuous-claude/0d81f91f`
@@ -211,7 +211,7 @@ The regex pass above is the cheap first filter and it under-counts badly (14 hit
 - **other_correction** | claude-opus-5 | 2026-08-07 | `C--Users-david-hayes-continuous-claude/9d208d7e`
   - "I am seeing the last agent as idle - check this"
   - flags a stalled/idle background subagent
-- **other_correction** | claude-opus-5 | 2026-08-03 | `C--Users-david-hayes-Projects-fourth-salesforce-mcp/26d1cd66`
+- **other_correction** | claude-opus-5 | 2026-08-03 | `C--Users-david-hayes-Projects-crm-mcp/26d1cd66`
   - "why is the suggested prompt: "merge and deploy it" is this not already merged and deployed"
   - agent's own next-step suggestion contradicted its stated completed state
 - **other_correction** | claude-opus-5 | 2026-07-30 | `C--Users-david-hayes-continuous-claude/555b02bd`

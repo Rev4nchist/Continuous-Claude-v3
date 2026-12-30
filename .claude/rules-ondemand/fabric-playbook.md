@@ -48,7 +48,7 @@ history. The project's CLAUDE.md names it. A project without a log: keep the rul
 - T-SQL on this machine: `mssql-python`. There is no ODBC Driver 18 (L-05).
 - OneLake security role names: letters and digits only. Create roles one at a time with the single-role upsert
   `POST .../items/<itemId>/dataAccessRoles?dataAccessRoleConflictPolicy=Overwrite&preview=true` (HTTP 201 on
-  create; measured on the FourthCompanyBrain tenant). Overwrite recreates the role, so its id changes. The bulk PUT to
+  create; measured on the CompanyBrain tenant). Overwrite recreates the role, so its id changes. The bulk PUT to
   `.../dataAccessRoles` deletes every role missing from its body, `DefaultReader` too (L-10). The guard asks
   before that PUT in an interactive session and denies it in an unattended run (CI, a subagent, bypass mode).
 - Data agent: the Assistants endpoint retired 2026-08-26; use the agent's MCP endpoint. Require a references
@@ -57,9 +57,9 @@ history. The project's CLAUDE.md names it. A project without a log: keep the rul
   first. Never run `evaluate_data_agent` (L-14). It scores with a built-in critic prompt. Its `critic_prompt` sample
   is an LLM prompt. Each question also queries the agent, so a run uses capacity.
 - Measured on 0.1.32a0 and one schema-enabled lakehouse: `ds.select("Schemas", "dbo", "Tables", t)` selected the
-  table. `ds.select("dbo", t)` returned no error and selected nothing. Source: FourthCompanyBrain
+  table. `ds.select("dbo", t)` returned no error and selected nothing. Source: CompanyBrain
   `.claudedocs/2026-10-01-phase5-proof.md` line 138. Read it back with `get_configuration()`.
-- Measured: service principal `brain-runner` got HTTP 401 managing an agent on the FourthCompanyBrain tenant (L-25).
+- Measured: service principal `brain-runner` got HTTP 401 managing an agent on the CompanyBrain tenant (L-25).
   Manage an agent as a signed-in user.
 
 ## Security model

@@ -15,7 +15,7 @@ Totals across the three lenses:
 
 **The sentence that decides it:** Design 2 is the only format no lens scored below 7, and its two headline defects (no ask, apparatus above payload) are fixed by moving text, while the higher-peaking designs each carry a defect that cannot be moved — Design 4 has no place to put a disagreement and marks a measured result and a slide identically, Design 1 makes the operator write every claim twice, Design 3 requires an undelegable weekly act of thesis-building.
 
-**How the lenses were resolved rather than averaged.** The real axis was not brevity against evidence — it was *where the sponsor sentence sits* against *whether the evidence apparatus costs anything*. Design 2 is the only design whose honesty apparatus is free: the grades ride inside the evidence rows the card already needs, so the header tally is derived, not written, and there is no second copy of the section in a trace table. That resolves the operator lens outright. The VP lens then costs one structural change (a ≤25-word sponsor line as the mandatory first line of every card, and a Fourth artifact in the heading slot instead of a card number) and one reordering (synthesis first, tally on one line). The CTO lens costs one conditional block and one tightened grade definition. Both fit. The reverse construction — Design 4 or Design 1 as base — needed three or four patches each, two of which the authors admitted they had not tested.
+**How the lenses were resolved rather than averaged.** The real axis was not brevity against evidence — it was *where the sponsor sentence sits* against *whether the evidence apparatus costs anything*. Design 2 is the only design whose honesty apparatus is free: the grades ride inside the evidence rows the card already needs, so the header tally is derived, not written, and there is no second copy of the section in a trace table. That resolves the operator lens outright. The VP lens then costs one structural change (a ≤25-word sponsor line as the mandatory first line of every card, and a work artifact in the heading slot instead of a card number) and one reordering (synthesis first, tally on one line). The CTO lens costs one conditional block and one tightened grade definition. Both fit. The reverse construction — Design 4 or Design 1 as base — needed three or four patches each, two of which the authors admitted they had not tested.
 
 **What we are trading away, named:**
 
@@ -80,7 +80,7 @@ Hand this to a subagent as a contract. Every field is mandatory unless marked op
 
 ```
 **The read.** <one claim about where the field is moving, ≤70 words, naming the
-Fourth artifact it implicates>
+work artifact it implicates>
 `Confidence:` low | medium | high — <reason, ≤6 words>
 `Would change this read if:` <a checkable condition>
 `Strongest case against it:` <1 sentence, built only from this corpus>
@@ -107,10 +107,10 @@ If a week genuinely produces a BUILT item off research, that line changes and na
 
 ### The docket — ledger table, ≤6 rows, 5 columns
 
-`# | Workstream → artifact | Verdict | What changes at Fourth | Basis`
+`# | Workstream → artifact | Verdict | What changes at work | Basis`
 
 - **Verdict** is exactly one of: ADOPT · PILOT · SET ASIDE · WATCH · ESCALATE. A row that cannot start with one of those five is not a decision.
-- **What changes at Fourth** is the card's sponsor line, compressed to ≤12 words.
+- **What changes at work** is the card's sponsor line, compressed to ≤12 words.
 - **Basis** is the card's strongest evidence grade with its bracket, e.g. `D (1 case)`.
 - **Ordering:** any ESCALATE is hoisted to the top, because it is the only row that needs someone else's decision. Everything below it is ordered by workstream in delivery order — live production work, then next-up connectors, then the portal, then internal harness. Never by talk. Never by how interesting the finding was. **Never by cost.**
 
@@ -211,7 +211,7 @@ Every decision below is NEXT. Research produces decisions; a badge upgrades when
 
 ### The docket
 
-| # | Workstream → artifact | Verdict | What changes at Fourth | Basis |
+| # | Workstream → artifact | Verdict | What changes at work | Basis |
 |---|---|---|---|---|
 | D-1 | Developer portal → the tool catalog | **ESCALATE** | Publishing becomes a gated pipeline | D (n=2,000 skills) |
 | D-2 | Shared chassis → the write path | **ESCALATE** | One ordered commit path per state boundary | D (1 case) |

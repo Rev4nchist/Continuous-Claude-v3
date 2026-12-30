@@ -98,7 +98,7 @@ names the planned test). Nothing here is measured yet.
 
 ## Known gaps
 
-- Nothing here is measured on the FourthCompanyBrain tenant. LT-09 (read a copy job definition) is
+- Nothing here is measured on the CompanyBrain tenant. LT-09 (read a copy job definition) is
   read-only. LT-13 (one copy job run) and LT-14 (one dataflow refresh) are writes: each needs the owner's
   yes.
 - Learn's Dataflow Gen2 public API page shows no preview label. An untyped item call returns

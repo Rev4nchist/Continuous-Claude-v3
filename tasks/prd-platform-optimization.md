@@ -54,7 +54,7 @@ This PRD defines a platform-wide optimization pass to eliminate recurring fricti
 16. **Hook Development Lifecycle Doc** — New rule file `hook-dev-lifecycle.md` documenting the full workflow: scaffold TS → implement logic → build (`npm run build`) → register in settings.json → test → verify dist exists → sync to `~/.claude`. Include common failure modes and recovery.
 17. **Sync Gap Documentation** — New rule file `sync-known-gaps.md` documenting what DOESN'T auto-sync: `hooks/dist/*.mjs`, `scripts/ralph/*.py`, `settings.json`, `CLAUDE.md`, `RULES.md`. Include manual sync commands for each.
 18. **Memory Usage Guidelines** — New rule file `memory-usage-guidelines.md` documenting when to use manual `store_learning.py` vs rely on auto-extraction. Include quality criteria: what makes a good learning entry, when to store, what NOT to store.
-19. **Project Registry Rule** — New rule file `project-registry.md` with centralized project info. Initial population: continuous-claude, NorthStar, Fourth Platform, LinkMap, agent-factory + paths, ports, stacks, URLs.
+19. **Project Registry Rule** — New rule file `project-registry.md` with centralized project info. Initial population: continuous-claude, NorthStar, Work Platform, LinkMap, agent-factory + paths, ports, stacks, URLs.
 20. **Archived Component Cleanup** — Update CLAUDE.md to remove references to Sentinel/Warden as active review gates. Clean up 4 stale sync-test rule files. Update any docs referencing archived agents.
 
 ### Cycle 2: Agents (5) — Future Session
