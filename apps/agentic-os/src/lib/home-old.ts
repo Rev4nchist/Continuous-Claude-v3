@@ -28,7 +28,7 @@ export function oldReading(answer: HomeAnswer, nowMs: number, newRead: NewRead):
     ...answer,
     reading_again: true,
     sentence: `${newRead === 'unknown' ? '' : 'Reading again. '}This is the list of ${time}.`,
-    groups: answer.groups.map((group) => (group.state === 'ok' ? { ...group, state: 'part' as const } : group)),
+    groups: answer.groups.map((group) => (group.state === 'ok' ? { ...group, state: 'part' as const, whole_then: true as const } : group)),
     sections: answer.sections.map((section) => oldSection(section, time)),
     problems: newRead === 'stuck' ? [...answer.problems, { name: 'Home', text: `no new list since ${time}` }] : answer.problems,
   };

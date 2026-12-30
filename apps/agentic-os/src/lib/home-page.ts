@@ -99,7 +99,8 @@ export function groupWord(group: HomeGroup, readAt: string, old = false): GroupW
     const since = timeOf(group.last_ok, readAt);
     return { kind: 'not_checked', text: since === null ? 'not checked yet' : `not checked since ${since}` };
   }
-  if (group.items.length === 0) return group.state === 'ok' ? { kind: 'none', text: `none${feedTime(group, readAt)}` } : { kind: 'part', text: old ? `read at ${readTime(readAt)}` : 'not everything was read' };
+  if (group.items.length === 0 && group.state === 'ok') return { kind: 'none', text: `none${feedTime(group, readAt)}` };
+  if (group.items.length === 0) return { kind: 'part', text: [...(group.whole_then ? [] : ['not everything was read']), ...(old ? [`read at ${readTime(readAt)}`] : [])].join(', ') };
   const { rest } = groupRows(group);
   return rest.length === 0 ? null : { kind: 'rest', text: restText(group.key, rest) };
 }

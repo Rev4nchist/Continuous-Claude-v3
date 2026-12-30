@@ -63,6 +63,8 @@ export type HomeGroup = {
   /** The number of `items`, and null when the state is failed. Never 0 for "not known". */
   count: number | null;
   items: HomeItem[];
+  /** Only in an old list (home-old.ts), where no group is `ok`: this one was read whole at `read_at`. */
+  whole_then?: true;
 };
 
 export type HomeSection = {
