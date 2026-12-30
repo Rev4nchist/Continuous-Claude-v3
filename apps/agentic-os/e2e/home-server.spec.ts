@@ -24,14 +24,17 @@ import { IDS, IDS_WITH_WORD } from './listed-id-fixtures';
  *   8  the 8 characters that Home gives open no session, or open one of two that start with them
  * On a full computer one read took 52.7 s (measured 2026-12-30), so the last reading answers while a new one runs:
  *   10a the caller waits for a slow read, or a second read starts beside it
- *   10b an old reading looks like one of now: it says "nothing waits", or it hides its time
- *   10c a reading that is young, or a new one that is there in time, gets the words of an old one: the page changes its sentence every 5 seconds
+ *   10b an old reading looks like one of now: it says "nothing waits" or "none open", or it hides its time
+ *   10c an answer from the memory has no mark, also when it is only some seconds old; or a new one that comes in time has one
  *   10d a reading that is older than 10 minutes answers
  *   10e the memory hides that the new read failed
  *   10f a reading that was masked with another id list answers, or one answers with no usable list
- *   10g a dead read that ends late takes the place of a newer reading, or empties the memory
+ *   10g a dead read that ends late takes the place of a newer reading, or fills the memory after a newer read failed
  *   10h nobody asks for hours, so the next caller finds no reading; or each call starts a timer of its own
  *   10i the id list is read once for each part of the app, or its files stop the whole server while they are read, or a failed read of them is kept
+ *   10j the clock goes back, new readings are not remembered, and a list of some minutes ago counts as one of now
+ *   10k a read of 52 seconds gets a second one beside it, or its result never becomes the list of now
+ *   10l a source hangs, and Home says "reading again" for 10 minutes with no alarm
  */
 
 const good = (ids: string[]): ListedIds => ({ ok: true, ids });
@@ -98,12 +101,12 @@ test('7f each answer says since when its id list is in use, and says nothing abo
   expect(second).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
 });
 
-test('7e a read that never ends gives its place to a new one after 30 seconds', async () => {
+test('7e a read that never ends gives its place to a new one after 90 seconds', async () => {
   // Breaks when the store waits without an end: the client gives up after 15 seconds, and each later request would wait for the same dead read.
   const { at, get, raw } = storeWith();
   const dead = raw(good(IDS), () => new Promise<HomeView>(() => undefined));
   const first = (call: Promise<unknown>) => Promise.race([call, new Promise((done) => setTimeout(() => done('still waiting'), 50))]);
-  at.now += 29_999;
+  at.now += 89_999;
   expect(await first(get()), 'before the limit it shares the read that runs').toBe('still waiting');
   at.now += 1;
   expect(await first(get()), 'after it').toBe('read 1');
@@ -121,7 +124,11 @@ async function storeAt0006() {
   const at = { now: AT };
   const get = createHomeStore({ now: () => at.now, waitMs: 20 });
   const view = (sentence: string): HomeView => ({
-    read_at: new Date(at.now).toISOString(), sentence, sections: [], sources: { total: 1, ok: 1 }, problems: [], silent: [],
+    read_at: new Date(at.now).toISOString(), sentence, sources: { total: 1, ok: 1 }, problems: [], silent: [],
+    sections: [
+      { key: 'pulls', line: 'none open', state: 'plain', scope: null, at: null, more: [], items: [] },
+      { key: 'spend', line: 'not checked yet', state: 'not_checked', scope: null, at: null, more: [], items: [] },
+    ],
     groups: [
       { key: 'question', state: 'ok', last_ok: null, count: 0, items: [] },
       { key: 'merge', state: 'failed', last_ok: null, count: null, items: [] },
@@ -137,7 +144,7 @@ const waits = (call: Promise<unknown>) => Promise.race([call.then(() => 'answers
 
 test('10a the last reading answers while one new reading runs', async () => {
   const { at, get, open, first } = await storeAt0006();
-  expect(first.reading_again, 'a new reading').toBe(false);
+  expect(first, 'a new reading').toMatchObject({ reading_again: false, age_ms: 0 });
   at.now += 5 * MINUTE;
   const [one, two] = await Promise.all([get(), get()]);
   at.now += 1000;
@@ -157,15 +164,15 @@ test('10b an old reading gives its time and never says that nothing waits', asyn
   const old = await get();
   expect(old.sentence).toBe('Reading again. This is the list of 00:06.');
   expect(old.groups.map(({ key, state, count }) => [key, state, count])).toEqual([['question', 'part', 0], ['merge', 'failed', null]]);
+  expect(old.sections.map(({ line }) => line), 'a fact of then has its time, and what was not read stays so').toEqual(['none open, read at 00:06', 'not checked yet']);
+  expect(old.problems, 'a new read runs since a moment: no alarm').toEqual([]);
 });
 
-test('10c a reading of the last 15 seconds, and a new one that comes in time, keep their own words', async () => {
+test('10c each answer from the memory has the mark and its age, and a new one that comes in time has none', async () => {
+  // A first visitor does not know the list. With no mark he reads "nothing waits" about a moment before the question came.
   const { at, get } = await storeAt0006();
-  at.now += 15_000;
-  const young = await get();
-  expect([young.sentence, young.reading_again, young.groups[0].state]).toEqual([NOTHING, false, 'ok']);
-  at.now += 1;
-  expect(await get()).toMatchObject({ reading_again: true });
+  at.now += 5000;
+  expect(await get()).toMatchObject({ reading_again: true, age_ms: 5000, sentence: 'Reading again. This is the list of 00:06.' });
   const other = await storeAt0006();
   other.at.now += 5 * MINUTE;
   const inTime = await other.get(async () => { await new Promise((done) => setTimeout(done, 1)); return other.view('in time'); });
@@ -208,13 +215,64 @@ test('10g a dead read that ends late changes nothing', async () => {
     const { at, get, open, quick } = await storeAt0006();
     at.now += MINUTE;
     await get(); // this read hangs
-    at.now += 31_000;
+    at.now += 91_000;
     const newer = await get(quick);
     open[0][how]();
     await new Promise((done) => setTimeout(done, 0));
     at.now += MINUTE;
     expect(await get(), how).toMatchObject({ reading_again: true, read_at: newer.read_at });
   }
+  const { at, get, open } = await storeAt0006();
+  at.now += MINUTE;
+  await get();
+  at.now += 91_000;
+  await get(() => Promise.reject(new TypeError('away'))).catch(() => undefined);
+  open[0].end();
+  await new Promise((done) => setTimeout(done, 0));
+  at.now += 5000;
+  expect(await waits(get()), 'the newer read failed, so there is no last reading').toBe('waits');
+});
+
+test('10j after the clock went back, only readings of the new time count', async () => {
+  const { at, get } = await storeAt0006();
+  at.now -= 5 * MINUTE;
+  expect(await waits(get()), 'nobody knows how old the last reading is').toBe('waits');
+  const other = await storeAt0006();
+  other.at.now -= 5 * MINUTE;
+  const newer = await other.get(async () => other.view('one question'));
+  expect(newer.sentence).toBe('one question');
+  other.at.now += 5 * MINUTE - 10_000; // ten seconds before the time of the first reading
+  expect(await other.get(), 'the newer reading, not the one of "later"').toMatchObject({ reading_again: true, read_at: newer.read_at });
+});
+
+test('10k one slow read runs alone, and its result is the list of now', async () => {
+  const { at, get, open } = await storeAt0006();
+  at.now += MINUTE;
+  const startMs = at.now;
+  for (; at.now < startMs + 52_000; at.now += 6000) await get();
+  expect(open.length, 'one read at a time').toBe(1);
+  open[0].end();
+  await new Promise((done) => setTimeout(done, 0));
+  expect(await get()).toMatchObject({ sentence: 'new', reading_again: false, age_ms: at.now - startMs });
+  expect(open.length).toBe(1);
+});
+
+test('10l after 30 seconds with no new list, the old one names that as a problem', async () => {
+  // The page shows its red box for a question that can be hidden only when a problem stands in the answer (HomeVoice.tsx).
+  const { at, get, open } = await storeAt0006();
+  at.now += MINUTE;
+  await get();
+  at.now += 30_000;
+  expect((await get()).problems).toEqual([]);
+  at.now += 1;
+  const problem = [{ name: 'Home', text: 'no new list since 00:06' }];
+  expect((await get()).problems).toEqual(problem);
+  at.now += 61_000; // the dead read gave its place to another one: the alarm goes on
+  expect((await get()).problems).toEqual(problem);
+  expect(open.length).toBe(2);
+  open[1].end();
+  await new Promise((done) => setTimeout(done, 0));
+  expect(await get()).toMatchObject({ reading_again: false, problems: [] });
 });
 
 test('10h Home reads again every 3 minutes with one timer, also when nobody asks', async () => {

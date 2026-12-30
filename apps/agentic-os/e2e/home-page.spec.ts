@@ -13,7 +13,7 @@ import { ago, AT_1631, group as sampleGroup, item, SAMPLES, SHOWN, type SampleNa
  * Ways the page can be wrong:
  *   1  a row is lost or stands twice, a row that is not due stands in the open, or the number of the line is not the number of its rows
  *   2  a group that was not read, or that was read in part, reads as "none"
- *   2b an old reading (the server reads again) says "none", "not everything was read", or that an item is gone
+ *   2b an old list says "none", or that an item is gone
  *   3  an age is rounded up, jumps at a wrong border, loses its "at least", or comes from the clock of the computer
  *   4  an address is wrong, or a text that is no number, no handle and no lane becomes a part of an address
  */
@@ -128,9 +128,9 @@ const AGES: [number, string][] = [
   [-1, 'just now'],
 ];
 
-test('2b an old reading says "reading again" and calls no item gone', () => {
+test('2b an old list gives its time in place of "none", and calls no item gone', () => {
   // Breaks when the page takes the empty list of some minutes ago for "nothing waits now".
-  expect(groupWord(group('merge', [], { state: 'part' }), READ_AT, true)).toEqual({ kind: 'part', text: 'reading again' });
+  expect(groupWord(group('merge', [], { state: 'part' }), READ_AT, true)).toEqual({ kind: 'part', text: 'read at 20:00' });
   expect(groupWord(group('merge', [], { state: 'part' }), READ_AT, false)?.text).toBe('not everything was read');
   expect(groupWord(unread('merge', null), READ_AT, true)?.text, 'what was not read stays not read').toBe('not checked yet');
   for (const source of [null, 'Lane marks']) {

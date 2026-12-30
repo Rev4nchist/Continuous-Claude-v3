@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, test } from '@playwright/test';
 
+import { oldReading } from '../src/lib/home-old';
 import type { HomeAnswer } from '../src/lib/home-types';
 import { AT_1631, group, item, SAMPLES, SHOWN, type Shown, unread, withGroups } from './harness/home-samples';
 
@@ -417,22 +418,32 @@ test('9c an item that the list does not hold is not called gone while its source
   await expect(page.getByTestId('home-item')).toHaveCount(0);
 });
 
-/** The quiet list as the server gives it while it reads again: the words are the ones of the server. */
-const OLD: HomeAnswer = {
-  ...SAMPLES.quiet, reading_again: true, sentence: 'Reading again. This is the list of 09:12.',
-  groups: SAMPLES.quiet.groups.map((one) => ({ ...one, state: 'part' as const })),
-};
+/** The quiet list as the server gives it from its memory. `age_ms`: how old it is then. */
+const oldQuiet = (age_ms: number): HomeAnswer => oldReading({ ...SAMPLES.quiet, age_ms }, Date.parse(SAMPLES.quiet.read_at) + age_ms, 'again');
+/** Hides the tab, or shows it again, as the browser tells it to the page. */
+const setHidden = (page: Page, hidden: boolean) => page.evaluate((value) => {
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => value });
+  document.dispatchEvent(new Event('visibilitychange'));
+}, hidden);
 
-test('9f while the server reads again the page says "none" nowhere, and asks again after 1 second', async ({ page }) => {
-  // Breaks when an old empty list looks calm, when the page waits 5 seconds for the new one, or when it goes on asking each second after it came.
-  const given = await openHome(page, OLD, '/home?item=ask%3A00000000%3Anew');
-  await expect(groupOf(page, 'merge').getByTestId('home-group-word')).toHaveText('reading again');
-  await expect(page.getByTestId('home-page')).not.toContainText(/\bnone\b/i);
+test('9f while the server reads again no line says "none" without a time, and the page asks again after 1 second', async ({ page }) => {
+  // Breaks when an old empty list looks calm, when the page waits 5 seconds for the new one, or when it goes on asking each second after it came or in a hidden tab.
+  const given = await openHome(page, oldQuiet(240_000), '/home?item=ask%3A00000000%3Anew');
+  await expect(say(page)).toHaveText('Reading again. This is the list of 09:12.');
+  await expect(groupOf(page, 'merge').getByTestId('home-group-word')).toHaveText('read at 09:12');
+  await expect(sectionOf(page, 'pulls').getByTestId('home-section-line')).toHaveText(/none open,?\s*read at 09:12/);
+  for (const word of await page.locator('[data-testid="home-group-word"], [data-testid="home-section-line"]').allTextContents()) expect(word).not.toMatch(/\b(none|nothing|no)\b(?!.*read at 09:12)/i);
   await expect(page.getByTestId('home-blind'), 'no alarm: the new list is on its way').toHaveCount(0);
   await expect(page.getByTestId('home-item-gone'), 'the item can be newer than this list').toHaveText(NOT_SURE);
   const reads = given.reads;
   await page.waitForTimeout(3500);
   expect(given.reads - reads, 'about one each second').toBeGreaterThanOrEqual(2);
+  await setHidden(page, true);
+  await page.waitForTimeout(300); // a request that was on its way
+  const hidden = given.reads;
+  await page.waitForTimeout(3000);
+  expect(given.reads, 'a hidden tab asks nothing').toBe(hidden);
+  await setHidden(page, false);
   given.view = SAMPLES.quiet;
   await expect(say(page)).toHaveText(SAMPLES.quiet.sentence, { timeout: 5000 });
   const after = given.reads;
@@ -440,15 +451,34 @@ test('9f while the server reads again the page says "none" nowhere, and asks aga
   expect(given.reads - after, 'every 5 seconds again').toBeLessThanOrEqual(1);
 });
 
-test('9g a list on the screen gets old words after 15 seconds with no answer', async ({ page }, testInfo) => {
+test('9h the sentence stands still while the page already shows that list and it is young', async ({ page }) => {
+  // Breaks when the sentence jumps to "Reading again" and back at each question on a busy computer, or when the page keeps the calm words of a list for too long.
+  const given = await openHome(page, SAMPLES.quiet);
+  given.view = oldQuiet(6000);
+  const reads = given.reads;
+  await expect.poll(() => given.reads, { timeout: 15_000 }).toBeGreaterThan(reads + 1);
+  await expect(say(page), 'the same list, 6 seconds old').toHaveText(SAMPLES.quiet.sentence);
+  given.view = oldQuiet(15_001);
+  await expect(say(page), 'the same list, too old').toHaveText('Reading again. This is the list of 09:12.', { timeout: 5000 });
+  given.view = SAMPLES.quiet;
+  await expect(say(page)).toHaveText(SAMPLES.quiet.sentence, { timeout: 5000 });
+  given.view = { ...oldQuiet(6000), read_at: '2026-12-24T15:11:00.000Z' };
+  await expect(say(page), 'a list that the page did not show').toHaveText('Reading again. This is the list of 09:12.', { timeout: 10_000 });
+});
+
+test('9g a list on the screen gets old words after 15 seconds with no answer, and keeps them when the app stops', async ({ page }, testInfo) => {
   // Breaks when the screen goes on saying the sentence of the last list while no newer one comes: a phone that wakes up, or a server that hangs.
-  test.skip(testInfo.project.name === 'phone', 'the same code, and it takes 20 seconds');
+  test.skip(testInfo.project.name === 'phone', 'the same code, and it takes 45 seconds');
+  test.setTimeout(120_000);
   await openHome(page, SAMPLES.quiet);
   await page.waitForTimeout(1000);
   await page.unroute('**/api/home');
   await page.route('**/api/home', () => undefined); // no answer, no failure
-  await expect(say(page)).toHaveText('Reading again. This is the list of 09:12.', { timeout: 25_000 });
-  await expect(groupOf(page, 'merge').getByTestId('home-group-word')).toHaveText('reading again');
+  await expect(say(page)).toHaveText('This is the list of 09:12.', { timeout: 25_000 });
+  await expect(groupOf(page, 'merge').getByTestId('home-group-word')).toHaveText('read at 09:12');
+  await expect(page.getByTestId('home-blind'), 'one question with no answer is no alarm').toHaveCount(0);
+  await expect(page.getByTestId('home-blind')).toContainText('The app does not answer now.', { timeout: 40_000 });
+  await expect(say(page), 'the calm words do not come back').toHaveText('This is the list of 09:12.');
 });
 
 // ---------------------------------------------------------------- 10
