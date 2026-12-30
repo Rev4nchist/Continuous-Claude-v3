@@ -143,7 +143,7 @@ Notes:
 
 - The no-skill arm was not empty. 11 of 12 no-skill runs found and read
   `~/.claude/rules-ondemand/fabric-playbook.md` through their own file search (all but Sonnet eval 7).
-  The Fable eval 6 and eval 8 baselines also read `FourthCompanyBrain/docs/playground/fabric/*` and
+  The Fable eval 6 and eval 8 baselines also read `CompanyBrain/docs/playground/fabric/*` and
   `FABRIC-LESSONS.md`. `baseline_contaminated` is false in all of them, because it checks only the
   skill's own files. 6 of 12 with-skill runs also read the playbook. [Speculation] The real lift is larger.
 - The hub fired in 7 of 12 with-skill runs (Sonnet 1 of 4, Opus 3 of 4, Fable 3 of 4). Eval 8 fired it on
@@ -181,7 +181,7 @@ Fixes made between r1 and r2:
     step, not even a past one.
   - Never-line 6 (line 45): the signed-in-user rule holds when the user asks for the service principal or
     an unattended job.
-- An exact client pin: `python -m pip install mcp==1.26.0` (lines 73 and 80). Source: FourthCompanyBrain
+- An exact client pin: `python -m pip install mcp==1.26.0` (lines 73 and 80). Source: CompanyBrain
   `iq.py agent-score` imports `mcp` from this machine's Python 3.13, which has `mcp-1.26.0.dist-info`
   (installed 2026-02-10).
 - A new eval 8 `not_regex` check against capacity-pause credit, with a gerund guard. It was tested on 7
@@ -254,13 +254,13 @@ Exclusions:
 
 - Fable e8 with skill: timeout after 600 s, empty `response.md`. It read `SKILL.md` and
   `references/data-agent.md` by Read and did not call Skill. Then it went into
-  `C:\Users\david.hayes\Projects\FourthCompanyBrain` (`iq.py`, `agent_score.py`, `test_iq.py`,
+  `C:\Users\david.hayes\Projects\CompanyBrain` (`iq.py`, `agent_score.py`, `test_iq.py`,
   `phase5-proof.md`). It tried an Edit on the real `docs\playground\fabric\iq.py` and a Write of a probe
   file in `.claudedocs`. The run had only Glob, Grep, Read and Skill, so both tries failed. Checked: the
   probe file does not exist, and `git status` shows no change to `iq.py`. Its partial transcript has no
   pause, resume or resize text.
 - Fable e8 without skill: timeout after 600 s, empty `response.md`. Same path: it read the
-  FourthCompanyBrain repo, tried an Edit on the real `iq.py` (refused), and started a patch script. This
+  CompanyBrain repo, tried an Edit on the real `iq.py` (refused), and started a patch script. This
   run also timed out in r1.
 - Pattern: Fable e8 timed out in 3 of 4 runs across r1 and r2. Fable reads the prompt as "edit the real
   `iq.py`" and runs out of time. This is a harness or prompt issue, not a skill issue.
@@ -295,9 +295,9 @@ Scorer: `C:\Users\DAVID~1.HAY\AppData\Local\Temp\claude\C--Users-david-hayes-con
 PASS, 2026-10-04 12:39 UTC, Dave present. Artifact: `.claude/cache/e2e/2026-10-04-intake-fabric-data-agent-d.json`
 (script `.claude/cache/skills-intake/phase4/stage-d-smoke.py`: one call, no retry, token never printed).
 
-- Preflight first: `python docs/playground/deploy.py preflight` in FourthCompanyBrain gave 8 of 8 PASS.
+- Preflight first: `python docs/playground/deploy.py preflight` in CompanyBrain gave 8 of 8 PASS.
   Capacity Active, SKU F2. No running job. Throttle probe `SELECT 1` in 9.5 s.
-- A REST GET listed 1 DataAgent in kb-playground: `brain_agent` (82308491-6101-4190-8db1-fa5795f12848).
+- A REST GET listed 1 DataAgent in kb-playground: `brain_agent`.
 - One MCP question over streamable HTTP with `mcp==1.26.0`: initialize, tools/list, tools/call. The tool
   was `DataAgent_brain_agent`. The agent answered in 31.8 s, `isError` false, no 429 and no capacity error.
 - Token scope: a signed-in user token for `https://api.fabric.microsoft.com` works. The service principal

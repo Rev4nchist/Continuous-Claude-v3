@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { asker, dataAge, footText, goneText, groupWord, indexLines, isCut, itemFacts, itemLinkText, lineParts, problemsText, questionHidden, rowNote, sectionRows } from '../src/lib/home-page';
+import { ageText, asker, dataAge, footText, goneText, groupWord, indexLines, isCut, itemFacts, itemLinkText, lineParts, problemsText, questionHidden, rowNote, sectionRows } from '../src/lib/home-page';
 import type { HomeGroup, HomeGroupKey, HomeItem } from '../src/lib/home-types';
 
 /**
@@ -50,8 +50,8 @@ test('14 the group "Ready to merge" says of what time its feed is when it is old
   expect([groupWord(at(13), READ)?.text, groupWord(at(5), READ)?.text]).toEqual(['none at 09:36', 'none']);
   // With an old feed it is no "none" of now, so it does not stand in one line with groups that were read now.
   expect(lines(at(13), group('todo'), group('stall'))).toEqual([['merge', 'Ready to merge'], ['todo stall', 'To do for you, stalls']]);
-  expect(lines(at(13, [item('land:1', 'merge')]), group('todo')), 'with rows the time stands behind the name').toEqual([['merge', 'Ready to merge at 09:36'], ['todo', 'To do for you']]);
-  expect(lines(at(5, [item('land:1', 'merge')]))).toEqual([['merge', 'Ready to merge']]);
+  expect(lines(at(13, [item('land:1', 'merge', { source: 'Pull requests' })]), group('todo')), 'with rows the time stands behind the name').toEqual([['merge', 'Ready to merge at 09:36'], ['todo', 'To do for you']]);
+  expect(lines(at(5, [item('land:1', 'merge', { source: 'Pull requests' })]))).toEqual([['merge', 'Ready to merge']]);
   // Control: the other groups come from reads of now. Their last_ok says something else when a source failed.
   expect(groupWord({ ...at(13), key: 'stall' }, READ)?.text).toBe('none');
 });
@@ -151,4 +151,36 @@ test('13 a lane mark names the place where Dave answers it, also when it is old'
   expect(place(item('lane:chart-card', 'question', { section: 'seat' }))).toBe('In the session of the seat. This page only reads.');
   expect(place(item('stall:start-no-end:card', 'stall', { section: 'lanes' })), 'a stall is no question').toBeUndefined();
   expect(place(item('q-1', 'question', { section: 'seat' }))).toBe('In the session of the seat. This page only reads.');
+});
+
+// ---------------------------------------------------------------- package A: the page words (rows PA16 and PA18)
+
+test('PA16 S2 ageText returns null for an age under one minute with at least', () => {
+  // Breaks when ageText returns "just now" for an age under one minute with atLeast true.
+  const at = (offsetMs: number) => new Date(Date.parse(READ) + offsetMs).toISOString();
+  expect(ageText(READ, true, READ)).toBeNull();
+  expect(ageText(at(-30_000), true, READ)).toBeNull();
+  expect(ageText(at(-59_000), true, READ)).toBeNull();
+  expect(ageText(at(30_000), true, READ), 'a start after the read with at least').toBeNull();
+  expect(ageText(at(-60_000), true, READ)).toBe('at least 1 min');
+  expect(ageText(at(-30_000), false, READ)).toBe('just now');
+});
+
+test('PA18 feedTime is omitted from Ready to merge when any merge item comes from Land questions', () => {
+  // Breaks when feedTime adds the feed time to Ready to merge although a merge item has source Land questions.
+  const old = (items: HomeItem[]): HomeGroup => ({ ...group('merge', items), last_ok: new Date(Date.parse(READ) - 13 * 60_000).toISOString() });
+  expect(lines(old([item('land:1', 'merge', { source: 'Land questions' })]))).toEqual([['merge', 'Ready to merge']]);
+  expect(lines(old([item('land:1', 'merge', { source: 'Pull requests' }), item('land:2', 'merge', { source: 'Land questions' })]))).toEqual([['merge', 'Ready to merge']]);
+  expect(lines(old([item('land:1', 'merge', { source: 'Pull requests' })]))).toEqual([['merge', 'Ready to merge at 09:36']]);
+  expect(groupWord(old([]), READ)?.text).toBe('none at 09:36');
+});
+
+test('PA24 rows of the feed show the time of the feed, not the last good read of a store that failed', () => {
+  // Breaks when feedTime takes last_ok of the group: with the Land questions unread it is the time of that store, or null.
+  const minutesAgo = (minutes: number) => new Date(Date.parse(READ) - minutes * 60_000).toISOString();
+  const rows = [item('land:1', 'merge', { source: 'Pull requests', source_at: minutesAgo(13) })];
+  const part = (last_ok: string | null, items = rows): HomeGroup => ({ ...group('merge', items, 'part'), last_ok });
+  expect(lines(part(minutesAgo(100)))).toEqual([['merge', 'Ready to merge at 09:36']]);
+  expect(lines(part(null)), 'the store was never read').toEqual([['merge', 'Ready to merge at 09:36']]);
+  expect(lines(part(minutesAgo(100), [item('land:1', 'merge', { source: 'Pull requests', source_at: minutesAgo(2) })])), 'a feed of now').toEqual([['merge', 'Ready to merge']]);
 });

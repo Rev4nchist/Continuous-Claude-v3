@@ -4,7 +4,7 @@ import { defineConfig } from 'drizzle-kit';
  * SAFETY-CRITICAL CONFIG. Read before changing anything here.
  *
  * This app shares one PostgreSQL database with three unrelated applications
- * (Fourth Canvas, the ai-reporting MCP server, vibe-trading). There are 40 tables
+ * (Work Canvas, the ai-reporting MCP server, vibe-trading). There are 40 tables
  * in `public`, only 6 of which belong to Continuous Claude, and NONE of which are
  * managed by this project.
  *

@@ -8,6 +8,7 @@ import { basename, join, resolve, sep } from "path";
 import { syncBuiltinESMExports } from "module";
 
 // src/shared/guard-log.ts
+var PATH_CHARS = 300;
 var SECRET_WORD = "(?:key|token|secret|passw(?:or)?d|pwd|auth|credential|cookie)";
 var NAME_START = "(?<![\\w.-])";
 var ASSIGNED_NAME = `${NAME_START}(?=[\\w.-]*?${SECRET_WORD})([\\w.-]+)`;
@@ -42,12 +43,23 @@ var MASKS = [
 function maskSecrets(text) {
   return MASKS.reduce((acc, [re, to]) => acc.replace(re, to), text);
 }
+var MASK_INPUT_CHARS = 4096;
+function boundedForMask(text) {
+  if (text.length <= MASK_INPUT_CHARS) return text;
+  let head = text.slice(0, MASK_INPUT_CHARS);
+  const quote = head.search(/["']/);
+  if (quote >= 0) head = head.slice(0, quote);
+  let end = head.length;
+  while (end > 0 && !/\s/.test(head[end - 1])) end -= 1;
+  return `${head.slice(0, end)}***`;
+}
 function guardSource(env) {
   const named = env.CCV3_GUARD_SOURCE;
   if (named === "test" || named === "probe") return named;
   if (Object.hasOwn(env, "VITEST")) return "test";
   return env.CCV3_GUARD_DECISIONS_LOG ? "probe" : "live";
 }
+var UUID_SEGMENT = /(^|[\\/])([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?=$|[\\/.])/gi;
 var MARK_OPEN = String.fromCharCode(57344);
 var MARK_CLOSE = String.fromCharCode(57345);
 var UUID_MARK = new RegExp(`${MARK_OPEN}(\\d+)${MARK_CLOSE}`, "g");
@@ -55,6 +67,16 @@ var PATH_MASKS = [
   ...MASKS.slice(0, -1),
   [/\b(?=[A-Za-z0-9_]*\d)(?=[A-Za-z0-9_]*[A-Za-z])[A-Za-z0-9_]{32,}/g, "***"]
 ];
+function maskedPath(value, max = PATH_CHARS) {
+  if (typeof value !== "string" || !value) return void 0;
+  const kept = [];
+  const shielded = boundedForMask(value).replace(UUID_SEGMENT, (_m, sep4, uuid) => {
+    kept.push(uuid);
+    return `${sep4}${MARK_OPEN}${kept.length - 1}${MARK_CLOSE}`;
+  });
+  const masked = PATH_MASKS.reduce((acc, [re, to]) => acc.replace(re, to), shielded);
+  return masked.replace(UUID_MARK, (m, i) => kept[Number(i)] ?? m).slice(0, max);
+}
 
 // src/lib/trace-boot.ts
 var TRACE_MARKER = "__CCV3_HOOK_TRACE_V1__";
@@ -832,11 +854,11 @@ async function main() {
   console.log(JSON.stringify(runPreCompactExtract(data, projectDir)));
 }
 async function readStdin() {
-  return new Promise((resolve3) => {
+  return new Promise((resolve4) => {
     let data = "";
     process.stdin.setEncoding("utf-8");
     process.stdin.on("data", (chunk) => data += chunk);
-    process.stdin.on("end", () => resolve3(data));
+    process.stdin.on("end", () => resolve4(data));
   });
 }
 if ((process.argv[1] || "").includes("pre-compact-extract")) {
@@ -1290,10 +1312,10 @@ function appendToLedger(ledgerPath, summary) {
   }
 }
 async function readStdin2() {
-  return new Promise((resolve3) => {
+  return new Promise((resolve4) => {
     let data = "";
     process.stdin.on("data", (chunk) => data += chunk);
-    process.stdin.on("end", () => resolve3(data));
+    process.stdin.on("end", () => resolve4(data));
   });
 }
 if ((process.argv[1] || "").includes("pre-compact-continuity")) {
@@ -1746,7 +1768,7 @@ function readTranscriptTail2(file) {
     return "";
   }
 }
-var spawnLaneCli = (laneCli) => (args, opts) => new Promise((resolve3) => {
+var spawnLaneCli = (laneCli) => (args, opts) => new Promise((resolve4) => {
   let stdout = "";
   let stderr = "";
   let settled = false;
@@ -1754,7 +1776,7 @@ var spawnLaneCli = (laneCli) => (args, opts) => new Promise((resolve3) => {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
-    resolve3({ code, stdout, stderr });
+    resolve4({ code, stdout, stderr });
   };
   let proc;
   try {
@@ -1765,7 +1787,7 @@ var spawnLaneCli = (laneCli) => (args, opts) => new Promise((resolve3) => {
       stdio: ["ignore", "pipe", "pipe"]
     });
   } catch {
-    resolve3({ code: -1, stdout, stderr });
+    resolve4({ code: -1, stdout, stderr });
     return;
   }
   const timer = setTimeout(() => {
@@ -1827,11 +1849,11 @@ async function runPreCompactLaneNote(input, deps) {
   }
 }
 async function readStdin3() {
-  return new Promise((resolve3) => {
+  return new Promise((resolve4) => {
     let data = "";
     process.stdin.setEncoding("utf-8");
     process.stdin.on("data", (chunk) => data += chunk);
-    process.stdin.on("end", () => resolve3(data));
+    process.stdin.on("end", () => resolve4(data));
   });
 }
 async function main3() {
@@ -1912,11 +1934,11 @@ async function runPreCompactBreakpoint(input, deps) {
   }
 }
 async function readStdin4() {
-  return new Promise((resolve3) => {
+  return new Promise((resolve4) => {
     let data = "";
     process.stdin.setEncoding("utf-8");
     process.stdin.on("data", (chunk) => data += chunk);
-    process.stdin.on("end", () => resolve3(data));
+    process.stdin.on("end", () => resolve4(data));
   });
 }
 async function main4() {
@@ -2234,6 +2256,7 @@ var STOP_TOKENS = 6e4;
 var CEILING_MARGIN = 35e3;
 var AUTO_WINDOW = 4e5;
 var CYCLE_FRESH_MS = 15 * 60 * 1e3;
+var PASSED_MS = 2 * 60 * 60 * 1e3;
 var BEFORE_STOP_MS = 10 * 60 * 1e3;
 var CYCLE_PHASES = /* @__PURE__ */ new Set(["handoff", "ready", "compacting", "resuming"]);
 var SAFE_ID = /^[A-Za-z0-9-]{8,64}$/;
@@ -2309,6 +2332,23 @@ function clearDue(home, sid) {
   fs9.rmSync(file, { force: true });
   fs9.rmSync(toldPath(file), { force: true });
 }
+var passedPath = (file) => `${file}.passed`;
+function rememberPass(home, sid, handoff, nowMs) {
+  const file = duePath(home, sid);
+  if (!file || recallPass(home, sid, nowMs, 0) === handoff) return;
+  fs9.mkdirSync(path7.dirname(file), { recursive: true });
+  writeMark(passedPath(file), { handoff, written: fs9.statSync(handoff).mtimeMs, at: nowMs });
+}
+function recallPass(home, sid, nowMs, lastCompact) {
+  const file = duePath(home, sid);
+  const m = file ? readJson(passedPath(file)) : null;
+  if (!m || typeof m.handoff !== "string" || typeof m.written !== "number" || typeof m.at !== "number") return null;
+  return m.at <= nowMs + 6e4 && nowMs - m.at < PASSED_MS && lastCompact <= m.written && fs9.existsSync(m.handoff) ? m.handoff : null;
+}
+function forgetPass(home, sid) {
+  const file = duePath(home, sid);
+  if (file) fs9.rmSync(passedPath(file), { force: true });
+}
 function cycleOpen(home, sid, nowMs) {
   if (!SAFE_ID.test(sid)) return false;
   const s = readJson(path7.join(home, ".claude", "state", "ctx-cycle", `${sid}.json`));
@@ -2354,8 +2394,10 @@ Read ${file} now and go on from it. Do not run resume_handoff and do not ask Dav
   return at < 0 ? `${rest}${block}` : `${rest.slice(0, at + 1)}${block}${rest.slice(at + 1)}`;
 }
 var q = (s) => JSON.stringify(maskSecrets(proseHead(s)).replace(/\s+/g, " ").trim().slice(0, 300));
-var yamlList = (name, items) => `${name}:${items.length ? `
-${items.map((i) => `  - ${q(i)}`).join("\n")}` : " []"}`;
+var listWith = (quote, name, items) => `${name}:${items.length ? `
+${items.map((i) => `  - ${quote(i)}`).join("\n")}` : " []"}`;
+var yamlList = (name, items) => listWith(q, name, items);
+var qPath = (s) => JSON.stringify(maskedPath(s, Number.MAX_SAFE_INTEGER) ?? "");
 function fallbackYaml(f) {
   return [
     "---",
@@ -2365,9 +2407,9 @@ function fallbackYaml(f) {
     "status: partial",
     "outcome: PARTIAL_MINUS",
     "notion: pending",
-    `project: ${q(path7.basename(f.repo ?? "") || "unknown")}`,
-    `repo: ${q(f.repo ?? "")}`,
-    `branch: ${q(f.branch ?? "")}`,
+    `project: ${qPath(path7.basename(f.repo ?? "") || "unknown")}`,
+    `repo: ${qPath(f.repo ?? "")}`,
+    `branch: ${qPath(f.branch ?? "")}`,
     "priority: Mid",
     `notion_title: ${q(`[Code\u2192Next session] automatic compact of ${f.sessionId.slice(0, 8)} \u2014 ${f.date}`)}`,
     "written_by: code, at an automatic compact with no handoff",
@@ -2379,7 +2421,7 @@ function fallbackYaml(f) {
     yamlList("decisions", f.decisions),
     yamlList("next", f.next),
     yamlList("lanes_context", f.lanes ?? []),
-    yamlList("files", f.files),
+    listWith(qPath, "files", f.files),
     ""
   ].join("\n");
 }
@@ -2400,26 +2442,86 @@ function sessionFactsOf(tail) {
   }
   return { model, entrypoint };
 }
-function workOf(tail) {
-  const work = { last: "", done: [], open: [], files: [] };
-  const files = /* @__PURE__ */ new Set();
+function updateTask(tasks, input) {
+  if (typeof input.taskId !== "string") return;
+  const subject = typeof input.subject === "string" ? input.subject : null;
+  const task = tasks.byId.get(input.taskId) ?? (subject === null ? null : { subject, status: "pending" });
+  if (!task) return;
+  tasks.byId.set(input.taskId, { subject: subject ?? task.subject, status: typeof input.status === "string" ? input.status : task.status });
+}
+function createdTask(tasks, e, blocks) {
+  const id = e.toolUseResult?.task?.id;
+  if (typeof id !== "string") return;
+  for (const b of blocks) {
+    const subject = b.type === "tool_result" ? tasks.pending.get(b.tool_use_id ?? "") : void 0;
+    if (subject !== void 0) tasks.byId.set(id, { subject, status: "pending" });
+  }
+}
+function toolUse(b, work, tasks, files, answer) {
+  const name = b.name ?? "";
+  const input = b.input ?? {};
+  if (/^(Edit|Write|NotebookEdit)$/.test(name)) {
+    const file = input.file_path || input.notebook_path;
+    if (file) {
+      files.delete(file);
+      files.add(file);
+    }
+  }
+  if (name === "TaskCreate" && typeof input.subject === "string" && b.id) tasks.pending.set(b.id, input.subject);
+  if (name === "TaskUpdate" && answer === "good") updateTask(tasks, input);
+  const list = /TodoWrite|update_plan/.test(name) && answer !== "refused" ? input.todos ?? input.items : null;
+  if (!Array.isArray(list)) return;
+  const items = list;
+  work.done = items.filter((t) => t.status === "completed").map((t) => String(t.content));
+  work.open = items.filter((t) => t.status !== "completed").map((t) => String(t.content));
+}
+function withTasks(work, tasks) {
+  const all = [...tasks.byId.values()];
+  const open = /* @__PURE__ */ new Set([...work.open, ...all.filter((t) => t.status !== "completed" && t.status !== "deleted").map((t) => t.subject)]);
+  const done = /* @__PURE__ */ new Set([...work.done, ...all.filter((t) => t.status === "completed").map((t) => t.subject)]);
+  work.open = [...open];
+  work.done = [...done].filter((s) => !open.has(s));
+}
+function entriesOf(tail) {
+  const entries = [];
   for (const line of tail.split("\n")) {
     try {
       const e = JSON.parse(line);
-      if (e.type !== "assistant" || e.isSidechain || e.message?.model?.startsWith("<") || !Array.isArray(e.message?.content)) continue;
-      for (const b of e.message.content) {
+      if (!e.isSidechain && !e.message?.model?.startsWith("<") && Array.isArray(e.message?.content)) entries.push(e);
+    } catch {
+    }
+  }
+  return entries;
+}
+var blocksOf = (e) => (e.message?.content).filter(Boolean);
+function answersOf(entries) {
+  const answers = /* @__PURE__ */ new Map();
+  for (const e of entries.filter((x) => x.type === "user")) {
+    for (const b of blocksOf(e)) {
+      if (b.type !== "tool_result" || !b.tool_use_id) continue;
+      answers.set(b.tool_use_id, b.is_error ? "refused" : e.toolUseResult?.success === false ? "failed" : "good");
+    }
+  }
+  return answers;
+}
+function workOf(tail) {
+  const work = { last: "", done: [], open: [], files: [] };
+  const tasks = { pending: /* @__PURE__ */ new Map(), byId: /* @__PURE__ */ new Map() };
+  const files = /* @__PURE__ */ new Set();
+  const entries = entriesOf(tail);
+  const answers = answersOf(entries);
+  for (const e of entries) {
+    try {
+      if (e.type === "user") createdTask(tasks, e, blocksOf(e));
+      if (e.type !== "assistant") continue;
+      for (const b of blocksOf(e)) {
         if (b.type === "text" && b.text?.trim()) work.last = b.text;
-        if (b.type !== "tool_use") continue;
-        if (/^(Edit|Write|NotebookEdit)$/.test(b.name ?? "") && b.input?.file_path) files.add(b.input.file_path);
-        const list = /TodoWrite|update_plan/.test(b.name ?? "") ? b.input?.todos ?? b.input?.items : null;
-        if (!Array.isArray(list)) continue;
-        const items = list;
-        work.done = items.filter((t) => t.status === "completed").map((t) => String(t.content));
-        work.open = items.filter((t) => t.status !== "completed").map((t) => String(t.content));
+        if (b.type === "tool_use") toolUse(b, work, tasks, files, answers.get(b.id ?? ""));
       }
     } catch {
     }
   }
+  withTasks(work, tasks);
   work.files = [...files];
   return work;
 }
@@ -2476,6 +2578,44 @@ var gitLines = (cwd, args) => {
   const r = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 1500, windowsHide: true });
   return r.status === 0 ? r.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : [];
 };
+function gitChanges(cwd) {
+  const r = spawnSync("git", ["-c", "core.fsmonitor=false", "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd, encoding: "utf8", timeout: 1500, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  const out = { files: [], renamed: [] };
+  if (r.status !== 0) return out;
+  const fields = r.stdout.split("\0");
+  for (let i = 0; i < fields.length; i++) {
+    if (fields[i].length < 4) continue;
+    const status = fields[i].slice(0, 2);
+    out.files.push(fields[i].slice(3));
+    if (!/[RC]/.test(status)) continue;
+    const old = fields[++i];
+    if (status.includes("R") && old) out.renamed.push(old);
+  }
+  return out;
+}
+function filesOf(cwd, top, edited) {
+  const base = path8.resolve(top ?? cwd);
+  const short = (abs) => {
+    const rel = path8.relative(base, abs);
+    const outside = rel === ".." || rel.startsWith(`..${path8.sep}`) || path8.isAbsolute(rel);
+    return (outside ? abs : rel).split(path8.sep).join("/");
+  };
+  const key = (file) => process.platform === "win32" ? file.toLowerCase() : file;
+  const git = top ? gitChanges(cwd) : { files: [], renamed: [] };
+  const gone = new Set(git.renamed.map((f) => key(short(path8.resolve(base, f)))));
+  const own = edited.map((f) => short(path8.resolve(cwd, f))).filter((f) => !gone.has(key(f)));
+  const seen = /* @__PURE__ */ new Map();
+  const add = (file) => {
+    if (!seen.has(key(file))) seen.set(key(file), file);
+  };
+  own.forEach((file) => {
+    seen.delete(key(file));
+    seen.set(key(file), file);
+  });
+  if (seen.size > 40) return [...seen.values()].slice(-40);
+  git.files.forEach((f) => add(short(path8.resolve(base, f))));
+  return [...seen.values()].slice(0, 40);
+}
 function lanesOf2(home, sid) {
   const bp = breakpointPath(home, sid);
   try {
@@ -2521,8 +2661,7 @@ function writeFallback(input, deps, nowMs) {
     done: work.done,
     next: work.open,
     decisions: typed.decisions.map((d2) => `${d2.question} -> ${d2.answer}`),
-    // A status line is "XY path": only the path goes in the list.
-    files: [.../* @__PURE__ */ new Set([...work.files, ...gitLines(cwd, ["status", "--porcelain"]).map((l) => l.replace(/^\S{1,2} +/, ""))])].slice(0, 40)
+    files: filesOf(cwd, top, work.files)
   }));
   return file;
 }
@@ -2551,8 +2690,16 @@ function nameHandoff(home, sid, handoff, nowMs) {
   fs10.writeFileSync(bp, withHandoff(asAuto(base), handoff.split(path8.sep).join("/")));
   if (recent && stat) fs10.utimesSync(bp, stat.atime, stat.mtime);
 }
+function forget(home, sid) {
+  try {
+    forgetPass(home, sid);
+  } catch {
+  }
+}
 function handoffClear(input, home) {
-  clearDue(home, String(input.session_id ?? ""));
+  const sid = String(input.session_id ?? "");
+  clearDue(home, sid);
+  forget(home, sid);
 }
 function handoffGate(input, deps) {
   const sid = String(input.session_id ?? "");
@@ -2568,7 +2715,11 @@ function handoffGate(input, deps) {
   ], model);
   const roots = [cwd, projectDir, ...gitLines(cwd, ["rev-parse", "--show-toplevel"]).slice(0, 1)];
   const due = readDue(deps.home, sid, now);
-  const since = freshSince(due, now, lastCompactOf(deps.tail ?? ""));
+  const lastCompact = lastCompactOf(deps.tail ?? "");
+  const since = freshSince(due, now, lastCompact);
+  const found = () => freshHandoff(roots, sid, since) ?? recallPass(deps.home, sid, now, lastCompact);
+  const fresh = found();
+  const end = () => forget(deps.home, sid);
   const verdict = handoffVerdict({
     headless: isHeadless(entrypoint, deps.env),
     cycleOpen: cycleOpen(deps.home, sid, now),
@@ -2576,7 +2727,7 @@ function handoffGate(input, deps) {
     ctx: deps.tail ? sizeOf(deps.tail) : null,
     limit: limitFor(model),
     due,
-    fresh: freshHandoff(roots, sid, since),
+    fresh,
     now
   });
   if (verdict.stop) {
@@ -2585,20 +2736,27 @@ function handoffGate(input, deps) {
   }
   if (["headless", "cycle-open", "no-window", "no-context"].includes(verdict.reason)) {
     spend(deps.home, sid);
-    return { stop: false, first: false, reason: verdict.reason };
+    return { stop: false, first: false, reason: verdict.reason, forget: end };
   }
   spend(deps.home, sid);
-  const written = freshHandoff(roots, sid, since);
+  const written = verdict.reason === "handoff-there" ? found() : freshHandoff(roots, sid, since);
+  if (written && verdict.reason === "handoff-there") {
+    try {
+      rememberPass(deps.home, sid, written, now);
+    } catch {
+    }
+  }
   let handoff;
   try {
     handoff = written ?? writeFallback(input, deps, now);
   } catch {
-    return { stop: false, first: false, reason: verdict.reason };
+    return { stop: false, first: false, reason: verdict.reason, forget: end };
   }
   return {
     stop: false,
     first: false,
     reason: verdict.reason,
+    forget: end,
     after: () => {
       try {
         if (!written) fillLanes(handoff, deps.home, sid, now);
@@ -2642,8 +2800,13 @@ async function runDispatcher(input, deps) {
     }
   };
   let after;
+  let forget2;
   const allow = async (runFour) => {
     let messages = [];
+    try {
+      forget2?.();
+    } catch {
+    }
     if (runFour) {
       try {
         messages = await deps.runHooks(input);
@@ -2677,6 +2840,7 @@ async function runDispatcher(input, deps) {
         }
         gateReason = g.reason;
         after = g.after;
+        forget2 = g.forget;
       } catch {
       }
     }
@@ -2848,11 +3012,11 @@ function realDeps(home, env) {
   };
 }
 async function readStdin5() {
-  return new Promise((resolve3) => {
+  return new Promise((resolve4) => {
     let data = "";
     process.stdin.setEncoding("utf-8");
     process.stdin.on("data", (c) => data += c);
-    process.stdin.on("end", () => resolve3(data));
+    process.stdin.on("end", () => resolve4(data));
   });
 }
 async function main5() {

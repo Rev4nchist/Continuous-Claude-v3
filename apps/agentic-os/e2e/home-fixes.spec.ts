@@ -6,7 +6,7 @@ import { expect, test } from '@playwright/test';
 
 import { buildHome } from '../src/lib/home-items';
 import { notSeen, sessionWaits, toDialogs } from '../src/lib/home-sessions';
-import type { HomeFacts, HomeRead, HomeSources, HomeTyped, HomeView, TapAnswer } from '../src/lib/home-types';
+import type { HomeFacts, HomeLandAsk, HomeRead, HomeSources, HomeTyped, HomeView, TapAnswer } from '../src/lib/home-types';
 import { parseStepFields } from '../src/lib/open-question';
 import { maskString } from '../src/lib/listed-id-mask';
 import { buildWaitingList, textHash } from '../src/lib/waiting-list';
@@ -43,12 +43,13 @@ const FACTS: HomeFacts = {
   seat: ok({ live: true, unread: 0, compactsIn24h: 1 }), projects: ok({ total: 12, open: 2, done: 5, noEnd: 1 }), spend: ok({ weekPct: 40, resetsAtMs: NOW + DAY }), clock: ok([]),
 };
 const home = (patch: Partial<HomeSources> = {}, facts: Partial<HomeFacts> = {}, mask = plain): HomeView => buildHome({
-  nowMs: NOW, feedRepo: REPO, asks: ok([]), dialogs: ok([]), laneAsks: ok([]), typed: ok([]), olderTyped: null, finish: ok([]), pulls: ok([]), taps: ok([]), reminders: ok([]), stalls: ok([]),
-  silent: [], facts: { ...FACTS, ...facts }, ...patch,
+  nowMs: NOW, feedRepo: REPO, asks: ok([]), dialogs: ok([]), laneAsks: ok([]), typed: ok([]), olderTyped: null, finish: ok([]), pulls: ok([]), landAsks: ok([]), pullListWhole: true, pullTimeKnown: true,
+  taps: ok([]), reminders: ok([]), stalls: ok([]), silent: [], facts: { ...FACTS, ...facts }, ...patch,
 }, mask);
 
 const typedRow = (patch: Partial<HomeTyped>): HomeTyped => ({ id: 'todo:x', text: 'Look at it.', recommend: null, kind: null, when: null, condition: null, untilMs: null, ...patch });
 const pull = (pr: number, ready = true) => ({ pr, head: HEAD, draft: false, ready, lane: null, branch: `card/${pr}` });
+const landPr = (pr: number, patch: Partial<HomeLandAsk> = {}): HomeLandAsk => ({ repo: REPO, pr, head: HEAD, atMs: NOW - HOUR, ...patch });
 const placeOf = (view: HomeView, id: string): string => view.groups.find((group) => group.items.some((item) => item.id === id))?.key ?? 'gone';
 const sectionsOf = (view: HomeView) => Object.fromEntries(view.sections.map((section) => [section.key, section]));
 const statesOf = (view: HomeView) => Object.fromEntries(view.groups.map(({ key, state }) => [key, state]));
@@ -57,7 +58,7 @@ test('1 with a store that cannot be read no answer closes a row, and the groups 
   // Breaks when readAnswers gives the rows of the log although the store of the open questions was not read: the question can stand open again.
   const line = (step: string, pr: number) => JSON.stringify({ v: 1, kind: 'tap', at: new Date(NOW - HOUR).toISOString(), step, repo: 'Rev4nchist/Continuous-Claude-v3', pr, head: HEAD, label: 'Keep open' });
   const homeWith = ({ rows, partial }: { rows: TapAnswer[]; partial: boolean }) =>
-    home({ pulls: ok([pull(17), pull(18, false)]), typed: ok([typedRow({ id: 'review:18', kind: 'question' })]), taps: ok(rows, { partial }) });
+    home({ pulls: ok([pull(17), pull(18, false)]), landAsks: ok([landPr(17, { atMs: NOW - 2 * HOUR })]), typed: ok([typedRow({ id: 'review:18', kind: 'question' })]), taps: ok(rows, { partial }) });
   await withDir(async (dir) => {
     const [log, store] = [join(dir, 'taps.jsonl'), join(dir, 'store.json')];
     writeFileSync(log, `${line('review', 18)}\n${line('land', 17)}\n`);
@@ -131,7 +132,7 @@ test('3 a partial read says "at least", and with nothing found it says that not 
   const empty = sectionsOf(home({}, nothing));
   for (const key of ['lanes', 'sessions', 'pulls', 'projects', 'clock']) expect([empty[key].line, empty[key].more, empty[key].state], key).toEqual([NOT_WHOLE, [], 'plain']);
   // Another fact takes the line, and the doubt stays behind it.
-  expect(sectionsOf(home({ pulls: ok([pull(17)]) }, nothing)).pulls).toMatchObject({ line: 'at least 1 ready to merge', more: [NOT_WHOLE] });
+  expect(sectionsOf(home({ pulls: ok([pull(17)]), landAsks: ok([landPr(17)]) }, nothing)).pulls).toMatchObject({ line: 'at least 1 ready to merge', more: [NOT_WHOLE] });
 
   // Control: a whole read names a zero.
   const whole = sectionsOf(home({}, { pulls: ok({ open: 0, landedToday: 0 }), clock: ok([]), lanes: ok({ boards: 1, inProgress: 0, next: 0, blocked: 0, later: 1 }) }));
@@ -147,13 +148,13 @@ test('3b a line that counts items says "at least" too, when their source was rea
   expect(line('sessions', { asks: ok([ask], PARTIAL) })).toBe('at least 1 question for you');
   expect(line('sessions', { asks: ok([ask]), dialogs: { ok: false, lastOkMs: null } }), 'the dialogs were not read').toBe('at least 1 question for you');
   expect(line('lanes', { laneAsks: ok([mark, { ...mark, lane: 'two' }], PARTIAL) })).toBe('at least 2 questions for you');
-  expect(line('pulls', { pulls: ok([pull(17)], PARTIAL) })).toBe('at least 1 ready to merge');
+  expect(line('pulls', { pulls: ok([pull(17)], PARTIAL), landAsks: ok([landPr(17)]) })).toBe('at least 1 ready to merge');
   expect(line('lanes', { stalls: ok([stuck], PARTIAL) })).toBe('at least 1 stuck');
   expect(line('sessions', { asks: ok([ask]) }, { sessions: ok({ live: 9, working: 5, quiet: 6 }, PARTIAL) }), 'the fact of the section').toBe('at least 1 question for you');
   // Two sources in one line: only the number that can be too low says so.
   const failed = { kind: 'ci-failed' as const, subject: 'PR 18', board: null, sentence: 'A check failed.', certainty: 'sure' as const, sinceMs: NOW };
-  expect(line('pulls', { pulls: ok([pull(17)]), stalls: ok([failed], PARTIAL) })).toBe('1 ready to merge, at least 1 failed');
-  expect(line('pulls', { pulls: ok([pull(17)], PARTIAL), stalls: ok([failed]) })).toBe('at least 1 ready to merge, 1 failed');
+  expect(line('pulls', { pulls: ok([pull(17)]), landAsks: ok([landPr(17)]), stalls: ok([failed], PARTIAL) })).toBe('1 ready to merge, at least 1 failed');
+  expect(line('pulls', { pulls: ok([pull(17)], PARTIAL), landAsks: ok([landPr(17)]), stalls: ok([failed]) })).toBe('at least 1 ready to merge, 1 failed');
   // Control: a whole read, and a source that gives nothing to this line.
   expect(line('sessions', { asks: ok([ask]), laneAsks: ok([], PARTIAL) })).toBe('1 question for you');
 });
@@ -201,7 +202,7 @@ test('4c a row of an earlier day goes with its answer, and stands once beside it
   // Breaks when an answered question of yesterday comes back in the morning, or when land:17 stands as a merge and as an old mark too.
   const rows = [typedRow({ id: 'review:18', kind: 'question' }), typedRow({ id: 'land:17', text: 'Land the chart card', recommend: 'Land it', condition: 'after the run' })];
   const answer: TapAnswer = { step: 'review', repo: REPO, pr: 18, head: HEAD, label: 'Free review', atMs: NOW - HOUR };
-  const view = home({ typed: UNREAD, olderTyped: { day: '2026-12-24', rows }, pulls: ok([pull(17), pull(18, false)]), taps: ok([answer]) });
+  const view = home({ typed: UNREAD, olderTyped: { day: '2026-12-24', rows }, pulls: ok([pull(17), pull(18, false)]), landAsks: ok([landPr(17)]), taps: ok([answer]) });
   expect(view.groups.flatMap(({ items }) => items).map(({ id, kind, detail, recommend }) => [id, kind, detail, recommend])).toEqual([
     // The words of yesterday stay with their day. They are no recommendation for the pull request of today.
     ['land:17', 'merge', 'The list of 24 December: Land the chart card (when: after the run, recommended: Land it)', null],
@@ -231,14 +232,16 @@ test('5 a handle that looks like a listed number leaves the name of the session 
 
 test('8 a line about pull requests says of what time the feed is when it is older than 5 minutes', () => {
   // Breaks when the time of the feed does not reach the line, or the group behind "Ready to merge": Dave reads "none open" as now.
-  const read = (atMs: number, pulls = [pull(17)], patch = {}) => home({ pulls: ok(pulls, { atMs, ...patch }) }, { pulls: ok({ open: pulls.length, landedToday: 0 }, { atMs, ...patch }) });
+  const read = (atMs: number, pulls = [pull(17)], patch = {}) => home({
+    pulls: ok(pulls, { atMs, ...patch }), landAsks: ok(pulls.filter((one) => one.ready).map(({ pr }) => landPr(pr))),
+  }, { pulls: ok({ open: pulls.length, landedToday: 0 }, { atMs, ...patch }) });
   const lineAt = (atMs: number, ...more: [ReturnType<typeof pull>[]?, object?]) => sectionsOf(read(atMs, ...more)).pulls.line;
   expect(lineAt(NOW - 13 * MIN, [])).toBe('none open at 16:41');
   expect(lineAt(NOW - 13 * MIN)).toBe('1 ready to merge at 16:41');
   expect(lineAt(NOW - 13 * MIN, [pull(17, false)])).toBe('1 open at 16:41');
   // On the phone a long line breaks at its comma. The time belongs to the first number, so it stands there.
   const failed = { kind: 'ci-failed' as const, subject: 'PR 18', board: null, sentence: 'A check failed.', certainty: 'sure' as const, sinceMs: NOW };
-  const both = home({ pulls: ok([pull(17)], { atMs: NOW - 13 * MIN }), stalls: ok([failed]) }, { pulls: ok({ open: 1, landedToday: 0 }, { atMs: NOW - 13 * MIN }) });
+  const both = home({ pulls: ok([pull(17)], { atMs: NOW - 13 * MIN }), landAsks: ok([landPr(17)]), stalls: ok([failed]) }, { pulls: ok({ open: 1, landedToday: 0 }, { atMs: NOW - 13 * MIN }) });
   expect(sectionsOf(both).pulls.line).toBe('1 ready to merge at 16:41, 1 failed');
   expect([lineAt(NOW - 5 * MIN, []), lineAt(NOW - 5 * MIN - 1, [])], 'the border').toEqual(['none open', 'none open at 16:48']);
   expect(lineAt(NOW - 13 * MIN, [], { partial: true }), 'nothing is known, so no time').toBe(NOT_WHOLE);
@@ -283,6 +286,30 @@ test('9b a lane that waits only because of its reminder waits since the reminder
   expect(await startOf([[1, nothing], [5, asks]], 9), 'until one hour ago it asked something else').toEqual([REMINDER, 1, false]);
   expect(await startOf([[3, nothing]], null), 'no due time: the first note').toEqual([REMINDER, 3, false]);
   expect(await startOf([[3, asks], [300, asks]], 2), 'control: the note asks, and the reminder changes nothing').toEqual(['Dave picks the color', 300, false]);
+});
+
+test('PA15 S1 a reminder whose notes after the due time ask nothing keeps the due time when all notes were read', async () => {
+  // Breaks when markTime takes a younger note that asks nothing as the start of a reminder, instead of the due time (or drops atLeast when older notes exist).
+  const modules = await createBoardLoader(COORD)();
+  const REMINDER = modules.columns.askOf({ note: '', remind_state: 'needs_dave' });
+  const nothing = 'GOAL: the chart. WAITS ON: nothing';
+  const asks = 'WAITS ON: Dave picks the color';
+  const startOf = async (notes: [number, string][], due: number) => {
+    const note = notes[0]?.[1] ?? null;
+    const row = { project_key: 'made-up-board', id: 'renew-pass', title: 'Renew the pass', note, remind_state: 'needs_dave', owner_session_id: null, due_ms: String(NOW - due * HOUR) };
+    const events = notes.map(([ago, body]) => ({ project_key: row.project_key, lane_id: row.id, kind: 'note', body, state: null, reason: null, parked: false, at_ms: String(NOW - ago * HOUR) }));
+    const board = { project: row.project_key, lanes: [{ id: row.id, column_why: modules.columns.askOf(row) }], columns: { waiting: [row.id] }, totals: { by_column: {} }, seat: { state: 'no_seat' } };
+    const read = { ...modules.read, readBoards: async () => ({ boards: [{ project: row.project_key, open: 1 }] }), readBoard: async () => board };
+    const context = { modules: { ...modules, read }, ids: IDS, nameOf: () => null, db: { query: async (sql: string) => ({ rows: sql.includes('CROSS JOIN LATERAL') ? events : [row] }) } };
+    const [mark] = (await readLaneState(context as unknown as BoardContext)).asks;
+    return [mark.ask, mark.sinceMs === null ? null : (NOW - mark.sinceMs) / HOUR, mark.atLeast];
+  };
+  expect(await startOf([[1, nothing]], 9), 'one note after the due time, all notes read').toEqual([REMINDER, 9, false]);
+  expect(await startOf([[1, nothing], [3, nothing]], 9), 'two notes after the due time, all notes read').toEqual([REMINDER, 9, false]);
+  expect(await startOf([[1, nothing], [5, asks]], 9), 'a note after the due time asked something else').toEqual([REMINDER, 1, false]);
+  const cut = Array.from({ length: 51 }, (_, i): [number, string] => [i + 1, nothing]);
+  expect(await startOf(cut, 60), 'older notes were not read and oldest note read is younger than due').toEqual([REMINDER, 50, true]);
+  expect(await startOf(cut, 9), 'older notes were not read and oldest note read is older than due').toEqual([REMINDER, 9, false]);
 });
 
 test('6b the line of a section counts questions and says so, also when one session asks three', () => {

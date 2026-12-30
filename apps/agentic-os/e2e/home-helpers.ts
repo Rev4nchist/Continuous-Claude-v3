@@ -63,6 +63,8 @@ export function withServer<T>(files: Record<string, unknown>, run: () => Promise
     return withEnv({
       AGENTIC_OS_DATABASE_URL: 'postgresql://nobody@127.0.0.1:1/none', AGENTIC_OS_STATE_DIR: join(dir, 'state'), AGENTIC_OS_IDENTITY_DIR: join(dir, 'names'),
       AGENTIC_OS_LANE_DASH_DIR: join(dir, 'dash'), AGENTIC_OS_PAGES_DIR: join(dir, 'pages'), AGENTIC_OS_DECISIONS_FILE: join(dir, 'taps', 'store.json'),
+      // Empty: the log beside the store. A value of the shell must not lead a test to another log.
+      AGENTIC_OS_TAP_LOG_FILE: '',
       AGENTIC_OS_LISTED_ID_ROOT: join(dir, 'listed'),
     }, run);
   });

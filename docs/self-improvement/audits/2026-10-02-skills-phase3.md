@@ -26,7 +26,7 @@ with fixes `de3463d` and `fa6f510`. Raw runs: `%TEMP%/skill-eval/phase3/<model>/
 | create_handoff | 78% | 40% | +38 | 53/20 | 93/60 | 87/50 | 8/9 | 2 | - |
 | code-review | 80% | 51% | +29 | 80/53 | 87/47 | 73/53 | 9/9 | 0 | - |
 | skill-forge | 71% | 50% | +21 | 60/47 | 87/70 | 67/40 | 8/9 | 1 | - |
-| fourth-brand-guidelines | 96% | 80% | +16 | 87/67 | 100/93 | 100/80 | 9/9 | 0 | - |
+| brand-guidelines | 96% | 80% | +16 | 87/67 | 100/93 | 100/80 | 9/9 | 0 | - |
 | notion-bridge | 86% | 74% | +12 | 79/71 | 93/79 | 86/71 | 9/9 | 0 | - |
 | databases | 82% | 71% | +11 | 87/67 | 80/73 | 80/73 | 9/9 | 0 | - |
 | personas | 63% | 58% | +5 | 67/60 | 60/50 | 60/60 | 8/9 | 2 | e3 (2/5, 1/5, 1/5) |
@@ -41,7 +41,7 @@ per model, so a single eval can swing by up to 50 points by chance; read deltas 
 - **Clear value (keep, polish):** `notion-dashboard` (+83), `premortem` (+60), `create_handoff` (+38),
   `code-review` (+29). They carry content a strong model cannot infer: exact IDs, a fixed method (tigers /
   paper tigers / elephants), formats. Their lift holds on all 3 models.
-- **Modest value:** `skill-forge` (+21), `fourth-brand-guidelines` (+16, mostly on Sonnet; Opus and Fable
+- **Modest value:** `skill-forge` (+21), `brand-guidelines` (+16, mostly on Sonnet; Opus and Fable
   already score 93% and 80% without it), `notion-bridge` (+12; the lift is in eval 3, "bridge sync"),
   `databases` (+11; strong models already know most of it).
 - **No clear effect:** `personas` (+5), `mcp-guidance` (+4), `systematic-debugging` (+4).
@@ -74,7 +74,7 @@ per model, so a single eval can swing by up to 50 points by chance; read deltas 
 | 1 | systematic-debugging | Rewrite: cut what CLAUDE.md already says; keep the few steps models skip (reproduce first, rival hypotheses each with an eliminating check, one change at a time) and put them first, as a short checklist. Re-run its evals. Fix eval 2 to reward a correct root cause as well as the procedure. |
 | 2 | mcp-guidance | Decide keep or archive. Its 50% rule and token tiers were ignored or overridden; fires 6/9. If kept: rewrite to 3-5 concrete rules, fix the description so it fires, re-run. |
 | 3 | personas | Archive candidate: no effect on any model; its rituals add little. Check first whether Dave uses `/persona:` by hand (user-typed use is not in the 60-day model-use data). |
-| 4 | fourth-brand-guidelines, databases | Trim to the content strong models lack (brand values, exact pool numbers, migration "Always" steps); the rest is token cost. |
+| 4 | brand-guidelines, databases | Trim to the content strong models lack (brand values, exact pool numbers, migration "Always" steps); the rest is token cost. |
 | 5 | notion-bridge | Keep; its value is the sync/queue procedure (eval 3). Make that part prominent; trim the rest. |
 | 6 | all 11 | The Phase 1 gate findings still apply (descriptions, contents sections, dated text, allowed-tools scoping). |
 | 7 | runner | Done in PR #81: denied Reads no longer count, and the repo source folder is denied (verified live). |

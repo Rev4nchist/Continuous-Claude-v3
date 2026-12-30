@@ -3,7 +3,7 @@
 Moved out of the always-loaded `windows-platform` rule on 2026-09-24 (context-loading proposal, phase 1).
 The rule keeps the short version. This file keeps the history, the corrections and the re-auth procedure.
 
-Current `accounts.json` has one account, `personal` (Rev4nchist). The work account and the `fourth/` rewrite described in the history below were removed. Do not recreate them.
+Current `accounts.json` has one account, `personal` (Rev4nchist). The work account and the `work-org/` rewrite described in the history below were removed. Do not recreate them.
 
 ## `gh` CLI: interactive by default + `read:org` scope gaps → use the REST API [H:8]
 
@@ -24,8 +24,8 @@ The wrappers are no longer the only correct path. Three changes, all verified by
 64-remote sweep (`scripts/github/sweep-remotes.ps1`) that went from **25 failures to 1**:
 
 - **`~/.gitconfig` picks the account.** `credential."https://github.com".username = Rev4nchist`
-  gives GCM the tiebreak it lacked, and `url."https://david-hayes44@github.com/fourth/".insteadOf`
-  rewrites work URLs at transport time. All 9 `fourth/*` remotes match that prefix — verified by
+  gives GCM the tiebreak it lacked, and `url."https://david-hayes44@github.com/work-org/".insteadOf`
+  rewrites work URLs at transport time. All 9 `work-org/*` remotes match that prefix — verified by
   `scripts/github/audit-remotes.ps1`, not assumed.
 - **The global `wincred` helper and the ambiguous `git:https://github.com` credential are gone.**
   That pair was the real defect: with no username GCM could not choose, and wincred answered from a
@@ -84,4 +84,4 @@ the client's own login flow, which re-prompts for authorization:
 Rollback, credentials untouched throughout:
 `git config --global credential.helper wincred`,
 `git config --global --unset credential.https://github.com.username`,
-`git config --global --unset url.https://david-hayes44@github.com/fourth/.insteadOf`.
+`git config --global --unset url.https://david-hayes44@github.com/work-org/.insteadOf`.

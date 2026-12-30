@@ -1,4 +1,4 @@
-// Card fourth-status-tools-removal: the status card engine and the mobile brief stay retired.
+// Card status-tools-removal: the status card engine and the mobile brief stay retired.
 // Run: node --test scripts/skills/retired-status-tools.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

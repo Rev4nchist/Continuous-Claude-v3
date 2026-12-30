@@ -48,7 +48,7 @@ Multiple Claude Code sessions (each with its own subagent team) on the same repo
 
 ## Elegance gaps (consolidation targets)
 
-**Duplication clusters:** 7 session-id implementations (4 fallback semantics) · 6 sync-script copies (stale fork missing the 2026-06-01 clobber guard) · Python script-tree triplication (`recall_learnings.py` ×3, the `.claude/scripts/core` mirror is ~4 months stale) · ~46MB Fourth-presentation skill family (bit-identical 6.2MB PDF, a 5.6MB self-zip) · 4 `store_learning.py` shell-string call sites · memory-recall injectors sanitized at only **2 of 5** (`session-start-continuity.ts` + `pre-plan-memory.ts` inject raw recall on decision-driving surfaces — the poison-then-inject seam).
+**Duplication clusters:** 7 session-id implementations (4 fallback semantics) · 6 sync-script copies (stale fork missing the 2026-06-01 clobber guard) · Python script-tree triplication (`recall_learnings.py` ×3, the `.claude/scripts/core` mirror is ~4 months stale) · ~46MB brand-deck skill family (bit-identical 6.2MB PDF, a 5.6MB self-zip) · 4 `store_learning.py` shell-string call sites · memory-recall injectors sanitized at only **2 of 5** (`session-start-continuity.ts` + `pre-plan-memory.ts` inject raw recall on decision-driving surfaces — the poison-then-inject seam).
 
 **Dead weight:** 35/111 hook srcs never register (26 safe-dead prototypes; 4 stale lib dupes that must *relocate* not delete) · 30/36 agents never recalled + a 16-file dead `.json` agent layer · 28 ghost skill registrations in `skill-rules.json` (26 `arscontexta-*` + 2 archived, ~85 live keywords firing "SKILL ACTIVATION CHECK" for nonexistent skills) · 4 memory rule-stubs loaded verbatim into every global session for zero behavioral content.
 

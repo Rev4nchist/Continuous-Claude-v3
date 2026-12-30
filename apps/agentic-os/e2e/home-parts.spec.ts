@@ -7,11 +7,11 @@ import { expect, test } from '@playwright/test';
 
 import { buildHome } from '../src/lib/home-items';
 import { centralTime } from '../src/lib/home-sentence';
-import type { HomeFacts, HomeRead, HomeSources, HomeStall, HomeTyped, HomeView, TapAnswer } from '../src/lib/home-types';
+import type { HomeFacts, HomeLandAsk, HomeRead, HomeSources, HomeStall, HomeTyped, HomeView, TapAnswer } from '../src/lib/home-types';
 import { maskString } from '../src/lib/listed-id-mask';
 import { askSince, noteOf } from '../src/server/queries/home-lane-asks';
 import type { StateFiles, StateSnapshot } from '../src/server/sources/state-files';
-import { readTapLog } from '../src/server/sources/tap-log';
+import { readAnswers, readTapLog, readTapSources } from '../src/server/sources/tap-log';
 import { COMMENT, IDS, IDS_WITH_WORD, PR, WORD_ID } from './listed-id-fixtures';
 
 /**
@@ -53,8 +53,8 @@ const FACTS: HomeFacts = {
   seat: ok({ live: true, unread: 0, compactsIn24h: 1 }), projects: ok({ total: 12, open: 2, done: 5, noEnd: 1 }), spend: ok({ weekPct: 79.9, resetsAtMs: NOW + DAY }), clock: ok([]),
 };
 const sources = (patch: Partial<HomeSources> = {}, facts: Partial<HomeFacts> = {}): HomeSources => ({
-  nowMs: NOW, feedRepo: 'rev4nchist/continuous-claude-v3', asks: ok([]), dialogs: ok([]), laneAsks: ok([]), typed: ok([]), olderTyped: null, finish: ok([]), pulls: ok([]), taps: ok([]), reminders: ok([]), stalls: ok([]),
-  silent: [], facts: { ...FACTS, ...facts }, ...patch,
+  nowMs: NOW, feedRepo: 'rev4nchist/continuous-claude-v3', asks: ok([]), dialogs: ok([]), laneAsks: ok([]), typed: ok([]), olderTyped: null, finish: ok([]), pulls: ok([]), landAsks: ok([]),
+  pullListWhole: true, pullTimeKnown: true, taps: ok([]), reminders: ok([]), stalls: ok([]), silent: [], facts: { ...FACTS, ...facts }, ...patch,
 });
 const lines = (facts: Partial<HomeFacts>) => Object.fromEntries(buildHome(sources({}, facts), plain).sections.map(({ key, line, state }) => [key, `${state}: ${line}`]));
 
@@ -93,9 +93,10 @@ test('3 the plain lines: one and many, the 80 percent line, and what is no news 
 
 test('4 a listed number of a pull request does not go out in the id, the sentence or the address', () => {
   const mask = (text: string): string => maskString(text, IDS).text;
-  const pull = { pr: Number(PR), head: null, draft: false, ready: true, lane: null, branch: null };
+  const pull = { pr: Number(PR), head: 'a1b2c3d4'.repeat(5), draft: false, ready: true, lane: null, branch: null };
+  const ask = { repo: 'rev4nchist/continuous-claude-v3', pr: Number(PR), head: pull.head, atMs: NOW - 60 * MIN };
   const typed = { id: `review:${PR}`, text: 'Pick a review.', recommend: null, kind: null, when: null, condition: null, untilMs: null };
-  const view = buildHome(sources({ pulls: ok([pull]), typed: ok([typed]) }), mask);
+  const view = buildHome(sources({ pulls: ok([pull]), landAsks: ok([ask]), typed: ok([typed]) }), mask);
   const items = view.groups.flatMap((group) => group.items);
   expect(items.map(({ id, sentence, opens }) => [id, sentence, opens])).toEqual([['land:masked-id', 'Pull request masked-id: ready to merge', null], ['review:masked-id', 'Pick a review.', null]]);
   expect(JSON.stringify(view)).not.toContain(PR);
@@ -146,6 +147,7 @@ const REPO = 'rev4nchist/continuous-claude-v3';
 const HEAD = 'a1b2c3d4'.repeat(5);
 const tap = (patch: Partial<TapAnswer> = {}): TapAnswer => ({ step: 'land', repo: REPO, pr: 17, head: HEAD, label: 'Land', atMs: NOW - HOUR, ...patch });
 const pull = (pr: number) => ({ pr, head: HEAD, draft: false, ready: true, lane: null, branch: `card/${pr}` });
+const landPr = (pr: number, patch: Partial<HomeLandAsk> = {}): HomeLandAsk => ({ repo: REPO, pr, head: HEAD, atMs: NOW - HOUR, ...patch });
 
 /** `server-only` exists only in a Next server build. Here it is an empty module, so that the real readers load in plain Node. */
 const withServerFiles = (): void => {
@@ -280,19 +282,20 @@ test('15 an answer that is newer than the feed closes no row of a pull request t
 test('16 a green pull request that he has answered and that still stands open is a stall', () => {
   // Breaks when pr-green never becomes an item, when it stands beside the merge item, or when its line says that a check failed.
   const green = (pr: number): HomeStall => ({ kind: 'pr-green', subject: `PR ${pr}`, board: null, sentence: 'Ready and not landed.', certainty: 'guessed', sinceMs: NOW - HOUR });
-  const view = buildHome(sources({ pulls: ok([pull(17), pull(18)]), taps: ok([tap()]), stalls: ok([green(17), green(18), green(19)]) }), plain);
+  const view = buildHome(sources({ pulls: ok([pull(17), pull(18)]), landAsks: ok([landPr(18)]), taps: ok([tap({ label: 'Land now' })]), stalls: ok([green(17), green(18), green(19)]) }), plain);
   expect(itemsOf(view).map(({ id, section, opens }) => [id, section, opens?.ref])).toEqual([['land:18', 'pulls', '18'], ['stall:pr-green:PR 17', 'pulls', '17']]);
   expect(view.sections.find(({ key }) => key === 'pulls')?.line).toBe('1 ready to merge, 1 stuck');
-  expect(itemsOf(buildHome(sources({ pulls: { ok: false, lastOkMs: null }, taps: ok([tap()]), stalls: ok([green(17)]) }), plain)), 'an unread feed holds nothing').toEqual([]);
+  expect(itemsOf(buildHome(sources({ pulls: { ok: false, lastOkMs: null }, taps: ok([tap({ label: 'Land now' })]), stalls: ok([green(17)]) }), plain)), 'an unread feed holds nothing').toEqual([]);
   // The feed is up to 15 minutes old: a land that worked after its last read still stands open in it.
-  const landing = (minutes: number) => itemsOf(buildHome(sources({ pulls: ok([pull(17)], { atMs: NOW - 10 * MIN }), taps: ok([tap({ atMs: NOW - minutes * MIN })]), stalls: ok([green(17)]) }), plain)).length;
+  const landing = (minutes: number) => itemsOf(buildHome(sources({ pulls: ok([pull(17)], { atMs: NOW - 10 * MIN }), taps: ok([tap({ label: 'Land now', atMs: NOW - minutes * MIN })]), stalls: ok([green(17)]) }), plain)).length;
   expect([landing(5), landing(16), landing(18)], 'an answer that is newer than the list of the feed proves no stuck land').toEqual([0, 0, 1]);
 });
 
 test('21 an answer of more than 7 days ago closes nothing while the pull request stands open at that head', () => {
   // Breaks when an old answer counts for ever: the store forgets an open offer after 7 days, so nothing says any more that the question was asked again.
   const at = (days: number) => itemsOf(buildHome(sources({
-    pulls: ok([pull(17), pull(18)]), typed: ok([typedRow({ id: 'review:18', kind: 'question' })]), taps: ok([tap({ atMs: NOW - days * DAY }), tap({ step: 'review', pr: 18, atMs: NOW - days * DAY })]),
+    pulls: ok([pull(17), pull(18)]), landAsks: ok([landPr(17, { atMs: NOW - 6 * DAY - HOUR }), landPr(18)]),
+    typed: ok([typedRow({ id: 'review:18', kind: 'question' })]), taps: ok([tap({ label: 'Land now', atMs: NOW - days * DAY }), tap({ step: 'review', pr: 18, atMs: NOW - days * DAY })]),
     stalls: ok([{ kind: 'pr-green', subject: 'PR 17', board: null, sentence: 'Ready and not landed.', certainty: 'guessed', sinceMs: NOW - HOUR }]),
   }), plain)).map(({ id }) => id).sort();
   expect([at(6), at(8)]).toEqual([['land:18', 'stall:pr-green:PR 17'], ['land:17', 'land:18', 'review:18']]);
@@ -354,4 +357,150 @@ test('20 the read of all sources uses these rules, also while the database is aw
   expect(itemsOf(views.full).map(({ id }) => id.replace(/^(ask:.*:).*/, '$1hash')).filter((id) => /^(ask|dialog|land):/.test(id))).toEqual(['ask:2222bbbb:hash', 'dialog:1111aaaa', 'land:17']);
   expect(itemsOf(views.full)[0]).toMatchObject({ answer_in: { name: 'lion', handle: '2222bbbb' }, project: null });
   expect(['Open questions', 'Dialog flags', 'Pull requests', 'Your answers'].map((name) => problem(views.full, name))).toEqual(['read in part', 'read in part', 'read in part', 'read']);
+});
+
+// ---------------------------------------------------------------- package A: the store reader (rows PA7, PA8 and guard PG9)
+
+test('PA7 M8 reads a review-pick Land yes from the store with tapAt, dedupes a logged yes, and prints answered not landed', async () => {
+  // Breaks when readAnswers or readTapSources ignores store land decisions, reads at instead of tapAt, accepts Keep open or review steps, or duplicates a logged yes.
+  const at = (ms: number) => new Date(ms).toISOString();
+  const key = (pr: number) => `Rev4nchist/Continuous-Claude-v3#${pr}`;
+  const decision = (label: string, atMs: number, tapAtMs: number) => ({ label, at: at(atMs), tapAt: at(tapAtMs), entry: 'tap', tree: null, nonce: null });
+  await withEnv({}, async (dir) => {
+    const [log, store] = [join(dir, 'taps.jsonl'), join(dir, 'store.json')];
+    writeFileSync(log, `${JSON.stringify({ v: 1, kind: 'tap', at: at(NOW - 15 * MIN), step: 'land', repo: 'Rev4nchist/Continuous-Claude-v3', pr: 23, head: HEAD, label: 'Land now' })}\n`);
+    writeFileSync(store, JSON.stringify({
+      version: 1,
+      offers: {},
+      decisions: {
+        [`land\n${key(17)}\n${HEAD}`]: decision('Land when READY (from the review pick)', NOW - 5 * MIN, NOW - 12 * MIN),
+        [`land\n${key(23)}\n${HEAD}`]: decision('Land now', NOW - 15 * MIN, NOW - 15 * MIN),
+        [`land\n${key(29)}\n${HEAD}`]: decision('Keep open', NOW - 15 * MIN, NOW - 15 * MIN),
+        [`review\n${key(31)}\n${HEAD}`]: decision('Land when READY', NOW - 15 * MIN, NOW - 15 * MIN),
+      },
+      misses: {},
+    }));
+    const fromAnswers = await readAnswers({ log, store });
+    expect(fromAnswers.partial).toBe(false);
+    expect([...fromAnswers.rows].sort((a, b) => a.pr - b.pr)).toEqual([
+      { step: 'land', repo: REPO, pr: 17, head: HEAD, label: 'Land when READY (from the review pick)', atMs: NOW - 12 * MIN },
+      { step: 'land', repo: REPO, pr: 23, head: HEAD, label: 'Land now', atMs: NOW - 15 * MIN },
+    ]);
+    const both = await readTapSources({ log, store }, NOW);
+    expect(both).toEqual({ taps: fromAnswers, landAsks: { rows: [], partial: false } });
+    const view = buildHome(sources({ pulls: ok([pull(17)]), taps: ok(both.taps?.rows ?? [], { partial: both.taps?.partial ?? true }) }, { pulls: ok({ open: 1, landedToday: 0 }) }), plain);
+    expect(view.groups.find(({ key: k }) => k === 'merge')?.items).toEqual([]);
+    expect(view.sections.find(({ key: k }) => k === 'pulls')).toMatchObject({ state: 'plain', line: '1 answered, not landed', more: ['1 open', '0 landed today'] });
+  });
+});
+
+test('PA8 M8 reads a carried Land yes from the store even though the log holds only a carry line', async () => {
+  // Breaks when readTapSources skips carried store decisions because parseTapLog ignores kind carry lines.
+  const otherHead = 'f0e1d2c3'.repeat(5);
+  const at = (ms: number) => new Date(ms).toISOString();
+  await withEnv({}, async (dir) => {
+    const [log, store] = [join(dir, 'taps.jsonl'), join(dir, 'store.json')];
+    writeFileSync(log, `${JSON.stringify({ v: 1, kind: 'carry', at: at(NOW - 30 * MIN), key: 'Rev4nchist/Continuous-Claude-v3#17', from: HEAD, to: otherHead, steps: ['land'] })}\n`);
+    writeFileSync(store, JSON.stringify({
+      version: 1,
+      offers: {},
+      decisions: {
+        [`land\nRev4nchist/Continuous-Claude-v3#17\n${otherHead}`]: { label: 'Land now', at: at(NOW - HOUR), tapAt: at(NOW - HOUR), entry: 'tap', tree: null, nonce: null, carriedFrom: HEAD },
+      },
+      misses: {},
+    }));
+    const both = await readTapSources({ log, store }, NOW);
+    expect(both.taps).toEqual({
+      rows: [{ step: 'land', repo: REPO, pr: 17, head: otherHead, label: 'Land now', atMs: NOW - HOUR }],
+      partial: false,
+    });
+    const view = buildHome(sources({
+      pulls: ok([{ pr: 17, head: otherHead, draft: false, ready: true, lane: null, branch: 'card/17' }]),
+      taps: ok(both.taps?.rows ?? [], { partial: both.taps?.partial ?? true }),
+    }, { pulls: ok({ open: 1, landedToday: 0 }) }), plain);
+    expect(view.groups.find(({ key: k }) => k === 'merge')?.items).toEqual([]);
+    expect(view.sections.find(({ key: k }) => k === 'pulls')).toMatchObject({ state: 'plain', line: '1 answered, not landed' });
+  });
+});
+
+test('PG9 readTapSources reads a good store when the log is missing, and fails landAsks on an unreadable store', async () => {
+  // Breaks when readTapSources throws on a missing log before reading the store, keeps closed, non-land, or over-7-day offers, or returns [] for a broken store.
+  const at = (ms: number) => new Date(ms).toISOString();
+  const offer = (step: string, key: string, agoMs: number, open = true, head = HEAD.toUpperCase()) => ({ step, key, head, at: at(NOW - agoMs), open });
+  await withEnv({}, async (dir) => {
+    const [log, missingLog, store] = [join(dir, 'taps.jsonl'), join(dir, 'none.jsonl'), join(dir, 'store.json')];
+    writeFileSync(store, JSON.stringify({
+      version: 1,
+      offers: {
+        ok: offer('land', 'Made-Up/Repo#17', MIN),
+        closed: offer('land', 'Made-Up/Repo#23', MIN, false),
+        review: offer('review', 'Made-Up/Repo#29', MIN),
+        tooOld: offer('land', 'Made-Up/Repo#31', 7 * DAY + 1),
+        olderDup: offer('land', 'Made-Up/Other#17', HOUR),
+        newerDup: offer('land', 'Made-Up/Other#17', 2 * MIN),
+      },
+      decisions: {},
+      misses: {},
+    }));
+    const noLog = await readTapSources({ log: missingLog, store }, NOW);
+    expect(noLog.taps).toBeNull();
+    expect(noLog.landAsks?.partial).toBe(false);
+    expect(noLog.landAsks?.rows.sort((a, b) => a.repo.localeCompare(b.repo))).toEqual([
+      { repo: 'made-up/other', pr: 17, head: HEAD, atMs: NOW - 2 * MIN },
+      { repo: 'made-up/repo', pr: 17, head: HEAD, atMs: NOW - MIN },
+    ]);
+    await expect(readAnswers({ log: missingLog, store })).rejects.toThrow();
+
+    writeFileSync(log, `${JSON.stringify({ v: 1, kind: 'tap', at: at(NOW - HOUR), step: 'review', repo: 'Made-Up/Repo', pr: 23, head: HEAD, label: 'Free review' })}\n`);
+    expect(await readTapSources({ log, store: join(dir, 'absent.json') }, NOW)).toEqual({ taps: { rows: [], partial: true }, landAsks: null });
+    for (const broken of ['{', '[]', '{"version":1,"offers":[]}', '{"version":2,"offers":{}}', ' '.repeat(1024 * 1024 + 1)]) {
+      writeFileSync(store, broken);
+      expect(await readTapSources({ log, store }, NOW), `store of length ${broken.length}`).toEqual({ taps: { rows: [], partial: true }, landAsks: null });
+    }
+  });
+});
+
+test('PA25 the reader uses no row that it cannot trust, and says that a part is missing', async () => {
+  // Breaks when an answer dated in the future hides a question that waits, when an open Land row that cannot be used is lost in silence, or when the rows have no limit.
+  const at = (ms: number) => new Date(ms).toISOString();
+  const key = (pr: number | string, repo = 'Made-Up/Repo') => `${repo}#${pr}`;
+  const offer = (patch: object = {}) => ({ step: 'land', key: key(17), head: HEAD, at: at(NOW - MIN), open: true, ...patch });
+  const yes = (tapAtMs: number) => ({ label: 'Land now', at: at(NOW - MIN), tapAt: at(tapAtMs), entry: 'tap', tree: null, nonce: null });
+  await withEnv({}, async (dir) => {
+    const [log, store] = [join(dir, 'taps.jsonl'), join(dir, 'store.json')];
+    const readWith = ({ offers = [], decisions = {}, taps = [] }: { offers?: object[]; decisions?: object; taps?: [number, number][] }) => {
+      writeFileSync(log, taps.map(([pr, atMs]) => `${JSON.stringify({ v: 1, kind: 'tap', at: at(atMs), step: 'land', repo: 'Made-Up/Repo', pr, head: HEAD, label: 'Land now' })}\n`).join(''));
+      writeFileSync(store, JSON.stringify({ version: 1, offers: Object.fromEntries(offers.map((one, i) => [i, one])), decisions, misses: {} }));
+      return readTapSources({ log, store }, NOW);
+    };
+
+    // Two clocks can differ by some minutes. An answer of later than that is no answer yet.
+    const ahead = await readWith({ taps: [[1, NOW - MIN], [2, NOW + 4 * MIN], [3, NOW + 6 * MIN]] });
+    expect([ahead.taps?.rows.map(({ pr }) => pr), ahead.taps?.partial]).toEqual([[1, 2], true]);
+    expect((await readWith({ decisions: { [`land\n${key(5)}\n${HEAD}`]: yes(NOW + DAY) } })).taps).toEqual({ rows: [], partial: true });
+    expect((await readWith({ taps: [[1, NOW - MIN]] })).taps?.partial, 'control').toBe(false);
+
+    const broken: [string, object][] = [
+      ['a short head', { head: HEAD.slice(0, 12) }], ['no time', { at: 'no time' }], ['a branch', { key: 'Made-Up/Repo@feat/x' }], ['a pick key', { key: key('17!pick:x') }],
+      ['8 digits', { key: key(12345678) }], ['a long name', { key: key(17, `Made-Up/${'a'.repeat(101)}`) }], ['a long owner', { key: key(17, `${'a'.repeat(40)}/repo`) }],
+    ];
+    const good = { repo: 'made-up/repo', pr: 18, head: HEAD, atMs: NOW - MIN };
+    for (const [name, patch] of broken) {
+      expect((await readWith({ offers: [offer({ key: key(18) }), offer(patch)] })).landAsks, name).toEqual({ rows: [good], partial: true });
+      const settled = await readWith({ offers: [offer({ key: key(18) }), offer({ ...patch, open: false }), offer({ ...patch, step: 'review' })] });
+      expect(settled.landAsks, `${name}, closed or of another step`).toEqual({ rows: [good], partial: false });
+    }
+    expect((await readWith({ decisions: { [`land\n${key('17!pick:x')}\n${HEAD}`]: yes(NOW - MIN) } })).taps?.rows, 'a pick key is no yes for the pull request').toEqual([]);
+
+    // A broken row stands in the store until the next write. After 7 days it is no question any more, so it does not make the list a part for ever.
+    const old = await readWith({ offers: [offer({ key: key(18) }), offer({ head: HEAD.slice(0, 12), at: at(NOW - 8 * DAY) })] });
+    expect(old.landAsks).toEqual({ rows: [good], partial: false });
+
+    // 101 questions, the newest first: the oldest one goes, and the list says so.
+    const cut = (await readWith({ offers: Array.from({ length: 101 }, (_, i) => offer({ key: key(i + 1), at: at(NOW - (i + 1) * MIN) })) })).landAsks;
+    expect([cut?.rows.length, cut?.partial, cut?.rows.some(({ pr }) => pr === 101)]).toEqual([100, true, false]);
+
+    // The server log names the class of the error, so the reader hands it on.
+    expect((await readTapSources({ log: join(dir, 'none.jsonl'), store }, NOW)).error).toBeInstanceOf(Error);
+  });
 });

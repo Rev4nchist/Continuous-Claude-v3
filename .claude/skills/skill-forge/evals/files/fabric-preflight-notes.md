@@ -1,4 +1,4 @@
-# Session notes: Fabric preflight (FourthCompanyBrain)
+# Session notes: Fabric preflight (CompanyBrain)
 
 What we did today before every Fabric run. I want this as a repeatable thing I start by hand.
 

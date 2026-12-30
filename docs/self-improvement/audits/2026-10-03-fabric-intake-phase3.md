@@ -84,7 +84,7 @@ Artifacts: `%LOCALAPPDATA%\Temp\skill-eval\fabric-phase3\` (`summary.json`, per-
 
 ## Stage d: live smoke
 
-FourthCompanyBrain `deploy.py preflight`: 8 of 8 PASS (after `az login`; the first run failed the token
+CompanyBrain `deploy.py preflight`: 8 of 8 PASS (after `az login`; the first run failed the token
 check, L-06). One read-only call: `POST /v1/catalog/search`, `Type eq 'Lakehouse'`, header
 `x-ms-fabric-skill: search-consumption-cli`, Git Bash. Exit 0, 2 lakehouses with item and workspace ids
 (`kb_lakehouse` in `kb-playground`, `probe_lakehouse` in `kb-consumer`). No 429.

@@ -7,12 +7,14 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { FRESH_MS, asAuto, breakpointPath, buildBreakpoint, carriedDecisionLines, parseTranscriptTail } from './shared/breakpoint.js';
 import {
-  clearDue, cycleOpen, duePath, fallbackYaml, freshHandoff, freshSince, handoffVerdict, isHeadless, limitFor, readDue, windowFrom, withHandoff, writeDue, yamlList,
+  clearDue, cycleOpen, duePath, fallbackYaml, forgetPass, freshHandoff, freshSince, handoffVerdict, isHeadless, limitFor, readDue, recallPass,
+  rememberPass, windowFrom, withHandoff, writeDue, yamlList,
 } from './shared/handoff-due.js';
 
 export interface GateInput { session_id?: string; transcript_path?: string; cwd?: string }
 export interface GateDeps { home: string; env: NodeJS.ProcessEnv; tail: string | null; now?: number }
-export interface GateResult { stop: boolean; first: boolean; reason: string; after?: () => void }
+/** `forget` ends the memory of a passed handoff. The dispatcher calls it when it allows the compact. */
+export interface GateResult { stop: boolean; first: boolean; reason: string; after?: () => void; forget?: () => void }
 
 /** The model and the entrypoint of the newest transcript lines. */
 export function sessionFactsOf(tail: string): { model: string | null; entrypoint: string | null } {
@@ -31,29 +33,108 @@ export function sessionFactsOf(tail: string): { model: string | null; entrypoint
 }
 
 interface Work { last: string; done: string[]; open: string[]; files: string[] }
-interface Block { type?: string; text?: string; name?: string; input?: { file_path?: string; items?: unknown; todos?: unknown } }
+interface Input { file_path?: string; notebook_path?: string; subject?: unknown; taskId?: unknown; status?: unknown; items?: unknown; todos?: unknown }
+interface Block { type?: string; id?: string; text?: string; name?: string; tool_use_id?: string; is_error?: boolean; input?: Input }
+interface Entry { type?: string; isSidechain?: boolean; message?: { model?: string; content?: unknown }; toolUseResult?: { task?: { id?: unknown }; success?: unknown } }
+interface Task { subject: string; status: string }
+interface Tasks { pending: Map<string, string>; byId: Map<string, Task> }
+/** What a call got back: "refused" is is_error, "failed" is success false. A call with no answer in the tail has none. */
+type Answer = 'good' | 'refused' | 'failed';
 
-/** The last text, the task list and the edited files of the main session, from real transcript lines. */
-function workOf(tail: string): Work {
-  const work: Work = { last: '', done: [], open: [], files: [] };
-  const files = new Set<string>();
+/** A TaskUpdate. An update for a task that the tail does not create, and that names no subject, is skipped. */
+function updateTask(tasks: Tasks, input: Input): void {
+  if (typeof input.taskId !== 'string') return;
+  const subject = typeof input.subject === 'string' ? input.subject : null;
+  const task = tasks.byId.get(input.taskId) ?? (subject === null ? null : { subject, status: 'pending' });
+  if (!task) return;
+  tasks.byId.set(input.taskId, { subject: subject ?? task.subject, status: typeof input.status === 'string' ? input.status : task.status });
+}
+
+/** The id of a new task comes with its tool result, in the next user line. */
+function createdTask(tasks: Tasks, e: Entry, blocks: Block[]): void {
+  const id = e.toolUseResult?.task?.id;
+  if (typeof id !== 'string') return;
+  for (const b of blocks) {
+    const subject = b.type === 'tool_result' ? tasks.pending.get(b.tool_use_id ?? '') : undefined;
+    if (subject !== undefined) tasks.byId.set(id, { subject, status: 'pending' });
+  }
+}
+
+/**
+ * One call of the main session. A TaskUpdate counts only with a good answer: a task that wrongly says done makes the next
+ * session skip open work. A task list counts unless it was refused: a lost list hurts more than one with no answer.
+ */
+function toolUse(b: Block, work: Work, tasks: Tasks, files: Set<string>, answer: Answer | undefined): void {
+  const name = b.name ?? '';
+  const input = b.input ?? {};
+  if (/^(Edit|Write|NotebookEdit)$/.test(name)) {
+    const file = input.file_path || input.notebook_path;
+    // Added again at the end: the order is by the last edit, so a cut keeps the newest.
+    if (file) { files.delete(file); files.add(file); }
+  }
+  if (name === 'TaskCreate' && typeof input.subject === 'string' && b.id) tasks.pending.set(b.id, input.subject);
+  if (name === 'TaskUpdate' && answer === 'good') updateTask(tasks, input);
+  const list = /TodoWrite|update_plan/.test(name) && answer !== 'refused' ? input.todos ?? input.items : null;
+  if (!Array.isArray(list)) return;
+  const items = list as { content?: string; status?: string }[];
+  work.done = items.filter((t) => t.status === 'completed').map((t) => String(t.content));
+  work.open = items.filter((t) => t.status !== 'completed').map((t) => String(t.content));
+}
+
+/** The last todo list and the tasks together, each text one time. A text that is open in one list stays open. */
+function withTasks(work: Work, tasks: Tasks): void {
+  const all = [...tasks.byId.values()];
+  const open = new Set([...work.open, ...all.filter((t) => t.status !== 'completed' && t.status !== 'deleted').map((t) => t.subject)]);
+  const done = new Set([...work.done, ...all.filter((t) => t.status === 'completed').map((t) => t.subject)]);
+  work.open = [...open];
+  work.done = [...done].filter((s) => !open.has(s));
+}
+
+/** The lines of the main session that hold content, from real transcript lines. */
+function entriesOf(tail: string): Entry[] {
+  const entries: Entry[] = [];
   for (const line of tail.split('\n')) {
     try {
-      const e = JSON.parse(line) as { type?: string; isSidechain?: boolean; message?: { model?: string; content?: unknown } };
+      const e = JSON.parse(line) as Entry;
       // An error line of the engine ("<synthetic>") is not something the session said.
-      if (e.type !== 'assistant' || e.isSidechain || e.message?.model?.startsWith('<') || !Array.isArray(e.message?.content)) continue;
-      for (const b of e.message.content as Block[]) {
-        if (b.type === 'text' && b.text?.trim()) work.last = b.text;
-        if (b.type !== 'tool_use') continue;
-        if (/^(Edit|Write|NotebookEdit)$/.test(b.name ?? '') && b.input?.file_path) files.add(b.input.file_path);
-        const list = /TodoWrite|update_plan/.test(b.name ?? '') ? b.input?.todos ?? b.input?.items : null;
-        if (!Array.isArray(list)) continue;
-        const items = list as { content?: string; status?: string }[];
-        work.done = items.filter((t) => t.status === 'completed').map((t) => String(t.content));
-        work.open = items.filter((t) => t.status !== 'completed').map((t) => String(t.content));
-      }
+      if (!e.isSidechain && !e.message?.model?.startsWith('<') && Array.isArray(e.message?.content)) entries.push(e);
     } catch { /* a partial line */ }
   }
+  return entries;
+}
+
+const blocksOf = (e: Entry): Block[] => (e.message?.content as Block[]).filter(Boolean);
+
+/** The answer of each call, by the id of the call. It stands in a user line after the call. */
+function answersOf(entries: Entry[]): Map<string, Answer> {
+  const answers = new Map<string, Answer>();
+  for (const e of entries.filter((x) => x.type === 'user')) {
+    for (const b of blocksOf(e)) {
+      if (b.type !== 'tool_result' || !b.tool_use_id) continue;
+      answers.set(b.tool_use_id, b.is_error ? 'refused' : e.toolUseResult?.success === false ? 'failed' : 'good');
+    }
+  }
+  return answers;
+}
+
+/** The last text, the task lists and the edited files of the main session. */
+function workOf(tail: string): Work {
+  const work: Work = { last: '', done: [], open: [], files: [] };
+  const tasks: Tasks = { pending: new Map(), byId: new Map() };
+  const files = new Set<string>();
+  const entries = entriesOf(tail);
+  const answers = answersOf(entries);
+  for (const e of entries) {
+    try {
+      if (e.type === 'user') createdTask(tasks, e, blocksOf(e));
+      if (e.type !== 'assistant') continue;
+      for (const b of blocksOf(e)) {
+        if (b.type === 'text' && b.text?.trim()) work.last = b.text;
+        if (b.type === 'tool_use') toolUse(b, work, tasks, files, answers.get(b.id ?? ''));
+      }
+    } catch { /* an odd line costs only that line */ }
+  }
+  withTasks(work, tasks);
   work.files = [...files];
   return work;
 }
@@ -120,6 +201,50 @@ const gitLines = (cwd: string, args: string[]): string[] => {
   return r.status === 0 ? r.stdout.split('\n').map((l) => l.trim()).filter(Boolean) : [];
 };
 
+/**
+ * The changed files that Git names, from the top of the checkout, and the old paths of renames. A record with R or C has a
+ * second field, the old path. Git with no answer gives nothing.
+ */
+function gitChanges(cwd: string): { files: string[]; renamed: string[] } {
+  // No optional lock: a status that the timeout stops must not leave index.lock behind. No fsmonitor: the config of
+  // the checkout must not start a program from this hook.
+  const r = spawnSync('git', ['-c', 'core.fsmonitor=false', '--no-optional-locks', 'status', '--porcelain=v1','-z', '--untracked-files=all'], { cwd, encoding: 'utf8', timeout: 1500, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  const out = { files: [] as string[], renamed: [] as string[] };
+  if (r.status !== 0) return out;
+  const fields = r.stdout.split('\0');
+  for (let i = 0; i < fields.length; i++) {
+    if (fields[i].length < 4) continue;
+    const status = fields[i].slice(0, 2);
+    out.files.push(fields[i].slice(3));
+    if (!/[RC]/.test(status)) continue;
+    const old = fields[++i];
+    if (status.includes('R') && old) out.renamed.push(old);
+  }
+  return out;
+}
+
+/** Each file one time, from the top of the checkout with "/". The own edits come first, and the cut at 40 comes last.
+ * With more than 40 own edits, the newest 40 stay. */
+function filesOf(cwd: string, top: string | undefined, edited: string[]): string[] {
+  const base = path.resolve(top ?? cwd);
+  const short = (abs: string): string => {
+    const rel = path.relative(base, abs);
+    const outside = rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+    return (outside ? abs : rel).split(path.sep).join('/');
+  };
+  const key = (file: string): string => (process.platform === 'win32' ? file.toLowerCase() : file);
+  const git = top ? gitChanges(cwd) : { files: [], renamed: [] };
+  const gone = new Set(git.renamed.map((f) => key(short(path.resolve(base, f)))));
+  const own = edited.map((f) => short(path.resolve(cwd, f))).filter((f) => !gone.has(key(f)));
+  const seen = new Map<string, string>();
+  const add = (file: string): void => { if (!seen.has(key(file))) seen.set(key(file), file); };
+  // Two spellings of one file: the later one counts, so the cut goes by the last edit.
+  own.forEach((file) => { seen.delete(key(file)); seen.set(key(file), file); });
+  if (seen.size > 40) return [...seen.values()].slice(-40);
+  git.files.forEach((f) => add(short(path.resolve(base, f))));
+  return [...seen.values()].slice(0, 40);
+}
+
 /** The lane lines of the breakpoint file of this session. */
 function lanesOf(home: string, sid: string): string[] {
   const bp = breakpointPath(home, sid);
@@ -172,8 +297,7 @@ function writeFallback(input: GateInput, deps: GateDeps, nowMs: number): string 
     done: work.done,
     next: work.open,
     decisions: typed.decisions.map((d) => `${d.question} -> ${d.answer}`),
-    // A status line is "XY path": only the path goes in the list.
-    files: [...new Set([...work.files, ...gitLines(cwd, ['status', '--porcelain']).map((l) => l.replace(/^\S{1,2} +/, ''))])].slice(0, 40),
+    files: filesOf(cwd, top, work.files),
   }));
   return file;
 }
@@ -197,9 +321,16 @@ function nameHandoff(home: string, sid: string, handoff: string, nowMs: number):
   if (recent && stat) fs.utimesSync(bp, stat.atime, stat.mtime);
 }
 
-/** A mark left over must not shorten the budget of the next compact. */
+/** A memory that stays must not cost the pass. */
+function forget(home: string, sid: string): void {
+  try { forgetPass(home, sid); } catch { /* it ends after 2 hours */ }
+}
+
+/** A mark left over must not shorten the budget of the next compact, and the handoff of this one is used up. */
 export function handoffClear(input: GateInput, home: string): void {
-  clearDue(home, String(input.session_id ?? ''));
+  const sid = String(input.session_id ?? '');
+  clearDue(home, sid);
+  forget(home, sid);
 }
 
 export function handoffGate(input: GateInput, deps: GateDeps): GateResult {
@@ -218,7 +349,11 @@ export function handoffGate(input: GateInput, deps: GateDeps): GateResult {
   // The model can write at the top of its checkout while the shell is in a subfolder.
   const roots = [cwd, projectDir, ...gitLines(cwd, ['rev-parse', '--show-toplevel']).slice(0, 1)];
   const due = readDue(deps.home, sid, now);
-  const since = freshSince(due, now, lastCompactOf(deps.tail ?? ''));
+  const lastCompact = lastCompactOf(deps.tail ?? '');
+  const since = freshSince(due, now, lastCompact);
+  const found = (): string | null => freshHandoff(roots, sid, since) ?? recallPass(deps.home, sid, now, lastCompact);
+  const fresh = found();
+  const end = (): void => forget(deps.home, sid);
   const verdict = handoffVerdict({
     headless: isHeadless(entrypoint, deps.env),
     cycleOpen: cycleOpen(deps.home, sid, now),
@@ -226,7 +361,7 @@ export function handoffGate(input: GateInput, deps: GateDeps): GateResult {
     ctx: deps.tail ? sizeOf(deps.tail) : null,
     limit: limitFor(model),
     due,
-    fresh: freshHandoff(roots, sid, since),
+    fresh,
     now,
   });
   if (verdict.stop) {
@@ -235,18 +370,23 @@ export function handoffGate(input: GateInput, deps: GateDeps): GateResult {
   }
   if (['headless', 'cycle-open', 'no-window', 'no-context'].includes(verdict.reason)) {
     spend(deps.home, sid);
-    return { stop: false, first: false, reason: verdict.reason };
+    return { stop: false, first: false, reason: verdict.reason, forget: end };
   }
   // Now, not after the four hooks: a timeout of this hook must not leave the mark or lose the YAML.
   spend(deps.home, sid);
-  const written = freshHandoff(roots, sid, since);
+  // The memory is for a retry. A pass for another reason takes only a fresh file, so code writes down the later work.
+  const written = verdict.reason === 'handoff-there' ? found() : freshHandoff(roots, sid, since);
+  if (written && verdict.reason === 'handoff-there') {
+    try { rememberPass(deps.home, sid, written, now); } catch { /* the next try stops again */ }
+  }
   let handoff: string;
   // The mark is spent: a failed write must still tell the dispatcher why the compact passes.
-  try { handoff = written ?? writeFallback(input, deps, now); } catch { return { stop: false, first: false, reason: verdict.reason }; }
+  try { handoff = written ?? writeFallback(input, deps, now); } catch { return { stop: false, first: false, reason: verdict.reason, forget: end }; }
   return {
     stop: false,
     first: false,
     reason: verdict.reason,
+    forget: end,
     after: () => {
       try { if (!written) fillLanes(handoff, deps.home, sid, now); } catch { /* the YAML keeps no lanes */ }
       try { nameHandoff(deps.home, sid, handoff, now); } catch { /* the YAML is on disk */ }

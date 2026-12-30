@@ -171,6 +171,9 @@ jobs:
       - name: cap override tests (the one-run CLI cap override and its tap)
         timeout-minutes: 5
         run: node --test scripts/github/cap-override.test.mjs scripts/github/pre-pr-cli-run2.test.mjs scripts/github/pre-pr-merge-base.test.mjs
+      - name: preflight whole-tree check tests (each check gives a gate, a FAIL fails the preflight)
+        timeout-minutes: 5
+        run: node --test scripts/github/pre-pr-preflight-tree.test.mjs
       - name: hook payload gate tests (fixture planner, run, pre-pr surface rows)
         timeout-minutes: 5
         run: node --test scripts/github/hook-payload.test.mjs scripts/github/pre-pr-hook-payload.test.mjs scripts/github/pre-pr-guard-surface.test.mjs
@@ -466,6 +469,8 @@ jobs:
           scripts/coordination/plain-lines.test.mjs
           scripts/coordination/head-report.test.mjs
           scripts/coordination/v710-check.test.mjs
+          scripts/coordination/v710-cap.test.mjs
+          scripts/coordination/v710-merges.test.mjs
           scripts/coordination/tap-table.test.mjs
           scripts/coordination/land-word.test.mjs
           scripts/coordination/post-land.test.mjs

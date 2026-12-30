@@ -9,7 +9,7 @@ import { randomInt } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { proseHead } from './breakpoint.js';
-import { maskSecrets } from './guard-log.js';
+import { maskSecrets, maskedPath } from './guard-log.js';
 
 export const STOP_MS = 10 * 60 * 1000;
 /** The limit from the stop, when no tool result or prompt could carry the notice. */
@@ -18,6 +18,7 @@ export const STOP_TOKENS = 60_000;
 const CEILING_MARGIN = 35_000; // room for the error of the estimate of what came after the newest answer
 const AUTO_WINDOW = 400_000; // "auto" in modelSettings fired near 367k (seat, 12-27)
 const CYCLE_FRESH_MS = 15 * 60 * 1000;
+const PASSED_MS = 2 * 60 * 60 * 1000;
 const BEFORE_STOP_MS = 10 * 60 * 1000;
 const CYCLE_PHASES = new Set(['handoff', 'ready', 'compacting', 'resuming']);
 const TOKEN_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -125,6 +126,32 @@ export function clearDue(home: string, sid: string): void {
   fs.rmSync(toldPath(file), { force: true });
 }
 
+/**
+ * The handoff that let the gate pass, in a place of its own: writeDue would end the "notice given" marker. Until the
+ * compact has run, a later try passes on it again. The 2 hours count from the first pass with this handoff.
+ */
+const passedPath = (file: string): string => `${file}.passed`;
+
+export function rememberPass(home: string, sid: string, handoff: string, nowMs: number): void {
+  const file = duePath(home, sid);
+  if (!file || recallPass(home, sid, nowMs, 0) === handoff) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  writeMark(passedPath(file), { handoff, written: fs.statSync(handoff).mtimeMs, at: nowMs });
+}
+
+/** The remembered handoff, or null when it is too old, older than the last compact, or gone. */
+export function recallPass(home: string, sid: string, nowMs: number, lastCompact: number): string | null {
+  const file = duePath(home, sid);
+  const m = file ? (readJson(passedPath(file)) as { handoff?: unknown; written?: unknown; at?: unknown } | null) : null;
+  if (!m || typeof m.handoff !== 'string' || typeof m.written !== 'number' || typeof m.at !== 'number') return null;
+  return m.at <= nowMs + 60_000 && nowMs - m.at < PASSED_MS && lastCompact <= m.written && fs.existsSync(m.handoff) ? m.handoff : null;
+}
+
+export function forgetPass(home: string, sid: string): void {
+  const file = duePath(home, sid);
+  if (file) fs.rmSync(passedPath(file), { force: true });
+}
+
 export function cycleOpen(home: string, sid: string, nowMs: number): boolean {
   if (!SAFE_ID.test(sid)) return false;
   const s = readJson(path.join(home, '.claude', 'state', 'ctx-cycle', `${sid}.json`)) as { phase?: string; phaseAt?: number } | null;
@@ -218,7 +245,12 @@ export interface FallbackFacts {
 
 // Mask before the cut: a cut can leave half a key that no pattern knows. The YAML goes on to Notion.
 const q = (s: string): string => JSON.stringify(maskSecrets(proseHead(s)).replace(/\s+/g, ' ').trim().slice(0, 300));
-export const yamlList = (name: string, items: string[]): string => `${name}:${items.length ? `\n${items.map((i) => `  - ${q(i)}`).join('\n')}` : ' []'}`;
+const listWith = (quote: (s: string) => string, name: string, items: string[]): string =>
+  `${name}:${items.length ? `\n${items.map((i) => `  - ${quote(i)}`).join('\n')}` : ' []'}`;
+export const yamlList = (name: string, items: string[]): string => listWith(q, name, items);
+
+/** A path, a folder name or a branch keeps every character: only the path mask runs, with no cut and no joined spaces. */
+const qPath = (s: string): string => JSON.stringify(maskedPath(s, Number.MAX_SAFE_INTEGER) ?? '');
 
 /** The YAML that code writes when the compact passes with no handoff of the model. */
 export function fallbackYaml(f: FallbackFacts): string {
@@ -230,9 +262,9 @@ export function fallbackYaml(f: FallbackFacts): string {
     'status: partial',
     'outcome: PARTIAL_MINUS',
     'notion: pending',
-    `project: ${q(path.basename(f.repo ?? '') || 'unknown')}`,
-    `repo: ${q(f.repo ?? '')}`,
-    `branch: ${q(f.branch ?? '')}`,
+    `project: ${qPath(path.basename(f.repo ?? '') || 'unknown')}`,
+    `repo: ${qPath(f.repo ?? '')}`,
+    `branch: ${qPath(f.branch ?? '')}`,
     'priority: Mid',
     `notion_title: ${q(`[Code→Next session] automatic compact of ${f.sessionId.slice(0, 8)} — ${f.date}`)}`,
     'written_by: code, at an automatic compact with no handoff',
@@ -244,7 +276,7 @@ export function fallbackYaml(f: FallbackFacts): string {
     yamlList('decisions', f.decisions),
     yamlList('next', f.next),
     yamlList('lanes_context', f.lanes ?? []),
-    yamlList('files', f.files),
+    listWith(qPath, 'files', f.files),
     '',
   ].join('\n');
 }

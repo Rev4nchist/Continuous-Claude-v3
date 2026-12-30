@@ -9,14 +9,14 @@ verdict: adopt
 videos: 20
 citations: 25
 corpus_path: docs/research/youtube/ai-engineer
-shipped_in: "FourthOS weekly sponsor update 2026-07-30 (Pillar 1)"
+shipped_in: "WorkHub weekly sponsor update 2026-07-30 (Pillar 1)"
 ---
 
 # AI Engineer World's Fair: 20 talks reduced to 6 decisions
 
 **Scope.** 20 talks from the AI Engineer channel, ingested 2026-07-29 — 76,358 words, all 20 with
-transcripts. Synthesised as **Pillar 1 of the 2026-07-30 FourthOS sponsor update**, so its output
-contract is that report's format: every finding lands a named Fourth artifact and one of
+transcripts. Synthesised as **Pillar 1 of the 2026-07-30 WorkHub sponsor update**, so its output
+contract is that report's format: every finding lands a named work artifact and one of
 adopt / pilot / set aside / watch / escalate, or it does not ship. This digest is the durable copy
 of that synthesis plus the verification record behind it.
 

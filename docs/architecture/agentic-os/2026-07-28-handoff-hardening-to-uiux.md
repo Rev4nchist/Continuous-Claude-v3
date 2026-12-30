@@ -101,7 +101,7 @@ that mirror was built.
 Per card, under the old number that just said "sessions":
 
 ```
-agent-arch  40.9% Codex   ·   fourth-salesforce-mcp  36.5%   ·   linkmap  33.3%
+agent-arch  40.9% Codex   ·   crm-mcp  36.5%   ·   linkmap  33.3%
 ```
 
 So the `s-*` shape **no longer short-circuits the bucket CASE**. It was first,
@@ -115,7 +115,7 @@ provable duplicates:
 attributed 2011 + unaccounted 202 + duplicates 238 + null 0 = 2451   reconciles: true
 byHarness  claude 768 · codex 138 · legacy 1101 · other 4  = 2011
 
-continuous-claude 656 -> 1456    fourth-salesforce-mcp 63 -> 133    agent-arch 44 -> 89
+continuous-claude 656 -> 1456    crm-mcp 63 -> 133    agent-arch 44 -> 89
 ```
 
 **The duplicate match is a heuristic and the UI says so.** It is the STRICT

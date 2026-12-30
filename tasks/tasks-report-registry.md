@@ -20,7 +20,7 @@ Ordering = tracer bullet: prove the spine end-to-end (T1) before layering pipeli
 ## T3.x — Wire the 6 pipelines (emit → upsert)  [kraken; can parallelize by pipeline]
 - T3.1 Project-Cards: `sweep.mjs` emits report-run.json; `run-sweep.ps1` calls upsert (node-native, easiest — do first with T1).
 - T3.2 AIWeeklyReport: `ai-report-card/scripts/weekly_run.py` writes report-run.json after deploy; `run-ai-weekly-report.bat` calls upsert via an **absolute node path**.
-- T3.3 FourthOS-Weekly: extend `generate-prompt.md` to emit report-run.json; `scheduled-fourthos-weekly.bat` reads it + upsert (absolute node).
+- T3.3 WorkHub-Weekly: extend `generate-prompt.md` to emit report-run.json; `scheduled-workhub-weekly.bat` reads it + upsert (absolute node).
 - T3.4 Dashboard-Sync: extend `sync-tasks-dashboard-prompt.md` to emit; `sync-tasks-dashboard.ps1` upsert + **add trailing `exit $LASTEXITCODE`** (currently swallowed).
 - T3.5 Health-Check: `scheduled-health-check.bat` maps 0/1/2/3 → Status, emits + upsert.
 - T3.6 Self-Improvement: `run-research.ps1` upsert in the **parent PS process after `claude -p` exits** (ntn keychain auth via absolute exe; NOTION_* already scrubbed — that's fine).

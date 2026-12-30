@@ -12,6 +12,7 @@
  * It reads the app folder from its own location, so it runs the same from the primary checkout or a worktree. It installs nothing:
  * without node_modules it stops with exit 3 and says to run `npm ci` in the app folder. Output goes to ~/.claude/logs/agentic-os-desktop.log.
  * --plan-only prints the plan as one JSON line and exits 0. It builds nothing and starts nothing.
+ * It first lifts itself to the normal priority, and the build and the server inherit that (card app-home-page, package B).
  *
  * Exit codes: 0 already running (or plan-only), 2 the build failed with no build in place, 3 node_modules missing,
  * 4 the old build could not be moved aside or put back (the line names the folder), else the server's own code.
@@ -20,7 +21,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { request } from 'node:http';
-import { homedir } from 'node:os';
+import { constants, getPriority, homedir, setPriority } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -36,6 +37,15 @@ const SOURCES = ['src', 'public', 'package.json', 'package-lock.json', 'next.con
 function log(line) {
   mkdirSync(LOG_DIR, { recursive: true });
   appendFileSync(LOG, `${new Date().toISOString()} ${line}\n`);
+}
+
+/** Windows starts a scheduled task below the normal priority. On a full computer the app then gets almost no time: no answer in 28 s, at the normal one 3.5 s. */
+function toNormalPriority() {
+  try {
+    if (getPriority() > constants.priority.PRIORITY_NORMAL) setPriority(constants.priority.PRIORITY_NORMAL);
+  } catch (error) {
+    log(`the priority stays as it is: ${error.code}`);
+  }
 }
 
 /** Any HTTP answer counts: the app answers 404 on an unknown path without a database read. */
@@ -76,11 +86,12 @@ function startServer() {
   child.on('exit', (code) => { log(`server ended, exit ${code}`); process.exit(code ?? 1); });
 }
 
+toNormalPriority();
 const planOnly = process.argv.includes('--plan-only');
 const answers = await portAnswers();
 const plan = planStart({ portAnswers: answers, ...facts() });
 if (planOnly) {
-  console.log(JSON.stringify({ ...plan, portAnswers: answers, app: APP }));
+  console.log(JSON.stringify({ ...plan, portAnswers: answers, app: APP, priority: getPriority() }));
   process.exit(0);
 }
 if (plan.action === 'already-running') {

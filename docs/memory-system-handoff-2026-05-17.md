@@ -234,7 +234,7 @@ Tasks:
 
 1. **Task #11** — see above. Three paths, user pick required.
 2. **Cross-repo commit pending**: producer fix in `C:/Users/david.hayes/Projects/vibe-trading/` is on disk but NOT committed. User controls that repo's commit.
-3. **Working tree has uncommitted prior-session work** — paper-trader/quant-analyst/risk-officer agents, memory monitor CSVs, prior `.ts` edits (plan-mode-approval-gate, transcript-parser, daemon-client, etc.), Fourth/iQ360 skills, fastmcp playbook doc. None of this is memory-system. Decide separately whether to commit or stash.
+3. **Working tree has uncommitted prior-session work** — paper-trader/quant-analyst/risk-officer agents, memory monitor CSVs, prior `.ts` edits (plan-mode-approval-gate, transcript-parser, daemon-client, etc.), brand and event-audit skills, fastmcp playbook doc. None of this is memory-system. Decide separately whether to commit or stash.
 4. **9 pre-existing vitest failures unrelated to memory system** (plan-exit-tracker FS perms, arscontexta skill-count drift, hardcoded path lint on `plan-mode-approval-gate.ts`). Not introduced by Phase 1.
 5. **Backfill safety net**: `archival_memory_backfill_snapshot_2026_05_16` table still in DB (645 rows). Drop when comfortable: `DROP TABLE archival_memory_backfill_snapshot_2026_05_16;`
 

@@ -30,12 +30,12 @@ export const SWEEP_LOG_PATH = join(LOGS_DIR, 'sweep.jsonl');
 export const NTN_EXE = process.env.NTN_EXE_PATH
   || join(homedir(), 'AppData', 'Local', 'Microsoft', 'WinGet', 'Packages', 'Notion.ntn_Microsoft.Winget.Source_8wekyb3d8bbwe', 'ntn-x86_64-pc-windows-msvc', 'ntn.exe');
 
-// --- FourthOS Notion data source ids (databases) ---
+// --- Work projects: Notion data source ids (databases) ---
 export const PROJECTS_DS = '852a60e1-9fa6-4361-9b55-1a9f59d566d8';
 export const DECISIONS_DS = 'e209f0f0-e7a6-45f1-9d2d-bc97d9811d60';
-// Personal Life-OS Tasks DB: the FourthOS inline Tasks DB (5209d2a6…) exposes no
+// Personal Life-OS Tasks DB: the inline work Tasks DB (5209d2a6…) exposes no
 // data source to either integration, so v0 queries the personal DB scoped to the
-// FourthOS project relation and open tasks via TASKS_QUERY below.
+// work project relation and open tasks via TASKS_QUERY below.
 export const TASKS_DS = 'c3176fd7-ac82-825c-a03c-073837e5493c';
 export const SPONSOR_DS = '10c0358a-ad62-486d-8493-5046800e9af1'; // Sponsor Report Approvals
 export const TASKS_QUERY = {
@@ -80,7 +80,7 @@ export const REPORTING_HUB_PAGE_ID = '38f76fd7ac8280478e50dd2956ba6e8a';
 
 // --- section headings (matched verbatim by the MCP publish/hub steps) ---
 export const CARD_SECTION_HEADING = '## 📊 Living Status Card';
-export const HUB_SECTION_HEADING = '## 📇 FourthOS Project Cards';
+export const HUB_SECTION_HEADING = '## 📇 Project Cards';
 export const MOBILE_INTRO_HEADING = '# 📱 Mobile Cockpit';
 export const MOBILE_EMBED_HEADING = '## 🚨 Attention Queue';
 export const AI_DIGEST_HEADING = '## 🤖 AI digest (machine-written)';
@@ -106,7 +106,7 @@ export const CLAUDE_TIMEOUT_MS = 300000; // 5 min per headless claude publish
 // Bump when the per-card shape changes in a way that needs migration.
 export const STATE_VERSION = 1;
 
-// CCv3 is the engine's pilot but is NOT a FourthOS Projects-DB row, so it is
+// CCv3 is the engine's pilot but is NOT a row of the work Projects DB, so it is
 // merged into the hub gallery from this static list rather than the live query.
 export const STATIC_EXTRA_CARDS = [
   {

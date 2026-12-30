@@ -1,5 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { constants, getPriority, setPriority, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -9,7 +10,7 @@ import { AUTOSTART_TASK_NAME, afterBuild, backupPath, buildKeepingOld, openServe
 
 /**
  * Card agentic-os-run-desktop: one start command for the desktop app, and the logon task that runs it.
- * Pure functions: no server, no build, no spawn, no schtasks. The live proof (the app answers on 127.0.0.1:3010 after a task run) is a saved
+ * Pure functions: no server, no build, no schtasks. Only row 18 starts the real command, with --plan-only. The live proof (the app answers on 127.0.0.1:3010 after a task run) is a saved
  * artifact of the card, not a row here.
  *
  * DONE WHEN (card): after a logon the app answers on 127.0.0.1:3010 with no hand step, and the health strip shows auto-start on.
@@ -35,6 +36,8 @@ import { AUTOSTART_TASK_NAME, afterBuild, backupPath, buildKeepingOld, openServe
  *  15 the backup folder is inside the reach of eslint or tsc, so the build of an app that has an old build always fails
  *  16 the backup folder cannot be made when node_modules is missing (a clean checkout), and the build step throws
  *  17 the backup is gone when the build fails (npm ci wiped node_modules), and the launcher calls that an error and exits 4
+ * Measured 2026-12-29 on a full computer: "/" gave no answer in 28 s below the normal priority, and 200 in 3.5 s at the normal one:
+ *  18 a scheduled task starts the command below the normal priority, and the server keeps it
  */
 
 const OLD_FILE = 'BUILD_ID';
@@ -198,4 +201,20 @@ test('17 a backup wiped during a failed build (npm ci) is not an error', () => {
     expect(out).toEqual({ ok: false, restored: false });
     expect(existsSync(join(appDir, '.next'))).toBe(false);
   });
+});
+
+test('18 the command lifts itself to the normal priority', () => {
+  // Breaks when start-desktop.mjs no longer raises its priority. The task has none of its own, so Windows starts it below normal.
+  test.skip(process.platform !== 'win32', 'only Windows starts the command from a task, and Linux refuses a raise without root');
+  const own = getPriority();
+  const { PRIORITY_BELOW_NORMAL, PRIORITY_NORMAL } = constants.priority;
+  const say = (...args: string[]) => spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 30_000, windowsHide: true }).stdout;
+  setPriority(PRIORITY_BELOW_NORMAL);
+  try {
+    expect(Number(say('-e', 'process.stdout.write(String(os.getPriority()))')), 'control: a program under this one starts below normal').toBe(PRIORITY_BELOW_NORMAL);
+    const plan = JSON.parse(say(fileURLToPath(new URL('../scripts/start-desktop.mjs', import.meta.url)), '--plan-only')) as { priority?: number };
+    expect(plan.priority).toBe(PRIORITY_NORMAL);
+  } finally {
+    setPriority(own);
+  }
 });

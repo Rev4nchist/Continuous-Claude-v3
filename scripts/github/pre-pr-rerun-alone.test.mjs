@@ -116,6 +116,14 @@ test('RA1: a file that fails in the suite and passes alone is a FLAKE: PASS, a s
   assert.deepEqual(r.rows().find((row) => row.step === 'gate:skills-tests').flakes, ['scripts/skills/a.test.mjs']);
 });
 
+test('RA9: a FLAKE keeps the error text of the failed row, for the ledger that can still fail the gate', async () => {
+  const dir = makeRepo(SKILL_FILES);
+  const first = { status: 1, stderr: '', stdout: `${notOk(dir, 'scripts/skills/a.test.mjs', 1, "  error: 'the root was removed'\n")}\n${counts(9, 1)}` };
+  const g = (await prePr(dir, skillsExec(first).exec)).gate('skills-tests');
+  assert.equal(g.status, 'PASS', g.detail);
+  assert.ok(g.notes.some((n) => /^error: row 1 .*the root was removed/.test(n)), g.notes.join('\n'));
+});
+
 test('RA2: a file that also fails alone is REAL: the gate stays FAIL and there is no stamp', async () => {
   const dir = makeRepo(SKILL_FILES);
   const x = skillsExec(failTap(dir, ['scripts/skills/a.test.mjs']), () => failTap(dir, ['scripts/skills/a.test.mjs']));
