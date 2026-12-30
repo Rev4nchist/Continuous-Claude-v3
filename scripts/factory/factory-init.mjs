@@ -7,6 +7,9 @@
 //   .github/workflows/ci.yml    one job that runs the app gates on a pull request and a push to main
 //   .github/workflows/gitleaks.yml   the full-history secret scan (the CCv3 workflow, copied)
 //   .gitignore                  the cache folders of the harness
+// What it sets for this machine only (no file of the app holds it):
+//   .git/info/exclude           the folders that the harness writes and the app does not track, so git:clean of the preflight passes
+//   user.email of the folder    the noreply address of the account (scripts/github/accounts.json), when the folder has none of that form. It is never printed.
 // What it never runs: a GitHub write (the branch rule), `lane.mjs project register`, the land script. It prints each
 // of them with the words "needs Dave's tap". It sets no review bot, no Greptile and no CodeRabbit, and asks nobody to install one (Dave, typed 2026-12-27).
 // An existing file that differs is kept, unless --force. The CCv3 repo, a folder that is not a git repo and the home folder are refused.
@@ -24,6 +27,9 @@ const SCRIPT_ROOT = path.resolve(HERE, '..', '..');
 /** The files the step writes, in the order the plan lists them. */
 export const FILES = ['review-router.config.json', '.githooks/pre-commit', '.github/workflows/ci.yml', '.github/workflows/gitleaks.yml', '.gitignore'];
 export const IGNORE_LINES = ['.claude/cache/', '.claudedocs/'];
+/** What the harness writes into an app folder. The lines go into the exclude file of git, which stays on this machine. */
+export const EXCLUDE_LINES = ['.claude/', '.tldr/', '.tldrignore', 'thoughts/'];
+const NOREPLY = /^[^@\s]+@users\.noreply\.github\.com$/i;
 const CHECKOUT = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1';
 
 const realGit = (cwd, ...args) => spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
@@ -211,16 +217,59 @@ ${installStep}${runs}
 `;
 }
 
-/** The text of a file after a merge of the missing ignore lines, or null when none is missing. */
-function mergedIgnore(existing) {
+/** The text of an ignore file after a merge of the missing lines, or null when none is missing. */
+function mergedIgnore(existing, lines = IGNORE_LINES) {
   const have = new Set(existing.split(/\r?\n/).map((l) => l.trim()));
-  const missing = IGNORE_LINES.filter((l) => !have.has(l));
+  const missing = lines.filter((l) => !have.has(l));
   if (missing.length === 0) return null;
   const base = existing.length === 0 || existing.endsWith('\n') ? existing : `${existing}\n`;
   return `${base}${missing.join('\n')}\n`;
 }
 
+const EXCLUDE_ROW = 'git info/exclude (this PC only)';
+const ADDRESS_ROW = 'git config user.email (this folder only)';
 const readIf = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
+
+/**
+ * { file, lines, tracked }: the exclude file that git reads for this folder (one file for all linked worktrees) and the lines it needs. A path that the app
+ * tracks gets no line: git would hide each new file there with no word. A failed read counts as tracked.
+ */
+function excludePlan(base, git) {
+  const isTracked = (line) => { const r = git(base, 'ls-files', '--', line); return r.status !== 0 || r.stdout !== ''; };
+  const tracked = EXCLUDE_LINES.filter(isTracked);
+  const file = path.resolve(base, git(base, 'rev-parse', '--git-path', 'info/exclude').stdout.trim());
+  return { file, lines: EXCLUDE_LINES.filter((l) => !tracked.includes(l)), tracked };
+}
+
+/** Append the missing lines to the exclude file. It is never written again as a whole, so no line of another writer can go. */
+function applyExclude({ file, lines }) {
+  const existing = readIf(file) ?? '';
+  const text = mergedIgnore(existing, lines);
+  if (text === null) return 'unchanged';
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, text.slice(existing.length));
+    return 'lines added';
+  } catch (e) { return `failed: ${e.code ?? 'no write'}`; }
+}
+
+const readAccounts = () => { try { return JSON.parse(fs.readFileSync(path.join(SCRIPT_ROOT, 'scripts', 'github', 'accounts.json'), 'utf8')); } catch { return {}; } };
+
+/** The noreply address of the account that the owner in `name` maps to, or null. The caller never prints it. */
+function noreplyOf(name, { authByOwner = {}, accounts = {} }) {
+  const owner = name.split('/')[0].toLowerCase();
+  const id = Object.entries(authByOwner).find(([k]) => k.toLowerCase() === owner)?.[1] ?? authByOwner._default;
+  const account = accounts[id] ?? {};
+  return [account.email, ...(account.emailAliases ?? [])].find((a) => NOREPLY.test(a ?? '')) ?? null;
+}
+
+/** Set the address of the folder. No result holds an address, and the text of a git error is left out for the same reason. */
+function applyAddress(plan, git, accounts) {
+  if (plan.address === 'noreply') return 'unchanged (a noreply address)';
+  const address = noreplyOf(plan.name, accounts);
+  if (address === null) return 'failed: scripts/github/accounts.json has no noreply address for this account';
+  return git(plan.root, 'config', '--local', 'user.email', address)?.status === 0 ? 'set to the noreply address of the account' : 'failed: git config';
+}
 
 /** The branch-rule body that is printed for Dave (never sent): a pull request with zero approvals and the contract's jobs green, no force push. */
 export function branchRuleBody(checks = ['checks', 'gitleaks']) {
@@ -347,7 +396,8 @@ function printOnlySteps({ root, name, key, checks }) {
 
 /**
  * The plan for one repo. Reads the target and the CCv3 config; writes nothing.
- * -> { root, name, key, gates, notes, refusal, writes: [{ path, content, status }], gitConfig, printOnly, pullRequestSteps }
+ * -> { root, name, key, gates, notes, refusal, writes: [{ path, content, status }], gitConfig, exclude, address, printOnly, pullRequestSteps }
+ *    address: 'noreply' when a commit in this folder has an address of that form already, else 'other'. The address itself is not in the plan.
  */
 export function planInit({ root, name, gates: given = [], git = realGit, force = false }) {
   const base = path.resolve(root);
@@ -400,6 +450,9 @@ export function planInit({ root, name, gates: given = [], git = realGit, force =
     }
   }
   out.gitConfig.push({ key: 'core.hooksPath', value: '.githooks' });
+  out.exclude = excludePlan(base, git);
+  if (out.exclude.tracked.length > 0) out.notes.push(`the app tracks files in ${out.exclude.tracked.join(', ')}: no exclude line there, so git shows each new file, also one of the harness`);
+  out.address = NOREPLY.test(git(base, 'config', '--get', 'user.email').stdout.trim()) ? 'noreply' : 'other';
   const required = requiredChecksOf(base, out.writes, force);
   out.notes.push(...required.notes);
   out.printOnly = printOnlySteps({ root: base, name: out.name, key: out.key, checks: required.checks });
@@ -408,10 +461,10 @@ export function planInit({ root, name, gates: given = [], git = realGit, force =
 }
 
 /**
- * Write the plan. The only commands it runs are `git rev-parse` and `git config --local` in the target repo.
- * An existing file that differs is kept unless force. Returns one result per file.
+ * Write the plan. The only command it runs is `git config --local` in the target repo.
+ * An existing file that differs is kept unless force. Returns one result per file and setting.
  */
-export function applyInit(plan, { git = realGit, force = false } = {}) {
+export function applyInit(plan, { git = realGit, force = false, accounts = readAccounts() } = {}) {
   if (plan.refusal) throw new Error(plan.refusal);
   const results = [];
   for (const w of plan.writes) {
@@ -427,8 +480,15 @@ export function applyInit(plan, { git = realGit, force = false } = {}) {
     const r = git(plan.root, 'config', '--local', c.key, c.value);
     results.push({ path: `git config ${c.key}`, result: r && r.status === 0 ? c.value : `failed: ${String(r?.stderr ?? 'no result').trim()}` });
   }
+  results.push({ path: EXCLUDE_ROW, result: applyExclude(plan.exclude) }, { path: ADDRESS_ROW, result: applyAddress(plan, git, accounts) });
   return results;
 }
+
+/** What a dry run says about the two settings of this machine. */
+const localSettingLines = (plan) => [
+  `  ${EXCLUDE_ROW}: ${mergedIgnore(readIf(plan.exclude.file) ?? '', plan.exclude.lines) === null ? 'unchanged' : 'would add lines'}`,
+  `  ${ADDRESS_ROW}: ${plan.address === 'noreply' ? 'unchanged (a noreply address)' : 'would set the noreply address of the account'}`,
+];
 
 /** True when a step of the apply failed. The written files stay, so a retry finishes the setup. */
 export const hasFailure = (results) => (results ?? []).some((r) => String(r.result).startsWith('failed'));
@@ -462,7 +522,8 @@ export function render(plan, results, apply) {
     const what = r ? r.result : w.status === 'new' ? 'would write' : w.status === 'unchanged' ? 'unchanged' : w.status === 'merge' ? 'would add lines' : 'would keep (differs)';
     lines.push(`  ${w.path}: ${what}`);
   }
-  for (const r of (results ?? []).filter((x) => x.path.startsWith('git config'))) lines.push(`  ${r.path}: ${r.result}`);
+  if (results) lines.push(...results.filter((x) => x.path.startsWith('git ')).map((r) => `  ${r.path}: ${r.result}`));
+  else lines.push(...localSettingLines(plan));
   if (plan.gates.length) lines.push(`GATES (pre_pr.app_gates): ${plan.gates.map((g) => [g.cmd, ...g.args].join(' ')).join('; ')}`);
   for (const n of plan.notes) lines.push(`NOTE: ${n}`);
   lines.push("PRINTED, NEVER RUN (each needs Dave's tap):");
