@@ -1,5 +1,6 @@
 {
   "_meta": {
+    "note": "2026-12-29: one project name was taken out of the text of one query and of its notes. The ranks, scores and times are from the run with the old text.",
     "eval_set": "tests\\recall_eval_set.jsonl",
     "n_pairs": 42,
     "k": 5,
