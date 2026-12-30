@@ -122,13 +122,16 @@ function itemLine(key: HomeSectionKey, items: readonly HomeItem[], limit: Limit)
 /** The words about the pull requests that are no merge item: their question waits on checks, was answered, or was never asked. Null: there is none. */
 function landWords(sources: HomeSources, limit: Limit): string | null {
   const { asked, answered, unasked, passed } = landCounts(sources);
+  // Each number has its own limit. A Land question that was not read makes only the first one too low.
+  const part = (count: number, from: SourceKey[], words: string): string[] => (count > 0 ? [`${limit(from)}${count} ${words}`] : []);
+  const passedChecks = (count: number): string => `passed ${count === 1 ? 'its' : 'their'} checks`;
   const parts = [
-    ...(asked > 0 ? [`${asked} asked, checks not done`] : []),
-    ...(answered > 0 ? [`${answered} answered, not landed`] : []),
-    ...(unasked > 0 ? [`${unasked} passed ${unasked === 1 ? 'its' : 'their'} checks, no Land question yet`] : []),
-    ...(passed > 0 ? [`${passed} passed ${passed === 1 ? 'its' : 'their'} checks`] : []),
+    ...part(asked, ['pulls', 'landAsks'], 'asked, checks not done'),
+    ...part(answered, ['pulls'], 'answered, not landed'),
+    ...part(unasked, ['pulls'], `${passedChecks(unasked)}, no Land question yet`),
+    ...part(passed, ['pulls'], passedChecks(passed)),
   ];
-  return parts.length === 0 ? null : `${limit(['pulls'])}${parts.join(', ')}`;
+  return parts.length === 0 ? null : parts.join(', ');
 }
 
 /** " at 16:41" when the feed of the pull requests is not of now. A merge item that comes from a question is of now, so a number with it gets no time. */

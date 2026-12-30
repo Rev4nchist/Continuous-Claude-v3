@@ -926,7 +926,7 @@ test('PG7 a listed number in M1 and M10 and a listed word in an M10 repo name ar
 });
 
 test('PG8 landCounts words keep their order, say at least when pulls is partial, and say passed when taps is unread', () => {
-  // Breaks when landCounts reorders its parts, drops "at least", or reports answered or unasked while taps cannot be read.
+  // Breaks when landCounts reorders its parts, drops "at least" before one of its numbers, or reports answered or unasked while taps cannot be read.
   const ordered = home({
     pulls: read([
       pull(17, { ready: false }), pull(23, { ready: true }), pull(29, { ready: true }), pull(31, { ready: true }),
@@ -937,7 +937,7 @@ test('PG8 landCounts words keep their order, say at least when pulls is partial,
   });
   expect(section(ordered, 'pulls')).toMatchObject({
     state: 'plain',
-    line: 'at least 1 asked, checks not done, 1 answered, not landed, 2 passed their checks, no Land question yet',
+    line: 'at least 1 asked, checks not done, at least 1 answered, not landed, at least 2 passed their checks, no Land question yet',
   });
 
   const unreadTaps = home({
@@ -1021,4 +1021,28 @@ test('PA23 a feed with no usable time proves nothing about a question, an answer
 
   const row = { pulls: read([pull(17, { ready: false })]), typed: read([typed({ id: 'land:17', kind: 'question' })]), taps: read([answer({ step: 'land', pr: 17, head: OTHER_HEAD, label: 'Land now' })]) };
   expect(placeOf(home({ ...noTime, ...row }), 'land:17'), 'an answer at another head closes nothing').toBe('question');
+});
+
+// ---------------------------------------------------------------- package B: the later list of package A (rows PB1 and PB2)
+
+test('PB1 a draft with unknown checks and an older question at the same head waits on its checks: it is not ready to merge', () => {
+  // Breaks when M6 (checks unknown) is asked before the draft: then a pull request that nobody can land stands under "ready to merge".
+  const at = (patch: Partial<HomePull>, atMs = NOW - 10 * MIN) => {
+    const view = home({ pulls: read([pull(17, patch)]), landAsks: read([landPr(17, { atMs })]), facts: { ...FACTS, pulls: read({ open: 1, landedToday: 0 }) } });
+    return [placeOf(view, 'land:17'), section(view, 'pulls').line];
+  };
+  expect(at({ ready: null, draft: true })).toEqual(['gone', '1 asked, checks not done']);
+  // Controls: no draft stays a row, and a question that is newer than the feed stays one also for a draft, because the feed may not know the change.
+  expect(at({ ready: null, draft: false })).toEqual(['merge', '1 ready to merge']);
+  expect(at({ ready: null, draft: true }, NOW - 5 * MIN)).toEqual(['merge', '1 ready to merge']);
+});
+
+test('PB2 the number of asked pull requests says "at least" when the Land questions were read in part', () => {
+  // Breaks when the words look only at the read of the pull requests: a question that was not read is missing from this number.
+  const line = (partial: boolean) => section(home({
+    pulls: read([pull(17, { ready: false }), pull(23, { ready: true })]), landAsks: read([landPr(17, { atMs: NOW - 10 * MIN })], { partial }),
+    facts: { ...FACTS, pulls: read({ open: 2, landedToday: 0 }) },
+  }), 'pulls').line;
+  expect(line(true)).toBe('at least 1 asked, checks not done, 1 passed its checks');
+  expect(line(false), 'control').toBe('1 asked, checks not done, 1 passed its checks, no Land question yet');
 });

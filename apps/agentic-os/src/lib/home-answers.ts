@@ -95,7 +95,8 @@ function questionResult(sources: HomeSources, ask: HomeLandAsk, pull: HomePull |
   if (!pull.head || !FULL_HEAD.test(pull.head)) return row;
   if (pull.head.toLowerCase() !== ask.head.toLowerCase()) return null;
   if (pull.ready === true && !pull.draft) return { ...row, words: 'ready' };
-  return pull.ready === null ? row : 'checks';
+  // Unknown checks prove nothing against the question, but a draft cannot land.
+  return pull.ready === null && !pull.draft ? row : 'checks';
 }
 
 /** M8 and M9. A refusal is an answer, but no land is due. A newer tap replaces the earlier one. */

@@ -53,23 +53,39 @@ if (!connectionString) {
  */
 const STATEMENT_TIMEOUT_MS = 10_000;
 const LOCK_TIMEOUT_MS = 5_000;
+/** Counted here, not by Postgres: a connection that gives no answer (Docker was restarted, the PC slept) is dropped after this time. */
+const ANSWER_TIMEOUT_MS = STATEMENT_TIMEOUT_MS + 2_000;
+/**
+ * These connections stay open. Measured 2026-12-29, /api/home after a pause of 40 s, middle of the runs: 1441 to 364 ms on a full computer (5 pairs),
+ * 157 to 104 ms on a calm one (10 pairs). That is together with the state files read side by side (state-files.ts); the two were not measured apart.
+ * The app's database user may hold 10, so one more server process beside this one (a restart, a build check) still finds room, and a third does not.
+ */
+const CONNECTIONS = 4;
+/** A read waits so long for a free connection. The overview starts eight reads at once, and on a full computer the first four can take seconds. */
+const WAIT_FOR_CONNECTION_MS = STATEMENT_TIMEOUT_MS;
 
 function createPool(): Pool {
-  return new Pool({
+  const made = new Pool({
     connectionString,
-    // Small: this is one dashboard, for one person, on one machine.
-    max: 8,
-    idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 5_000,
+    min: CONNECTIONS,
+    max: CONNECTIONS,
+    connectionTimeoutMillis: WAIT_FOR_CONNECTION_MS,
     statement_timeout: STATEMENT_TIMEOUT_MS,
+    query_timeout: ANSWER_TIMEOUT_MS,
     lock_timeout: LOCK_TIMEOUT_MS,
     application_name: 'agentic-os',
   });
+  // An open connection breaks when Postgres restarts. The pool drops it and says so. With no listener the error is uncaught, and Next logs all of it.
+  // Only the class goes to the log: the text of the error can name the host and the user.
+  made.on('error', (error: Error & { code?: string }) => {
+    console.error(`an idle database connection broke: ${error.code ?? error.constructor.name}`);
+  });
+  return made;
 }
 
 /**
  * ONE pool for the whole process, in every mode. Next evaluates this module more than once: the dev server on each hot reload,
- * and a production build once for each server bundle that imports it. Each extra pool holds up to 8 more connections, the app's
+ * and a production build once for each server bundle that imports it. Each extra pool holds its own connections, the app's
  * database user may hold 10, and Postgres then refuses a read (card app-home-one-db-pool).
  */
 const globalForDb = globalThis as unknown as { __agenticOsPool?: Pool };
