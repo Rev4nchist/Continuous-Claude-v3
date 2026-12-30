@@ -311,7 +311,7 @@ test('FI11 (finding 4): a failed git config is a failure: hasFailure is true and
   const results = applyInit(plan, { git: failing });
   assert.equal(FI.hasFailure(results), true);
   assert.ok(fs.existsSync(path.join(dir, 'review-router.config.json')), 'the written files stay for a retry');
-  assert.equal(FI.hasFailure(applyInit(planInit({ root: scratchRepo(), name: 'rev4nchist/ok' }), { git: () => ({ status: 0, stdout: '', stderr: '' }) })), false);
+  assert.equal(FI.hasFailure(applyInit(planInit({ root: scratchRepo(), name: 'rev4nchist/ok' }), { git: () => ({ status: 0, stdout: '1+ok@users.noreply.github.com', stderr: '' }) })), false);
   assert.equal(FI.exitCodeFor(results), 1);
 });
 
@@ -515,14 +515,14 @@ test('FI-H1: the harness files of a fresh app folder fail git:clean of the prefl
 });
 
 test('FI-H2: a second run doubles no line, and own lines of the exclude file stay, also with CRLF or no newline at the end', () => {
-  for (const own of ['# mine\nsecret-notes/', '# mine\r\nsecret-notes/\r\n.tldr/\r\n']) {
+  for (const own of ['# mine\nsecret-notes/', '# mine\r\nsecret-notes/\r\n/.tldr/\r\n']) {
     const dir = scratchRepo();
     fs.mkdirSync(path.dirname(excludeFile(dir)), { recursive: true });
     fs.writeFileSync(excludeFile(dir), own);
     assert.equal(cli(['--repo', dir, '--apply']).status, 0);
     const once = readOr(excludeFile(dir));
     assert.ok(once.startsWith(own), 'the own text stays as it was');
-    for (const l of ['secret-notes/', 'CLAUDE.local.md', '.claude/', '.tldr/', '.tldrignore', 'thoughts/']) assert.equal(excludeLines(dir).filter((x) => x === l).length, 1, l);
+    for (const l of ['secret-notes/', '/CLAUDE.local.md', '/.claude/', '/.tldr/', '/.tldrignore', '/thoughts/']) assert.equal(excludeLines(dir).filter((x) => x === l).length, 1, l);
     assert.match(cli(['--repo', dir, '--apply']).stdout, /info\/exclude.*unchanged/);
     assert.equal(readOr(excludeFile(dir)), once);
   }
@@ -537,7 +537,7 @@ test('FI-H3: a linked worktree gets the lines in the file that git reads, and a 
   commitAll(linked);
   putHarnessFiles(linked);
   assert.equal(cleanRow(linked).status, 'PASS', cleanRow(linked).detail);
-  assert.match(readOr(path.join(dir, '.git', 'info', 'exclude')) ?? '', /^\.tldrignore$/m);
+  assert.match(readOr(path.join(dir, '.git', 'info', 'exclude')) ?? '', /^\/\.tldrignore$/m);
 });
 
 test('FI-H4: no line for a path that the app tracks: a new file there stays visible, and a note names the path', () => {
@@ -547,7 +547,7 @@ test('FI-H4: no line for a path that the app tracks: a new file there stays visi
   commitAll(dir);
   const r = cli(['--repo', dir, '--apply']);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.ok(excludeLines(dir).includes('.claude/') && !excludeLines(dir).includes('thoughts/'), excludeLines(dir).join(' | '));
+  assert.ok(excludeLines(dir).includes('/.claude/') && !excludeLines(dir).includes('/thoughts/'), excludeLines(dir).join(' | '));
   assert.match(r.stdout, /NOTE: .*thoughts\//);
   commitAll(dir);
   fs.writeFileSync(path.join(dir, 'thoughts', 'next.md'), 'x\n');
@@ -566,12 +566,66 @@ test('FI-H9: an app that tracks .claude/skills: a harness folder beside it fails
   assert.match(cleanRow(dir).detail, /^1 uncommitted path\(s\): \.claude\/tmp\/graph\.json$/, 'the cache folder is in .gitignore, the other one is not');
   const note = out.split('\n').find((l) => l.startsWith('NOTE: ') && l.includes('.claude/')) ?? '';
   assert.match(note, /git:clean/);
-  const named = /add the folder of that file to (\S+)/.exec(note)?.[1] ?? '';
+  const named = /add the folder of that file to (.+)$/.exec(note)?.[1] ?? '';
   assert.equal(fs.realpathSync.native(path.resolve(named)), fs.realpathSync.native(excludeFile(dir)), note);
   fs.appendFileSync(named, '.claude/tmp/\n');
   assert.equal(cleanRow(dir).status, 'PASS', cleanRow(dir).detail);
   put('.claude/skills/two/SKILL.md');
   assert.match(cleanRow(dir).detail, /skills\/two\/SKILL\.md/, 'a new skill of the app stays visible');
+});
+
+test('FI-H10: the lines bind to the top of the repo: a new file in docs/thoughts/ or packages/x/.claude/ of the app stays visible', () => {
+  const dir = scratchRepo();
+  const put = (f) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), 'x\n'); };
+  put('docs/thoughts/first.md');
+  put('packages/x/.claude/first.md');
+  assert.equal(cli(['--repo', dir, '--apply']).status, 0);
+  commitAll(dir);
+  put('docs/thoughts/next.md');
+  put('packages/x/.claude/next.md');
+  assert.match(cleanRow(dir).detail, /^2 uncommitted path\(s\): docs\/thoughts\/next\.md, packages\/x\/\.claude\/next\.md$/);
+});
+
+test('FI-H13: older lines with no slash in front stay and do the work: the run adds only what is missing, says "unchanged" when nothing is, and names them', () => {
+  const old = ['CLAUDE.local.md', '.claude/', '.tldr/', '.tldrignore', 'thoughts/'];
+  for (const [have, added] of [[old, []], [old.slice(0, 4), ['/thoughts/']]]) {
+    const dir = scratchRepo();
+    fs.mkdirSync(path.dirname(excludeFile(dir)), { recursive: true });
+    fs.writeFileSync(excludeFile(dir), `${have.join('\n')}\n`);
+    const dry = cli(['--repo', dir]).stdout;
+    assert.match(dry, added.length === 0 ? /info\/exclude.*: unchanged/ : /info\/exclude.*would add/);
+    const r = cli(['--repo', dir, '--apply']);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, added.length === 0 ? /info\/exclude.*: unchanged/ : /info\/exclude.*lines added/);
+    assert.deepEqual(excludeLines(dir), [...have, ...added, '']);
+    assert.ok(r.stdout.includes(`NOTE: older lines with no slash in front stay as they are (${have.join(', ')})`), r.stdout);
+    commitAll(dir);
+    putHarnessFiles(dir);
+    assert.equal(cleanRow(dir).status, 'PASS', cleanRow(dir).detail);
+  }
+});
+
+test('FI-H11: when the app tracks a path after the init, the next run names the old line and the file, takes nothing out, and does not say that git shows new files', () => {
+  const dir = scratchRepo();
+  assert.equal(cli(['--repo', dir, '--apply']).status, 0);
+  fs.mkdirSync(path.join(dir, 'thoughts'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'thoughts', 'plan.md'), 'x\n');
+  git(dir, 'add', '-f', 'thoughts/plan.md');
+  const before = readOr(excludeFile(dir));
+  const note = cli(['--repo', dir, '--apply']).stdout.split('\n').find((l) => l.startsWith('NOTE: the app tracks')) ?? '';
+  assert.match(note, /\/thoughts\/.*still hides.*Take it out by hand of .*info\/exclude$/);
+  assert.doesNotMatch(note, /git shows each new file/);
+  assert.equal(readOr(excludeFile(dir)), before);
+});
+
+test('FI-H12: an address of the worktree level wins over the folder: the run says so and fails, it does not say "set"', () => {
+  const dir = scratchRepo();
+  git(dir, 'config', 'extensions.worktreeConfig', 'true');
+  git(dir, 'config', '--worktree', 'user.email', 'level@example.invalid');
+  const r = cli(['--repo', dir, '--apply']);
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /user\.email.*failed: .*another config level/);
+  assert.ok(!(r.stdout + r.stderr).includes('level@example.invalid'), 'an address was printed');
 });
 
 test('FI-H5: a dry run says what it would do and changes neither the exclude file nor the address', () => {
@@ -581,6 +635,16 @@ test('FI-H5: a dry run says what it would do and changes neither the exclude fil
   assert.match(out, /info\/exclude.*would add/);
   assert.match(out, /user\.email.*would set/);
   assert.deepEqual([readOr(excludeFile(dir)), localAddress(dir)], before);
+});
+
+test('FI-H14: a dry run asks the same account list as the apply: with no noreply address there it says "would fail", not "would set"', () => {
+  const plan = planInit({ root: scratchRepo(), name: 'other/app' });
+  const lineFor = (email) => FI.render(plan, null, false, { authByOwner: { _default: 'a' }, accounts: email ? { a: { email } } : {} }).split('\n').find((l) => l.includes('user.email'));
+  assert.match(lineFor('8+a@users.noreply.github.com'), /would set/);
+  for (const email of ['a@example.invalid', null]) {
+    assert.match(lineFor(email), /would fail: .*no noreply address/);
+    assert.doesNotMatch(lineFor(email), /would set|@/);
+  }
 });
 
 test('FI-H6: a folder with no noreply address gets the one of its account, in this folder only, and no output holds an address', () => {
