@@ -554,6 +554,26 @@ test('FI-H4: no line for a path that the app tracks: a new file there stays visi
   assert.match(cleanRow(dir).detail, /thoughts\/next\.md/);
 });
 
+test('FI-H9: an app that tracks .claude/skills: a harness folder beside it fails git:clean, the note names the file to edit, and one line there passes it', () => {
+  const dir = scratchRepo();
+  const put = (f) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), 'x\n'); };
+  put('.claude/skills/one/SKILL.md');
+  commitAll(dir);
+  const out = cli(['--repo', dir, '--apply']).stdout;
+  commitAll(dir);
+  put('.claude/cache/a.json');
+  put('.claude/tmp/graph.json');
+  assert.match(cleanRow(dir).detail, /^1 uncommitted path\(s\): \.claude\/tmp\/graph\.json$/, 'the cache folder is in .gitignore, the other one is not');
+  const note = out.split('\n').find((l) => l.startsWith('NOTE: ') && l.includes('.claude/')) ?? '';
+  assert.match(note, /git:clean/);
+  const named = /add the folder of that file to (\S+)/.exec(note)?.[1] ?? '';
+  assert.equal(fs.realpathSync.native(path.resolve(named)), fs.realpathSync.native(excludeFile(dir)), note);
+  fs.appendFileSync(named, '.claude/tmp/\n');
+  assert.equal(cleanRow(dir).status, 'PASS', cleanRow(dir).detail);
+  put('.claude/skills/two/SKILL.md');
+  assert.match(cleanRow(dir).detail, /skills\/two\/SKILL\.md/, 'a new skill of the app stays visible');
+});
+
 test('FI-H5: a dry run says what it would do and changes neither the exclude file nor the address', () => {
   const dir = scratchRepo();
   const before = [readOr(excludeFile(dir)), localAddress(dir)];

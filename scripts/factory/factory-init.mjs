@@ -451,7 +451,9 @@ export function planInit({ root, name, gates: given = [], git = realGit, force =
   }
   out.gitConfig.push({ key: 'core.hooksPath', value: '.githooks' });
   out.exclude = excludePlan(base, git);
-  if (out.exclude.tracked.length > 0) out.notes.push(`the app tracks files in ${out.exclude.tracked.join(', ')}: no exclude line there, so git shows each new file, also one of the harness`);
+  if (out.exclude.tracked.length > 0) {
+    out.notes.push(`the app tracks files in ${out.exclude.tracked.join(', ')}: no exclude line there, so git shows each new file. When git:clean names a harness file there, add the folder of that file to ${out.exclude.file.replace(/\\/g, '/')}`);
+  }
   out.address = NOREPLY.test(git(base, 'config', '--get', 'user.email').stdout.trim()) ? 'noreply' : 'other';
   const required = requiredChecksOf(base, out.writes, force);
   out.notes.push(...required.notes);
