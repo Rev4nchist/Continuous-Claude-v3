@@ -5,15 +5,15 @@ import {
 } from '../artifact-url.mjs';
 
 test('normalizePageId accepts dashed and bare ids, case-insensitively', () => {
-  assert.equal(normalizePageId('39576fd7-ac82-8187-91ca-f012ac9728a3'), '39576fd7ac82818791caf012ac9728a3');
-  assert.equal(normalizePageId('39576fd7ac82818791caf012ac9728a3'), '39576fd7ac82818791caf012ac9728a3');
-  assert.equal(normalizePageId('39576FD7-AC82-8187-91CA-F012AC9728A3'), '39576fd7ac82818791caf012ac9728a3');
-  assert.equal(normalizePageId('  39576fd7ac82818791caf012ac9728a3  '), '39576fd7ac82818791caf012ac9728a3');
+  assert.equal(normalizePageId('39576fd7-ac82-8186-bed5-f2f096dcea47'), '39576fd7ac828186bed5f2f096dcea47');
+  assert.equal(normalizePageId('39576fd7ac828186bed5f2f096dcea47'), '39576fd7ac828186bed5f2f096dcea47');
+  assert.equal(normalizePageId('39576FD7-AC82-8187-91CA-F012AC9728A3'), '39576fd7ac828186bed5f2f096dcea47');
+  assert.equal(normalizePageId('  39576fd7ac828186bed5f2f096dcea47  '), '39576fd7ac828186bed5f2f096dcea47');
 });
 
 // The whole point of the guard: these all pass make-run's http(s) check once glued onto
 // the base URL, and every one of them links nowhere.
-for (const bad of ['', '   ', 'undefined', 'null', '39576fd7', '39576fd7ac82818791caf012ac9728a3ff', 'zzzzzfd7ac82818791caf012ac9728a3', null, undefined, 42, {}]) {
+for (const bad of ['', '   ', 'undefined', 'null', '39576fd7', '39576fd7ac828186bed5f2f096dcea47ff', 'zzzzzfd7ac82818791caf012ac9728a3', null, undefined, 42, {}]) {
   test(`normalizePageId rejects ${JSON.stringify(bad)}`, () => {
     assert.equal(normalizePageId(bad), null);
     assert.equal(notionPageUrl(bad), null, 'and therefore yields no URL at all, not a base-only one');
@@ -22,15 +22,15 @@ for (const bad of ['', '   ', 'undefined', 'null', '39576fd7', '39576fd7ac828187
 
 test('notionPageUrl builds the dashless form', () => {
   assert.equal(
-    notionPageUrl('39576fd7-ac82-8187-91ca-f012ac9728a3'),
-    `${NOTION_PAGE_BASE}39576fd7ac82818791caf012ac9728a3`,
+    notionPageUrl('39576fd7-ac82-8186-bed5-f2f096dcea47'),
+    `${NOTION_PAGE_BASE}39576fd7ac828186bed5f2f096dcea47`,
   );
 });
 
 test('artifactUrlForType resolves a known type', () => {
-  const ids = { childPages: { 'FourthOS Sponsor': '39576fd7-ac82-8187-91ca-f012ac9728a3' } };
-  assert.deepEqual(artifactUrlForType('FourthOS Sponsor', ids), {
-    url: `${NOTION_PAGE_BASE}39576fd7ac82818791caf012ac9728a3`,
+  const ids = { childPages: { 'System Health': '39576fd7-ac82-8186-bed5-f2f096dcea47' } };
+  assert.deepEqual(artifactUrlForType('System Health', ids), {
+    url: `${NOTION_PAGE_BASE}39576fd7ac828186bed5f2f096dcea47`,
   });
 });
 
@@ -43,7 +43,7 @@ test('artifactUrlForType reports, never throws, on an unknown type', () => {
 });
 
 test('artifactUrlForType reports a malformed id rather than emitting a base-only URL', () => {
-  const r = artifactUrlForType('FourthOS Sponsor', { childPages: { 'FourthOS Sponsor': 'not-an-id' } });
+  const r = artifactUrlForType('System Health', { childPages: { 'System Health': 'not-an-id' } });
   assert.equal(r.url, undefined);
   assert.match(r.error, /not a valid 32-hex Notion page id/);
 });
@@ -67,9 +67,9 @@ test('every childPages id in the REAL report-runs.ids.json resolves', () => {
   }
 });
 
-test('FourthOS Sponsor resolves to its known child page', () => {
+test('System Health resolves to its known child page', () => {
   assert.equal(
-    artifactUrlForType('FourthOS Sponsor', loadIds()).url,
-    `${NOTION_PAGE_BASE}39576fd7ac82818791caf012ac9728a3`,
+    artifactUrlForType('System Health', loadIds()).url,
+    `${NOTION_PAGE_BASE}39576fd7ac828186bed5f2f096dcea47`,
   );
 });

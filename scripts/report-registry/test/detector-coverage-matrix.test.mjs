@@ -255,7 +255,7 @@ test('runWatchdog attaches a freshness verdict to every present (ok) entry in th
 
 test('maxAgeForType: weekly types = 192h, daily types = 48h (DEFAULT), unknown = DEFAULT (guard)', () => {
   assert.equal(maxAgeForType('System Health'), 192);
-  assert.equal(maxAgeForType('FourthOS Sponsor'), DEFAULT_MAX_AGE_HOURS); // retired
+  assert.equal(maxAgeForType('Project Portfolio'), DEFAULT_MAX_AGE_HOURS); // retired
   assert.equal(maxAgeForType('Team Dashboard'), DEFAULT_MAX_AGE_HOURS);
   assert.equal(maxAgeForType('Self-Improvement'), DEFAULT_MAX_AGE_HOURS);
   assert.equal(maxAgeForType('Not A Real Type'), DEFAULT_MAX_AGE_HOURS); // ?? DEFAULT, never undefined

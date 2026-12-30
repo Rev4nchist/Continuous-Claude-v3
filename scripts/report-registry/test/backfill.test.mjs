@@ -9,6 +9,7 @@ import {
   vpRunsFromDirs, sponsorRunsFromDecks, selfImprovementRunsFromIndex, healthRunFromReport,
 } from '../backfill.mjs';
 import { validateRun } from '../upsert.mjs';
+import { RETIRED_REPORT_TYPES, TYPE_BY_DECK_SECTION } from '../config.mjs';
 
 // --- normalization -------------------------------------------------------------
 
@@ -56,20 +57,22 @@ test('vpRunsFromDirs: deterministic runId, real date, GH Pages url; ignores junk
   runs.forEach((x) => assert.equal(validateRun(x), x)); // all upsertable
 });
 
-// --- FourthOS Sponsor ----------------------------------------------------------
+// --- Sponsor report (RETIRED 2026-12-22, extractor retained + still valid) ------
 
 test('sponsorRunsFromDecks: only sponsor-updates decks, deep-linked, deterministic id', () => {
   const decks = {
     site: { url: 'https://rev4nchist.github.io/ai-enablement-decks/' },
     decks: [
-      { id: 'fourthos-2026-07-01', section: 'sponsor-updates', title: 'FourthOS — 1 July', date: '2026-07-01', href: './fourthos/2026-07-01/' },
+      { id: 'sponsor-2026-07-01', section: 'sponsor-updates', title: 'Sponsor report — 1 July', date: '2026-07-01', href: './sponsor/2026-07-01/' },
       { id: 'other', section: 'portfolio', title: 'x', date: '2026-07-01' },
     ],
   };
   const runs = sponsorRunsFromDecks(decks);
   assert.equal(runs.length, 1);
-  assert.equal(runs[0].runId, 'FourthOS Sponsor|2026-07-01|fourthos-2026-07-01');
-  assert.equal(runs[0].artifactUrl, 'https://rev4nchist.github.io/ai-enablement-decks/fourthos/2026-07-01/');
+  const type = TYPE_BY_DECK_SECTION['sponsor-updates'];
+  assert.ok(RETIRED_REPORT_TYPES.includes(type), `the section feeds a retired type, got ${type}`);
+  assert.equal(runs[0].runId, `${type}|2026-07-01|sponsor-2026-07-01`);
+  assert.equal(runs[0].artifactUrl, 'https://rev4nchist.github.io/ai-enablement-decks/sponsor/2026-07-01/');
   assert.equal(validateRun(runs[0]), runs[0]);
 });
 
