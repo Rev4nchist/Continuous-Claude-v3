@@ -130,7 +130,8 @@ const AGES: [number, string][] = [
 
 test('2b an old list gives its time in place of "none", and calls no item gone', () => {
   // Breaks when the page takes the empty list of some minutes ago for "nothing waits now".
-  expect(groupWord(group('merge', [], { state: 'part' }), READ_AT, true)).toEqual({ kind: 'part', text: 'read at 20:00' });
+  expect(groupWord(group('merge', [], { state: 'part', whole_then: true }), READ_AT, true)).toEqual({ kind: 'part', text: 'read at 20:00' });
+  expect(groupWord(group('merge', [], { state: 'part' }), READ_AT, true), 'a source was missing in the old list too').toEqual({ kind: 'part', text: 'not everything was read, read at 20:00' });
   expect(groupWord(group('merge', [], { state: 'part' }), READ_AT, false)?.text).toBe('not everything was read');
   expect(groupWord(unread('merge', null), READ_AT, true)?.text, 'what was not read stays not read').toBe('not checked yet');
   for (const source of [null, 'Lane marks']) {

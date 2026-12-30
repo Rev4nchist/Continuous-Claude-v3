@@ -132,6 +132,7 @@ async function storeAt0006() {
     groups: [
       { key: 'question', state: 'ok', last_ok: null, count: 0, items: [] },
       { key: 'merge', state: 'failed', last_ok: null, count: null, items: [] },
+      { key: 'stall', state: 'part', last_ok: null, count: 0, items: [] },
     ],
   });
   const open: { end: (sentence?: string) => void; fail: () => void }[] = [];
@@ -163,7 +164,8 @@ test('10b an old reading gives its time and never says that nothing waits', asyn
   at.now += 5 * MINUTE;
   const old = await get();
   expect(old.sentence).toBe('Reading again. This is the list of 00:06.');
-  expect(old.groups.map(({ key, state, count }) => [key, state, count])).toEqual([['question', 'part', 0], ['merge', 'failed', null]]);
+  expect(old.groups.map(({ key, state, count }) => [key, state, count])).toEqual([['question', 'part', 0], ['merge', 'failed', null], ['stall', 'part', 0]]);
+  expect(old.groups.map(({ whole_then }) => whole_then), 'the page can still tell which group was read in part only').toEqual([true, undefined, undefined]);
   expect(old.sections.map(({ line }) => line), 'a fact of then has its time, and what was not read stays so').toEqual(['none open, read at 00:06', 'not checked yet']);
   expect(old.sections.map(({ more }) => more), 'the small words too').toEqual([['none landed', 'read at 00:06'], []]);
   expect(old.problems, 'a new read runs since a moment: no alarm').toEqual([]);

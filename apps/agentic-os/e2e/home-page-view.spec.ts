@@ -451,6 +451,14 @@ test('9f while the server reads again no line says "none" without a time, and th
   expect(given.reads - after, 'every 5 seconds again').toBeLessThanOrEqual(1);
 });
 
+test('9j a group that was read in part says so in an old list too, and the line fits', async ({ page }) => {
+  // Breaks when the time takes the place of "not everything was read", or when both together push the page wider than a phone.
+  const part = withGroups(SAMPLES.quiet, [group('merge', [], { state: 'part' })], { age_ms: 240_000, problems: [{ name: 'Pull requests', text: 'read in part' }] });
+  await openHome(page, oldReading(part, Date.parse(part.read_at) + part.age_ms, 'again'));
+  await expect(groupOf(page, 'merge').getByTestId('home-group-word')).toHaveText('not everything was read, read at 09:12');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 'no sideways scroll').toBeLessThanOrEqual(0);
+});
+
 test('9h the sentence stands still while the page already shows that list and it is young', async ({ page }) => {
   // Breaks when the sentence jumps to "Reading again" and back at each question on a busy computer, or when the page keeps the calm words of a list for too long.
   const given = await openHome(page, SAMPLES.quiet);
