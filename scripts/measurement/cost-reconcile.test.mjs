@@ -96,6 +96,11 @@ function writeJsonl(file, records) {
   writeFileSync(file, records.map((r) => JSON.stringify(r)).join('\n') + '\n');
 }
 
+/** Healthy API pool ledgers (nothing spent), beside the state folder: an unconfigured pool is a warn. The Console figure is of the time `at`. */
+function freshLedgers(root, at = new Date()) {
+  for (const pool of ['A', 'B']) writeFileSync(join(root, `api-credits-pool-${pool}.json`), JSON.stringify({ version: 1, rows: [], open: [], console: { usd: 0, at: at.toISOString() } }));
+}
+
 /** sessions: [{ sid, main: [records], ledger: [cost-state records], agents: {name: [records]}, resumed, ageMin }] */
 function makeEnv(sessions) {
   const root = mkdtempSync(join(tmpdir(), 'ccv3-cost-reconcile-'));
@@ -103,8 +108,7 @@ function makeEnv(sessions) {
   const env = { root, projects: join(root, 'projects'), state: join(root, 'state'), e2e: join(root, 'e2e'), runState: join(root, 'cache', 'run-state.json') };
   mkdirSync(env.state, { recursive: true });
   mkdirSync(env.e2e, { recursive: true });
-  // Healthy API pool ledgers (nothing spent), beside the state folder: an unconfigured pool is a warn.
-  for (const pool of ['A', 'B']) writeFileSync(join(root, `api-credits-pool-${pool}.json`), JSON.stringify({ version: 1, rows: [], open: [], console: { usd: 0, at: new Date().toISOString() } }));
+  freshLedgers(root);
   for (const s of sessions) {
     const main = join(env.projects, 'proj', `${s.sid}.jsonl`);
     writeJsonl(main, [...(s.main ?? []), ...(s.ledger ?? [])]);
@@ -574,7 +578,12 @@ test('E7 two nights over the same window warn; they do not fail', () => {
   const bl = join(env.root, 'baseline.json');
   // One-session window, afterTs long ago, fail line at 2.77: the fake residual -3.57 is over it every night.
   writeFileSync(bl, JSON.stringify({ ...baseline, afterTs: '2000-01-01T00:00:00.000Z', window: 1, failDeltaPts: 0.5, warnDeltaPts: 0.25 }));
-  const night = (k) => reconcile(opts(env, { runState: env.runState, baseline: bl, now: new Date(Date.now() + k * 86_400_000) }));
+  // Each night stores its own Console figure: near the end of a month, the figure of the day before is of an old period and fails.
+  const night = (k) => {
+    const now = new Date(Date.now() + k * 86_400_000);
+    freshLedgers(env.root, now);
+    return reconcile(opts(env, { runState: env.runState, baseline: bl, now }));
+  };
   const one = night(1);
   const two = night(2);
   assert.equal(kinds(one.lines, 'summary')[0].bands.status, 'warn');
