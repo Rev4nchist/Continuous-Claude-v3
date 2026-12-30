@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { memo } from 'react';
 
 import { dataAge, groupRows, groupWord, indexLines, lineParts, sectionAddress, sectionRows, sectionTitle, type IndexLine } from '@/lib/home-page';
-import type { HomeSection, HomeView } from '@/lib/home-types';
+import type { HomeAnswer, HomeSection } from '@/lib/home-types';
 import { cn } from '@/lib/utils';
 
 import s from './Home.module.css';
@@ -13,11 +13,11 @@ import type { OpenItem } from './HomePage';
 
 /** The contents page of the book (card app-home-page, look 4): the groups of what is due, then one line for each section. */
 
-type Shared = { view: HomeView; openId: string | null; onOpen: OpenItem };
+type Shared = { view: HomeAnswer; openId: string | null; onOpen: OpenItem };
 
 function Group({ line: { groups, title }, view, openId, onOpen }: Shared & { line: IndexLine }) {
   const { open, rest } = groupRows(groups[0]);
-  const word = groupWord(groups[0], view.read_at);
+  const word = groupWord(groups[0], view.read_at, view.reading_again);
   const unknown = word?.kind === 'not_checked' || word?.kind === 'part';
   const rows = { readAt: view.read_at, openId, onOpen };
   return (

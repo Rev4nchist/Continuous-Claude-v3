@@ -44,7 +44,8 @@ const section = z.object({
   scope: nullable, at: time.nullable(), more: z.array(z.string()), items: z.array(z.string()),
 });
 const homeAnswer = z.object({
-  read_at: time, masked_since: time, sentence: z.string(),
+  // An app that runs since before this field does not send it.
+  read_at: time, masked_since: time, reading_again: z.boolean().default(false), sentence: z.string(),
   sections: keyed(section, sectionKey), groups: keyed(group, groupKey),
   sources: z.object({ total: number, ok: number }),
   problems: z.array(z.object({ name: z.string(), text: z.string() })), silent: z.array(z.string()),
@@ -134,7 +135,7 @@ function select(view, full, key) {
   const groups = view.groups.filter((row) => !key || row.key === key).map((row) => visibleGroup(row, full));
   const silent = full || !view.silent.length ? view.silent : ['Some sessions do not report.'];
   const problems = full || !view.problems.length ? view.problems : [{ name: 'sources', text: 'Some sources were not read.' }];
-  const data = { read_at: view.read_at, problems, silent, groups };
+  const data = { read_at: view.read_at, reading_again: view.reading_again, problems, silent, groups };
   if (full && !key) {
     data.sentence = view.sentence;
     data.sections = view.sections;
@@ -178,7 +179,7 @@ function frame(view, full, offset, ids) {
   const text = (s) => homeText(s, ids);
   const groups = view.groups.map(({ items, ...fields }) => ({ ...fields, items: [], more: items.length > offset }));
   const data = {
-    for: 'Dave', reads: full ? 'all' : PROJECT, read_at: view.read_at, groups, silent: view.silent.map(text),
+    for: 'Dave', reads: full ? 'all' : PROJECT, read_at: view.read_at, reading_again: view.reading_again, groups, silent: view.silent.map(text),
     problems: view.problems.map((p) => ({ name: text(p.name), text: text(p.text) })),
   };
   if (view.sections) {

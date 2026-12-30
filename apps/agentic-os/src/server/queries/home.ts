@@ -226,18 +226,26 @@ function maskOf(ids: string[]): (text: string) => string {
 }
 
 /** The answer of Home. It throws ListedIdsUnavailable when the list of the listed ids cannot be used: then nothing goes out. */
-export async function getHomeView(nowMs: number = Date.now(), list: ListedIds = readListedIds()): Promise<HomeView> {
+export async function getHomeView(nowMs: number = Date.now(), given?: ListedIds): Promise<HomeView> {
+  const list = given ?? await readListedIds();
   if (!list.ok || list.ids.length === 0) throw new ListedIdsUnavailable();
   const view = buildHome(await readHomeSources(nowMs), maskOf(list.ids));
   // The one boundary of every page: whatever a later field brings, each string of the answer passes here.
   return maskSnapshot(view, list).value;
 }
 
-/** One store for the process, on globalThis: Next can evaluate this module more than once, as src/db/index.ts says. */
-const holder = globalThis as typeof globalThis & { __agenticOsHomeStore?: HomeStore };
+/** While nobody asks, Home is read again this often. So the last reading is young enough to answer (home-store.ts takes one of up to 10 minutes). */
+const READ_AGAIN_MS = 3 * 60_000;
 
-/** The answer of Home for the route and for the page, 3 seconds old at most (home-store.ts). It throws as getHomeView does. */
-export function readHome(): Promise<HomeAnswer> {
+/** One store and one timer for the process, on globalThis: Next can evaluate this module more than once, as src/db/index.ts says. */
+const holder = globalThis as typeof globalThis & { __agenticOsHomeStore?: HomeStore; __agenticOsHomeTimer?: NodeJS.Timeout };
+
+/**
+ * The answer of Home for the route and for the page. It is 3 seconds old at most, or it says that it is an old one (home-store.ts). It throws as getHomeView does.
+ * The first call starts the timer. The timer keeps no process alive, and a read of it that fails is no news: the next caller reads for himself.
+ */
+export async function readHome(): Promise<HomeAnswer> {
+  holder.__agenticOsHomeTimer ??= setInterval(() => { readHome().catch(() => undefined); }, READ_AGAIN_MS).unref();
   holder.__agenticOsHomeStore ??= createHomeStore();
-  return holder.__agenticOsHomeStore(readListedIds(), (list) => getHomeView(Date.now(), list));
+  return holder.__agenticOsHomeStore(await readListedIds(), (list) => getHomeView(Date.now(), list));
 }
