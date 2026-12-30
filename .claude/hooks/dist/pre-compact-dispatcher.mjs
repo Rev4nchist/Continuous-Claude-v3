@@ -2457,7 +2457,7 @@ function createdTask(tasks, e, blocks) {
     if (subject !== void 0) tasks.byId.set(id, { subject, status: "pending" });
   }
 }
-function toolUse(b, work, tasks, files) {
+function toolUse(b, work, tasks, files, answer) {
   const name = b.name ?? "";
   const input = b.input ?? {};
   if (/^(Edit|Write|NotebookEdit)$/.test(name)) {
@@ -2468,8 +2468,8 @@ function toolUse(b, work, tasks, files) {
     }
   }
   if (name === "TaskCreate" && typeof input.subject === "string" && b.id) tasks.pending.set(b.id, input.subject);
-  if (name === "TaskUpdate") updateTask(tasks, input);
-  const list = /TodoWrite|update_plan/.test(name) ? input.todos ?? input.items : null;
+  if (name === "TaskUpdate" && answer === "good") updateTask(tasks, input);
+  const list = /TodoWrite|update_plan/.test(name) && answer !== "refused" ? input.todos ?? input.items : null;
   if (!Array.isArray(list)) return;
   const items = list;
   work.done = items.filter((t) => t.status === "completed").map((t) => String(t.content));
@@ -2482,20 +2482,41 @@ function withTasks(work, tasks) {
   work.open = [...open];
   work.done = [...done].filter((s) => !open.has(s));
 }
+function entriesOf(tail) {
+  const entries = [];
+  for (const line of tail.split("\n")) {
+    try {
+      const e = JSON.parse(line);
+      if (!e.isSidechain && !e.message?.model?.startsWith("<") && Array.isArray(e.message?.content)) entries.push(e);
+    } catch {
+    }
+  }
+  return entries;
+}
+var blocksOf = (e) => (e.message?.content).filter(Boolean);
+function answersOf(entries) {
+  const answers = /* @__PURE__ */ new Map();
+  for (const e of entries.filter((x) => x.type === "user")) {
+    for (const b of blocksOf(e)) {
+      if (b.type !== "tool_result" || !b.tool_use_id) continue;
+      answers.set(b.tool_use_id, b.is_error ? "refused" : e.toolUseResult?.success === false ? "failed" : "good");
+    }
+  }
+  return answers;
+}
 function workOf(tail) {
   const work = { last: "", done: [], open: [], files: [] };
   const tasks = { pending: /* @__PURE__ */ new Map(), byId: /* @__PURE__ */ new Map() };
   const files = /* @__PURE__ */ new Set();
-  for (const line of tail.split("\n")) {
+  const entries = entriesOf(tail);
+  const answers = answersOf(entries);
+  for (const e of entries) {
     try {
-      const e = JSON.parse(line);
-      if (e.isSidechain || e.message?.model?.startsWith("<") || !Array.isArray(e.message?.content)) continue;
-      const blocks = e.message.content;
-      if (e.type === "user") createdTask(tasks, e, blocks);
+      if (e.type === "user") createdTask(tasks, e, blocksOf(e));
       if (e.type !== "assistant") continue;
-      for (const b of blocks) {
+      for (const b of blocksOf(e)) {
         if (b.type === "text" && b.text?.trim()) work.last = b.text;
-        if (b.type === "tool_use") toolUse(b, work, tasks, files);
+        if (b.type === "tool_use") toolUse(b, work, tasks, files, answers.get(b.id ?? ""));
       }
     } catch {
     }
@@ -2587,7 +2608,10 @@ function filesOf(cwd, top, edited) {
   const add = (file) => {
     if (!seen.has(key(file))) seen.set(key(file), file);
   };
-  own.forEach(add);
+  own.forEach((file) => {
+    seen.delete(key(file));
+    seen.set(key(file), file);
+  });
   if (seen.size > 40) return [...seen.values()].slice(-40);
   git.files.forEach((f) => add(short(path8.resolve(base, f))));
   return [...seen.values()].slice(0, 40);
