@@ -8,7 +8,7 @@
 //   .github/workflows/gitleaks.yml   the full-history secret scan (the CCv3 workflow, copied)
 //   .gitignore                  the cache folders of the harness
 // What it sets for this machine only (no file of the app holds it):
-//   .git/info/exclude           the folders that the harness writes and the app does not track, so git:clean of the preflight passes
+//   .git/info/exclude           the files and folders that the harness writes and the app does not track, so git:clean of the preflight passes
 //   user.email of the folder    the noreply address of the account (scripts/github/accounts.json), when the folder has none of that form. It is never printed.
 // What it never runs: a GitHub write (the branch rule), `lane.mjs project register`, the land script. It prints each
 // of them with the words "needs Dave's tap". It sets no review bot, no Greptile and no CodeRabbit, and asks nobody to install one (Dave, typed 2026-12-27).
@@ -27,8 +27,8 @@ const SCRIPT_ROOT = path.resolve(HERE, '..', '..');
 /** The files the step writes, in the order the plan lists them. */
 export const FILES = ['review-router.config.json', '.githooks/pre-commit', '.github/workflows/ci.yml', '.github/workflows/gitleaks.yml', '.gitignore'];
 export const IGNORE_LINES = ['.claude/cache/', '.claudedocs/'];
-/** What the harness writes into an app folder. The lines go into the exclude file of git, which stays on this machine. */
-export const EXCLUDE_LINES = ['.claude/', '.tldr/', '.tldrignore', 'thoughts/'];
+/** What the harness and its sessions write into an app folder. The lines go into the exclude file of git, which stays on this machine. */
+export const EXCLUDE_LINES = ['CLAUDE.local.md', '.claude/', '.tldr/', '.tldrignore', 'thoughts/'];
 const NOREPLY = /^[^@\s]+@users\.noreply\.github\.com$/i;
 const CHECKOUT = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1';
 

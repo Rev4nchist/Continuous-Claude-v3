@@ -491,7 +491,7 @@ test('FI-N1: every file --apply writes holds neutral text: no CCv3 path, card id
 // ---- No step by hand after the init: the exclude lines of this machine and the git address of the folder ----
 // Ways it can fail: the preflight counts a harness file as uncommitted; a second run doubles a line; own lines of the file are lost; a linked worktree gets
 // its own file that git never reads; a line hides new files of an app that tracks that path; an address is printed; a noreply address of the folder is replaced.
-const HARNESS_FILES = ['.claude/settings.local.json', '.tldr/cache/graph.json', '.tldrignore', 'thoughts/shared/note.md'];
+const HARNESS_FILES = ['CLAUDE.local.md', '.claude/settings.local.json', '.tldr/cache/graph.json', '.tldrignore', 'thoughts/shared/note.md'];
 const putHarnessFiles = (dir) => HARNESS_FILES.forEach((f) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), 'x\n'); });
 const cleanRow = (dir) => checkGit(makeGit(dir), 'main').find((r) => r.step === 'git:clean');
 const commitAll = (dir) => { git(dir, 'add', '-A'); git(dir, '-c', `core.hooksPath=${path.join(tmp, 'no-hooks')}`, 'commit', '-q', '-m', 'work'); };
@@ -505,7 +505,7 @@ test('FI-H1: the harness files of a fresh app folder fail git:clean of the prefl
   const dir = scratchRepo();
   putHarnessFiles(dir);
   assert.equal(cleanRow(dir).status, 'FAIL', 'the control: without the init the check fails');
-  for (const f of ['.claude', '.tldr', '.tldrignore', 'thoughts']) fs.rmSync(path.join(dir, f), { recursive: true });
+  for (const f of new Set(HARNESS_FILES.map((h) => h.split('/')[0]))) fs.rmSync(path.join(dir, f), { recursive: true });
   assert.equal(cli(['--repo', dir, '--name', 'rev4nchist/h', '--apply']).status, 0);
   commitAll(dir);
   putHarnessFiles(dir);
@@ -522,7 +522,7 @@ test('FI-H2: a second run doubles no line, and own lines of the exclude file sta
     assert.equal(cli(['--repo', dir, '--apply']).status, 0);
     const once = readOr(excludeFile(dir));
     assert.ok(once.startsWith(own), 'the own text stays as it was');
-    for (const l of ['secret-notes/', '.claude/', '.tldr/', '.tldrignore', 'thoughts/']) assert.equal(excludeLines(dir).filter((x) => x === l).length, 1, l);
+    for (const l of ['secret-notes/', 'CLAUDE.local.md', '.claude/', '.tldr/', '.tldrignore', 'thoughts/']) assert.equal(excludeLines(dir).filter((x) => x === l).length, 1, l);
     assert.match(cli(['--repo', dir, '--apply']).stdout, /info\/exclude.*unchanged/);
     assert.equal(readOr(excludeFile(dir)), once);
   }
