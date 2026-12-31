@@ -815,6 +815,42 @@ const onLateAnswer = async ($: EngineInterface, sessionId: string, askedAt: numb
 /** A Yes on a question that is no longer open: Dave tapped, so he hears why nothing starts. */
 const QUESTION_CLOSED = 'Ctx cycle not started: that question was already closed (no answer in 10 minutes, a compact or a reload). It comes again when it is due.'
 
+type AskedQuestion = { sessionId: string; loadToken: string; askedAt: number; pct: number; level: number }
+
+/**
+ * What the answer does to the record. An answer in words (Not now) must not get lost to a write at the same moment, as at the end of the 10 minutes: it reads
+ * and tries again, and then finds either its own question or the state after it (onLateAnswer).
+ */
+const settleAnswer = async ($: EngineInterface, asked: AskedQuestion, answer: unknown, threw: boolean, tries = 0): Promise<void> => {
+  const { sessionId, loadToken, askedAt, pct, level } = asked
+  const now = await $.clock.now()
+  const at = await load($, sessionId)
+  // A late answer to a question that timed out must not move the record of a newer one: askedAt names this question.
+  if (at.rec === null || at.rec.phase !== 'asking' || at.rec.loadToken !== loadToken || at.rec.askedAt !== askedAt) {
+    if (at.rec?.loadToken === loadToken && at.rec.askedAt === askedAt) await onLateAnswer($, sessionId, askedAt, answer)
+    if (answer === YES && (at.rec?.askedAt !== askedAt || at.rec.phase === 'idle')) await tellDave($, QUESTION_CLOSED)
+    return
+  }
+  if (answer !== YES) {
+    // The level stays raised. An answer in words (Not now) ends it there. A dismissal, or a question that could not be drawn, is no answer: it may come again once
+    // Dave types, because a session that stays silent over 60 percent runs full.
+    const isAnswer = typeof answer === 'string' && answer !== ''
+    if ((await save($, isAnswer ? { ...at.rec, phase: 'idle', phaseAt: now, prevLevel: undefined } : afterNoAnswer(at.rec, now), at.version)) !== null) {
+      await logOutcome($, sessionId, threw ? 'throw' : answer === NOT_NOW ? 'not-now' : 'no-answer', level, pct, now)
+    } else if (isAnswer && tries < 3) {
+      await settleAnswer($, asked, answer, threw, tries + 1)
+    }
+    return
+  }
+  await logOutcome($, sessionId, 'yes', level, pct, now)
+  const moved = await save($, beginCycle(at.rec, now, false), at.version)
+  if (moved === null) {
+    await tellDave($, QUESTION_CLOSED)
+    return
+  }
+  await sendHandoff($, sessionId, loadToken, now, false)
+}
+
 /** The question, drawn outside any hook. Only the exact label starts the cycle. */
 const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, askedAt: number, pct: number, tokens: number, window: number, level: number): Promise<void> => {
   let answer: unknown = null
@@ -840,30 +876,7 @@ const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, 
     openAsks = Math.max(0, openAsks - 1)
   }
   if (answer === NOT_NOW) personCame = () => onLateAnswer($, sessionId, askedAt, answer)
-  const now = await $.clock.now()
-  const at = await load($, sessionId)
-  // A late answer to a question that timed out must not move the record of a newer one: askedAt names this question.
-  if (at.rec === null || at.rec.phase !== 'asking' || at.rec.loadToken !== loadToken || at.rec.askedAt !== askedAt) {
-    if (at.rec?.loadToken === loadToken && at.rec.askedAt === askedAt) await onLateAnswer($, sessionId, askedAt, answer)
-    if (answer === YES && (at.rec?.askedAt !== askedAt || at.rec.phase === 'idle')) await tellDave($, QUESTION_CLOSED)
-    return
-  }
-  if (answer !== YES) {
-    // The level stays raised. An answer in words (Not now) ends it there. A dismissal, or a question that could not be drawn, is no answer: it may come again once
-    // Dave types, because a session that stays silent over 60 percent runs full.
-    const isAnswer = typeof answer === 'string' && answer !== ''
-    if ((await save($, isAnswer ? { ...at.rec, phase: 'idle', phaseAt: now, prevLevel: undefined } : afterNoAnswer(at.rec, now), at.version)) !== null) {
-      await logOutcome($, sessionId, threw ? 'throw' : answer === NOT_NOW ? 'not-now' : 'no-answer', level, pct, now)
-    }
-    return
-  }
-  await logOutcome($, sessionId, 'yes', level, pct, now)
-  const moved = await save($, beginCycle(at.rec, now, false), at.version)
-  if (moved === null) {
-    await tellDave($, QUESTION_CLOSED)
-    return
-  }
-  await sendHandoff($, sessionId, loadToken, now, false)
+  await settleAnswer($, { sessionId, loadToken, askedAt, pct, level }, answer, threw)
 }
 
 /** The cycle is recorded as begun: its deadline, then the one handoff text. */
@@ -1136,7 +1149,7 @@ export const ctxCycle = (on: On) => {
     }
   }).catch(($, e, next) => {
     // A fault before the engine's own step: the mod's /compact has no claim then, so it compacts nothing. Every other compact runs.
-    if (!next.called && e.trigger === 'manual' && readOwnCompact((e as { instructions?: string }).instructions) !== null) return { skip: CYCLE_OVER }
+    if (!next.called && e.trigger === 'manual' && (e as { agentId?: unknown }).agentId === undefined && readOwnCompact((e as { instructions?: string }).instructions) !== null) return { skip: CYCLE_OVER }
     return next(e)
   })
 
