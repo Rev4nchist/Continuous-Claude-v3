@@ -562,9 +562,44 @@ const pollReady = async ($: EngineInterface, sessionId: string, loadToken: strin
 
 type CompactResult = { skip?: string; error?: string }
 
-/** What the session.compact event said while the mod's own /compact ran. `seen` stays null when no compaction happened. */
-type CommandWatch = { open: boolean; seen: CompactResult | null }
-const commandWatch: CommandWatch = { open: false, seen: null }
+/**
+ * What the session.compact event said while the mod's own /compact ran. `seen` stays null when no compaction happened. `of` names the record (its phaseAt),
+ * `beside` says that a question of ours was open when it was sent. `waits` is true from the refusal of the direct call until the /compact begins: until then
+ * nothing is compacted, and Dave can stop an automatic cycle.
+ */
+type CommandWatch = { open: boolean; seen: CompactResult | null; of: number; beside: boolean; waits: boolean }
+const commandWatch: CommandWatch = { open: false, seen: null, of: 0, beside: false, waits: false }
+
+/** What Dave did after the record said compacting and before the direct call was refused. It counts once the refusal shows that nothing is compacted. */
+let heardEarly: (() => Promise<void>) | null = null
+const hearLater = (rec: CycleRecord, again: () => Promise<void>): void => {
+  if (rec.auto === true && rec.phase === 'compacting' && !commandWatch.waits) heardEarly = again
+}
+
+/** A tap closes the question, and the engine lets the /compact begin at that same moment: the answer gets this long to reach the record. */
+const ANSWER_GRACE_MS = 500
+const CYCLE_OVER = 'the context cycle of this window has stopped, so its compact does not run'
+
+/**
+ * The mod's own /compact is about to begin, up to a minute after it was sent. True when the cycle that sent it still stands. Writing the unchanged record is the
+ * claim: a stop at the same moment loses the compare-and-set, or this one does. A record that cannot be read or claimed compacts nothing.
+ */
+const claimCompact = async ($: EngineInterface): Promise<boolean> => {
+  try {
+    if (commandWatch.beside) await $.clock.sleep(ANSWER_GRACE_MS)
+    const sessionId = await $.session.id()
+    for (let tries = 0; tries < 3; tries++) {
+      const at = await load($, sessionId)
+      if (at.rec === null || at.rec.phase !== 'compacting' || at.rec.phaseAt !== commandWatch.of) return false
+      if ((await save($, at.rec, at.version)) === null) continue
+      commandWatch.waits = false
+      return true
+    }
+  } catch {
+    // Not known is no: the conversation stays as it is.
+  }
+  return false
+}
 
 /** How many compacts from outside (typed, or by the engine) run now. The poll compacts nothing meanwhile. */
 let outsideRunning = 0
@@ -577,8 +612,10 @@ let unmarkedCompact = false
  * The app's entrypoint mark picks this route, not the roster: a real desktop session can answer surfaces() = [] (probe 12-22).
  * command.run answers only { text }, so the session.compact hook below is the proof that a compaction happened, or was skipped.
  */
-const compactByCommand = async ($: EngineInterface): Promise<CompactResult> => {
+const compactByCommand = async ($: EngineInterface, of: number): Promise<CompactResult> => {
   commandWatch.seen = null
+  commandWatch.of = of
+  commandWatch.beside = openAsks > 0
   commandWatch.open = true
   try {
     await ($ as unknown as { command: { run: (a: { command: string }) => Promise<unknown> } }).command.run({ command: 'compact' })
@@ -620,6 +657,8 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
     return
   }
   armDeadline($, sessionId, loadToken, 'compacting', now, now)
+  commandWatch.waits = false
+  heardEarly = null
   // This call still owns the cycle only while the record is the one it saved: a deadline or another copy moves it.
   const stillOurs = (r: CycleRecord | null): r is CycleRecord => r !== null && r.phase === 'compacting' && r.loadToken === loadToken && r.phaseAt === now
   let result: CompactResult = {}
@@ -630,6 +669,8 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
     result = { error: compactReason(err) }
   }
   if (result.error !== undefined) {
+    commandWatch.waits = true
+    await (heardEarly as (() => Promise<void>) | null)?.()
     // Both are read before the line is written, so a live refusal shows what the session said. A value that cannot be read is left out.
     const facts: OutcomeFacts = {}
     try {
@@ -660,7 +701,7 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
       if (!stillOurs(latest)) return
       // A compact from outside ran, or runs now: a /compact here would be a second one.
       if (latest.compactedOutside === true || outsideRunning > 0) byCommand = false
-      else result = await compactByCommand($)
+      else result = await compactByCommand($, now)
     }
   }
   const after = await load($, sessionId)
@@ -748,10 +789,12 @@ const onLateAnswer = async ($: EngineInterface, sessionId: string, askedAt: numb
     const at = await load($, sessionId)
     if (at.rec === null || at.rec.askedAt !== askedAt) return
     const now = await $.clock.now()
-    const next = answer === NOT_NOW ? afterLateNotNow(at.rec, now) : answer === YES && at.rec.phase === 'idle' && at.rec.unanswered !== undefined ? afterDaveTyped(at.rec, now) : null
+    const waits = commandWatch.waits
+    if (answer === NOT_NOW) hearLater(at.rec, () => onLateAnswer($, sessionId, askedAt, answer))
+    const next = answer === NOT_NOW ? afterLateNotNow(at.rec, now, waits) : answer === YES && at.rec.phase === 'idle' && at.rec.unanswered !== undefined ? afterDaveTyped(at.rec, now) : null
     if (next === null) return
     if ((await save($, next, at.version)) === null) continue
-    if (canStopAuto(at.rec)) await tellStopped($, 'you tapped Not now')
+    if (canStopAuto(at.rec, waits)) await tellStopped($, 'you tapped Not now')
     return
   }
 }
@@ -823,7 +866,7 @@ const sendHandoff = async ($: EngineInterface, sessionId: string, loadToken: str
 /** How often a window that still works is looked at. Each look at a free window starts the guard once, so this is no 2 second poll. */
 const AUTO_POLL_MS = 60_000
 
-const AUTO_LINE = 'No answer to the context question for 10 minutes: this window writes its handoff, compacts and goes on by itself. Your prompt stops it.'
+const AUTO_LINE = 'No answer to the context question for 10 minutes: this window writes its handoff, compacts and goes on by itself. Until the compact starts, your prompt stops it.'
 
 /** Look again later. A look that throws (a read can fail once) looks again too. */
 const lookLater = ($: EngineInterface, sessionId: string, loadToken: string): void => {
@@ -952,10 +995,14 @@ const onDavePrompt = async ($: EngineInterface): Promise<void> => {
   const sessionId = await $.session.id()
   for (let tries = 0; tries < 3; tries++) {
     const at = await load($, sessionId)
-    const next = at.rec === null ? null : afterDaveTyped(at.rec, await $.clock.now())
-    if (at.rec === null || next === null) return
+    if (at.rec === null) return
+    const now = await $.clock.now()
+    const waits = commandWatch.waits
+    hearLater(at.rec, () => onDavePrompt($))
+    const next = afterDaveTyped(at.rec, now, waits)
+    if (next === null) return
     if ((await save($, next, at.version)) === null) continue
-    if (canStopAuto(at.rec)) await tellStopped($, 'you typed, so the question comes again')
+    if (canStopAuto(at.rec, waits)) await tellStopped($, 'you typed, so the question comes again')
     return
   }
 }
@@ -999,6 +1046,8 @@ export const ctxCycle = (on: On) => {
   outsideRunning = 0
   unmarkedCompact = false
   openAsks = 0
+  commandWatch.waits = false
+  heardEarly = null
   version = undefined
   // Booted once per start: the recovery moves asking to idle and compacting to failed, so a second run on a reconnect attach would break a live cycle.
   const copy: CopyState = { interactive: false, booted: false }
@@ -1039,11 +1088,16 @@ export const ctxCycle = (on: On) => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
-  // The proof for compactByCommand, and what a compact does to the record (onCompacted). It never changes the result. `precompute` is left out: it
+  // The proof for compactByCommand, and what a compact does to the record (onCompacted). It never changes the result, and refuses one compact only: the mod's own
+  // /compact, when the cycle that sent it has stopped while it waited (claimCompact). `precompute` is left out: it
   // installs nothing. The direct call of this mod raises trigger plugin: it marks nothing, and runCompact tells it.
   on('session.compact', { trigger: ['manual', 'auto', 'plugin'] }, async ($, e, next) => {
     const isSubagent = (e as { agentId?: unknown }).agentId !== undefined
     const byCommand = commandWatch.open && e.trigger === 'manual'
+    if (byCommand && !isSubagent && !(await claimCompact($))) {
+      commandWatch.seen = { skip: CYCLE_OVER }
+      return { skip: CYCLE_OVER }
+    }
     // From outside: typed, or the engine's own. The mod's compact is trigger plugin, or its /compact command.
     const outside = !isSubagent && !byCommand && e.trigger !== 'plugin'
     if (outside) outsideRunning += 1

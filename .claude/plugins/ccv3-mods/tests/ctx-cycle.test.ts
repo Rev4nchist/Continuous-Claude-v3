@@ -2895,6 +2895,8 @@ describe('ctx-cycle a question with no answer (engine)', () => {
     goodFile(w)
     await turn($, { turnId: 'h1' })
     await pollOnce(w)
+    // Beside an open question a late answer gets half a second before the compact begins.
+    await later(w, 1000)
     expect(w.seen.events).toEqual(['compact', 'command:compact', 'compact:manual', 'resume'])
   })
 
