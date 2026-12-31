@@ -364,3 +364,15 @@ describe('run 2: levels, migration, failed, deferral', () => {
     expect(model.deferStep(cleared, 'x', 4).rec).toMatchObject({ deferCount: 1 })
   })
 })
+
+describe('the mark of the own /compact', () => {
+  test('MK1 the own mark is read, and the words that another hook adds after it stay', () => {
+    const mark = model.ownCompactMark(1_798_738_534_511)
+    expect(model.readOwnCompact(mark)).toEqual({ of: 1_798_738_534_511, rest: undefined })
+    expect(model.readOwnCompact(`${mark}\n\nkeep the lane`)).toEqual({ of: 1_798_738_534_511, rest: 'keep the lane' })
+  })
+
+  test('MK2 what a person types after /compact is no mark, also when it looks like one', () => {
+    for (const words of [undefined, '', 'keep the lane', 'context cycle', 'context cycle 123', 'context cycle 2 notes', 'context cycle 17987385345119', 'the context cycle 1798738534511']) expect(model.readOwnCompact(words)).toBeNull()
+  })
+})
