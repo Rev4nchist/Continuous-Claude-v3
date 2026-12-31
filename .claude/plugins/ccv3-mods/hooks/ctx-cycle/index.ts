@@ -58,6 +58,8 @@ import {
 const YES = 'Yes, run the cycle (Recommended)'
 const CONSENT = 'Dave tapped "Yes, run the cycle" on the Ctx handoff question'
 const NOT_NOW = 'Not now'
+/** An answer in words that is not the Yes: the tap on Not now, or his own words typed under Other. Both are a no to this level. */
+const isNo = (answer: unknown): boolean => typeof answer === 'string' && answer !== '' && answer !== YES
 const HEADER = 'Ctx handoff'
 
 const keyOf = (sessionId: string): string => `ctx-cycle:${sessionId}`
@@ -804,10 +806,10 @@ const onLateAnswer = async ($: EngineInterface, sessionId: string, askedAt: numb
     const at = await load($, sessionId)
     if (at.rec === null || at.rec.askedAt !== askedAt) return
     const now = await $.clock.now()
-    const next = answer === NOT_NOW ? afterLateNotNow(at.rec, now) : answer === YES && at.rec.phase === 'idle' && at.rec.unanswered !== undefined ? afterDaveTyped(at.rec, now) : null
+    const next = isNo(answer) ? afterLateNotNow(at.rec, now) : answer === YES && at.rec.phase === 'idle' && at.rec.unanswered !== undefined ? afterDaveTyped(at.rec, now) : null
     if (next === null) return
     if ((await save($, next, at.version)) === null) continue
-    if (canStopAuto(at.rec)) await tellStopped($, 'you tapped Not now')
+    if (canStopAuto(at.rec)) await tellStopped($, answer === NOT_NOW ? 'you tapped Not now' : 'you answered the question')
     return
   }
 }
@@ -834,7 +836,7 @@ const settleAnswer = async ($: EngineInterface, asked: AskedQuestion, answer: un
   if (answer !== YES) {
     // The level stays raised. An answer in words (Not now) ends it there. A dismissal, or a question that could not be drawn, is no answer: it may come again once
     // Dave types, because a session that stays silent over 60 percent runs full.
-    const isAnswer = typeof answer === 'string' && answer !== ''
+    const isAnswer = isNo(answer)
     if ((await save($, isAnswer ? { ...at.rec, phase: 'idle', phaseAt: now, prevLevel: undefined } : afterNoAnswer(at.rec, now), at.version)) !== null) {
       await logOutcome($, sessionId, threw ? 'throw' : answer === NOT_NOW ? 'not-now' : 'no-answer', level, pct, now)
     } else if (isAnswer && tries < 3) {
@@ -875,7 +877,7 @@ const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, 
     // A second register call resets the count while a question is open: it never goes under zero.
     openAsks = Math.max(0, openAsks - 1)
   }
-  if (answer === NOT_NOW) personCame = () => onLateAnswer($, sessionId, askedAt, answer)
+  if (isNo(answer)) personCame = () => onLateAnswer($, sessionId, askedAt, answer)
   await settleAnswer($, { sessionId, loadToken, askedAt, pct, level }, answer, threw)
 }
 
