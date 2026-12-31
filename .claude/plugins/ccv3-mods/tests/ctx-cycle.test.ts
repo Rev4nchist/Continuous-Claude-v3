@@ -2964,6 +2964,17 @@ describe('ctx-cycle a question with no answer (engine)', () => {
     expect(phaseOf(w)).toBe('idle')
   })
 
+  test('AU6f another write at the moment of Not now, as at the end of the 10 minutes: the answer still counts, and nothing starts', async ($, on) => {
+    const { o, w } = await open($, on, { answer: 'late', lateAnswer: 'Not now' })
+    o.raceOnce = true
+    w.host.answer?.()
+    await settle(w)
+    expect(phaseOf(w)).toBe('idle')
+    await later(w, TEN)
+    await later(w, 5 * MIN)
+    expect(handoffs(w)).toEqual([])
+  })
+
   test('AU6b a late Not now while the window still works: nothing starts when it is idle again', async ($, on) => {
     const { w } = await open($, on, { answer: 'late', lateAnswer: 'Not now' })
     w.live.status = 'busy'
