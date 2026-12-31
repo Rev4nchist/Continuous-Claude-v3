@@ -1,9 +1,9 @@
 # Report Runs registry — the `report-run.json` contract
 
-This directory is the **spine** that records every reporting-pipeline run (VP
-Weekly, FourthOS Sponsor, Team Dashboard, System Health, Project Portfolio,
-Self-Improvement) as a row in one Notion database, so the history of *what ran,
-when, and whether it landed* is queryable in one place.
+This directory is the **spine** that records every reporting-pipeline run (Team
+Dashboard, System Health, Self-Improvement, Weekend Plan and the retired types)
+as a row in one Notion database, so the history of *what ran, when, and whether
+it landed* is queryable in one place.
 
 - **Canonical IDs:** `report-runs.ids.json` (Notion DB / data-source / hub ids,
   the enums, and this contract). Loaded by `config.mjs`.
@@ -35,7 +35,7 @@ fail, so a new field is forward-compatible while pipelines catch up).
 | Key           | Req? | Type   | Notes |
 |---------------|------|--------|-------|
 | `runId`       | yes  | string | Idempotency key. `` `<type>|<period>|<ISO-timestamp>` ``. The ISO-timestamp component **is** `runDate`. `make-run.mjs` computes this — pipelines should not hand-build it. |
-| `type`        | yes  | enum   | One of `REPORT_TYPES`: `VP Weekly`, `FourthOS Sponsor`, `Team Dashboard`, `System Health`, `Project Portfolio`, `Self-Improvement`. |
+| `type`        | yes  | enum   | One of `REPORT_TYPES`: the values of `reportTypes` in `report-runs.ids.json`, for example `Team Dashboard` or `System Health`. A retired type stays valid. |
 | `period`      | yes  | string | Grouping label, **not** unique. Weekly reports use ISO week (`2026-W27`); daily reports use an ISO date (`2026-07-05`). |
 | `runDate`     | yes  | string | ISO timestamp of the run. Defaults to now when omitted at build time. Also the `runId` timestamp component. |
 | `status`      | yes  | enum   | One of `STATUSES`: `OK`, `Warn`, `Failed`, `Skipped`. |

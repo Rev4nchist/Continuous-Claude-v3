@@ -26,6 +26,9 @@ export const REPORT_RUNS_DB_ID = ids.reportRunsDatabaseId;
 export const REPORT_RUNS_DS_ID = ids.reportRunsDataSourceId;
 export const REPORTS_HUB_PAGE_ID = ids.reportsHubPageId;
 
+// The report type that each section of the deck site feeds (backfill.mjs).
+export const TYPE_BY_DECK_SECTION = ids.typeByDeckSection;
+
 // The 6 report child pages (one per report type) and the 7 linked views.
 export const REPORT_CHILD_PAGES = ids.childPages;
 export const REPORT_RUNS_VIEWS = ids.reportRunsViews;
@@ -106,14 +109,10 @@ export const HTTP_URL_RE = /^https?:\/\//i;
 // themselves, 2026-07-17). Cheap-by-design: no filesystem walk, no per-run file
 // discovery. Update this map if a wrapper's log location ever moves.
 export const LOG_HINT_BY_TYPE = {
-  // Retired 2026-07-25; kept so a lookup for a historical VP Weekly row still resolves.
-  'VP Weekly': 'ai-report-card/logs/scheduled-run.log (out-of-repo)',
-  // Retired 2026-12-22; kept for the same reason.
-  'FourthOS Sponsor': '~/.claude/logs/fourthos-weekly/',
+  // Retired types keep a hint (retiredTypeDetail in report-runs.ids.json), so a lookup for a historical row still resolves.
+  ...Object.fromEntries(RETIRED_REPORT_TYPES.map((t) => [t, ids.retiredTypeDetail[t].logHint])),
   'System Health': '~/.claude/logs/health-check/',
   'Team Dashboard': '.claude/logs/dashboard-sync/',
-  // Retired 2026-12-22.
-  'Project Portfolio': '.claude/logs/project-cards/',
   'Self-Improvement': '.claude/logs/self-improvement/',
   // Same chain as System Health (weekend-plan.mjs runs inside scheduled-health-check.bat).
   'Weekend Plan': '~/.claude/logs/health-check/',

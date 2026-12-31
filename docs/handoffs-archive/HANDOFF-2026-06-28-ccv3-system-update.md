@@ -49,7 +49,7 @@ Emit invariant held **4/4** throughout. QW-06's headline live proof: the hook no
 1. **Finish Wave 1** (in order):
    - **QW-04** (task #8) — the matcher flip `'Agent'`→`'Task'` across all **3 settings surfaces** (repo + active + `settings.json.template`) for the 12-hook safety+verification chain. **Within QW-04: flip guard/verify hooks FIRST, verify each actually fires, inject hooks LAST; apply atomically to all 3 surfaces.** Gated on QW-01 (✅ shipped). Revives 12 dead hooks.
    - **QW-10 + safe deletions** (task #9) — DEL-01/03/06/07/08, each gated on a passing `git grep <basename>` static-ref check. Fix `D4b-06` (facade `PROJECT_DIR` fallback) with DEL-01.
-   - **D7b-02/07 + D8c-06** (task #10) — real-skill content fixes (railway-cli/neonctl shape, iq360 desc, search-router SKILL.md).
+   - **D7b-02/07 + D8c-06** (task #10) — real-skill content fixes (railway-cli/neonctl shape, event-audit desc, search-router SKILL.md).
 2. **Then Tier 2** — each arc its own plan + premortem. **Do `ST-02` first** (task #11) — it's the prerequisite for ST-01, SG-04, AND the new MS arc (the multi-session foundation).
 
 ## Per-fix protocol (unchanged)

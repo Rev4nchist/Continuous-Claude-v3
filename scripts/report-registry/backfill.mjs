@@ -1,7 +1,7 @@
 // backfill.mjs — seed the Report Runs registry from EXISTING history (Phase 4, T4.1).
 //
 // Reads the real historical artifacts already on disk (VP Weekly archives,
-// FourthOS Sponsor decks, Self-Improvement proposal index, System Health reports)
+// sponsor decks, Self-Improvement proposal index, System Health reports)
 // and UPSERTS one registry row per past run. These rows are REAL, PERMANENT
 // history — they stay.
 //
@@ -26,7 +26,10 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { upsertReportRun, validateRun } from './upsert.mjs';
-import { ROOT, SOURCE_BY_TYPE } from './config.mjs';
+import { ROOT, SOURCE_BY_TYPE, TYPE_BY_DECK_SECTION } from './config.mjs';
+
+const SPONSOR_SECTION = 'sponsor-updates';
+const SPONSOR_TYPE = TYPE_BY_DECK_SECTION[SPONSOR_SECTION];
 
 // Repo root = two levels up from scripts/report-registry.
 export const REPO_ROOT = join(ROOT, '..', '..');
@@ -113,17 +116,17 @@ export function vpRunsFromDirs(dirNames) {
   return runs;
 }
 
-// FourthOS Sponsor: one run per deck in the sponsor-updates section. runDate =
+// Sponsor report (retired 2026-12-22): one run per deck in the sponsor-updates section. runDate =
 // deck.date; artifactUrl = the deck deep link (href resolved against site.url);
 // stable marker = deck.id.
 export function sponsorRunsFromDecks(decks) {
-  const type = 'FourthOS Sponsor';
+  const type = SPONSOR_TYPE;
   const source = SOURCE_BY_TYPE[type];
   const siteUrl = decks?.site?.url || '';
   const list = Array.isArray(decks?.decks) ? decks.decks : [];
   const runs = [];
   for (const deck of list) {
-    if (deck.section !== 'sponsor-updates') continue;
+    if (deck.section !== SPONSOR_SECTION) continue;
     if (!deck.date) continue;
     const period = normalizePeriod(deck.date);
     const href = String(deck.href || '').replace(/^\.\//, '');
@@ -137,7 +140,7 @@ export function sponsorRunsFromDecks(decks) {
       runDate: period,
       status: 'OK',
       source,
-      summary: deck.title || deck.description || `FourthOS Sponsor ${period}`,
+      summary: deck.title || deck.description || `${type} ${period}`,
     };
     if (artifactUrl) run.artifactUrl = artifactUrl;
     runs.push(run);
@@ -214,7 +217,7 @@ function safe(label, fn) {
 
 
 export function loadSponsorRuns(file = SOURCES.decksJson) {
-  return safe('FourthOS Sponsor', () => {
+  return safe(SPONSOR_TYPE, () => {
     if (!existsSync(file)) return [];
     return sponsorRunsFromDecks(JSON.parse(readFileSync(file, 'utf8')));
   });
@@ -264,7 +267,7 @@ export function loadVpRuns(dir = SOURCES.vpArchiveDir) {
 // reviving the type is a one-line change here.
 export function collectAllRuns() {
   return {
-    'FourthOS Sponsor': loadSponsorRuns(),
+    [SPONSOR_TYPE]: loadSponsorRuns(),
     'Self-Improvement': loadSelfImprovementRuns(),
     'System Health': loadHealthRuns(),
   };

@@ -5,7 +5,7 @@
 
 .WHY
   The credential-routing fix rewrites work URLs with a literal prefix
-  (url."https://david-hayes44@github.com/fourth/".insteadOf). A literal prefix
+  (url."https://<work user>@github.com/<work org>/".insteadOf). A literal prefix
   silently misses ssh remotes, git@ forms and case variants -- and a miss is not
   visible until a push fails or, worse, succeeds as the wrong account. So
   enumerate first and prove coverage rather than assuming it.

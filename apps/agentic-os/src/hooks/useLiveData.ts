@@ -237,12 +237,14 @@ export function useLiveData<T>({
     return () => clearInterval(tick);
   }, [lastSuccessAt]);
 
+  const refresh = useCallback(() => void fetchOnce(), [fetchOnce]);
+
   return {
     data,
     status: hidden ? 'paused' : fetchStatus,
     error,
     ageMs: lastSuccessAt === null || now === null ? null : now - lastSuccessAt,
     consecutiveFailures,
-    refresh: () => void fetchOnce(),
+    refresh,
   };
 }

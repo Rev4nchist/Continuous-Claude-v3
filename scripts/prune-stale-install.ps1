@@ -15,7 +15,6 @@
 # settings shim pre-check passed. Otherwise the script prints
 # `backup: none (<reason>)` and creates nothing.
 # The script prints the count of existing .claude.bak-* siblings.
-# skills\fourth-* is left in place (CCV3-4).
 # skills\synced\<id>\ is the Claude app's skill sync, not the installer.
 # A leftover-shaped file there is reported as managed-sync. It is not
 # deleted and it does not fail the run.
@@ -213,7 +212,6 @@ foreach ($dir in $scanRoots) {
       if ($matchesLeft) { $managedSync += $tail.TrimStart('/') }
       continue
     }
-    if ($tail -match '/skills/fourth-') { continue }
     if ($matchesLeft) {
       $left += $item
     }

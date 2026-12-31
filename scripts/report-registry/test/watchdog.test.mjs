@@ -8,6 +8,7 @@ import {
   buildMissRun, evaluateEntry, runWatchdog, SCHEDULE, maxAgeForType, MAX_AGE_HOURS_WEEKLY,
 } from '../watchdog.mjs';
 import { DEFAULT_MAX_AGE_HOURS } from '../check-drift.mjs';
+import { RETIRED_REPORT_TYPES } from '../config.mjs';
 
 const DS = 'c7d2d9e3-d388-4640-a66e-88f7dd50f854';
 
@@ -274,12 +275,11 @@ test('evaluateEntry: query error is caught and reported, not thrown', () => {
 test('maxAgeForType: weekly -> MAX_AGE_HOURS_WEEKLY (192), daily -> DEFAULT (48)', () => {
   assert.equal(maxAgeForType('System Health'), MAX_AGE_HOURS_WEEKLY);
   assert.equal(MAX_AGE_HOURS_WEEKLY, 192);
-  assert.equal(maxAgeForType('FourthOS Sponsor'), DEFAULT_MAX_AGE_HOURS);
   // RETIRED types have no SCHEDULE entry, so they hit the documented unknown-type
   // guard and get the DAILY default rather than undefined. Asserted explicitly so
   // the retirement's knock-on effect is pinned, not discovered later.
-  assert.equal(maxAgeForType('VP Weekly'), DEFAULT_MAX_AGE_HOURS);
-  assert.equal(maxAgeForType('Project Portfolio'), DEFAULT_MAX_AGE_HOURS);
+  assert.equal(RETIRED_REPORT_TYPES.length, 3);
+  for (const type of RETIRED_REPORT_TYPES) assert.equal(maxAgeForType(type), DEFAULT_MAX_AGE_HOURS, type);
   assert.equal(DEFAULT_MAX_AGE_HOURS, 48);
 });
 

@@ -2,9 +2,10 @@
 
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useLiveData } from '@/hooks/useLiveData';
+import { LIST_NOW_MS, oldReading } from '@/lib/home-old';
 import { findItem, footText, goneText, HOME_MENU, openItemAddress } from '@/lib/home-page';
 import type { HomeAnswer, HomeItem as Item } from '@/lib/home-types';
 import { cn } from '@/lib/utils';
@@ -22,6 +23,9 @@ import { HomeVoice, NoList } from './HomeVoice';
 
 /** After this many failed reads in a row the page says that the app does not answer. One lost read is no news. */
 const FAILED_READS = 2;
+/** While the server reads again, the page asks for the new list after this pause, and not after the 5 seconds of every other list. */
+const ASK_AGAIN_MS = 1000;
+const MINUTE_MS = 60_000;
 
 export type OpenItem = (id: string, from: HTMLElement) => void;
 
@@ -132,7 +136,7 @@ const TopLine = memo(function TopLine() {
 
 const Book = memo(function Book({ view, stopped }: { view: HomeAnswer; stopped: boolean }) {
   const { item, gone, open, close } = useOpenItem(view);
-  const line = gone ? goneText(view.problems, item?.source ?? null) : null;
+  const line = gone ? goneText(view.problems, item?.source ?? null, view.reading_again) : null;
   return (
     <>
       <main className={s.book}>
@@ -149,12 +153,48 @@ const Book = memo(function Book({ view, stopped }: { view: HomeAnswer; stopped: 
   );
 });
 
+/**
+ * The list as the screen may show it. `sinceMs`: the time since `list` came.
+ *
+ * A list that the screen shows already keeps its words up to LIST_NOW_MS, also when the server gives it again with a mark: else the sentence would jump at each
+ * question on a busy computer. After that it gets the words of an old one, also when no answer comes at all (a phone that wakes up, a server that hangs).
+ * The age counts in whole minutes in the new words, so the page is not drawn again each second.
+ */
+function useShownList(list: HomeAnswer | null, sinceMs: number): HomeAnswer | null {
+  const [calm, setCalm] = useState(list);
+  if (list !== calm && list !== null && !list.reading_again) setCalm(list);
+  const ageMs = (list?.age_ms ?? 0) + sinceMs;
+  const oldMs = ageMs > LIST_NOW_MS ? Math.floor(ageMs / MINUTE_MS) * MINUTE_MS : null;
+  return useMemo(() => {
+    if (list === null) return null;
+    if (oldMs === null) return list.reading_again && calm?.read_at === list.read_at ? calm : list;
+    return list.reading_again ? list : oldReading(list, Date.parse(list.read_at) + oldMs, 'unknown');
+  }, [list, calm, oldMs]);
+}
+
 export function HomePage({ initial, failure }: { initial: HomeAnswer | null; failure: string | null }) {
-  const { data: view, consecutiveFailures } = useLiveData<HomeAnswer | null>({ endpoint: '/api/home', initialData: initial });
+  const { data: list, status, ageMs, consecutiveFailures, refresh } = useLiveData<HomeAnswer | null>({ endpoint: '/api/home', initialData: initial });
+  const stopped = consecutiveFailures >= FAILED_READS;
+  // The hook counts from its first answer. When none comes, the list of the server gets old all the same.
+  const [noAnswer, setNoAnswer] = useState(false);
+  const view = useShownList(list, ageMs ?? (noAnswer ? LIST_NOW_MS + 1 : 0));
+  const hidden = status === 'paused';
+
+  useEffect(() => {
+    const late = setTimeout(() => setNoAnswer(true), LIST_NOW_MS);
+    return () => clearTimeout(late);
+  }, []);
+
+  useEffect(() => {
+    if (!list?.reading_again || hidden) return;
+    const soon = setTimeout(refresh, ASK_AGAIN_MS);
+    return () => clearTimeout(soon);
+  }, [list, hidden, refresh]);
+
   return (
     <div className={s.page} data-testid="home-page">
       <TopLine />
-      {view === null ? <NoList reason={failure} /> : <Book view={view} stopped={consecutiveFailures >= FAILED_READS} />}
+      {view === null ? <NoList reason={failure} /> : <Book view={view} stopped={stopped} />}
     </div>
   );
 }

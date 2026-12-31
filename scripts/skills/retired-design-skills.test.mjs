@@ -12,10 +12,12 @@
 //   ON7 a retired report type is scheduled again
 //   ON8 the script stops with a stack trace, or passes, where git gives no file list (a copy with no .git)
 //   ON9 a wrong argument runs the scan, or --key prints a hash that the scan can never find
+//   ON10 a name in a UTF-16 text file is missed, because the file holds zero bytes and counts as binary
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SCHEDULE } from '../report-registry/watchdog.mjs';
 import { ROOT, keyOf, matcher, problemsOf, readList, scanTree } from './old-names.mjs';
@@ -86,6 +88,22 @@ test('ON7 no retired report type is scheduled', () => {
   assert.deepEqual(SCHEDULE.filter((entry) => ids.retiredTypes.includes(entry.type)), []);
 });
 
+// Real files, because the read of the file decides. The byte order mark is the first character of the text.
+const UTF16 = Buffer.from('\ufeffa\nthe Zorbcorp plan', 'utf16le');
+for (const [name, bytes, lines] of [
+  ['UTF-16, low byte first (Out-File of Windows PowerShell)', UTF16, [2]],
+  ['UTF-16, high byte first', Buffer.from(UTF16).swap16(), [2]],
+  ['UTF-16 cut in the middle of a character', Buffer.concat([Buffer.from(UTF16).swap16(), Buffer.from([0])]), [2]],
+  ['a binary file with no mark stays unread', Buffer.from('zorbcorp\0'), undefined],
+]) {
+  test(`ON10 ${name}`, (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'old-names-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    writeFileSync(join(root, 'a.txt'), bytes);
+    assert.deepEqual(scanTree({ root, files: ['a.txt'], list: MADE_UP }).hits.get('a.txt'), lines);
+  });
+}
+
 // The script as a user or a gate starts it. NO_GIT gives the state of a copy with no .git folder: git answers with an error.
 const NO_GIT = { GIT_DIR: join(ROOT, 'no-such-git-folder') };
 const run = (args, env = {}) => spawnSync(process.execPath, [join(ROOT, 'scripts/skills/old-names.mjs'), ...args], { encoding: 'utf8', windowsHide: true, env: { ...process.env, ...env } });
@@ -104,6 +122,7 @@ test('ON8 a git failure is one line and exit 2, never a pass', () => {
 
 for (const [name, args] of [
   ['an unknown argument', ['--fix']],
+  ['--help with a second word', ['--help', 'word']],
   ['--key with an unknown kind', ['--key', 'name', 'zorbcorp']],
   ['--key with no text', ['--key', 'word']],
   ['--key pair with a dash', ['--key', 'pair', 'quill-deck']],

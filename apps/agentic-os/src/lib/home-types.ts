@@ -63,6 +63,8 @@ export type HomeGroup = {
   /** The number of `items`, and null when the state is failed. Never 0 for "not known". */
   count: number | null;
   items: HomeItem[];
+  /** Only in an old list (home-old.ts), where no group is `ok`: this one was read whole at `read_at`. */
+  whole_then?: true;
 };
 
 export type HomeSection = {
@@ -93,8 +95,11 @@ export type HomeView = {
 /**
  * The answer that leaves the server. `masked_since`: since when the present list of protected ids is in use. A new time tells the page that a text which it
  * kept has passed an older mask only. It is a time and nothing else: it says nothing about the list.
+ *
+ * `reading_again`: true when this is the list of `read_at` and not one of now, because the new read is not there yet (home-old.ts). Then no group is `ok`.
+ * `age_ms`: the time from the start of its read to this answer, by the clock of the server. The clock of a phone can be another one.
  */
-export type HomeAnswer = HomeView & { masked_since: string };
+export type HomeAnswer = HomeView & { masked_since: string; reading_again: boolean; age_ms: number };
 
 // ---------------------------------------------------------------- the sources
 

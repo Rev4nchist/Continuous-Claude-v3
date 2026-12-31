@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { ageText, groupRows, groupWord, itemAddress, openItemAddress, sectionAddress } from '../src/lib/home-page';
+import { ageText, goneText, groupRows, groupWord, itemAddress, openItemAddress, sectionAddress } from '../src/lib/home-page';
 import type { HomeGroup, HomeGroupKey, HomeItem, HomeSectionKey } from '../src/lib/home-types';
 import { ago, AT_1631, group as sampleGroup, item, SAMPLES, SHOWN, type SampleName, unread } from './harness/home-samples';
 
@@ -13,6 +13,7 @@ import { ago, AT_1631, group as sampleGroup, item, SAMPLES, SHOWN, type SampleNa
  * Ways the page can be wrong:
  *   1  a row is lost or stands twice, a row that is not due stands in the open, or the number of the line is not the number of its rows
  *   2  a group that was not read, or that was read in part, reads as "none"
+ *   2b an old list says "none", or that an item is gone
  *   3  an age is rounded up, jumps at a wrong border, loses its "at least", or comes from the clock of the computer
  *   4  an address is wrong, or a text that is no number, no handle and no lane becomes a part of an address
  */
@@ -126,6 +127,18 @@ const AGES: [number, string][] = [
   // The clocks of two programs are not equal: a start just after the read is no age below zero.
   [-1, 'just now'],
 ];
+
+test('2b an old list gives its time in place of "none", and calls no item gone', () => {
+  // Breaks when the page takes the empty list of some minutes ago for "nothing waits now".
+  expect(groupWord(group('merge', [], { state: 'part', whole_then: true }), READ_AT, true)).toEqual({ kind: 'part', text: 'read at 20:00' });
+  expect(groupWord(group('merge', [], { state: 'part' }), READ_AT, true), 'a source was missing in the old list too').toEqual({ kind: 'part', text: 'not everything was read, read at 20:00' });
+  expect(groupWord(group('merge', [], { state: 'part' }), READ_AT, false)?.text).toBe('not everything was read');
+  expect(groupWord(unread('merge', null), READ_AT, true)?.text, 'what was not read stays not read').toBe('not checked yet');
+  for (const source of [null, 'Lane marks']) {
+    expect(goneText([], source, true)).toBe('Not in the list now, and not everything was read. It can still wait.');
+    expect(goneText([], source, false)).toBe('This is gone. It was answered or it moved.');
+  }
+});
 
 test('3 an age has the right words at each border, and "at least" when the start is not known', () => {
   // Breaks when an age is rounded up, when a border moves, or when the clock of the computer stands in for the time of the read.

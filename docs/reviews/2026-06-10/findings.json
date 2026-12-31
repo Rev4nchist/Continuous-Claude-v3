@@ -1604,7 +1604,7 @@
       "severity": "S2",
       "leverage": "structural",
       "proposed_class": "simplify",
-      "title": "Fourth presentation skill family carries ~46MB across 3 overlapping skills, including a bit-identical 6.2MB brand PDF in two skills and a redundant 5.6MB zip of the skill inside itself",
+      "title": "Brand deck skill family carries ~46MB across 3 overlapping skills, including a bit-identical 6.2MB brand PDF in two skills and a redundant 5.6MB zip of the skill inside itself",
       "seed_ref": null,
       "verdict_source": "lo-ops"
     },
@@ -1644,7 +1644,7 @@
       "severity": "S3",
       "leverage": "quick-win",
       "proposed_class": "fix",
-      "title": "iq360-event-audit description defers single-query asks to sibling skill `iq360-events` which does not exist in the repo or active ~/.claude/skills",
+      "title": "event-audit description defers single-query asks to sibling skill `event-queries` which does not exist in the repo or active ~/.claude/skills",
       "seed_ref": null,
       "verdict_source": "lo-ops"
     },
@@ -1694,7 +1694,7 @@
       "severity": "S3",
       "leverage": "quick-win",
       "proposed_class": "document",
-      "title": "Project-specific rules (`northstar-local-dev.md`, NorthStar/Fourth/ECG ports in `dev-server-cleanup.md`) live in the continuous-claude repo's `.claude/rules/` and forward-sync into every global session — context for projects that are separate repos",
+      "title": "Project-specific rules (`northstar-local-dev.md`, NorthStar/Project A/ECG ports in `dev-server-cleanup.md`) live in the continuous-claude repo's `.claude/rules/` and forward-sync into every global session — context for projects that are separate repos",
       "seed_ref": null,
       "verdict_source": "lo-ops"
     },

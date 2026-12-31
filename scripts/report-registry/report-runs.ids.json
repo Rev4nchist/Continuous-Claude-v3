@@ -30,22 +30,26 @@
       "retiredOn": "2026-07-25",
       "reason": "no longer needed; the AIWeeklyReport scheduled task never once fired unattended (blocked on an unfiled batch-logon IT ticket) and the report is not wanted going forward",
       "archiveChildPage": "39576fd7-ac82-817d-9658-d2c8b7f84ad2",
+      "logHint": "ai-report-card/logs/scheduled-run.log (out-of-repo)",
       "historicalRowsKept": true
     },
     "FourthOS Sponsor": {
       "retiredOn": "2026-12-22",
       "reason": "retired by decision of the owner; the weekly job and its skill are archived",
       "archiveChildPage": "39576fd7-ac82-8187-91ca-f012ac9728a3",
+      "logHint": "~/.claude/logs/fourthos-weekly/",
       "historicalRowsKept": true
     },
     "Project Portfolio": {
       "retiredOn": "2026-12-22",
       "reason": "the status card engine that fed it is archived",
       "archiveChildPage": "39576fd7-ac82-81eb-90b1-c022b92660ad",
+      "logHint": ".claude/logs/project-cards/",
       "historicalRowsKept": true
     }
   },
   "reportTypes": ["VP Weekly", "FourthOS Sponsor", "Team Dashboard", "System Health", "Project Portfolio", "Self-Improvement", "Weekend Plan"],
+  "typeByDeckSection": { "sponsor-updates": "FourthOS Sponsor" },
   "statuses": ["OK", "Warn", "Failed", "Skipped"],
   "sourceByType": {
     "VP Weekly": "AIWeeklyReport",

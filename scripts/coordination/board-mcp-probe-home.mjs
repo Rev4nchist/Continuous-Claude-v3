@@ -55,6 +55,7 @@ function makeAnswer({ items = {}, groups = {}, sections = {}, ...rest } = {}) {
     problems: [],
     silent: [],
     masked_since: EARLIER,
+    reading_again: false,
     ...rest,
   };
 }
@@ -234,7 +235,7 @@ export function homeChecks(h) {
     if (req?.method !== 'GET' || req.url !== '/api/home') problems.push(`${actor}: app did not receive GET /api/home`);
     if (req?.headers?.accept !== 'application/json') problems.push(`${actor}: accept header is ${req?.headers?.accept}`);
     if (req?.headers?.connection !== 'close') problems.push(`${actor}: connection header is ${req?.headers?.connection}`);
-    if (data.for !== 'Dave' || data.reads !== 'all' || data.read_at !== appAns.read_at) problems.push(`${actor}: bad top fields`);
+    if (data.for !== 'Dave' || data.reads !== 'all' || data.read_at !== appAns.read_at || data.reading_again !== (appAns.reading_again ?? false)) problems.push(`${actor}: bad top fields`);
     checkWrapped(problems, `${actor} sentence`, data.sentence, appAns.sentence, 'app');
     if (!Array.isArray(data.sections) || data.sections.length !== 7) problems.push(`${actor}: expected 7 sections`);
     else data.sections.forEach((s, i) => {
@@ -288,9 +289,10 @@ export function homeChecks(h) {
     });
   }
 
-  /** T2: ext-code and ext-desk get every item in app order, same counts, left_out 0, sentence and seven sections. */
+  /** T2: ext-code and ext-desk get every item in app order, same counts, left_out 0, sentence and seven sections, and the word that the app reads again. */
   async function homeFull(ctx) {
     const appAns = makeAnswer({
+      reading_again: true,
       items: {
         question: [
           makeItem('ask:zz-a', { typed: true, since_at_least: true, recommend: 'zz rec', detail: 'zz det', condition: 'zz cond', answer_in: { name: 'zz room', handle: 'h1' } }),
@@ -362,6 +364,14 @@ export function homeChecks(h) {
       current = makeAnswer({ items: { question: [makeItem('ask:zz-vis-q')] }, silent: [] });
       const { value: empty } = await withServer(ctx, (s) => s.tool('home'), { actor: 'ext-t3cx', env: homeEnv(app.url) });
       if (!empty.ok || !sameList(empty.data.silent, [])) problems.push('empty app silent did not stay empty for narrow reader');
+      // An outside AI gets no sentence, so this word and the state of the groups are all that tell it that the list is an old one.
+      current = makeAnswer({ reading_again: true, groups: Object.fromEntries(GROUPS.map((key) => [key, { state: 'part' }])) });
+      const { value: old } = await withServer(ctx, (s) => s.tool('home'), { actor: 'ext-t3cx', env: homeEnv(app.url) });
+      if (!old.ok || old.data.reading_again !== true || !old.data.groups.every(({ state }) => state === 'part')) problems.push('an old list does not say so to a narrow reader');
+      // The app of before this field runs on until its next start.
+      delete (current = makeAnswer()).reading_again;
+      const { value: before } = await withServer(ctx, (s) => s.tool('home'), { actor: 'ext-t3cx', env: homeEnv(app.url) });
+      if (!before.ok || before.data.reading_again !== false) problems.push('an app without the field is refused, or gets no value');
     } finally { await app.close(); }
     return problems;
   }

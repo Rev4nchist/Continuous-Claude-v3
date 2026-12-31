@@ -2,7 +2,7 @@
 //
 // WHY THIS EXISTS. make-run.mjs requires artifactUrl to be http(s) BY DESIGN ("artifact
 // URLs must outlive promotion"), so a machine-local path can never go in that field. When
-// the FourthOS sponsor site died and publishing moved to a local OneDrive folder, the
+// the site of the weekly sponsor report died and publishing moved to a local OneDrive folder, the
 // honest short-term answer was to omit artifactUrl entirely — which left the Notion hub
 // with no link at all for those rows, and the folder path readable only inside the summary
 // text. That is a downgrade for anyone using the hub to find the report.
@@ -10,7 +10,7 @@
 // The fix is to point artifactUrl at the type's own report child page under the Reports
 // hub. That page is not the artifact, but it is the canonical, always-reachable, http
 // PLACE THE ARTIFACT IS ANNOUNCED: refresh-pages.mjs keeps its "Current run" callout in
-// sync with the newest registry row, so it carries the run's status and — for FourthOS —
+// sync with the newest registry row, so it carries the run's status and — for that report —
 // the published folder path from the summary. Hub -> report page -> where the package is.
 //
 // The 32-hex validation is the load-bearing part, and it is not new: run-research.ps1 has
@@ -19,7 +19,7 @@
 // and testable rather than copied a third time.
 //
 // CLI:
-//   node scripts/report-registry/artifact-url.mjs "FourthOS Sponsor"
+//   node scripts/report-registry/artifact-url.mjs "System Health"
 //     -> prints the URL on stdout, exit 0
 //     -> prints the reason on stderr, exit 1, prints NOTHING on stdout
 //

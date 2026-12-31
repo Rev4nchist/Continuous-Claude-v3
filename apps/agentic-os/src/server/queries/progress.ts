@@ -35,7 +35,7 @@ export async function getProgressView(nowMs: number = Date.now()): Promise<Progr
   const [projects, lanes] = await Promise.all([readJson('projects.json'), readJson('lanes.json')]);
   const view = buildProgressView({ projects, lanes, nowMs });
   try {
-    return { view: maskSnapshot(view, readListedIds()).value, maskUnavailable: false };
+    return { view: maskSnapshot(view, await readListedIds()).value, maskUnavailable: false };
   } catch (error) {
     if (!(error instanceof ListedIdsUnavailable)) throw error;
     return { view: buildProgressView({ projects: null, lanes: null, nowMs }), maskUnavailable: true };
