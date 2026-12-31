@@ -76,6 +76,10 @@ export type CycleRecord = {
   resumeToken?: string
   handoff?: { path: string; notionUrl: string | null; yamlPending: boolean }
   compactTries?: number
+  /** Our /compact is sent and has not begun: until then nothing is compacted. */
+  compactWaits?: boolean
+  /** When our /compact began. The limit of the compacting phase counts from here. */
+  compactBegunAt?: number
   compactAt?: number
   /** The token count the engine still gave right after a compact. It holds that old count until the next response, so a reading equal to it decides nothing. */
   compactedFrom?: number
@@ -147,15 +151,28 @@ export const afterTimeout = (rec: CycleRecord, now: number): CycleRecord => ({ .
 export const beginCycle = (rec: CycleRecord, now: number, auto: boolean): CycleRecord => ({
   ...rec, phase: 'handoff', phaseAt: now, tapAt: now, auto: auto ? true : undefined, autoDue: undefined, autoStopped: auto ? rec.autoStopped : undefined, handoffTurns: 0,
   handoff: undefined, compactTries: undefined, compactAt: undefined, resumeSentAt: undefined, resumeToken: undefined, failReason: undefined, guardHold: undefined,
-  handoffTurnId: undefined, handoffRetried: undefined, resumeTurnId: undefined, compactedOutside: undefined,
+  handoffTurnId: undefined, handoffRetried: undefined, resumeTurnId: undefined, compactedOutside: undefined, compactWaits: undefined, compactBegunAt: undefined,
 })
 
 /**
  * An automatic cycle that a person can still stop: nothing is compacted yet. After a compact from outside only the resume is left, and that one goes on.
- * `compactWaits`: our compact is asked for and has not begun. The engine holds /compact back beside an open question, up to a minute (probe 12-31).
+ * `compactWaits`: our /compact is sent and has not begun (claimCompact in index.ts takes the word away in the write that lets it begin).
  */
-export const canStopAuto = (rec: CycleRecord, compactWaits = false): boolean =>
-  rec.auto === true && (rec.phase === 'handoff' || rec.phase === 'ready' || (rec.phase === 'compacting' && compactWaits)) && rec.compactedOutside !== true
+export const canStopAuto = (rec: CycleRecord): boolean =>
+  rec.auto === true && (rec.phase === 'handoff' || rec.phase === 'ready' || (rec.phase === 'compacting' && rec.compactWaits === true)) && rec.compactedOutside !== true
+
+/**
+ * The mark of the mod's own /compact: the words after the command, with the phaseAt of the record that sent it. A /compact that Dave types has no mark. The hook
+ * takes the mark off before the summary is made. Other hooks may add words after it.
+ */
+const OWN_COMPACT = /^context cycle (\d+)\s*/
+export const ownCompactMark = (of: number): string => `context cycle ${of}`
+export const readOwnCompact = (instructions: string | undefined): { of: number; rest: string | undefined } | null => {
+  const m = OWN_COMPACT.exec(instructions ?? '')
+  if (m === null) return null
+  const rest = (instructions ?? '').slice(m[0].length)
+  return { of: Number(m[1]), rest: rest === '' ? undefined : rest }
+}
 
 /** The level of before the question, never up: a level that was reset meanwhile stays. */
 const levelBefore = (rec: CycleRecord): AskLevel => (rec.unanswered !== undefined && rec.unanswered < rec.level ? rec.unanswered : rec.level)
@@ -167,15 +184,15 @@ export const failedRecord = (rec: CycleRecord, now: number, failReason: string):
  * Dave typed in this session: a question that nobody answered may come again, so the level goes back to the one of before it, and nothing starts by itself.
  * An automatic cycle that has not compacted yet stops: he is here, so the question is his again. Null when his prompt changes nothing (then nothing is written).
  */
-export const afterDaveTyped = (rec: CycleRecord, now: number = rec.phaseAt, compactWaits = false): CycleRecord | null => {
-  if (canStopAuto(rec, compactWaits)) return { ...rec, phase: 'idle', phaseAt: now, level: levelBefore(rec), unanswered: undefined, auto: undefined, autoStopped: undefined }
+export const afterDaveTyped = (rec: CycleRecord, now: number = rec.phaseAt): CycleRecord | null => {
+  if (canStopAuto(rec)) return { ...rec, phase: 'idle', phaseAt: now, level: levelBefore(rec), unanswered: undefined, auto: undefined, autoStopped: undefined }
   if (rec.phase === 'idle' && rec.unanswered !== undefined) return { ...rec, level: levelBefore(rec), unanswered: undefined, autoDue: undefined, autoStopped: undefined }
   return rec.autoStopped === undefined ? null : { ...rec, autoStopped: undefined }
 }
 
 /** A late Not now: his answer to that level. Nothing starts by itself, a running automatic cycle stops, and the level stays, also when he types. Null: too late. */
-export const afterLateNotNow = (rec: CycleRecord, now: number, compactWaits = false): CycleRecord | null => {
-  if (canStopAuto(rec, compactWaits)) return { ...rec, phase: 'idle', phaseAt: now, unanswered: undefined, auto: undefined }
+export const afterLateNotNow = (rec: CycleRecord, now: number): CycleRecord | null => {
+  if (canStopAuto(rec)) return { ...rec, phase: 'idle', phaseAt: now, unanswered: undefined, auto: undefined }
   return rec.phase === 'idle' && rec.unanswered !== undefined ? { ...rec, unanswered: undefined, autoDue: undefined } : null
 }
 
