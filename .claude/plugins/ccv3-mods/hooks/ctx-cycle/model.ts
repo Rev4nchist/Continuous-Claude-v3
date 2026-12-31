@@ -162,10 +162,10 @@ export const canStopAuto = (rec: CycleRecord): boolean =>
   rec.auto === true && (rec.phase === 'handoff' || rec.phase === 'ready' || (rec.phase === 'compacting' && rec.compactWaits === true)) && rec.compactedOutside !== true
 
 /**
- * The mark of the mod's own /compact: the words after the command, with the phaseAt of the record that sent it. A /compact that Dave types has no mark. The hook
+ * The mark of the mod's own /compact: the words after the command, with the phaseAt (13 digits) of the record that sent it. A /compact that Dave types has none. The hook
  * takes the mark off before the summary is made. Other hooks may add words after it.
  */
-const OWN_COMPACT = /^context cycle (\d+)\s*/
+const OWN_COMPACT = /^context cycle (\d{13})(?=\s|$)\s*/
 export const ownCompactMark = (of: number): string => `context cycle ${of}`
 export const readOwnCompact = (instructions: string | undefined): { of: number; rest: string | undefined } | null => {
   const m = OWN_COMPACT.exec(instructions ?? '')

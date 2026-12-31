@@ -599,14 +599,14 @@ const CYCLE_OVER = 'the context cycle of this window has stopped, so its compact
  * the cycle that sent it still stands. The write takes compactWaits away, so exactly one of a stop and this claim wins: the loser finds the other's record.
  * A record that cannot be read or claimed compacts nothing.
  */
-const claimCompact = async ($: EngineInterface, of: number): Promise<boolean> => {
+const claimCompact = async ($: EngineInterface, of: number, loadToken: string): Promise<boolean> => {
   try {
     if (commandWatch.beside) await $.clock.sleep(ANSWER_GRACE_MS)
     const sessionId = await $.session.id()
     for (let tries = 0; tries < 3; tries++) {
       const at = await load($, sessionId)
       const rec = at.rec
-      if (rec === null || rec.phase !== 'compacting' || rec.phaseAt !== of || rec.compactWaits !== true) return false
+      if (rec === null || rec.phase !== 'compacting' || rec.phaseAt !== of || rec.loadToken !== loadToken || rec.compactWaits !== true) return false
       // A compact from outside did the work, or does it now: only the resume is left.
       if (rec.compactedOutside === true || outsideRunning > 0) return false
       if (rec.auto === true && personCame !== null) return false
@@ -674,6 +674,11 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
   const stillOurs = (r: CycleRecord | null): r is CycleRecord => r !== null && r.phase === 'compacting' && r.loadToken === loadToken && r.phaseAt === now
   let result: CompactResult = {}
   let byCommand = false
+  if (rec.auto === true && personCame !== null) {
+    // Dave came while the record was written: the next poll runs his stop.
+    await backToReady($, sessionId, loadToken, await load($, sessionId), stillOurs, now)
+    return
+  }
   try {
     result = (await $.session.compact()) as { skip?: string }
   } catch (err) {
@@ -719,8 +724,8 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
   if (!stillOurs(cur)) return
   const t = await $.clock.now()
   if (result.error !== undefined) {
-    // A compact from outside did the work, or does it now: only the resume is left, and the poll sends it.
-    if (cur.compactedOutside === true || outsideRunning > 0) {
+    // A compact from outside did the work, or does it now: only the resume is left, and the poll sends it. Or Dave came: the poll runs his stop.
+    if (cur.compactedOutside === true || outsideRunning > 0 || (cur.auto === true && personCame !== null)) {
       await backToReady($, sessionId, loadToken, after, stillOurs, t)
       return
     }
@@ -794,7 +799,6 @@ const sendResume = async ($: EngineInterface, after: Loaded, cur: CycleRecord, l
  * when he types, and an automatic cycle that has not compacted yet stops. A late dismissal is no answer: the engine can take the question away by itself.
  */
 const onLateAnswer = async ($: EngineInterface, sessionId: string, askedAt: number, answer: unknown): Promise<void> => {
-  if (answer === NOT_NOW) personCame = () => onLateAnswer($, sessionId, askedAt, answer)
   // Not now must not get lost to a write at the same moment: it reads and tries again.
   for (let tries = 0; tries < 3; tries++) {
     const at = await load($, sessionId)
@@ -835,6 +839,7 @@ const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, 
     // A second register call resets the count while a question is open: it never goes under zero.
     openAsks = Math.max(0, openAsks - 1)
   }
+  if (answer === NOT_NOW) personCame = () => onLateAnswer($, sessionId, askedAt, answer)
   const now = await $.clock.now()
   const at = await load($, sessionId)
   // A late answer to a question that timed out must not move the record of a newer one: askedAt names this question.
@@ -1101,7 +1106,7 @@ export const ctxCycle = (on: On) => {
     const isSubagent = (e as { agentId?: unknown }).agentId !== undefined
     const own = e.trigger === 'manual' && !isSubagent ? readOwnCompact((e as { instructions?: string }).instructions) : null
     const byCommand = own !== null
-    if (own !== null && !(await claimCompact($, own.of))) {
+    if (own !== null && !(await claimCompact($, own.of, loadToken))) {
       commandWatch.seen = { error: CYCLE_OVER }
       return { skip: CYCLE_OVER }
     }
@@ -1129,7 +1134,11 @@ export const ctxCycle = (on: On) => {
       // A second register call resets the count while a compact runs: it never goes under zero.
       if (outside) outsideRunning = Math.max(0, outsideRunning - 1)
     }
-  }).catch(($, e, next) => next(e))
+  }).catch(($, e, next) => {
+    // A fault before the engine's own step: the mod's /compact has no claim then, so it compacts nothing. Every other compact runs.
+    if (!next.called && e.trigger === 'manual' && readOwnCompact((e as { instructions?: string }).instructions) !== null) return { skip: CYCLE_OVER }
+    return next(e)
+  })
 
   // Only Dave's own prompt counts: the same two tests that let a prompt answer an open ask (hooks/agentic-os/brief.ts), so a timer, a peer, a background task and
   // the texts of the mods do not. The matcher takes every text: it is there because hooks/agentic-os holds the one unmatched prompt.submit hook of the plugin,
