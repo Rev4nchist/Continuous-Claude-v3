@@ -31,6 +31,8 @@ type Opts = {
   lateAnswer?: string
   // Another copy writes the record once, right after it was read.
   raceOnce?: boolean
+  /** What that other write puts into the record. Left out: the same record, only newer. */
+  raceWith?: Record<string, unknown>
   // The same, this many times in a row.
   races?: number
   // Card ctx-question-no-answer: the background tasks the last Stop listed ('unreadable' = the read fails), and a main turn that runs now. Unset: the real atoms answer.
@@ -195,7 +197,7 @@ const world = (on: On, o: Opts = {}) => {
     if ((o.raceOnce === true || (o.races ?? 0) > 0) && row !== undefined && e.key === `ctx-cycle:${SID}`) {
       o.raceOnce = false
       o.races = Math.max(0, (o.races ?? 0) - 1)
-      kv.set(e.key, { value: row.value, version: row.version + 1 })
+      kv.set(e.key, { value: { ...(row.value as object), ...o.raceWith }, version: row.version + 1 })
     }
     return ((e as { isVersioned?: boolean; options?: { isVersioned?: boolean } }).isVersioned === true || (e as { options?: { isVersioned?: boolean } }).options?.isVersioned === true
       ? { value: row?.value, version: row?.version ?? 0 }
@@ -3533,6 +3535,24 @@ describe('ctx-cycle a /compact that waits beside the open question (engine)', ()
     w.kv.set(`ctx-cycle:${SID}`, { value: { ...(row?.value as object), loadToken: 'another copy' }, version: (row?.version ?? 0) + 1 })
     await begin(w)
     expect(w.seen.events).toEqual(['compact', 'command:compact'])
+  })
+
+  test('CW21 a stop is written between the read and the write of the claim: the stop has won, and nothing is compacted', async ($, on) => {
+    const { o, w } = await held($, on)
+    o.raceWith = { phase: 'idle', compactWaits: undefined }
+    o.raceOnce = true
+    await begin(w)
+    expect(o.raceOnce).toBe(false)
+    expect(w.seen.events).toEqual(['compact', 'command:compact'])
+    expect(resumes(w)).toEqual([])
+  })
+
+  test('CW21b another write at that moment that stops nothing: the claim reads again, one compact and one resume', async ($, on) => {
+    const { o, w } = await held($, on)
+    o.raceOnce = true
+    await begin(w)
+    expect(o.raceOnce).toBe(false)
+    expect(w.seen.events).toEqual(['compact', 'command:compact', 'compact:manual', 'resume'])
   })
 
   test('CW11 the line of the automatic start says until when a prompt stops it', async ($, on) => {
