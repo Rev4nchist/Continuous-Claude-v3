@@ -3302,6 +3302,20 @@ describe('ctx-cycle a /compact that waits beside the open question (engine)', ()
     expect(stopped(w, /you answered/).length).toBe(1)
   })
 
+  test('CW2c the tap reaches the mod a moment after the engine let the compact begin: the claim gave it that time, and nothing is compacted', async ($, on) => {
+    const { w } = await held($, on, { answer: 'late', lateAnswer: 'Not now' })
+    w.host.begin?.()
+    await settle(w)
+    await w.clock.advance(300)
+    w.host.answer?.()
+    await settle(w)
+    await w.clock.advance(1000)
+    await settle(w)
+    expect(w.seen.events).toEqual(['compact', 'command:compact'])
+    expect(phaseOf(w)).toBe('idle')
+    expect(stopped(w, /Not now/).length).toBe(1)
+  })
+
   test('CW3 nobody comes: it begins a minute later, one compact and one resume', async ($, on) => {
     const { w } = await held($, on)
     heldNow(w)
