@@ -2975,6 +2975,17 @@ describe('ctx-cycle a question with no answer (engine)', () => {
     expect(handoffs(w)).toEqual([])
   })
 
+  test('AU6g a late answer in his own words is a no too: nothing starts when the window is idle again', async ($, on) => {
+    const { w } = await open($, on, { answer: 'late', lateAnswer: 'later, I am in a call' })
+    w.live.status = 'busy'
+    await later(w, TEN)
+    w.host.answer?.()
+    await settle(w)
+    w.live.status = 'idle'
+    await later(w, 5 * MIN)
+    expect(handoffs(w)).toEqual([])
+  })
+
   test('AU6b a late Not now while the window still works: nothing starts when it is idle again', async ($, on) => {
     const { w } = await open($, on, { answer: 'late', lateAnswer: 'Not now' })
     w.live.status = 'busy'
@@ -3275,6 +3286,18 @@ describe('ctx-cycle a /compact that waits beside the open question (engine)', ()
     expect(resumes(w)).toEqual([])
     expect(phaseOf(w)).toBe('idle')
     expect(stopped(w, /Not now/).length).toBe(1)
+  })
+
+  test('CW2b a late answer in his own words while it waits: nothing is compacted, and he is told', async ($, on) => {
+    const { w } = await held($, on, { answer: 'late', lateAnswer: 'later, I am in a call' })
+    w.host.begin?.()
+    w.host.answer?.()
+    await settle(w)
+    await w.clock.advance(1000)
+    await settle(w)
+    expect(w.seen.events).toEqual(['compact', 'command:compact'])
+    expect(phaseOf(w)).toBe('idle')
+    expect(stopped(w, /you answered/).length).toBe(1)
   })
 
   test('CW3 nobody comes: it begins a minute later, one compact and one resume', async ($, on) => {
