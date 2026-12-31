@@ -52,7 +52,10 @@ type Opts = {
   // Card ctx-cycle-desktop-abort: a desktop session refuses the plugin's compact and takes /compact. 'busy' also leaves the session busy.
   refuse?: 'headless' | 'busy' | 'info-throws'
   // The kit cannot make command.run reject: a hook that throws is skipped. That branch of compactByCommand has no test here.
-  command?: 'ok' | 'skip' | 'silent'
+  // 'wait': the engine holds /compact back beside an open question (probe P5b, 12-31: up to a minute). It begins when the test calls host.begin().
+  command?: 'ok' | 'skip' | 'silent' | 'wait'
+  // Something that happens at the moment of the mod's direct compact call.
+  onDirect?: () => Promise<unknown>
   // The state read after a refusal does not answer until the test calls host.release().
   stallInfo?: boolean
   // The entrypoint read after a refusal is refused.
@@ -149,15 +152,17 @@ const world = (on: On, o: Opts = {}) => {
     return { value: (status === 'absent' ? {} : { state: { status } }) as never }
   })
   // The /compact the mod runs raises session.compact with trigger manual: the test hands in the call that raises it.
-  const host: { manual: (() => Promise<unknown>) | null; release: (() => void) | null; answer: (() => void) | null; finish: (() => void) | null } = { manual: null, release: null, answer: null, finish: null }
+  const host: { manual: (() => Promise<unknown>) | null; release: (() => void) | null; answer: (() => void) | null; finish: (() => void) | null; begin: (() => void) | null } = { manual: null, release: null, answer: null, finish: null, begin: null }
   ;(on as unknown as (name: string, h: (_$: unknown, e: { command: string }) => unknown) => void)('command.run', async (_$, e) => {
     seen.events.push(`command:${e.command}`)
+    if (o.command === 'wait') await new Promise<void>(done => { host.begin = done })
     if (o.command !== 'silent') await host.manual?.()
     return { text: 'Compacted' }
   })
   on('session.compact', async (_$, e) => {
     const manual = (e as { trigger?: string }).trigger === 'manual'
     seen.events.push(manual ? 'compact:manual' : 'compact')
+    if (!manual) await o.onDirect?.()
     if (o.holdCompact === 'manual' && manual) await new Promise<void>(done => { host.finish = done })
     if (o.holdCompact === 'own' && !manual && (e as { trigger?: string }).trigger !== 'auto') {
       await new Promise<void>(done => { host.finish = done })
@@ -3164,6 +3169,170 @@ describe('ctx-cycle a question with no answer (engine)', () => {
     expect(outcomes(w)).toEqual(['asked', 'no-answer', 'auto'])
     expect(w.seen.logs.filter(t => /no answer/i.test(t)).length).toBe(1)
     expect(rec(w)).toMatchObject({ phase: 'handoff', level: 40 })
+  })
+})
+
+describe('ctx-cycle a /compact that waits beside the open question (engine)', () => {
+  // Probes P5b to P5d of 12-31 (engine 2.1.358, a desktop session): with the question on screen /compact begins up to 60 seconds later, and a prompt goes first.
+  const MIN = 60_000
+  const type = ($: Engine, kind = 'composer', text = 'go on') => $.prompt.submit({ text, wait: false, origin: { kind } } as never)
+  const stopped = (w: ReturnType<typeof world>, why: RegExp) => w.seen.logs.filter(t => /Ctx cycle stopped/.test(t) && why.test(t))
+  /** The automatic cycle has written its handoff and sent /compact, and the engine holds it back. */
+  const held = async ($: Engine, on: On, more: Opts = {}) => {
+    const o: Opts = { tokens: 450_000, answer: 'hang', refuse: 'headless', command: 'wait', env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }, ...more }
+    const w = world(on, o)
+    w.host.manual = () => $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'x', toolUses: [] }] } as never)
+    await start($)
+    await turn($)
+    await settle(w)
+    w.live.status = 'waiting'
+    await w.clock.advance(10 * MIN + 1000)
+    await settle(w)
+    await startHandoff($, w, 'h1')
+    w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 60 * MIN })
+    await turn($, { turnId: 'h1' })
+    await pollOnce(w)
+    await settle(w)
+    return { o, w }
+  }
+  const heldNow = (w: ReturnType<typeof world>): void => {
+    expect(w.seen.events).toEqual(['compact', 'command:compact'])
+    expect(phaseOf(w)).toBe('compacting')
+  }
+  /** The engine lets /compact begin now. */
+  const begin = async (w: ReturnType<typeof world>) => {
+    w.host.begin?.()
+    await settle(w)
+    await w.clock.advance(1000)
+    await settle(w)
+  }
+
+  test('CW1 Dave types while it waits: no compact, no resume, he is told, and the question comes at the end of his turn', async ($, on) => {
+    const { w } = await held($, on)
+    heldNow(w)
+    await type($)
+    expect(phaseOf(w)).toBe('idle')
+    expect(stopped(w, /you typed/).length).toBe(1)
+    await startTurn($, 'd1', 'go on')
+    await turn($, { turnId: 'd1' })
+    await settle(w)
+    expect(w.seen.asks.length).toBe(2)
+    await begin(w)
+    expect(w.seen.events).toEqual(['compact', 'command:compact'])
+    expect(resumes(w)).toEqual([])
+    expect(phaseOf(w)).toBe('asking')
+  })
+
+  test('CW1b his turn still runs when the engine lets it begin: no compact, and no line says that something failed', async ($, on) => {
+    const { w } = await held($, on)
+    await type($)
+    await startTurn($, 'd1', 'go on')
+    await begin(w)
+    expect(w.seen.events).toEqual(['compact', 'command:compact'])
+    expect(phaseOf(w)).toBe('idle')
+    expect(w.seen.logs.filter(t => /Ctx cycle stopped/.test(t)).length).toBe(1)
+  })
+
+  test('CW2 a late Not now while it waits: the tap closes the question and the engine begins at the same moment, and still nothing is compacted', async ($, on) => {
+    const { w } = await held($, on, { answer: 'late', lateAnswer: 'Not now' })
+    heldNow(w)
+    // The engine is first: the mod hears the compact before it hears the answer.
+    w.host.begin?.()
+    w.host.answer?.()
+    await settle(w)
+    await w.clock.advance(1000)
+    await settle(w)
+    expect(w.seen.events).toEqual(['compact', 'command:compact'])
+    expect(resumes(w)).toEqual([])
+    expect(phaseOf(w)).toBe('idle')
+    expect(stopped(w, /Not now/).length).toBe(1)
+  })
+
+  test('CW3 nobody comes: it begins a minute later, one compact and one resume', async ($, on) => {
+    const { w } = await held($, on)
+    heldNow(w)
+    await w.clock.advance(MIN)
+    await begin(w)
+    expect(w.seen.events).toEqual(['compact', 'command:compact', 'compact:manual', 'resume'])
+    expect(phaseOf(w)).toBe('resuming')
+  })
+
+  test('CW3b a late Yes while it waits: the cycle goes on', async ($, on) => {
+    const { w } = await held($, on, { answer: 'late', lateAnswer: YES })
+    w.host.answer?.()
+    await begin(w)
+    expect(w.seen.events).toEqual(['compact', 'command:compact', 'compact:manual', 'resume'])
+  })
+
+  test('CW4 the compact runs already when Dave types: it goes on to its resume, and no line says that it stopped', async ($, on) => {
+    const { w } = await held($, on, { holdCompact: 'manual' })
+    await begin(w)
+    expect(w.seen.events).toEqual(['compact', 'command:compact', 'compact:manual'])
+    await type($)
+    expect(stopped(w, /./)).toEqual([])
+    w.host.finish?.()
+    await settle(w)
+    await settle(w)
+    expect(w.seen.events).toEqual(['compact', 'command:compact', 'compact:manual', 'resume'])
+  })
+
+  test('CW5 the cycle ended on its 5 minute limit while it waits: the compact that comes later is refused', async ($, on) => {
+    const { w } = await held($, on)
+    await w.clock.advance(5 * MIN + 1000)
+    await settle(w)
+    expect(phaseOf(w)).toBe('failed')
+    await begin(w)
+    expect(w.seen.events).toEqual(['compact', 'command:compact'])
+    expect(resumes(w)).toEqual([])
+  })
+
+  test('CW6 a message of another session, a timer or a background task does not stop it', async ($, on) => {
+    const { w } = await held($, on)
+    for (const kind of ['peer', 'scheduled-trigger', 'task-notification']) await type($, kind, 'x')
+    heldNow(w)
+    await begin(w)
+    expect(w.seen.events).toEqual(['compact', 'command:compact', 'compact:manual', 'resume'])
+  })
+
+  test('CW7 a cycle that he tapped goes on when he types while it waits, as today', async ($, on) => {
+    const w = world(on, { refuse: 'headless', command: 'wait', env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' } })
+    w.host.manual = () => $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'x', toolUses: [] }] } as never)
+    await toReady($, w)
+    await pollOnce(w)
+    heldNow(w)
+    await type($)
+    await begin(w)
+    expect(w.seen.events).toEqual(['compact', 'command:compact', 'compact:manual', 'resume'])
+  })
+
+  test('CW8 Dave types at the moment the direct compact is refused: no /compact is sent, and the cycle stops', async ($, on) => {
+    const { w } = await held($, on, { onDirect: () => type($) })
+    expect(w.seen.events).toEqual(['compact'])
+    expect(phaseOf(w)).toBe('idle')
+    expect(stopped(w, /you typed/).length).toBe(1)
+  })
+
+  test('CW9 the record cannot be read when it begins: nothing is compacted', async ($, on) => {
+    const { o, w } = await held($, on)
+    o.storeFail = true
+    await begin(w)
+    expect(w.seen.events).toEqual(['compact', 'command:compact'])
+  })
+
+  test('CW10 the refusal is for the /compact of the mod only: one that Dave types later runs', async ($, on) => {
+    const { w } = await held($, on)
+    await type($)
+    await begin(w)
+    await w.host.manual?.()
+    await settle(w)
+    expect(w.seen.events).toEqual(['compact', 'command:compact', 'compact:manual'])
+  })
+
+  test('CW11 the line of the automatic start says until when a prompt stops it', async ($, on) => {
+    const { w } = await held($, on)
+    const line = w.seen.logs.find(t => /No answer to the context question/.test(t)) ?? ''
+    expect(line).toMatch(/prompt stops it/i)
+    expect(line).toMatch(/until the compact starts/i)
   })
 })
 
