@@ -388,7 +388,7 @@ const onDeadlineFire = async ($: EngineInterface, sessionId: string, loadToken: 
       return
     }
     await logOutcome($, sessionId, 'no-answer', rec.level, null, now)
-    if (next.autoDue !== undefined) await runByItself($, sessionId, loadToken)
+    if (next.autoDue !== undefined) await runByItself($, sessionId, loadToken).catch(() => lookLater($, sessionId, loadToken))
   } else {
     const reason = phase === 'handoff' && rec.handoffTurnId === undefined ? NOT_STARTED_REASON : phase === 'ready' && rec.compactedOutside === true ? NOT_SENT_REASON : phase === 'ready' && rec.guardHold !== undefined ? `the guard held the compact for 10 minutes (${rec.guardHold}); nothing was compacted, ${NOTHING_TO_TYPE}` : DEADLINE_REASON[phase]
     // A deadline leaves no other row, so nobody could count it (seat ruling 12-22). A copy that lost the write logs nothing.
@@ -532,10 +532,9 @@ const pollReady = async ($: EngineInterface, sessionId: string, loadToken: strin
   // A kill switch turned on while the cycle waits stops it here; the ready deadline then ends the cycle.
   if (await isOff($)) return
   if (rec.auto === true && personCame !== null) {
-    // His stop did not reach the record: it runs again, before anything else. One that fails too stays set for the next poll.
+    // His stop did not reach the record: it runs again, before anything else. One that fails, or loses each write, stays set for the next poll.
     const again = personCame
-    await again()
-    if (personCame === again) personCame = null
+    if ((await again()) && personCame === again) personCame = null
     startPoll($, sessionId, loadToken)
     return
   }
@@ -588,9 +587,10 @@ const commandWatch: CommandWatch = { seen: null, beside: false }
 
 /**
  * Dave typed, or tapped a late Not now, since the automatic cycle began: his step, to run again. It is set before any read or write, so it counts also when the
- * record could not take his stop (a store fault, or the few milliseconds between two phases). An automatic cycle with this set compacts nothing.
+ * record could not take his stop (a store fault, or the few milliseconds between two phases). An automatic cycle with this set compacts nothing. The step answers
+ * false when each of its writes was lost: the stop is still due.
  */
-let personCame: (() => Promise<void>) | null = null
+let personCame: (() => Promise<boolean>) | null = null
 
 /** A tap closes the question, and the engine lets the /compact begin at that same moment: the answer gets this long to reach the record. */
 const ANSWER_GRACE_MS = 500
@@ -610,7 +610,7 @@ const claimCompact = async ($: EngineInterface, of: number, loadToken: string): 
       const rec = at.rec
       if (rec === null || rec.phase !== 'compacting' || rec.phaseAt !== of || rec.loadToken !== loadToken || rec.compactWaits !== true) return false
       // A compact from outside did the work, or does it now: only the resume is left.
-      if (rec.compactedOutside === true || outsideRunning > 0) return false
+      if (rec.compactedOutside === true || outsideRunning > 0 || unmarkedCompact) return false
       if (rec.auto === true && personCame !== null) return false
       if ((await save($, { ...rec, compactWaits: undefined, compactBegunAt: await $.clock.now() }, at.version)) !== null) return true
     }
@@ -676,8 +676,8 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
   const stillOurs = (r: CycleRecord | null): r is CycleRecord => r !== null && r.phase === 'compacting' && r.loadToken === loadToken && r.phaseAt === now
   let result: CompactResult = {}
   let byCommand = false
-  if (rec.auto === true && personCame !== null) {
-    // Dave came while the record was written: the next poll runs his stop.
+  if (unmarkedCompact || (rec.auto === true && personCame !== null)) {
+    // Dave came while the record was written, or a compact from outside ended and left no mark: the next poll runs his stop, or writes the mark.
     await backToReady($, sessionId, loadToken, await load($, sessionId), stillOurs, now)
     return
   }
@@ -717,7 +717,7 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
       const latest = await load($, sessionId)
       if (!stillOurs(latest.rec)) return
       // A compact from outside ran, or runs now: a /compact here would be a second one. A lost write is a stop or such a compact: the read below sees which.
-      if (latest.rec.compactedOutside === true || outsideRunning > 0 || (await save($, { ...latest.rec, compactWaits: true }, latest.version)) === null) byCommand = false
+      if (latest.rec.compactedOutside === true || outsideRunning > 0 || unmarkedCompact || (await save($, { ...latest.rec, compactWaits: true }, latest.version)) === null) byCommand = false
       else result = await compactByCommand($, now)
     }
   }
@@ -727,7 +727,7 @@ const runCompact = async ($: EngineInterface, at: Loaded, rec: CycleRecord, load
   const t = await $.clock.now()
   if (result.error !== undefined) {
     // A compact from outside did the work, or does it now: only the resume is left, and the poll sends it. Or Dave came: the poll runs his stop.
-    if (cur.compactedOutside === true || outsideRunning > 0 || (cur.auto === true && personCame !== null)) {
+    if (cur.compactedOutside === true || outsideRunning > 0 || unmarkedCompact || (cur.auto === true && personCame !== null)) {
       await backToReady($, sessionId, loadToken, after, stillOurs, t)
       return
     }
@@ -800,18 +800,19 @@ const sendResume = async ($: EngineInterface, after: Loaded, cur: CycleRecord, l
  * the end of the next answer turn. Beside an automatic cycle that runs already a Yes changes nothing. Not now is his answer to that level: the silence stays, also
  * when he types, and an automatic cycle that has not compacted yet stops. A late dismissal is no answer: the engine can take the question away by itself.
  */
-const onLateAnswer = async ($: EngineInterface, sessionId: string, askedAt: number, answer: unknown): Promise<void> => {
+const onLateAnswer = async ($: EngineInterface, sessionId: string, askedAt: number, answer: unknown): Promise<boolean> => {
   // Not now must not get lost to a write at the same moment: it reads and tries again.
   for (let tries = 0; tries < 3; tries++) {
     const at = await load($, sessionId)
-    if (at.rec === null || at.rec.askedAt !== askedAt) return
+    if (at.rec === null || at.rec.askedAt !== askedAt) return true
     const now = await $.clock.now()
     const next = isNo(answer) ? afterLateNotNow(at.rec, now) : answer === YES && at.rec.phase === 'idle' && at.rec.unanswered !== undefined ? afterDaveTyped(at.rec, now) : null
-    if (next === null) return
+    if (next === null) return true
     if ((await save($, next, at.version)) === null) continue
     if (canStopAuto(at.rec)) await tellStopped($, answer === NOT_NOW ? 'you tapped Not now' : 'you answered the question')
-    return
+    return true
   }
+  return false
 }
 
 /** A Yes on a question that is no longer open: Dave tapped, so he hears why nothing starts. */
@@ -820,8 +821,8 @@ const QUESTION_CLOSED = 'Ctx cycle not started: that question was already closed
 type AskedQuestion = { sessionId: string; loadToken: string; askedAt: number; pct: number; level: number }
 
 /**
- * What the answer does to the record. An answer in words (Not now) must not get lost to a write at the same moment, as at the end of the 10 minutes: it reads
- * and tries again, and then finds either its own question or the state after it (onLateAnswer).
+ * What the answer does to the record. An answer in words (Not now), or a close by hand, must not get lost to a write at the same moment, as at the end of the
+ * 10 minutes: it reads and tries again, and then finds either its own question or the state after it (onLateAnswer).
  */
 const settleAnswer = async ($: EngineInterface, asked: AskedQuestion, answer: unknown, threw: boolean, tries = 0): Promise<void> => {
   const { sessionId, loadToken, askedAt, pct, level } = asked
@@ -839,7 +840,7 @@ const settleAnswer = async ($: EngineInterface, asked: AskedQuestion, answer: un
     const isAnswer = isNo(answer)
     if ((await save($, isAnswer ? { ...at.rec, phase: 'idle', phaseAt: now, prevLevel: undefined } : afterNoAnswer(at.rec, now), at.version)) !== null) {
       await logOutcome($, sessionId, threw ? 'throw' : answer === NOT_NOW ? 'not-now' : 'no-answer', level, pct, now)
-    } else if (isAnswer && tries < 3) {
+    } else if (tries < 3) {
       await settleAnswer($, asked, answer, threw, tries + 1)
     }
     return
@@ -1022,16 +1023,17 @@ const onCompacted = async ($: EngineInterface, loadToken: string, outside: boole
  * Dave typed in this session: a question that nobody answered may come again, and an automatic cycle that has not compacted yet stops. It writes only then. Another
  * write at the same moment: it reads and tries again.
  */
-const onDavePrompt = async ($: EngineInterface): Promise<void> => {
+const onDavePrompt = async ($: EngineInterface): Promise<boolean> => {
   const sessionId = await $.session.id()
   for (let tries = 0; tries < 3; tries++) {
     const at = await load($, sessionId)
     const next = at.rec === null ? null : afterDaveTyped(at.rec, await $.clock.now())
-    if (at.rec === null || next === null) return
+    if (at.rec === null || next === null) return true
     if ((await save($, next, at.version)) === null) continue
     if (canStopAuto(at.rec)) await tellStopped($, 'you typed, so the question comes again')
-    return
+    return true
   }
+  return false
 }
 
 /** The per-copy flags. `booted` makes the recovery run once per start, so an attach (or a reconnect) does not recover again; `interactive` lets the turn hooks work. */
