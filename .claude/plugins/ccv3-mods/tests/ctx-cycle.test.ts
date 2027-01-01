@@ -27,8 +27,8 @@ type Opts = {
   env?: Record<string, string>
   guard?: 'clear' | 'deferred' | 'exit1' | 'junk' | 'throw' | 'timeout'
   answer?: string | 'dismiss'
-  // The label that `answer: 'late'` gives when the test calls host.answer(); unset = Yes.
-  lateAnswer?: string
+  // The label that `answer: 'late'` gives when the test calls host.answer(); unset = Yes, null = he closes the question.
+  lateAnswer?: string | null
   // Another copy writes the record once, right after it was read.
   raceOnce?: boolean
   /** What that other write puts into the record. Left out: the same record, only newer. */
@@ -288,6 +288,7 @@ const world = (on: On, o: Opts = {}) => {
     // An answer that comes when the test calls host.answer().
     if (o.answer === 'late') {
       await new Promise<void>(done => { host.answer = done })
+      if (o.lateAnswer === null) return { deny: 'dismissed' }
       return { result: { questions: [], answers: { [question]: o.lateAnswer ?? YES } } }
     }
     return { result: { questions: [], answers: { [question]: o.answer ?? YES } } }
@@ -3173,6 +3174,29 @@ describe('ctx-cycle a question with no answer (engine)', () => {
     expect(phaseOf(w)).toBe('idle')
   })
 
+  test('AU12b another write at the moment he closes it: the close still counts, and nothing starts 10 minutes later', async ($, on) => {
+    const { o, w } = await open($, on, { answer: 'late', lateAnswer: null })
+    o.raceOnce = true
+    w.host.answer?.()
+    await settle(w)
+    expect(o.raceOnce).toBe(false)
+    expect(phaseOf(w)).toBe('idle')
+    await later(w, TEN)
+    await later(w, 5 * MIN)
+    expect(handoffs(w)).toEqual([])
+  })
+
+  test('AU12c the state cannot be read when the 10 minutes are over: the next look, a minute later, starts the cycle', async ($, on) => {
+    const { w } = await open($, on)
+    await later(w, 10 * MIN - 1000)
+    w.live.infoThrow = true
+    await later(w, 2000)
+    expect(w.live.infoThrow).toBe(false)
+    expect(handoffs(w)).toEqual([])
+    await later(w, MIN)
+    expect(handoffs(w).length).toBe(1)
+  })
+
   test('AU13 a new copy of the mod (an app start, a reload) starts no cycle from an old wait', async ($, on) => {
     const { w } = await open($, on)
     w.live.status = 'busy'
@@ -3523,6 +3547,70 @@ describe('ctx-cycle a /compact that waits beside the open question (engine)', ()
     await pollOnce(w)
     expect(w.seen.events).toEqual([])
     expect(phaseOf(w)).toBe('idle')
+  })
+
+  test('CW22 his stop loses each write, in the prompt and in the poll: it is not forgotten, and a later poll runs it', async ($, on) => {
+    const { o, w } = await written($, on)
+    o.races = 3
+    await type($)
+    expect(phaseOf(w)).toBe('ready')
+    // The read of the poll, then the three tries of his stop.
+    o.races = 4
+    await pollOnce(w)
+    expect(o.races).toBe(0)
+    for (let i = 0; i < 3; i++) await pollOnce(w)
+    expect(w.seen.events).toEqual([])
+    expect(phaseOf(w)).toBe('idle')
+    expect(stopped(w, /you typed/).length).toBe(1)
+  })
+
+  test('CW22b the same for a late Not now', async ($, on) => {
+    const { o, w } = await written($, on, { answer: 'late', lateAnswer: 'Not now' })
+    // The read that finds the question over, then the three tries.
+    o.races = 4
+    w.host.answer?.()
+    w.live.status = 'idle'
+    await settle(w)
+    expect(phaseOf(w)).toBe('ready')
+    o.races = 4
+    await pollOnce(w)
+    expect(o.races).toBe(0)
+    for (let i = 0; i < 3; i++) await pollOnce(w)
+    expect(w.seen.events).toEqual([])
+    expect(phaseOf(w)).toBe('idle')
+    expect(stopped(w, /Not now/).length).toBe(1)
+  })
+
+  /** A compact from outside runs to its end, and the record takes no mark of it. */
+  const outsideUnmarked = async (o: Opts, w: ReturnType<typeof world>): Promise<void> => {
+    o.races = 20
+    await w.host.manual?.()
+    o.races = 0
+  }
+
+  test('CW23 a compact from outside ends during the direct call and its mark is lost: no /compact goes out, only the resume', async ($, on) => {
+    const { o, w } = await written($, on)
+    o.onDirect = async () => {
+      o.onDirect = undefined
+      await outsideUnmarked(o, w)
+    }
+    for (let i = 0; i < 4; i++) await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'compact:manual', 'resume'])
+  })
+
+  test('CW23b it ends while the /compact of the mod waits, and its mark is lost: the claim refuses, one compact in all and the resume', async ($, on) => {
+    const { o, w } = await held($, on)
+    await outsideUnmarked(o, w)
+    await begin(w)
+    for (let i = 0; i < 4; i++) await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'command:compact', 'compact:manual', 'resume'])
+  })
+
+  test('CW23c it ends while the record is written to compacting, and its mark is lost: no direct call, only the resume', async ($, on) => {
+    const { o, w } = await written($, on)
+    o.onCompactingMirror = async n => { if (n === 1) await outsideUnmarked(o, w) }
+    for (let i = 0; i < 4; i++) await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact:manual', 'resume'])
   })
 
   test('CW19 the mark of the own /compact never reaches the summary', async ($, on) => {
