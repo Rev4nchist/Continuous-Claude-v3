@@ -91541,6 +91541,40 @@
       "reason": "Malicious code in metamask-mcp (PyPI) (GHSA-9c57-mq7m-pf4w)",
       "date": "2026-12-30",
       "advisory": "https://github.com/advisories/GHSA-9c57-mq7m-pf4w"
+    },
+    "nb-micromamba-kernels": {
+      "blocked_versions": [
+        "99.0.0"
+      ],
+      "reason": "Malicious code in nb-micromamba-kernels (PyPI) (GHSA-4v6v-5m99-57gj)",
+      "date": "2027-01-01",
+      "advisory": "https://github.com/advisories/GHSA-4v6v-5m99-57gj"
+    },
+    "squirrel-signaling": {
+      "blocked_versions": [
+        "0.1.1",
+        "0.1.3"
+      ],
+      "reason": "Malicious code in squirrel-signaling (PyPI) (GHSA-2h3w-8pjc-7fc8)",
+      "date": "2026-12-31",
+      "advisory": "https://github.com/advisories/GHSA-2h3w-8pjc-7fc8"
+    },
+    "ankitx-helper": {
+      "blocked_versions": [
+        "1.0.0",
+        "1.0.1"
+      ],
+      "reason": "Malicious code in ankitx-helper (PyPI) (GHSA-fpj9-hv6c-jw74)",
+      "date": "2026-12-31",
+      "advisory": "https://github.com/advisories/GHSA-fpj9-hv6c-jw74"
+    },
+    "litespan": {
+      "blocked_versions": [
+        "2.4.7"
+      ],
+      "reason": "Malicious code in litespan (PyPI) (GHSA-pcjx-77x6-2f4g)",
+      "date": "2026-12-31",
+      "advisory": "https://github.com/advisories/GHSA-pcjx-77x6-2f4g"
     }
   },
   "npm": {
@@ -121864,7 +121898,8 @@
     },
     "@rosyn/whats": {
       "blocked_versions": [
-        "0.1.10"
+        "0.1.10",
+        "0.1.12"
       ],
       "reason": "Malicious code in @rosyn/whats (npm) (GHSA-qq3g-7pxm-qv7x)",
       "date": "2026-12-30",
@@ -122329,6 +122364,39 @@
       "reason": "Malware in quiet-pine-helper (GHSA-r7q4-f7pp-jgwp)",
       "date": "2026-12-30",
       "advisory": "https://github.com/advisories/GHSA-r7q4-f7pp-jgwp"
+    },
+    "chatly-sdk": {
+      "blocked_versions": [
+        "3.1.0"
+      ],
+      "reason": "Malware in chatly-sdk (GHSA-2jcw-6jv3-39qf)",
+      "date": "2027-01-01",
+      "advisory": "https://github.com/advisories/GHSA-2jcw-6jv3-39qf"
+    },
+    "@kestiro/cli-linux-arm64": {
+      "blocked_versions": [
+        "0.1.1"
+      ],
+      "reason": "Malware in @kestiro/cli-linux-arm64 (GHSA-h7f5-hmcx-h4rr)",
+      "date": "2027-01-01",
+      "advisory": "https://github.com/advisories/GHSA-h7f5-hmcx-h4rr"
+    },
+    "vite-plugin-asset-stamp": {
+      "blocked_versions": [
+        "1.0.1",
+        "1.0.0"
+      ],
+      "reason": "Malicious code in vite-plugin-asset-stamp (npm) (GHSA-752f-g3mq-7vrg)",
+      "date": "2027-01-01",
+      "advisory": "https://github.com/advisories/GHSA-752f-g3mq-7vrg"
+    },
+    "ssrce-pkgpub-probe-cec9d9": {
+      "blocked_versions": [
+        "1.1.15"
+      ],
+      "reason": "Malicious code in ssrce-pkgpub-probe-cec9d9 (npm) (GHSA-9r7x-wxr2-3pch)",
+      "date": "2027-01-01",
+      "advisory": "https://github.com/advisories/GHSA-9r7x-wxr2-3pch"
     }
   }
 }
