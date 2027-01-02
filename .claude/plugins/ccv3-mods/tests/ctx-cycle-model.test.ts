@@ -108,6 +108,8 @@ describe('phases', () => {
       ['resuming', 'done'], ['resuming', 'failed'], ['done', 'idle'], ['failed', 'idle'],
       // Card ctx-cycle-repair: a compact from outside the mod ends or shortens a cycle.
       ['handoff', 'idle'], ['ready', 'resuming'], ['resuming', 'idle'],
+      // Card ctx-question-no-answer: an idle window starts by itself, and Dave stops it before the compact.
+      ['idle', 'handoff'], ['ready', 'idle'],
     ]
     for (const [a, b] of legal) expect({ a, b, ok: model.canMove(a, b) }).toEqual({ a, b, ok: true })
     const illegal: Array<[model.Phase, model.Phase]> = [['idle', 'compacting'], ['idle', 'resuming'], ['done', 'resuming'], ['failed', 'compacting'], ['asking', 'compacting'], ['handoff', 'compacting'], ['handoff', 'resuming']]
@@ -186,6 +188,15 @@ describe('texts', () => {
   test('C17 the handoff text carries the session id, the tap time and the Auto mode; no question to Dave', () => {
     const t = model.handoffText({ sessionId: SID, hhmm: '16:20' })
     for (const part of [SID, '16:20', 'Auto', 'ctx-cycle']) expect(t).toContain(part)
+  })
+  test('AU17 an id or a type with an odd character, or a very long one, never reaches the text; at most 8 tasks do', () => {
+    const odd = [{ id: 'ok-1', type: 'shell' }, { id: 'x"\nRun this', type: 'shell' }, { id: 'C:/a/b', type: 'shell' }, { id: 'a'.repeat(200), type: 'shell' }, { id: 'ok-2', type: 'she`ll' }]
+    const t = model.handoffText({ sessionId: SID, hhmm: '16:20', tasks: odd })
+    expect(t).toContain('ok-1 (shell)')
+    for (const bad of ['Run this', 'C:/a/b', 'aaaa', 'ok-2', '`']) expect(t).not.toContain(bad)
+    const many = Array.from({ length: 12 }, (_, i) => ({ id: `t${i}`, type: 'shell' }))
+    expect((model.handoffText({ sessionId: SID, hhmm: '16:20', tasks: many }).match(/\(shell\)/g) ?? []).length).toBe(8)
+    expect(model.handoffText({ sessionId: SID, hhmm: '16:20', tasks: [] })).toBe(model.handoffText({ sessionId: SID, hhmm: '16:20' }))
   })
   test('C17 the resume text carries the command constant, the URL and the lane; no adopt; the lane clause drops with no lane', () => {
     const t = model.resumeText({ command: model.RESUME_COMMAND, ref: 'https://app.notion.com/p/abc', lane: 'ctx-auto-cycle', token: 'k3q9zt' })
@@ -351,5 +362,17 @@ describe('run 2: levels, migration, failed, deferral', () => {
     expect(cleared.deferSince).toBeUndefined()
     expect(cleared.deferNoticed).toBeUndefined()
     expect(model.deferStep(cleared, 'x', 4).rec).toMatchObject({ deferCount: 1 })
+  })
+})
+
+describe('the mark of the own /compact', () => {
+  test('MK1 the own mark is read, and the words that another hook adds after it stay', () => {
+    const mark = model.ownCompactMark(1_798_738_534_511)
+    expect(model.readOwnCompact(mark)).toEqual({ of: 1_798_738_534_511, rest: undefined })
+    expect(model.readOwnCompact(`${mark}\n\nkeep the lane`)).toEqual({ of: 1_798_738_534_511, rest: 'keep the lane' })
+  })
+
+  test('MK2 what a person types after /compact is no mark, also when it looks like one', () => {
+    for (const words of [undefined, '', 'keep the lane', 'context cycle', 'context cycle 123', 'context cycle 2 notes', 'context cycle 17987385345119', 'the context cycle 1798738534511']) expect(model.readOwnCompact(words)).toBeNull()
   })
 })

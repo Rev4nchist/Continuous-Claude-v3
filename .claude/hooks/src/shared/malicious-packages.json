@@ -91575,6 +91575,22 @@
       "reason": "Malicious code in litespan (PyPI) (GHSA-pcjx-77x6-2f4g)",
       "date": "2026-12-31",
       "advisory": "https://github.com/advisories/GHSA-pcjx-77x6-2f4g"
+    },
+    "voidx-helper": {
+      "blocked_versions": [
+        "1.0.0"
+      ],
+      "reason": "Malicious code in voidx-helper (PyPI) (GHSA-q29r-8qfc-7xgx)",
+      "date": "2027-01-01",
+      "advisory": "https://github.com/advisories/GHSA-q29r-8qfc-7xgx"
+    },
+    "cryptonia": {
+      "blocked_versions": [
+        "0.0.1"
+      ],
+      "reason": "Malicious code in cryptonia (PyPI) (GHSA-rm9m-qgwq-m8jg)",
+      "date": "2027-01-01",
+      "advisory": "https://github.com/advisories/GHSA-rm9m-qgwq-m8jg"
     }
   },
   "npm": {
@@ -122397,6 +122413,95 @@
       "reason": "Malicious code in ssrce-pkgpub-probe-cec9d9 (npm) (GHSA-9r7x-wxr2-3pch)",
       "date": "2027-01-01",
       "advisory": "https://github.com/advisories/GHSA-9r7x-wxr2-3pch"
+    },
+    "jeobts": {
+      "blocked_versions": [
+        "0.0.7"
+      ],
+      "reason": "Malware in jeobts (GHSA-h7fr-6pxx-9gw4)",
+      "date": "2027-01-02",
+      "advisory": "https://github.com/advisories/GHSA-h7fr-6pxx-9gw4"
+    },
+    "@mantitup/repro-win32-x64": {
+      "blocked_versions": [
+        "0.7.0"
+      ],
+      "reason": "Malware in @mantitup/repro-win32-x64 (GHSA-fjq5-g6qj-vprw)",
+      "date": "2027-01-02",
+      "advisory": "https://github.com/advisories/GHSA-fjq5-g6qj-vprw"
+    },
+    "fmt-lite": {
+      "blocked_versions": [
+        "1.4.0"
+      ],
+      "reason": "Malicious code in fmt-lite (npm) (GHSA-xm43-j2fh-4g33)",
+      "date": "2027-01-02",
+      "advisory": "https://github.com/advisories/GHSA-xm43-j2fh-4g33"
+    },
+    "@devtools-hub/fmt-lite": {
+      "blocked_versions": [
+        "1.4.0"
+      ],
+      "reason": "Malicious code in @devtools-hub/fmt-lite (npm) (GHSA-xrjw-c58g-ffw8)",
+      "date": "2027-01-02",
+      "advisory": "https://github.com/advisories/GHSA-xrjw-c58g-ffw8"
+    },
+    "amazon-payment-services": {
+      "blocked_versions": [
+        "0.0.2"
+      ],
+      "reason": "Malicious code in amazon-payment-services (npm) (GHSA-wrw6-6gfp-69c6)",
+      "date": "2027-01-02",
+      "advisory": "https://github.com/advisories/GHSA-wrw6-6gfp-69c6"
+    },
+    "@gpzhang2001/sharpkit-tools-darwin-arm64": {
+      "blocked_versions": [
+        "0.4.0"
+      ],
+      "reason": "Malware in @gpzhang2001/sharpkit-tools-darwin-arm64 (GHSA-pjvj-x52f-32rw)",
+      "date": "2027-01-01",
+      "advisory": "https://github.com/advisories/GHSA-pjvj-x52f-32rw"
+    },
+    "@gpzhang2001/sharpkit-tools-win32-x64": {
+      "blocked_versions": [
+        "0.4.0"
+      ],
+      "reason": "Malware in @gpzhang2001/sharpkit-tools-win32-x64 (GHSA-mf6g-8rv3-cwp4)",
+      "date": "2027-01-01",
+      "advisory": "https://github.com/advisories/GHSA-mf6g-8rv3-cwp4"
+    },
+    "kryptonia": {
+      "blocked_versions": [
+        "0.1.0"
+      ],
+      "reason": "Malicious code in kryptonia (npm) (GHSA-5x3p-5cg6-hx63)",
+      "date": "2027-01-01",
+      "advisory": "https://github.com/advisories/GHSA-5x3p-5cg6-hx63"
+    },
+    "cryptonia": {
+      "blocked_versions": [
+        "0.1.0"
+      ],
+      "reason": "Malicious code in cryptonia (npm) (GHSA-6xp9-h779-vrww)",
+      "date": "2027-01-01",
+      "advisory": "https://github.com/advisories/GHSA-6xp9-h779-vrww"
+    },
+    "dentsuxyz": {
+      "blocked_versions": [
+        "1.3.1"
+      ],
+      "reason": "Malicious code in dentsuxyz (npm) (GHSA-3xxx-p3vx-c49m)",
+      "date": "2027-01-02",
+      "advisory": "https://github.com/advisories/GHSA-3xxx-p3vx-c49m"
+    },
+    "pdf-fontmatrix-sample-7f3a": {
+      "blocked_versions": [
+        "1.0.2",
+        "1.0.1"
+      ],
+      "reason": "Malicious code in pdf-fontmatrix-sample-7f3a (npm) (GHSA-2qmm-v4vp-7gfh)",
+      "date": "2027-01-02",
+      "advisory": "https://github.com/advisories/GHSA-2qmm-v4vp-7gfh"
     }
   }
 }
